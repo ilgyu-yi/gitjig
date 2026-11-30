@@ -30,7 +30,7 @@ for (const locale of ['en','ko']) test('goal model repair returns through readin
     const queries=[{sql:'SELECT state,revision FROM goals WHERE id=?',params:[goal.goalId],rows:[['PAUSED',goal.revision]]},
         ...['goal_attempts','runs','works','conversation_inputs'].map(table=>({sql:'SELECT COUNT(*) FROM '+table,rows:[[0]]}))];
     const text=key=>uiText(locale,key),step=(wait,send)=>({wait,send,queries,assertDraft:draft});
-    const steps=[step(draft,'\x07/'),step(text('command.discovery.title'),'/goal\r'),
+    const steps=[step(draft,'\x07/'),step(text('command.discovery.title').split(' · ')[0],'/goal\r'),
         step(text('goal.setup'),text('goal.setup')+'\r'),step(text('ready.modelNext'),'\r'),
         step(uiText(locale,'model.catalogue',{title:text('model.title')}),'goal-repair/original\r'),
         step(text('ready.goalNext'),'\r'),step(text('goal.resume'),text('goal.close')+'\r'),step(draft,'\x07q')];
@@ -75,7 +75,7 @@ for (const locale of ['en','ko']) test('linked work closes back to its goal entr
     const text=(key,args)=>uiText(locale,key,args),step=(wait,send)=>({wait,send,queries,assertDraft:draft});
     const menu=text('goal.overviewTitle',{state:text('goal.state.BLOCKED')});
     const workMenu=text('workRecovery.title',{id:work,state:'ACTIVE'}),details=text('goal.openPendingWork');
-    const steps=[step(draft,'\x07/'),step(text('command.discovery.title'),'/goal\r'),
+    const steps=[step(draft,'\x07/'),step(text('command.discovery.title').split(' · ')[0],'/goal\r'),
         step(menu,details+'\r'),step(workMenu,'\x1b'),step(menu,text('goal.more')+'\r'),
         step(text('goal.backToOverview'),text('goal.work')+'\r'),step(workMenu,'\x1b'),
         step(text('goal.backToOverview'),'\x1b'),step(objective,text('goal.details')+'\r'),
@@ -166,7 +166,7 @@ for (const locale of ['en','ko']) test('ambiguous goal input opens the original 
         ...['goal_attempts','runs','works'].map(table=>({sql:'SELECT COUNT(*) FROM '+table,rows:[[0]]})),
     ];
     const label=key=>uiText(locale,key),step=(wait,send)=>({wait,send,queries,assertDraft:draft});
-    const steps=[step(draft,'\x07/'),step(label('command.discovery.title'),'/goal\r'),
+    const steps=[step(draft,'\x07/'),step(label('command.discovery.title').split(' · ')[0],'/goal\r'),
         step(label('goal.inspectInputs'),label('goal.inspectInputs')+'\r'),
         step(label('input.recoveryList'),original[1]+'\r'),
         step(label('input.recoveryReview'),'\x1b'),

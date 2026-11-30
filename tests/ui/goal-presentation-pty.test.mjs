@@ -210,7 +210,8 @@ for (const [locale, columns] of [['en', 40], ['ko', 80]]) test(
             screen('goal_progress', '\x0f', [completion, turns, 'goal_progress', proposalNext, '"provisional":true']),
             condensed(columns === 40 ? '\x1b[1;2B' : '\x07q'),
             ...(columns === 40 ? [
-                {...screen(reviewerReply, '\x0f', [tr('tool.goalReview'), receipt, reviewerReply], ['"completed":false']), reviewer: true},
+                // The longer review title leaves fewer visible cells for its receipt at 40 columns.
+                {...screen(reviewerReply, '\x0f', [tr('tool.goalReview') + ' · ' + receipt.slice(0, 8), reviewerReply], ['"completed":false']), reviewer: true},
                 {...screen('goal_review', '\x1b[1;2A', ['goal_review', '"provisional":true']), reviewer: true},
                 condensed('\x07q'),
             ] : []),
