@@ -205,7 +205,7 @@ test('ordinary request to a missing project explains the source before runtime s
         {wait:'작업할 프로젝트 선택 또는 등록',assertDraft:draft,queries:empty,releaseFile:restoreRequest,send:'\x1b'},
         {wait:'Ctrl+G e · 오류 상세와 복구',waitFiles:[{path:restored,value:'restored'}],assertDraft:draft,queries:empty,send:'\r'},
         {wait:'실행 환경 설정 · 편집 중인 값',assertDraft:draft,queries:empty,send:'\x1b'},
-        {wait:'요청을 보존했습니다',assertDraft:draft,queries:empty,send:'\x07e'},
+        {wait:uiText('ko','requestSetup.kept'),assertDraft:draft,queries:empty,send:'\x07e'},
         {wait:'이전 오류 · 다음 동작 선택',assertDraft:draft,queries:empty,send:'\x1b'},
         {wait:draft,assertDraft:draft,queries:empty,send:'\x07q'},
     ];
@@ -214,12 +214,14 @@ test('ordinary request to a missing project explains the source before runtime s
     await fs.writeFile(file,JSON.stringify({command,env:{...process.env,HOME:f.root,GITJIG_HOME:f.home,TMPDIR:f.root,LC_ALL:'C',LANG:'C',
         TERM:'xterm-256color',NODE_OPTIONS:'',NODE_PATH:''},steps,database:path.join(f.home,'state/controller.sqlite'),output:file+'.terminal',timeoutSeconds:8}));
     const restoration=(async()=>{
-        for await(const event of fs.watch(f.root,{signal:AbortSignal.timeout(9000)})){
-            if(event.filename!==path.basename(restoreRequest))continue;
-            await fs.rename(root+'-moved',root);
-            await fs.writeFile(restored,'restored');
-            return;
+        // The release file is the handshake; a filesystem notification may be coalesced.
+        const deadline=Date.now()+9000;
+        while(!await fs.access(restoreRequest).then(()=>true,()=>false)){
+            if(Date.now()>=deadline)throw Error('Source-restoration release file was not created');
+            await new Promise(resolve=>setTimeout(resolve,10));
         }
+        await fs.rename(root+'-moved',root);
+        await fs.writeFile(restored,'restored');
     })();
     const [{stdout}]=await Promise.all([execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:10000}),restoration]);
     const result=JSON.parse(stdout);

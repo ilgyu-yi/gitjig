@@ -8,6 +8,8 @@ Choose a workflow below, then check its prerequisites and detailed limits before
 
 ## Workflow overview
 
+Use `/project` to create and register one absent empty folder without running a model or initializing Git. Retained candidates can be inspected and delivered through the routes below. Running-application previews remain unsupported.
+
 | Area | Available behavior | Limits and next steps |
 | --- | --- | --- |
 | First-run setup | Visible `/ready` entry, next-step guidance, inline input explanations, existing defaults, local Docker path suggestions and on-screen image preparation | Suggestions require review. Docker installation/start and image builds remain explicit owner operations. Runtime field Save applies immediately to subsequent operations; bridge and whole-object startup changes need relaunch. configuration facts do not establish account entitlement or backend suitability. Optional tuning and hosting are deferred. |
