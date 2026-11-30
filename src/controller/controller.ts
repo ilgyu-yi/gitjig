@@ -61,6 +61,7 @@ import { ownerChangeRoute, validateContextAssignmentLaunch } from './context-coo
 import { admitOwnerChange, contextWorkMetadata, contextBinding, contextBudgetAnchor, validatedContextOrigin } from './context-origin.js';
 import { forkConversation, type ForkConversationInput } from './context-producer.js';
 import fs from 'node:fs/promises';
+import { lstatSync, realpathSync } from 'node:fs';
 import { ChangeCore } from './change-core.js';
 import type { BeginChangeOptions, ChangeOperation, CheckChangeOperation, DriveChangeOptions, StartConversationChangeOptions, ResumeConversationChangeOptions, ChangeView, ChangeResultOptions, PlanningFailureView, RoleRequestLimitView, ProviderFailureView } from './change-types.js';
 import path from 'node:path';
@@ -3105,6 +3106,59 @@ export class Controller {
     }
     inspectProjectProtection(projectId: string) { return this.protection.inspect(projectId); }
     setProjectProtection(input: import('./protection-types.js').SetProjectProtection) { return this.protection.set(input); }
+    /** Explicit empty-folder creation. Registration and conversation attachment remain distinct outcomes. */
+    createProject(options: {id:string;sourceRoot:string;captureProfile?:CaptureProfile}, validateSource?:()=>void): Promise<Project> {
+        if (typeof options.id !== 'string') throw Error('Project creation requires a literal string identifier');
+        const projectId = id(options.id), sourceRoot = options.sourceRoot;
+        const captureProfile = validateCaptureProfile(options.captureProfile ?? this.options.captureProfile ?? {});
+        const guard = () => {
+            this.assertOpen(); this.assertExecutionAdmission();
+            if (this.interactionQuiesced) throw Error('Interaction host admission quiesced; project creation cancelled');
+            if (validateSource?.() !== undefined) throw Error('Synchronous project creation source check required');
+        };
+        guard();
+        if (typeof sourceRoot !== 'string' || !path.isAbsolute(sourceRoot) || path.resolve(sourceRoot) !== sourceRoot ||
+            /[\x00-\x1f\x7f]/u.test(sourceRoot) || path.dirname(sourceRoot) === sourceRoot)
+            throw new ControllerError('PROJECT_CREATE_PATH','A new project requires one absent folder under an existing canonical absolute parent',
+                'Choose a new folder path; use registration for an existing folder');
+        const parent = path.dirname(sourceRoot);
+        return this.trackContextInput((async()=>{
+            guard();
+            const canonicalParent = await fs.realpath(parent), parentStat = await fs.lstat(parent);
+            guard();
+            if (canonicalParent !== parent || !parentStat.isDirectory() || parentStat.isSymbolicLink())
+                throw new ControllerError('PROJECT_CREATE_PARENT','The parent must be an existing canonical directory',
+                    'Choose the resolved existing parent directory; no intermediate folders are created');
+            const assertParent = () => {
+                guard();
+                const current = lstatSync(parent);
+                if (!current.isDirectory() || current.isSymbolicLink() || current.dev !== parentStat.dev || current.ino !== parentStat.ino || realpathSync(parent) !== parent)
+                    throw Error('Project parent changed; inspect the destination before creating or registering a folder');
+            };
+            if (inside(sourceRoot,this.options.installationHome) || inside(this.options.installationHome,sourceRoot))
+                throw new ControllerError('PROJECT_ROOT','Project and private installation roots must be disjoint','Choose a destination outside application storage');
+            this.assertStartupRootDisjoint(sourceRoot);
+            if (this.listProjects().some(project=>project.id === projectId))
+                throw new ControllerError('PROJECT_REBIND','Project ID already exists','Choose a different project name or select its existing registration');
+            assertParent();
+            await fs.mkdir(sourceRoot,{mode:0o700}); // Exclusive absent leaf; never adopt or populate an existing path.
+            try {
+                assertParent();
+                const created = await fs.lstat(sourceRoot);
+                const assertCreated = () => {
+                    assertParent();
+                    const current = lstatSync(sourceRoot);
+                    if (!current.isDirectory() || current.isSymbolicLink() || current.dev !== created.dev || current.ino !== created.ino || realpathSync(sourceRoot) !== sourceRoot)
+                        throw Error('New project folder changed before registration');
+                };
+                assertCreated();
+                return await this.registerProject({id:projectId,sourceRoot,captureProfile},assertCreated);
+            } catch (error) {
+                throw new ControllerError('PROJECT_CREATED_NOT_REGISTERED','Created project folder, but registration did not complete: ' + sourceRoot,
+                    'The folder is retained; no files were seeded and no model, Git operation or task was started. Inspect this path, then register the existing folder separately. ' + String(error));
+            }
+        })());
+    }
     async registerProject(options: {
         id: string;
         sourceRoot: string;

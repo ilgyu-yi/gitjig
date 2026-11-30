@@ -1,6 +1,6 @@
 import { chooseUiItem, type UiChoiceHost } from './choices.js';
 import { hostUiLanguage, resolveUiLanguage, translator } from './i18n.js';
-import { basename, isAbsolute } from 'node:path';
+import { basename, isAbsolute, join } from 'node:path';
 import type { Controller } from '../controller/controller.js';
 import { ControllerError, ConversationLifecycleHeld, ManagedConversationOperationActive, type LifecycleEffectHold, type Project } from '../controller/types.js';
 import type { HostCommand } from './host-commands.js';
@@ -81,10 +81,27 @@ export function projectCommands(host: ProjectHost): HostCommand[] {
     return [{ name: 'project', descriptionId: 'command.description.project', argumentHint: '[project-id]', run: async (argument, target) => {
                 const before = controller.inspectConversation(target), language = controller.getConversationLanguage(target);
                 const t = translator(resolveUiLanguage(language.replyLanguage, host.hostLanguage ?? hostUiLanguage()).locale);
-                const assertCurrent = () => {
-                    const now = controller.inspectConversation(target);
-                    if (!host.isCurrent(target) || now.generation !== before.generation || now.projectId !== before.projectId || controller.getConversationLanguage(target).revision !== language.revision || now.deleted || now.archived)
-                        throw Error('Project selection target changed; return to the intended conversation and reopen /project');
+                let registration: {project: Project; origin: 'created' | 'registered'} | undefined;
+                const retainedRegistration = (cause: unknown) => {
+                    const {project, origin} = registration!;
+                    const current = observeRecovery(() => controller.inspectConversation(target));
+                    const attached = current?.projectId === project.id;
+                    return new ControllerError(origin === 'created'
+                        ? attached ? 'PROJECT_CREATED_ATTACHED_VIEW_CHANGED' : 'PROJECT_CREATED_NOT_ATTACHED'
+                        : attached ? 'PROJECT_REGISTERED_ATTACHED_VIEW_CHANGED' : 'PROJECT_REGISTERED_NOT_ATTACHED',
+                        t('project.createdPartial', {id:quoteIdentity(project.id),path:quoteIdentity(project.sourceRoot),
+                            status:t(current ? attached ? 'project.creationAttached' : 'project.creationNotAttached' : 'project.creationAttachmentUnknown')}),
+                        t('project.creationRecovery') + '\n' + String(cause));
+                };
+                const assertCurrent = (cause?: unknown) => {
+                    try {
+                        const now = controller.inspectConversation(target);
+                        if (!host.isCurrent(target) || now.generation !== before.generation || now.projectId !== before.projectId || controller.getConversationLanguage(target).revision !== language.revision || now.deleted || now.archived)
+                            throw Error('Project selection target changed; return to the intended conversation and reopen /project');
+                    } catch (error) {
+                        if (registration) throw retainedRegistration(cause ?? error);
+                        throw cause ?? error;
+                    }
                 };
                 const reviewRegistration = async (projects: Project[]): Promise<Project | undefined> => {
                     let root = await host.input(t('project.directory'), host.initialDirectory ?? '', t('project.directoryHelp'));
@@ -106,9 +123,10 @@ export function projectCommands(host: ProjectHost): HostCommand[] {
                             if (!isAbsolute(root))
                                 throw Error('Enter an absolute project directory; no project was registered');
                             registered = await controller.registerProject({ id, sourceRoot: root }, assertCurrent);
+                            registration = {project: registered, origin: 'registered'};
                         }
                         catch (error) {
-                            assertCurrent();
+                            assertCurrent(error);
                             failure = error instanceof Error ? error.message : String(error);
                             const recovery = (error as { recovery?: unknown } | null)?.recovery;
                             if (typeof recovery === 'string' && recovery)
@@ -150,20 +168,66 @@ export function projectCommands(host: ProjectHost): HostCommand[] {
                         }
                     }
                 };
+                const reviewCreation = async (projects: Project[]): Promise<Project | undefined> => {
+                    const name = await host.input(t('project.createName'),'my-app',t('project.createNameHelp'));
+                    if (name === undefined) return;
+                    assertCurrent();
+                    if (!name.trim() || name === '.' || name === '..' || /[\/\\\x00-\x1f\x7f]/u.test(name))
+                        throw Error(t('project.createNameInvalid'));
+                    const base = name.replace(/[^A-Za-z0-9_-]/g,'-').replace(/^-+|-+$/g,'').slice(0,90) || 'project';
+                    let projectId = base, suffix = 2;
+                    while (projects.some(project=>project.id === projectId)) projectId = base + '-' + suffix++;
+                    let root = await host.input(t('project.createDirectory'),host.initialDirectory ? join(host.initialDirectory,name) : '',t('project.createDirectoryHelp'));
+                    if (root === undefined) return;
+                    while (true) {
+                        assertCurrent();
+                        const action = await chooseUiItem(host,t('project.createReview',{path:quoteIdentity(root),id:quoteIdentity(projectId)}),[
+                            {value:'back',label:t('result.back')},
+                            {value:'create',label:t('project.createConfirm')},
+                            {value:'directory',label:t('project.editDirectory')},
+                        ]);
+                        assertCurrent();
+                        if (!action || action === 'back') return;
+                        if (action === 'directory') {
+                            const edited = await host.input(t('project.createDirectory'),root,t('project.createDirectoryHelp'));
+                            assertCurrent();
+                            if (edited !== undefined) root = edited;
+                            continue;
+                        }
+                        let project: Project;
+                        try {
+                            project = await controller.createProject({id:projectId,sourceRoot:root},assertCurrent);
+                        } catch (error) {
+                            assertCurrent(error);
+                            const details = error instanceof Error ? error.message : String(error);
+                            const recovery = (error as {recovery?:string})?.recovery;
+                            if (host.show) await host.show(t('project.creationFailed'),[details,recovery].filter(Boolean).join('\n\n'));
+                            assertCurrent();
+                            if (!host.show) host.notice(t('project.creationFailed') + '\n' + details + '\n' + (recovery ?? ''));
+                            continue;
+                        }
+                        registration = {project, origin: 'created'};
+                        assertCurrent();
+                        host.notice(t('project.created',{id:project.id,path:project.sourceRoot}));
+                        return project;
+                    }
+                };
                 let project: Project | undefined;
                 while (!project) {
                     assertCurrent();
                     const projects = controller.listProjects();
                     const items = [
                         ...projects.map(p => ({ value: 'project:' + p.id, label: `${p.id} · ${p.sourceRoot}${p.id === before.projectId ? t('project.current') : ''}` })),
+                        { value: 'create', label: t('project.create') },
                         { value: 'register', label: t('project.register') },
                     ];
-                    const selected = argument ? 'project:' + argument : await chooseUiItem(host, t('project.title', { project: before.projectId ?? t('value.none') }), items);
+                    const selected = argument ? 'project:' + argument : await chooseUiItem(host, t('project.title', { project: before.projectId ?? t('value.none') }), items,
+                        projects.length ? undefined : 'register');
                     if (!selected)
                         return 'cancelled';
                     assertCurrent();
-                    if (selected === 'register') {
-                        project = await reviewRegistration(projects);
+                    if (selected === 'register' || selected === 'create') {
+                        project = await (selected === 'create' ? reviewCreation(projects) : reviewRegistration(projects));
                         if (!project && !host.isCurrent(target))
                             return 'cancelled';
                     }
@@ -186,7 +250,7 @@ export function projectCommands(host: ProjectHost): HostCommand[] {
                 try {
                     await controller.changeConversationProject({ conversationId: target, projectId, expectedGeneration: before.generation }, assertCurrent);
                 } catch (error) {
-                    assertCurrent();
+                    assertCurrent(error);
                     const destination = { id: projectId, sourceRoot };
                     const guidance = t('project.independentRecovery', { project: projectId });
                     if (error instanceof ControllerError && error.code === 'CONVERSATION_PRODUCER_ACTIVE') {
@@ -313,8 +377,12 @@ export function projectCommands(host: ProjectHost): HostCommand[] {
                         { relatedWorkIds: pending.items.flatMap(item => item.workId && item.workId !== blocker.workId ? [item.workId] : []),
                             dependency: Object.freeze({ ...scope, relationships: captureProjectDependencies(pending.items) }) });
                 }
-                host.notice(t('project.selected', { id: projectId }));
-                if (host.isCurrent(target))
-                    await host.refresh(target);
+                if (registration && !host.isCurrent(target)) throw retainedRegistration('Original view changed after attachment');
+                if (host.isCurrent(target)) {
+                    host.notice(t('project.selected', { id: projectId }));
+                    try { await host.refresh(target); }
+                    catch (error) { if (registration) throw retainedRegistration(error); throw error; }
+                    if (registration && !host.isCurrent(target)) throw retainedRegistration('Original view changed during refresh');
+                }
             } }];
 }

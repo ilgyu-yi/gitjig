@@ -415,6 +415,27 @@ test('fresh UI registers/selects a project with Korean command keys and retains 
     assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);passed=true;
 });
 
+for(const locale of ['en','ko'])test('fresh terminal creates an empty project and keeps the product prompt · '+locale,{timeout:16000},async t=>{
+    const root=await temporaryDirectory('new-product-pty'),home=path.join(root,'home'),destination=path.join(root,'새 제품'),file=path.join(root,'pty.json');let passed=false;
+    t.after(async()=>{if(passed)await fs.rm(root,{recursive:true,force:true});else t.diagnostic('Retained new product PTY '+root);});
+    const {uiText}=await import('../../dist/ui/i18n.js'),text=(key,args)=>uiText(locale,key,args),draft='Build my product · 원래 요구사항';
+    const steps=[
+        {wait:text('model.unselected'),send:draft+'\x07'},
+        {wait:text('command.j'),send:'j'},
+        {wait:text('project.create'),send:text('project.create')+'\r'},
+        {wait:text('project.createName'),send:'\x15새 제품\r'},
+        {wait:text('project.createDirectory'),send:'\x15'+destination+'\r'},
+        {wait:text('project.createConfirm'),send:'\x1b[B\r'},
+        {wait:text('project.selected',{id:'project'}),assertDraft:draft,queries:[{sql:'SELECT id,root FROM projects',rows:[['project',destination]]},
+            {sql:'SELECT COUNT(*) FROM runs',rows:[[0]]}],send:'\x07q'},
+    ];
+    const env={...process.env,HOME:root,GITJIG_HOME:home,TMPDIR:root,PATH:path.dirname(process.execPath),TERM:'xterm-256color',LANG:locale==='ko'?'ko_KR.UTF-8':'C.UTF-8',LC_ALL:locale==='ko'?'ko_KR.UTF-8':'C.UTF-8',LC_MESSAGES:'',NODE_OPTIONS:'',NODE_PATH:''};
+    await fs.writeFile(file,JSON.stringify({command:[process.execPath,'--import','./tests/cli/account-ui-no-network.mjs','dist/cli/entry.js'],env,steps,timeoutSeconds:11,
+        expectedInputs:0,database:path.join(home,'state/controller.sqlite'),output:file+'.terminal'}));
+    const result=JSON.parse((await promisify(execFile)('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:14000,maxBuffer:2**20})).stdout);
+    assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);assert.deepEqual(await fs.readdir(destination),[]);passed=true;
+});
+
 for (const locale of ['en', 'ko']) test('original ' + locale + ' terminal retains launch-directory default and corrects staged registration under an active bridge', {timeout: 20000}, async t => {
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'gitjig-project-launch-ui-')));
     const home = path.join(root, 'application'), launch = path.join(root, 'launch-project'), corrected = path.join(root, 'corrected-project');
