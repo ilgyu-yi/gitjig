@@ -7,10 +7,11 @@ import {snapshot} from '../controller/integration-registry-fixture.mjs';
 import {readCommand as readRepositoryCommand,choices} from './integration-command-fixture.mjs';
 import {changeCommands} from '../../dist/ui/change-commands.js';
 import {HostCommands} from '../../dist/ui/host-commands.js';
+import {uiText} from '../../dist/ui/i18n.js';
 const readCommand=(f,choices,inputs=[],extra={})=>readRepositoryCommand(f,choices,inputs,{acceptReviewPages:true,...extra});
 test('held result admission reads the original receiver without sending or reopening stale result',async t=>{
  const f=await integrationReadWorld(t),workId=f.op.workId,operationId=f.op.operationId;
- const cid=f.conversation=f.c.createConversation().conversationId, history='Browse delivery records';
+ const cid=f.conversation=f.c.createConversation().conversationId, history=uiText('en','result.deliveryHistory');
  assert.equal(f.c.inspectChangeResult(workId).reviewReady,false);
  const marker='Request catalogue only';
  f.c.store.run('UPDATE sources SET raw=? WHERE id=(SELECT source FROM works WHERE id=?)',marker,workId);
