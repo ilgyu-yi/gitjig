@@ -3,6 +3,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {snapshotCheckoutFixtures, compareCheckoutFixtures} from '../../tools/checkout-fixtures.mjs';
 import {selectChanged,aliasPlan,requirements,missingPrerequisites,feedbackCommands,parseGitPaths,assertCurrentBundle,feedbackBudgetMs} from '../../tools/verify-changed.mjs';
+
+test('novice delivery retains finite model-free source/terminal consumers without engine or paid prerequisites',()=>{
+ const plan=aliasPlan('noviceDelivery');assert.deepEqual(requirements(plan),['python']);assert.equal(feedbackBudgetMs(plan),90000);
+ const args=feedbackCommands(plan).find(command=>command.kind==='focused').args;
+ for(const file of ['tests/ui/project-create.test.mjs','tests/controller/reviewed-folder-copy.test.mjs','tests/ui/reviewed-folder-copy-pty.test.mjs','tests/controller/manual-response-policy.test.mjs','tests/controller/ordinary-timeout-wait.test.mjs','tests/controller/nested-ordinary-failure.test.mjs','tests/ui/nested-ordinary-failure.test.mjs','tests/ui/nested-ordinary-failure-pty.test.mjs','tests/ui/folder-copy-compatibility.test.mjs']){
+  assert.ok(args.includes(file));const changed=selectChanged([file]);assert.equal(changed.unknown,false);assert.ok(changed.groups.includes('noviceDelivery'));
+ }
+ for(const helper of ['tests/ui/nested-ordinary-failure-live-child.mjs','tests/helpers/controlled-copy-readiness.mjs','tests/ui/copy-readiness-preload.mjs'])
+  assert.deepEqual(selectChanged([helper]).groups,['noviceDelivery']);
+});
 test('checkout fixture observation preserves existing roots and never follows a linked namespace', async t => {
  const fs=await import('node:fs/promises'),path=await import('node:path');
  const {temporaryDirectory}=await import('../helpers/temporary-directory.mjs');

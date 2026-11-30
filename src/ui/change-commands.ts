@@ -1,4 +1,5 @@
 import { matchesExternalModel } from '../controller/model-choice.js';
+import { folderCopyLimitation } from './reviewed-folder-copy.js';
 import { isDeepStrictEqual } from 'node:util';
 import { stripTerminalSequences, truncateToWidth } from '@earendil-works/pi-tui';
 import { modelContextPresentation } from './model-context-presentation.js';
@@ -105,12 +106,17 @@ export async function reviewChangeResult(host: ResultHost, id: string, target: s
     const replyTarget = captured.result.planningClarification?.reply?.conversationId;
     const item = (value: string, label: string) => ({ value, label });
     const openWork = item('/work ' + id, t('result.recovery'));
+    const copyCompatibility = captured.result.candidate?.copyCompatibility ?? 'unavailable';
     const deliveryActions = execute && captured.result.reviewReady ? [
+        ...(copyCompatibility === 'supported' ? [item('/save folder ' + id, t('copy.new'))] : []),
         item('/save ' + id, t('result.saveBranch')), item('/repo deliver ' + id, t('result.reviewDelivery')),
+        ...(copyCompatibility !== 'supported' ? [item('copy-limits',t('copy.limits'))] : []),
     ] : [];
     const saveHistory = execute &&
         host.controller.listSourceSnapshotOperations({workId: id, limit: 1}).operations.length
         ? item('/save history ' + id, t('save.workHistory')) : undefined;
+    const copyHistory = execute && observeRecovery(()=>host.controller.listReviewedFolderCopies(id).length > 0) !== false
+        ? item('/save folder-history ' + id,t('copy.history')) : undefined;
     const deliveryHistory = execute &&
         host.controller.listIntegrations({workId: id, limit: 1}).operations.length
         ? item('/repo deliver ' + id + ' history', t('result.deliveryHistory')) : undefined;
@@ -148,6 +154,7 @@ export async function reviewChangeResult(host: ResultHost, id: string, target: s
             ...(prepared ? [preparedAction] : []),
             ...deliveryActions,
             ...(saveHistory ? [saveHistory] : []),
+            ...(copyHistory ? [copyHistory] : []),
             ...(deliveryHistory ? [deliveryHistory] : []),
             ...(mergeHistory ? [mergeHistory] : []),
             ...(controls && !continuation.live && captured.result.replanKind
@@ -191,6 +198,11 @@ export async function reviewChangeResult(host: ResultHost, id: string, target: s
         fresh();
         if (!action || action === 'back')
             continue;
+        if (action === 'copy-limits') {
+            const reason = copyCompatibility === 'supported' ? 'unavailable' : copyCompatibility;
+            const limitation = folderCopyLimitation(reason, locale);
+            await host.show(limitation.title, limitation.text); fresh(); continue;
+        }
         if (action === 'case-values') {
             const details = captureResultDelivery(host.controller, id, { caseValues: true, locale });
             fresh();

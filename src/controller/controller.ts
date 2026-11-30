@@ -1,4 +1,5 @@
 import { configuredProviderRequestLimit, configuredResponseTimeoutMs } from '../workflow/execution-bounds.js';
+import { prepareReviewedFolderCopy, folderCopyReceipts, FolderCopyRefused, type FolderCopyReceipt } from './reviewed-folder-copy.js';
 import { captureInterruptedOrdinaryDialog, inspectCoordinationNoticePresentation, inspectDelegatedWaitDialogs, inspectDelegatedWaitWork, inspectRecordedDelegatedResults } from './conversation-results.js';
 import { currentAssignmentResultId } from './assignment-result-attempt.js';
 import { isDeepStrictEqual } from 'node:util';
@@ -3032,6 +3033,52 @@ export class Controller {
         const signal = AbortSignal.any([this.contextAbort.signal, AbortSignal.timeout(5000)]);
         return this.trackContextInput(import('./retained-change-file.js').then(({readRetainedChangeFile}) =>
             readRetainedChangeFile(this.store, this.options.installationHome, request, signal)));
+    }
+    /** Owner-local copy receipts are observations; they confer no completion or publication standing. */
+    listReviewedFolderCopies(workId: string): FolderCopyReceipt[] {
+        this.assertOpen();
+        return this.readReviewedFolderCopies(workId);
+    }
+    private readReviewedFolderCopies(workId: string): FolderCopyReceipt[] {
+        const row = this.store.one('SELECT data FROM works WHERE id=?',workId);
+        if (!row) throw Error('Original work unavailable');
+        const records = parse(row.data).reviewedFolderCopies ?? [];
+        return folderCopyReceipts(records,workId);
+    }
+    prepareReviewedFolderCopy(input: {workId:string;destination:string}, controls?: {signal?:AbortSignal;validate?:()=>void}) {
+        this.assertOpen();
+        const {workId,destination} = structuredClone(input);
+        const signal = AbortSignal.any([this.contextAbort.signal,...(controls?.signal ? [controls.signal] : [])]);
+        const guard = () => {
+            this.assertOpen(); this.assertExecutionAdmission(); signal.throwIfAborted();
+            if (this.interactionQuiesced || this.active.has(workId) || this.effectsCore?.hasActiveWork(workId)) throw Error('Work or interaction host busy; copy held');
+            if (controls?.validate?.() !== undefined) throw Error('Synchronous copy source check required');
+        };
+        guard();
+        const task = prepareReviewedFolderCopy({
+            capture:()=>this.changes.captureSourceSaveInput(workId), guardInput:value=>this.changes.sourceSaveInputGuard(value), guard,
+            assertDestination: destination => {
+                if (inside(destination,this.options.installationHome) || inside(this.options.installationHome,destination) ||
+                    this.listProjects().some(project => inside(destination,project.sourceRoot) || inside(project.sourceRoot,destination)))
+                    throw new FolderCopyRefused('destination','Copy destination must be separate from application storage and registered projects');
+                this.assertStartupRootDisjoint(destination);
+            },
+            retain: receipt => this.store.tx(()=>{
+                const records = this.readReviewedFolderCopies(workId), previous = records.findIndex(record=>record.id === receipt.id);
+                if (previous < 0 && records.length >= 32) throw Error('Folder-copy receipt limit reached; no new copy admitted');
+                if (previous < 0) records.push(receipt); else records[previous] = receipt;
+                folderCopyReceipts(records,workId);
+                const data = parse(this.store.one('SELECT data FROM works WHERE id=?',workId).data);
+                this.store.run('UPDATE works SET data=? WHERE id=?',JSON.stringify({...data,reviewedFolderCopies:records}),workId);
+            }),
+        },destination,signal).then(prepared=>({
+            review:prepared.review, assertCurrent:prepared.assertCurrent,
+            copy:(copySignal:AbortSignal,validate:()=>void)=> {
+                guard();
+                return this.trackContextInput(prepared.copy(AbortSignal.any([signal,copySignal]),validate));
+            },
+        }));
+        return this.trackContextInput(task);
     }
     driveChange(options: DriveChangeOptions) {
         this.assertManagedDispatch(options.workId);

@@ -168,6 +168,7 @@ export function changeResultText(result: ChangeResultView, locale: UiLocale, fro
         ...(historicalCriteriaHold ? [uiText(locale, `criteria.recovery.${historicalCriteriaHold}`)] : []),
         uiText(locale, 'result.project', {id: quoteText(result.projectId)}),
         uiText(locale, 'result.readOnly'),
+        ...(result.reviewReady && result.candidate ? [uiText(locale,'result.useCandidate')] : []),
         '', uiText(locale, 'result.next'),
         historicalCriteriaHold ? workflowCriteriaNextAction(locale, historicalCriteriaHold, result.workId)
             : cancelled ? recoveryRoute : result.reviewReady

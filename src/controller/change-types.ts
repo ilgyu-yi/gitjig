@@ -1,4 +1,5 @@
 import type { RoleRequestLimit } from '../workflow/execution-bounds.js';
+import type { FolderCopyCompatibility } from './folder-copy-compatibility.js';
 import type { ModelContextFailureCode } from '../pi/context-budget-error.js';
 import type { Role } from '../workflow/types.js';
 import type { ProviderUsageLimit } from '../workflow/provider-failure.js';
@@ -257,7 +258,7 @@ export interface ChangeResultView {
     pendingFindings?: number;
     nextAction: string;
     heldDirections?: {entries: {inputId: string; directionRevision: number; sourceOrigin: string}[]; omitted: number};
-    candidate: {versionId: string; path: string; hash: string} | null;
+    candidate: {versionId: string; path: string; hash: string; copyCompatibility?: FolderCopyCompatibility} | null;
     changes: {
         availability: 'recorded' | 'no-candidate' | 'unavailable';
         entries: {path: string; kind: 'added' | 'modified' | 'removed' | 'mode-changed' | 'link-added' | 'link-modified' | 'link-removed' | 'directory-added' | 'directory-removed'}[];
