@@ -7,11 +7,12 @@ import { privateFile } from './ownership.js';
 import { openNativeSeedHistory, validateNativeSeed, currentNativeHeader } from './native-seed.js';
 import { randomUUID } from 'node:crypto';
 import { prepareCapturedInput, assertCapturedInputRun, consumeInputContext, type ContextReceipt, type PreparedContextComparison } from './input-context.js';
-import { observeCapturedInputPresentation, readOriginalGoalObjective } from './captured-input-presentation.js';
+import { observeCapturedInputPresentation, readOriginalGoalObjective, readGeneratedGoalObjective } from './captured-input-presentation.js';
 import type { Store } from './store.js';
 import { validateModelChoice, writeConversationModelChoice, type ModelChoiceInput } from './model-choice.js';
 import { inputDeliveryCheckStopped, rolePresentationStage, type ConversationView, type RelationView, type NativeRegistration, type NativeIdentity, type NativeLifecycle, type InteractionEvent, type DraftReceipt, type InputOptions, type InputReceipt } from './interaction-types.js';
 import { captureNativeProviderActivity } from '../pi/native-provider-activity.js';
+import { recoverInterruptedMergeDiagnostic } from './consumed-wait.js';
 function validCancelledSendPreview(preview: unknown): preview is string {
     return typeof preview === 'string' && preview.length > 0 && preview.length <= 160 &&
         !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/u.test(preview);
@@ -95,7 +96,9 @@ export class Interactions {
                 AND json_valid(i.data) AND json_valid(s.origin) THEN
                 CASE WHEN json_extract(s.origin,'$.kind')='owner-conversation-input'
                 THEN json_extract(i.data,'$.ownerGoalStart') END
-            END AS goalStart FROM conversation_inputs i
+            END AS goalStart,
+            CASE WHEN length(CAST(s.origin AS BLOB))<=65536 AND json_valid(s.origin)
+                THEN json_extract(s.origin,'$.kind') END AS sourceKind FROM conversation_inputs i
             LEFT JOIN sources s ON s.id=i.source AND s.conversation=i.conversation
             WHERE i.conversation=? AND i.text IS NOT NULL ORDER BY i.rowid LIMIT 1`, id);
         const managed = work && project !== null ? this.store.one(`SELECT substr(s.raw,1,4096) AS text, s.rowid AS sourceOrder
@@ -107,8 +110,10 @@ export class Interactions {
             const title = managed.text.replace(/[\s\x00-\x1f\x7f-\x9f]+/gu, ' ').trim();
             if (title) return Array.from(title).slice(0, 80).join('');
         }
-        const objective = first?.goalStart && readOriginalGoalObjective(this.store, id, first);
+        const objective = first?.goalStart ? readOriginalGoalObjective(this.store, id, first)
+            : first?.sourceKind === 'goal-continuation' ? readGeneratedGoalObjective(this.store,id,first.id)?.objective : undefined;
         if (objective) return Array.from(objective.replace(/[\s\x00-\x1f\x7f-\x9f]+/gu, ' ').trim()).slice(0, 80).join('');
+        if (first?.sourceKind === 'goal-continuation') return;
         return first?.text?.replace(/\s+/g, ' ').slice(0, 80);
     }
     inspect(id: string): ConversationView {
@@ -550,7 +555,7 @@ export class Interactions {
     }
     recover() {
         this.store.tx(() => {
-            for (const row of this.store.all("SELECT DISTINCT r.id FROM conversation_inputs i JOIN runs r ON json_extract(r.data,'$.initialInputId')=i.id WHERE i.mode='manual' AND i.state='INITIAL_RESERVED' AND r.phase='SETTLED'"))
+            for (const row of this.store.all("SELECT DISTINCT r.id FROM conversation_inputs i JOIN runs r ON CASE WHEN json_valid(r.data) THEN json_extract(r.data,'$.initialInputId')=i.id ELSE 0 END WHERE i.mode='manual' AND i.state='INITIAL_RESERVED' AND r.phase='SETTLED'"))
                 this.settleManualInput(row.id);
         });
         for (const row of this.store.all('SELECT * FROM conversation_state')) {
@@ -598,6 +603,9 @@ export class Interactions {
                     }
                     const resource = nativeInputRecoveryRequired(this.store, row.conversation) ? 'UNKNOWN' : data.continuationAuthorized ? 'WAITING' : 'IDLE';
                     this.store.run('UPDATE conversation_state SET resource=? WHERE conversation=?', resource, row.conversation);
+                    if (ordinary && resource === 'IDLE' && data.explicitContinuation?.newRunId === run.id &&
+                        typeof proof.initialInputId === 'string')
+                        recoverInterruptedMergeDiagnostic(this.store, row.conversation, run.work, proof.initialInputId, run.id);
                 });
             }
         }

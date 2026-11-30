@@ -165,7 +165,7 @@ export function manifestScopeComparison(baseVersion: EvidenceVersion, candidateV
         throw new Error('Scope paths overlap or repeat');
     const originalBase = validateScopeManifest(baseVersion, profile), candidate = validateScopeManifest(candidateVersion, profile);
     if (scopeView && (scopeView.baseId !== baseVersion.id || scopeView.baseDigest !== baseVersion.hash)) throw Error('Scope comparison view belongs to another original BASE');
-    const base = scopeView ? administrativeScopeBaseline(originalBase) : originalBase;
+    const base = scopeView ? administrativeScopeBaseline(originalBase, scopeView.peerReceivers, strategy.unchangedPaths) : originalBase;
     let adverse = structuredClone(candidate);
     const disallowed = adverse.files.find(file => !strategy.allowedChangePaths.includes(file.path));
     let derivation: string, adversePath: string;
@@ -189,7 +189,7 @@ export function manifestScopeComparison(baseVersion: EvidenceVersion, candidateV
     const {observation: actual, violationSample} = compareManifestScope(base, candidate, strategy);
     const {observation: negative} = compareManifestScope(base, adverse, strategy);
     if (negative.satisfied) throw new Error('Scope predicate did not reject its host-derived adverse delta');
-    const evidence = { kind: 'manifest-scope-evidence/v1', predicate: scopeView ? 'complete-native-administrative-manifest-scope/v1' : scopePredicateVersion, strategyDigest: hash(strategy), premises,
+    const evidence = { kind: 'manifest-scope-evidence/v1', predicate: scopeView?.peerReceivers ? 'complete-native-synchronized-source-manifest-scope/v1' : scopeView ? 'complete-native-administrative-manifest-scope/v1' : scopePredicateVersion, strategyDigest: hash(strategy), premises,
         base: { id: baseVersion.id, digest: baseVersion.hash, normalization: originalBase.normalization, ...(scopeView ? { scopeView: { digest: hash(effective(base)), derivation: 'Explicit virtual original-BASE comparison view; not a new capture or rewritten original version', proof: scopeView.proof } } : {}) },
         candidate: { id: candidateVersion.id, digest: candidateVersion.hash, normalization: candidate.normalization },
         actual, captureLimits: validateCaptureProfile(profile), adverse: { derivation, path: adversePath, normalization: adverse.normalization, inputDigest: hash(effective(adverse)), observation: negative },

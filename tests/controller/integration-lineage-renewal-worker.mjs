@@ -47,6 +47,47 @@ test('actual unbound ordinary root recovers and renews its original cross-projec
  const frozen=ledger(f.c);assert.throws(()=>f.c.effects.refreshSourceFit(f.c.effects.op(op)),/Cancellation\/root authority/);assert.equal(ledger(f.c),frozen);f.pass();
 });
 
+test('long ordinary history permits original clone recovery and original integration grant renewal', async t => {
+ const f=await world(t);
+ const turn=async cid=>{
+  f.setModelConversation(cid);
+  await f.c.queueConversationInput({conversationId:cid,expectedGeneration:f.c.inspectConversation(cid).generation,
+   text:'Retain the original ordinary context',mode:'idle'});
+  const outcome=await f.c.runConversation({conversationId:cid,model:f.model});
+  assert.equal(outcome.status,'delivered',JSON.stringify(outcome));
+  await f.c.ordinaryCore.drain();
+  return outcome;
+ };
+ const clone=await f.c.forkConversation({kind:'clone',conversationId:f.cid,
+  expectedGeneration:f.c.inspectConversation(f.cid).generation,expectedModelRevision:f.c.getConversationModelChoice(f.cid).revision});
+ const child=await turn(clone.conversationId);
+ for(let i=1;i<129;i++) assert.equal((await turn(f.cid)).workId,f.wid);
+ assert.equal(f.s.one('SELECT COUNT(*) AS n FROM runs WHERE work=?',f.wid).n,129);
+ await f.recover();
+ const before=f.c.inspectWorkAllowance(f.wid).execution;
+ assert.equal(before.consumed,130);
+ const context=()=>f.c.inspectContextWorkRecovery(child.workId), renewal=()=>f.c.inspectIntegrationGrantRenewal(f.wid,f.target);
+ const originalContext=context(), originalRenewal=renewal();
+ assert.equal(originalContext.eligible,true,JSON.stringify(originalContext.holds));
+ assert.equal(originalRenewal.eligible,true,JSON.stringify(originalRenewal.holds));
+ const oldest=f.s.one('SELECT id,data FROM runs WHERE work=? ORDER BY rowid LIMIT 1',f.wid);
+ f.s.run("UPDATE runs SET data=json_set(data,'$.cleanup','unknown') WHERE id=?",oldest.id);
+ assert.equal(context().eligible,false);
+ assert.equal(renewal().eligible,false);
+ f.s.run("UPDATE runs SET data=json_set(?,'$.reviewNote','old admitted record changed') WHERE id=?",oldest.data,oldest.id);
+ await assert.rejects(f.c.recoverContextWorkAdmission({workId:child.workId,expectedContext:originalContext.fingerprint,
+  reason:'Recover the same original clone'},()=>{}),/changed/);
+ assert.throws(()=>f.c.renewOwnerIntegration({...f.request(),expectedContext:originalRenewal.fingerprint},()=>{}),/changed|held/);
+ await f.c.recoverContextWorkAdmission({workId:child.workId,expectedContext:context().fingerprint,
+  reason:'Recover the same original clone'},()=>{});
+ const renewed=f.c.renewOwnerIntegration(f.request(),()=>{});
+ assert.equal(renewed.delegationId,f.grant.id);
+ assert.equal(renewed.used,0);
+ assert.deepEqual(f.c.inspectWorkAllowance(f.wid).execution,before);
+ assert.equal((await turn(clone.conversationId)).workId,child.workId);
+ f.pass();
+});
+
 test('lineage renewal registry discovers unbound original roots once and preserves its target-scoped cursor',async t=>{
  const f=await world(t),other=await f.c.beginChange({projectId:'P',request:'Independent governed work remains discoverable'});await f.recover();const before=ledger(f.c),page=f.c.listIntegrationDelegationWorks(f.target,{limit:1});assert.equal(page.works[0].workId,other.workId);assert.equal(page.nextCursor,other.workId);const older=f.c.listIntegrationDelegationWorks(f.target,{limit:1,before:page.nextCursor});assert.equal(older.works[0].workId,f.wid);assert.equal(older.works[0].recordedPhase,'ordinary conversation');assert.equal(older.works[0].eligible,false);assert.equal(older.nextCursor,null);assert.equal(ledger(f.c),before);f.pass();
 });

@@ -1,7 +1,7 @@
 import { truncateToWidth } from '@earendil-works/pi-tui';
 import { plainTerminalText } from './chrome.js';
 import { escapeDisplayControls, escapeJsonControls, quoteText } from './inspection-text.js';
-import { integrationStatus, integrationText } from './integration-presentation.js';
+import { integrationOutcomeStatus, integrationStatus, integrationText } from './integration-presentation.js';
 import { uiText, type UiLocale, type MessageId } from './i18n.js';
 import { chooseUiItem, type UiChoiceHost } from './choices.js';
 import { openWorkRecovery, chooseHeldWorkRecovery, type RecoveryNavigation } from './recovery-navigation.js';
@@ -13,6 +13,7 @@ type Reauthorization = Awaited<ReturnType<Controller['reauthorizeOwnerIntegratio
 const retained = ({ entry, view }: ReturnType<Controller['inspectRetainedIntegration']>) =>
     entry.state === 'RETAINED' && view ? { entry, view } : undefined;
 type IntegrationRecord = NonNullable<ReturnType<typeof retained>>;
+type SendGitProfile = Awaited<ReturnType<Controller['suggestIntegrationGitProfile']>>;
 function receiverIdentity(entry: IntegrationRecord['entry']) {
     return JSON.stringify([entry.operationId, entry.workId, entry.targetId, entry.projectId, entry.family, entry.endpoint, entry.ref]);
 }
@@ -32,7 +33,7 @@ interface Host extends RecoveryNavigation, ReviewPageHost, UiChoiceHost {
         modelId: string;
     };
     prepare?(id: string, context: ReturnType<Controller['inspectIntegrationPreparation']>, fresh: () => void): Promise<EffectView | undefined>;
-    dispatch?(id: string, context: ReturnType<Controller['inspectIntegrationDispatch']>, fresh: () => void): Promise<EffectView | undefined>;
+    dispatch?(id: string, context: ReturnType<Controller['inspectIntegrationDispatch']>, fresh: () => void, suggested?: SendGitProfile): Promise<EffectView | undefined>;
     guard(): void;
     notice?(message: string): void;
     reconcile?(id: string, context: ReturnType<Controller['inspectIntegrationReconciliation']>, fresh: () => void): Promise<EffectView | 'interrupted' | undefined>;
@@ -186,8 +187,7 @@ export async function browseIntegrations(host: Host, controller: Controller, ini
                 const id = boundedDisplay(operationId) ?? omitted;
                 host.notice(next
                     ? uiText(locale, 'integration.editorOutcome', {
-                        status: next.view.phase === 'CONFIRMED' && next.view.transportOutcome === 'uncertain'
-                            ? uiText(locale, 'integration.editorUncertainSend') : integrationStatus(next.view, locale),
+                        status: integrationOutcomeStatus(next.view, locale),
                         branch: boundedDisplay(next.entry.ref) ?? omitted, id,
                     })
                     : uiText(locale, 'integration.unavailable', { id }));
@@ -204,14 +204,14 @@ export async function browseIntegrations(host: Host, controller: Controller, ini
         while (true) {
             const status = integrationStatus(original.view, locale);
             const menu = pinnedOperationId ? uiText(locale, 'integration.pinnedMenu', {id: selected.operationId}) :
-                uiText(locale, 'integration.menu', {status, id: selected.operationId});
+                uiText(locale, 'integration.menu', {id: selected.operationId});
             const workLine = uiText(locale, 'integration.field.work') + ' · ' + original.view.workId;
             const refLine = uiText(locale, 'integration.field.ref') + ' · ' + original.entry.ref;
             const receiverLine = uiText(locale, 'integration.field.receiver') + ' · ' + original.entry.endpoint;
             const operationLine = uiText(locale, 'integration.field.operation') + ' · ' + selected.operationId;
-            const context = [...(pinnedOperationId ? [status] : []), workLine, refLine, receiverLine];
-            const confirm = (kind: 'send' | 'read', values: string[]) => choose(uiText(locale, `integration.${kind}ConfirmTitle`),
-                values, [uiText(locale, `integration.${kind}ConfirmEffect`), refLine, workLine, operationLine, receiverLine]);
+            const context = [status, workLine, refLine, receiverLine];
+            const confirm = (kind: 'send' | 'read', values: string[], extra: readonly string[] = []) => choose(uiText(locale, `integration.${kind}ConfirmTitle`),
+                values, [uiText(locale, `integration.${kind}ConfirmEffect`), refLine, receiverLine, ...extra, workLine, operationLine]);
             const { phase } = original.view;
             const unsent = !hasHandoff(original.view);
             const mayPrepare = unsent && ['PREPARED', 'REFRESHED', 'REFUSED', 'RESERVED'].includes(phase);
@@ -312,28 +312,36 @@ export async function browseIntegrations(host: Host, controller: Controller, ini
                 continue;
             }
             if (action === 'Review and send original prepared integration' && host.dispatch) {
+                let suggested: SendGitProfile;
                 const context = controller.inspectIntegrationDispatch(selected.operationId), fresh = () => {
                     host.guard();
                     if (JSON.stringify(inspect(selected.operationId)) !== snapshot || controller.inspectIntegrationDispatch(selected.operationId).contextFingerprint !== context.contextFingerprint)
                         throw Error('Original integration send context changed; reopen its review');
+                    if (suggested && !suggested.isCurrent()) throw Error(uiText(locale, 'integration.git.changed'));
                 };
                 const { reviewed } = context, { execution, holds } = context.context;
                 const blockers = availableWorkAllowance(execution) > 0 ? holds
                     : [...holds, uiText(locale, 'integration.reviewAllowanceExhausted')];
+                if (!blockers.length && !context.context.gitProfile)
+                    suggested = await controller.suggestIntegrationGitProfile(selected.operationId);
+                fresh();
+                const field = (label: string, value: unknown) =>
+                    label + ' · ' + (typeof value === 'string' ? quoteText(value) : '—');
                 const operands = [
-                    [uiText(locale, 'integration.field.operation'), reviewed.operationId],
-                    [uiText(locale, 'integration.field.work'), reviewed.work.id],
-                    [uiText(locale, 'integration.field.receiver'), original.entry.endpoint],
-                    [uiText(locale, 'integration.field.ref'), original.entry.ref],
-                    [uiText(locale, 'integration.sendReviewBase'), reviewed.expectedBase],
-                    [uiText(locale, 'integration.sendReviewHead'), reviewed.headCommit],
-                    [uiText(locale, 'integration.sendReviewCommit'), reviewed.integrationCommit],
-                ].map(([label, value]) => label + ' · ' + (typeof value === 'string' ? quoteText(value) : '—'));
+                    field(uiText(locale, 'integration.field.operation'), reviewed.operationId),
+                    field(uiText(locale, 'integration.field.work'), reviewed.work.id),
+                    field(uiText(locale, 'integration.sendReviewBase'), reviewed.expectedBase),
+                    field(uiText(locale, 'integration.sendReviewHead'), reviewed.headCommit),
+                    field(uiText(locale, 'integration.sendReviewCommit'), reviewed.integrationCommit),
+                ];
                 const detail = [
                     ...(blockers.length ? [uiText(locale, 'integration.sendReviewHeld'), ...blockers.map(quoteText)] : []),
-                    ...operands,
-                    workAllowanceText(locale, 'execution', execution),
                     uiText(locale, 'integration.sendReviewEffect'),
+                    field(uiText(locale, 'integration.field.ref'), original.entry.ref),
+                    field(uiText(locale, 'integration.field.receiver'), original.entry.endpoint),
+                    ...(suggested ? [field(uiText(locale, 'integration.git.previous'), suggested.profile.gitBinary)] : []),
+                    workAllowanceText(locale, 'execution', execution),
+                    ...operands,
                 ].join('\n') + '\n\n' + escapeJsonControls(JSON.stringify(context, null, 2));
                 const continueReview = await showReviewText(host, uiText(locale, 'integration.sendReviewTitle'), detail, fresh,
                     uiText(locale, 'integration.reviewSuffix'), locale, {
@@ -351,7 +359,8 @@ export async function browseIntegrations(host: Host, controller: Controller, ini
                     current();
                     continue;
                 }
-                const decision = await confirm('send', ['Back without sending', 'Send this original prepared integration']);
+                const decision = await confirm('send', ['Back without sending', 'Send this original prepared integration'],
+                    suggested ? [field(uiText(locale, 'integration.git.executable'), suggested.profile.gitBinary)] : []);
                 fresh();
                 if (!decision || decision === 'Back without sending') {
                     current();
@@ -359,7 +368,7 @@ export async function browseIntegrations(host: Host, controller: Controller, ini
                 }
                 if (decision !== 'Send this original prepared integration')
                     throw Error('Unknown original integration send decision');
-                const result = await host.dispatch(selected.operationId, context, fresh);
+                const result = await host.dispatch(selected.operationId, context, fresh, suggested);
                 host.guard();
                 if (result !== undefined) {
                     completed = true;

@@ -5,7 +5,7 @@ import {writeFileSync} from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
-import {subject} from '../controller/merge-controller-fixture.mjs';
+import {subject,prepareHistoricalMerge} from '../controller/merge-controller-fixture.mjs';
 import {execute,receiverSnapshot} from './integration-read-fixture.mjs';
 
 for(const interruptAt of [0,1,2])test('actual terminal restores the original merge and older catalogue ' + [
@@ -27,7 +27,7 @@ for(const interruptAt of [0,1,2])test('actual terminal restores the original mer
  }});
  f.grant();
  const prepared=await f.c.prepareOwnerMerge(f.workId,f.targetId,f.branchOperationId);
- await f.c.dispatchMerge(prepared.operationId);
+ await prepareHistoricalMerge(f,prepared,{received:false});
  // Place an unavailable row before the original on the older page.
  const catalogueTarget=randomUUID(),catalogueGrant=randomUUID(),catalogueData=JSON.stringify({kind:'github-merge'});
  f.c.store.run('INSERT INTO effect_targets VALUES(?,?,?)',catalogueTarget,'P',catalogueData);
@@ -130,7 +130,7 @@ for(const interruptAt of [0,1,2])test('actual terminal restores the original mer
   assert.deepEqual(earlyRequests,[]);
   const reads=f.native.requests.slice(requestStart);
   assert.ok(reads.length>0&&reads.every(request=>request.method==='GET'));
-  assert.equal(f.native.puts(),1);
+  assert.equal(f.native.puts(),0);
   assert.deepEqual(await receiverSnapshot(f.native.bare),receiver);
   f.native.pass();
  }catch(error){t.diagnostic((await fs.readFile(output,'utf8').catch(()=> '')).slice(-4500));throw error;}

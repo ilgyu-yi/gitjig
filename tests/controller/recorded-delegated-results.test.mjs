@@ -31,6 +31,12 @@ test('owner reads exact failed delegated partial work independently of misleadin
  for(const locale of ['en','ko'])for(const width of [32,80]){
   const text=recordedDelegatedResultText(view,locale,width);assert.match(text,locale==='ko'?/격리된 변경본 보관됨/:/Isolated candidate retained/);assert.match(text,locale==='ko'?/공식 검사 기록: 0건/:/Formal check records: 0/);
  }
+ // Controlled status tests width allocation only; the original fixture remains blocked.
+ for(const locale of ['en','ko'])for(const compact of [true,false]){
+  const ready={...view,entries:[{...entry,phase:'REVIEW_READY',reviewReady:true}]};
+  const text=recordedDelegatedResultText(ready,locale,40,compact);
+  assert.match(text,locale==='ko'?/기록된 검사와 리뷰 통과/:/Recorded checks and review passed/);
+ }
  assert.equal(await fs.readFile(path.join(f.root,'source/file.txt'),'utf8'),sourceBefore);
  assert.equal(ledger(c),before,'Reading facts cannot acknowledge, execute, spend or edit originals');
  for(const notice of c.inspectNotifications(f.parent))c.acknowledgeNotification({conversationId:f.parent,notificationId:notice.id});

@@ -7,10 +7,11 @@ import { selectControllerModel } from '../../dist/cli/selected-model.js';
 import { wireResponse } from '../pi/provider-wire-fixture.mjs';
 import { goalCommands } from '../../dist/ui/goal-commands.js';
 import { uiText } from '../../dist/ui/i18n.js';
+import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
 
 // Real original SDK codec, tool dispatch, ordinary admission and cleanup. No service.
 test('durable goals use original turns, fresh strict review and finite owner controls', { timeout: 60000 }, async t => {
-  const root = await fs.mkdtemp(path.resolve('.runtime-fixtures/goal-native-'));
+  const root = await temporaryDirectory('goal-native');
   const home = path.join(root, 'home'), oldFetch = globalThis.fetch, oldTemp = process.env.TMPDIR;
   const profile = path.join(root, 'model.json'), authPath = path.join(root, 'auth.json');
   await fs.writeFile(authPath, JSON.stringify({ openrouter: { type: 'api_key', key: 'DUMMY-GOAL-ONLY' } }), { mode: 0o600 });
@@ -36,7 +37,7 @@ test('durable goals use original turns, fresh strict review and finite owner con
     await t.test('Korean goal retains human language across English automatic continuation while strict review stays internal English',async()=>{
       const objective='검증된 결과를 한국어로 설명해줘.',g=c.createGoal({conversationId:c.createConversation().conversationId,objective,criteria:['Answer describes the observed result'],turnLimit:6});
       const ownerPolicy=body=>{const system=body.messages.filter(m=>m.role==='system').map(m=>m.content).join('\n');assert.match(system,/English is mandatory/);assert.match(system,/Conversation language:/);assert.match(system,/Generated English goal\/dependency continuations/);assert.ok(system.includes(objective));};
-      script=[body=>{ownerPolicy(body);return wireResponse('openai-completions',body.model,{text:'진행 상황을 확인하고 있습니다.'});},body=>{ownerPolicy(body);return wireResponse('openai-completions',body.model,progress());},{text:'검증된 결과를 설명합니다.'},body=>{
+      script=[body=>{ownerPolicy(body);assert.deepEqual(c.inspectGoalCreation(g.conversationId),{hold:{kind:'goal',goalId:g.goalId}});return wireResponse('openai-completions',body.model,{text:'진행 상황을 확인하고 있습니다.'});},body=>{ownerPolicy(body);return wireResponse('openai-completions',body.model,progress());},{text:'검증된 결과를 설명합니다.'},body=>{
         const system=body.messages.filter(m=>m.role==='system').map(m=>m.content).join('\n');assert.match(system,/Internal audience:/);assert.ok(!system.includes('Conversation language:'));return wireResponse('openai-completions',body.model,verdict());
       },reply];
       const result=await run(g);assert.equal(result.state,'COMPLETED',result.reason);assert.equal(result.startedAttempts,3);assert.equal(script.length,0);passed++;

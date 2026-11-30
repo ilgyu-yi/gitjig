@@ -4,7 +4,9 @@ import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
+import { assertNativeGitBinaryMetadata } from './native-initialized.js';
 import { sourceConfigFacts } from './source-policy.js';
+import type { NativeGitFileMetadata } from './types.js';
 interface Descriptor {
     version: 1;
     authProfile?: 'fd4-config-env-v1';
@@ -14,6 +16,7 @@ interface Descriptor {
     commandId: string;
     directory: string;
     binary: string;
+    expectedBinary?: NativeGitFileMetadata;
     argv: string[];
     cwd: string;
     env: Record<string, string>;
@@ -96,17 +99,19 @@ function writeBytes(file: string, bytes: Buffer) {
 try {
     if (!descriptorPath || !path.isAbsolute(descriptorPath))
         throw new Error('Missing installed supervisor descriptor');
-    const d = JSON.parse(ownedFile(descriptorPath, 1024 * 1024).toString('utf8')) as Descriptor;
+    const descriptorBytes = ownedFile(descriptorPath, 1024 * 1024);
+    const d = JSON.parse(descriptorBytes.toString('utf8')) as Descriptor;
     const dir = fs.lstatSync(d.directory);
     const parentGone = () => disconnected || !process.connected || Number(execFileSync('/bin/ps', ['-p', String(process.pid), '-o', 'ppid='], { env: { PATH: '/usr/bin:/bin', LANG: 'C' }, encoding: 'utf8', timeout: 1000 }).trim()) !== d.parentPid;
     if (d.version !== 1 || !/^[-a-z0-9]+$/.test(d.commandId) || !dir.isDirectory() || dir.isSymbolicLink() || dir.uid !== process.getuid?.() || (dir.mode & 0o077) || fs.realpathSync(d.directory) !== d.directory || descriptorPath !== path.join(d.directory, 'descriptor.json'))
         throw new Error('Invalid owned command descriptor');
-    if (!path.isAbsolute(d.binary) || fs.realpathSync(d.binary) !== d.binary || !Array.isArray(d.argv) || d.argv.some(v => typeof v !== 'string' || v.includes('\0')) || !Number.isSafeInteger(d.timeoutMs) || d.timeoutMs < 1 || d.timeoutMs > 120000 || !Number.isSafeInteger(d.maxStdout) || d.maxStdout < 1 || d.maxStdout > 512 * 1024 * 1024 + 1)
+    if (!path.isAbsolute(d.binary) || (d.expectedBinary === undefined ? fs.realpathSync(d.binary) !== d.binary : path.resolve(d.binary) !== d.binary || d.binary.includes('\0')) || !Array.isArray(d.argv) || d.argv.some(v => typeof v !== 'string' || v.includes('\0')) || !Number.isSafeInteger(d.timeoutMs) || d.timeoutMs < 1 || d.timeoutMs > 120000 || !Number.isSafeInteger(d.maxStdout) || d.maxStdout < 1 || d.maxStdout > 512 * 1024 * 1024 + 1)
         throw new Error('Unsupported supervisor command bounds');
     if (d.sourcePolicyOutput && (d.authProfile || !path.isAbsolute(d.sourcePolicyOutput.targetPath) ||
         JSON.stringify(d.argv.slice(-6)) !== JSON.stringify(['config', '--null', '--show-origin', '--show-scope', '--list', '--includes'])))
         throw Error('Unsupported source policy output profile');
-    const identity = { commandId: d.commandId, pid: process.pid, uid: process.getuid?.(), startIdentity: execFileSync('/bin/ps', ['-p', String(process.pid), '-o', 'lstart=', '-o', 'command='], { env: { PATH: '/usr/bin:/bin', LANG: 'C' }, encoding: 'utf8', timeout: 1000 }).trim() };
+    const identity = { commandId: d.commandId, pid: process.pid, uid: process.getuid?.(), startIdentity: execFileSync('/bin/ps', ['-p', String(process.pid), '-o', 'lstart=', '-o', 'command='], { env: { PATH: '/usr/bin:/bin', LANG: 'C' }, encoding: 'utf8', timeout: 1000 }).trim(),
+        ...(d.expectedBinary === undefined ? {} : { descriptorSha256: sha(descriptorBytes) }) };
     atomic(d.directory, 'lifecycle.json', { ...identity, phase: 'HELPER_READY', gitPid: null });
     admitted = d;
     admittedIdentity = identity;
@@ -237,6 +242,10 @@ try {
             finish(null, 'confirmed');
         }
         else {
+            if (d.expectedBinary !== undefined) {
+                try { assertNativeGitBinaryMetadata(d.binary, d.expectedBinary); }
+                catch (error) { clearTimeout(deadline); throw error; }
+            }
             child = spawn(d.binary, d.argv, { cwd: d.cwd, env: d.env, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
             gitPid = child.pid ?? null;
             gitStarted = gitPid !== null;

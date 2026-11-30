@@ -11,8 +11,8 @@ const execute=promisify(execFile);
 // Native API identity/review/policy are owned fixtures; Git objects, checks,
 // conditional ref updates and resulting merge topology are actual native work.
 export async function mergeFixture(t, changes={}) {
- const {nativeRepository,...requested}=changes;
- const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-native-merge-'))),checkout=path.join(root,'checkout'),bare=nativeRepository?.bare??path.join(root,'receiver.git'),git=await fs.realpath('/opt/homebrew/bin/git');
+ const {nativeRepository,fixtureRoot=os.tmpdir(),...requested}=changes;
+ const root=await fs.realpath(await fs.mkdtemp(path.join(fixtureRoot,'gitjig-native-merge-'))),checkout=path.join(root,'checkout'),bare=nativeRepository?.bare??path.join(root,'receiver.git'),git=await fs.realpath('/opt/homebrew/bin/git');
  const env={PATH:'/usr/bin:/bin',HOME:root,LANG:'C.UTF-8',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_SYSTEM:'/dev/null',GIT_AUTHOR_NAME:'Fixture',GIT_AUTHOR_EMAIL:'fixture@example.invalid',GIT_COMMITTER_NAME:'Fixture',GIT_COMMITTER_EMAIL:'fixture@example.invalid'};
  const commands=[],command=async(binary,args)=>{const result=await execute(binary,args,{env,cwd:root,timeout:10000,maxBuffer:1024*1024});commands.push({binary,args,stdout:result.stdout,stderr:result.stderr});return result.stdout.trim();};
  const native=(...args)=>command(git,args);
@@ -24,12 +24,12 @@ export async function mergeFixture(t, changes={}) {
  head=await native('-C',checkout,'rev-parse','HEAD');tree=await native('-C',checkout,'rev-parse','HEAD^{tree}');await native('clone','--bare','--template=',checkout,bare);await native('--git-dir='+bare,'config','--remove-section','remote.origin');
  }
  const strict={type:'required_status_checks',parameters:{strict_required_status_checks_policy:true,required_status_checks:[{context:'native-ci',integration_id:23}]}},review={...structuredClone(pr),parameters:{...pr.parameters,required_approving_review_count:1,require_last_push_approval:false,required_review_thread_resolution:false}};
- const fence=set(2,{conditions:{ref_name:{include:['~ALL'],exclude:['refs/heads/main']}},rules:[{type:'creation'},{type:'update',parameters:{update_allows_fetch_and_merge:false}}]});
- const options={normalNative:true,base,head,sets:[set(1,{rules:[{type:'non_fast_forward'},{type:'deletion'},strict,review]}),fence],...requested};
+ const options={normalNative:true,base,head,sets:[set(1,{conditions:{ref_name:{include:['refs/heads/main'],exclude:[]}},rules:[{type:'non_fast_forward'},{type:'deletion'},strict,review]})],...requested};
+ options.repoPatch={allow_merge_commit:true,...options.repoPatch};
  const ci=[],outcomes=[];let puts=0,passed=false;
  const subject={expectedUserId:7,target:{owner:'owner',repository:'repo',repositoryId:9,repositoryNodeId:'R9',visibility:'public'},pullNumber:12,pullId:120,pullNodeId:'PR120',baseRef:'main',headRef:'feature/path',expectedBase:base,expectedHead:head,expectedTree:tree};
  const gitCommit=async sha=>({sha,tree:{sha:await native('--git-dir='+bare,'rev-parse',sha+'^{tree}')},parents:(await native('--git-dir='+bare,'show','-s','--format=%P',sha)).split(' ').filter(Boolean).map(sha=>({sha}))});
- const pull=()=>({id:120,node_id:'PR120',number:12,state:options.merged?'closed':'open',merged:!!options.merged,draft:false,stack:options.stack??null,mergeable:true,mergeable_state:'clean',merge_commit_sha:options.merged??null,updated_at:options.updatedAt??'2026-10-22T00:00:00Z',title:options.title??'Export three',body:'Preserve the original implementation shape.',user:{id:7},base:{ref:options.baseRef??'main',sha:options.base,repo:{id:9,node_id:'R9',full_name:'owner/repo'}},head:{ref:'feature/path',sha:options.head,repo:{id:9,node_id:'R9',full_name:'owner/repo'}}});
+ const pull=()=>({id:120,node_id:'PR120',number:12,state:options.merged?'closed':'open',merged:!!options.merged,draft:false,stack:options.stack??null,mergeable:true,mergeable_state:options.mergeableState??'clean',merge_commit_sha:options.merged??null,updated_at:options.updatedAt??'2026-10-22T00:00:00Z',title:options.title??'Export three',body:'Preserve the original implementation shape.',user:{id:7},base:{ref:options.baseRef??'main',sha:options.base,repo:{id:9,node_id:'R9',full_name:'owner/repo'}},head:{ref:'feature/path',sha:options.head,repo:{id:9,node_id:'R9',full_name:'owner/repo'}}});
  const perform=async request=>{
   const baseRef=options.baseRef??'main',destination='refs/heads/'+baseRef;
   // Native repository enforcement is independent of the application's policy
@@ -50,13 +50,24 @@ export async function mergeFixture(t, changes={}) {
  const intercepted=options.intercept;
  options.intercept=async({req,res,raw,send,requests})=>{
   if(nativeRepository){options.base=await native('--git-dir='+bare,'rev-parse','refs/heads/main');options.head=await native('--git-dir='+bare,'rev-parse','refs/heads/feature/path');}
-  assert.equal(req.headers.authorization,'Bearer owned-native-merge-only');assert.equal(req.headers['x-github-api-version'],'2026-03-10');
+  const collaborator=req.headers.authorization==='Bearer owned-native-collaborator'&&options.collaborator;
+  assert.ok(collaborator||req.headers.authorization==='Bearer owned-native-merge-only');assert.equal(req.headers['x-github-api-version'],'2026-03-10');
   const url=new URL(req.url,'https://api.github.com'),route=url.pathname;
   if(await intercepted?.({req,res,raw,send,requests,options}))return true;
+  if(collaborator&&route==='/user'){send({id:8,type:'User',login:'colleague'},200,{'x-oauth-scopes':'public_repo'});return true;}
+  if(collaborator&&route==='/repos/owner/repo'){
+   send({id:9,node_id:'R9',name:'repo',full_name:'owner/repo',url:'https://api.github.com/repos/owner/repo',
+    owner:options.organization?{id:19,type:'Organization',login:'owner'}:{id:7,type:'User',login:'owner'},
+    visibility:'public',private:false,fork:false,archived:false,disabled:false,allow_merge_commit:options.repoPatch.allow_merge_commit,permissions:{admin:false,push:options.collaboratorCanWrite!==false}},200,{'x-oauth-scopes':'public_repo'});
+   return true;
+  }
   if(route==='/repos/owner/repo/pulls/12'){send(pull());return true;}
   if(route==='/repos/owner/repo/pulls/12/reviews'){send(Number(url.searchParams.get('page')??1)>1?[]:[{id:301,node_id:'REVIEW301',user:{id:options.approver??22},state:'APPROVED',commit_id:options.head,submitted_at:'2026-10-22T00:00:00Z'}]);return true;}
   if(route.startsWith('/repos/owner/repo/git/commits/')){const sha=route.split('/').at(-1);try{send(await gitCommit(sha));}catch{send({},404);}return true;}
-  if(route.startsWith('/repos/owner/repo/compare/')){const [basis,candidate]=route.split('/').at(-1).split('...');send({base_commit:{sha:basis},merge_base_commit:{sha:await native('--git-dir='+bare,'merge-base',basis,candidate)},status:'ahead',ahead_by:1,behind_by:0});return true;}
+  if(route.startsWith('/repos/owner/repo/compare/')){const [basis,candidate]=route.split('/').at(-1).split('...');
+   const [behind,ahead]=(await native('--git-dir='+bare,'rev-list','--left-right','--count',basis+'...'+candidate)).split(/\s+/).map(Number);
+   const status=ahead?behind?'diverged':'ahead':behind?'behind':'identical';
+   send({base_commit:{sha:basis},merge_base_commit:{sha:await native('--git-dir='+bare,'merge-base',basis,candidate)},status,ahead_by:ahead,behind_by:behind});return true;}
   if(route.endsWith('/statuses')){send([]);return true;}
   if(route.endsWith('/check-runs')){
    const source=await native('--git-dir='+bare,'show',options.head+':'+(options.checkFile??'value.cjs')),file=path.join(root,'actual-ci.cjs');await fs.writeFile(file,source+'\nrequire("node:assert/strict").equal(module.exports,'+(options.badCI?4:3)+');\n');
@@ -65,7 +76,7 @@ export async function mergeFixture(t, changes={}) {
   }
   if(route.startsWith('/repos/owner/repo/rules/branches/')){
    const name=decodeURIComponent(route.split('/branches/')[1]),literal='refs/heads/'+name;
-   send(options.sets.filter(ruleSet=>ruleSet.enforcement==='active'&&ruleSet.target==='branch'&&ruleSet.conditions.ref_name.include.includes('~ALL')&&!ruleSet.conditions.ref_name.exclude.includes(literal)).flatMap(ruleSet=>ruleSet.rules.map(rule=>({...rule,ruleset_source_type:ruleSet.source_type,ruleset_source:ruleSet.source,ruleset_id:ruleSet.id}))));return true;
+   send(options.sets.filter(ruleSet=>ruleSet.enforcement==='active'&&ruleSet.target==='branch'&&(ruleSet.conditions.ref_name.include.includes('~ALL')||ruleSet.conditions.ref_name.include.includes(literal))&&!ruleSet.conditions.ref_name.exclude.includes(literal)).flatMap(ruleSet=>ruleSet.rules.map(rule=>({...rule,ruleset_source_type:ruleSet.source_type,ruleset_source:ruleSet.source,ruleset_id:ruleSet.id}))));return true;
   }
   if(route==='/repos/owner/repo/pulls/12/merge'&&req.method==='PUT'){
    puts++;const request=JSON.parse(raw);await options.beforeAccept?.({options,native,bare,checkout});
@@ -75,8 +86,13 @@ export async function mergeFixture(t, changes={}) {
   }
   return false;
  };
+ const mergeAsMaintainer=async()=>{
+  const outcome=await perform({sha:options.head,commit_title:'Maintainer merges PR #12'});
+  assert.equal(outcome.status,200,JSON.stringify(outcome));
+  return outcome.body.sha;
+ };
  const server=await fixture(options);
- const session=()=>createOwnedOrdinaryMergeSession({origin:server.origin,token:'owned-native-merge-only',limits:{requestTimeoutMs:2000}});
+ const session=(token='owned-native-merge-only')=>createOwnedOrdinaryMergeSession({origin:server.origin,token,limits:{requestTimeoutMs:2000}});
  t.after(async()=>{await server.close();await fs.writeFile(path.join(root,'native-receipt.json'),JSON.stringify({passed,root,bare,subject,puts,ci,outcomes,commands,requests:server.requests.map(({method,path,bytes})=>({method,path,body:bytes.toString()}))},null,2),{mode:0o600});if(passed&&process.env.GITJIG_RETAIN_MERGE_FIXTURE!=='1')await fs.rm(root,{recursive:true,force:true});else t.diagnostic('Retained native merge fixture: '+root);});
- return {root,bare,checkout,origin:server.origin,subject,options,ci,requests:server.requests,session,native,puts:()=>puts,head:()=>native('--git-dir='+bare,'rev-parse','refs/heads/main'),pass(){passed=true;}};
+ return {root,bare,checkout,origin:server.origin,subject,options,ci,requests:server.requests,session,native,mergeAsMaintainer,puts:()=>puts,head:()=>native('--git-dir='+bare,'rev-parse','refs/heads/main'),pass(){passed=true;}};
 }

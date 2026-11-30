@@ -1,3 +1,4 @@
+import { runCensus, settledMergeHttpRun, settledRun, standardRunCleanup } from './run-census.js';
 import type { Store } from './store.js';
 import { integrationGrantHistory } from './integration-grant-history.js';
 import { integrationTransmissionHolds } from './integration-transmission.js';
@@ -10,7 +11,7 @@ export function integrationDelegation(store: Store, workId: string, targetId: st
     const target = inspectIntegrationTarget(store, targetId), work = store.one(`SELECT id,project,source,predecessor,lineage,state,epoch,generation,${bounded('data', 1048576)} AS data FROM works WHERE id=?`, workId), change = store.one('SELECT phase,epoch FROM change_state WHERE work=?', workId);
     if (!work)
         throw Error('Original owner work unavailable');
-    const source = store.one(`SELECT id,conversation,${bounded('origin', 65536)} AS origin,${bounded('raw', 32768)} AS raw FROM sources WHERE id=?`, work.source), grants = store.all(`SELECT id,root,target,epoch,${bounded('data', 65536)} AS data FROM effect_delegations WHERE root=? AND target=? LIMIT 2`, workId, targetId), runs = store.all(`SELECT id,phase,reservation,${bounded('data', 65536)} AS data FROM runs WHERE work=? ORDER BY rowid DESC LIMIT 129`, workId), capacities = store.all('SELECT id,state FROM capacity_leases WHERE work=? AND state NOT IN (\'RELEASED\',\'CANCELLED\') LIMIT 129', workId), budgets = store.all("SELECT * FROM budgets WHERE lineage=? AND kind IN ('execution','resolution') ORDER BY kind", work.lineage), grantSources = grants.map(row => {
+    const source = store.one(`SELECT id,conversation,${bounded('origin', 65536)} AS origin,${bounded('raw', 32768)} AS raw FROM sources WHERE id=?`, work.source), grants = store.all(`SELECT id,root,target,epoch,${bounded('data', 65536)} AS data FROM effect_delegations WHERE root=? AND target=? LIMIT 2`, workId, targetId), runs = runCensus(store, workId, (run, data) => settledRun(run) && (standardRunCleanup(data) || settledMergeHttpRun(store, run, data))), capacities = store.all('SELECT id,state FROM capacity_leases WHERE work=? AND state NOT IN (\'RELEASED\',\'CANCELLED\') LIMIT 129', workId), budgets = store.all("SELECT * FROM budgets WHERE lineage=? AND kind IN ('execution','resolution') ORDER BY kind", work.lineage), grantSources = grants.map(row => {
         try {
             return store.one(`SELECT id,conversation,${bounded('origin', 65536)} AS origin,${bounded('raw', 65536)} AS raw FROM sources WHERE id=?`, JSON.parse(row.data).source);
         }
@@ -62,12 +63,7 @@ export function integrationDelegation(store: Store, workId: string, targetId: st
             throw Error('Original work epoch or generation is unavailable');
         if (!['ACTIVE', 'DELIVERED'].includes(work.state))
             throw Error('Original work must be active or delivered; recover that work separately');
-        if (busy || runs.length > 128 || runs.reduce((n, row) => n + Buffer.byteLength(row.data ?? ''), 0) > 1048576 || runs.some(row => {
-            if (!row.data)
-                return true;
-            const data = JSON.parse(row.data);
-            return !['SETTLED', 'INTERRUPTED'].includes(row.phase) || !['consumed', 'released'].includes(row.reservation) || !['removed', 'not-allocated', 'unbound', 'confirmed'].includes(data.cleanup);
-        }) || capacities.length)
+        if (busy || !runs.valid || capacities.length)
             throw Error('Original producer or cleanup is unsettled or exceeds the bounded history profile');
         if (budgets.length !== 2 || budgets.some(row => !Number.isSafeInteger(row.lim) || row.lim < 0 || !Number.isSafeInteger(row.consumed) || row.consumed < 0 || !Number.isSafeInteger(row.reserved) || row.reserved !== 0 || row.consumed + row.reserved > row.lim))
             throw Error('Original execution or resolution allowance is invalid or has an unsettled reservation');

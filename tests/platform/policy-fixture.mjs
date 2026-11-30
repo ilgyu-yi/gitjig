@@ -14,7 +14,7 @@ export async function fixture(options={}){
  const server=http.createServer(async(req,res)=>{try{
   const chunks=[];for await(const b of req)chunks.push(b);const raw=Buffer.concat(chunks);requests.push({method:req.method,path:req.url,bytes:raw});const send=(value,status=200,headers={})=>{res.writeHead(status,{'content-type':'application/json',...headers});res.end(JSON.stringify(value));};
   if(await options.intercept?.({req,res,raw,send,requests}))return;
-  if(req.url==='/user'){userReads++;if(options.stallUser){req.socket.once('close',()=>closedResolve());enteredResolve();return;}send({id:options.wrongUser?8:7,type:'User',login:'owner'},200,{'x-oauth-scopes':options.noGrant?'':options.scopeFlip&&userReads>1?'public_repo':'repo'});return;}
+  if(req.url==='/user'){userReads++;if(options.stallUser){req.socket.once('close',()=>closedResolve());enteredResolve();return;}send({id:options.actorId??(options.wrongUser?8:7),type:'User',login:options.actorLogin??'owner'},200,{'x-oauth-scopes':options.noGrant?'':options.scopeFlip&&userReads>1?'public_repo':'repo'});return;}
   if(req.url==='/repos/owner/repo'){send({...repo,...options.repoPatch},200,{'x-oauth-scopes':options.noGrant?'':options.scopeFlip&&userReads>1?'public_repo':'repo'});return;}
   if(req.url?.startsWith('/repos/owner/repo/git/ref/heads/')){const name=decodeURIComponent(req.url.split('/heads/')[1]);send({ref:'refs/heads/'+name,node_id:'REF-'+name,url:'https://api.github.com/repos/owner/repo/git/refs/heads/'+name,object:{type:'commit',sha:options.wrongBase?'c'.repeat(40):name==='feature/path'?(options.head??H):(options.base??B)}});return;}
   if(req.url?.startsWith('/repos/owner/repo/rulesets?')){
@@ -31,6 +31,7 @@ export async function fixture(options={}){
    if(options.omitRule)rows=rows.slice(1);if(options.duplicateEffective&&rows.length)rows.push(rows[0]);if(options.effectiveExtra&&rows.length)rows[0].future_semantic=true;send(rows);return;
   }
   if(req.url?.endsWith('/protection')){send(options.classicMatch?{enforce_admins:{enabled:true}}:{message:'Not Found'},options.classicMatch?200:404);return;}
+  if(req.url?.startsWith('/repos/owner/repo/branches/')&&options.branchProtection!==undefined){const name=decodeURIComponent(req.url.split('/branches/')[1]);send({name,commit:{sha:ref(name).target.oid},protected:options.branchProtection});return;}
   if(req.url==='/graphql'){
    const body=JSON.parse(raw);assert.ok(body.query.startsWith('query '));assert.equal(body.query.includes('mutation '),false);
    if(options.graphqlError){send({data:{},errors:[{message:'visibility unknown'}]});return;}

@@ -3,6 +3,8 @@ import type { NativeIdentity } from './interaction-types.js';
 import type { Store } from './store.js';
 import { unallocatedProducerSql } from './capacity-settlement.js';
 import { ControllerError, type LifecycleEffectHold } from './types.js';
+import { readPendingOwnerHandoff, hasSettledOwnerHandoffSuccessor } from './merge-handoff.js';
+import { settledMergeHttpRunSql } from './run-census.js';
 import { isWorkSettlementUnconfirmed } from './work-recovery.js';
 export interface CompletedResourcePolicy {
     mode: 'immediate' | 'finite';
@@ -45,15 +47,18 @@ export function assertWorkConversation(s: Store, wid: string): void {
 export const runResourceColumns = (alias: string) => `${alias}.id,${alias}.work,${alias}.epoch,${alias}.phase,${alias}.reservation,
     CASE WHEN json_valid(${alias}.data) THEN json_type(${alias}.data)='object' ELSE 0 END AS valid,
     CASE WHEN json_valid(${alias}.data) THEN json_extract(${alias}.data,'$.cleanup') ELSE NULL END AS cleanup,
+    CASE WHEN json_valid(${alias}.data) THEN json_extract(${alias}.data,'$.kind') END AS kind,
     CASE WHEN json_valid(${alias}.data) THEN json_extract(${alias}.data,'$.admission') ELSE NULL END AS admission,
-    CASE WHEN json_valid(${alias}.data) THEN ${unallocatedProducerSql(alias + '.data')} ELSE 0 END AS noProducer`;
+    CASE WHEN json_valid(${alias}.data) THEN ${unallocatedProducerSql(alias + '.data')} ELSE 0 END AS noProducer,
+    (${settledMergeHttpRunSql(alias)}) AS mergeHttpSettled`;
 export interface RunResourceRecord {
     id: string; work: string; epoch: number; phase: string; reservation: string;
-    valid: number; cleanup: unknown; admission: unknown; noProducer: number;
+    valid: number; cleanup: unknown; kind: unknown; admission: unknown; noProducer: number; mergeHttpSettled: number | null;
 }
 /** Recorded resource settlement only; this establishes no result or procedure standing. */
 export function runResourcesSettled(s: Store, run: RunResourceRecord): boolean {
     if (!run.valid) return false;
+    if (run.kind === 'merge-http') return !!run.mergeHttpSettled;
     if (run.phase === 'INTERRUPTED' && run.reservation === 'released' && run.admission === 'never-admitted' && run.noProducer) {
         const proof = s.one(`SELECT COUNT(*) AS total,SUM(CASE WHEN work=? AND epoch=? AND state='CANCELLED'
             THEN CASE WHEN json_valid(data) THEN json_type(data,'$.admitted')='false' ELSE 0 END ELSE 0 END) AS unadmitted
@@ -136,12 +141,15 @@ export function* lifecycleEffectHolds(s: Store, cid: string): Generator<Lifecycl
             const x = JSON.parse(o.data);
             if (!x || typeof x !== 'object' || Array.isArray(x))
                 throw Error('Unreadable effect record');
+            if (o.phase === 'RESERVED' && readPendingOwnerHandoff(s, o.id, x))
+                continue;
             const w = s.one('SELECT state,epoch FROM works WHERE id=?', o.work);
             const cancelledSource = w?.state === 'CANCELLED' || Number.isSafeInteger(x.rootEpoch ?? x.evidence?.epoch) && (x.rootEpoch ?? x.evidence.epoch) < w?.epoch && Array.isArray(x.blocked) && x.blocked.some((v: unknown) => v === 'Owned work cancelled' || v === 'Publication work cancelled');
             const cancelledConfiguration = o.phase === 'CANCELLED' && x.kind === 'configuration' && Array.isArray(x.steps) && x.steps.every((step: any) => !['INVOKING', 'UNKNOWN'].includes(step.state));
             const sends = s.all("SELECT data FROM effect_receipts WHERE operation=? AND kind='send'", o.id).map(r => JSON.parse(r.data));
             const noHandoff = sends.length ? sends.every(r => r.handoff === 'not-started') : !x.dispatchRun;
-            if ((o.phase === 'REFUSED' && cancelledSource && noHandoff) || cancelledConfiguration)
+            if ((o.phase === 'REFUSED' && ((cancelledSource && noHandoff) ||
+                x.kind === 'github-merge' && hasSettledOwnerHandoffSuccessor(s, o))) || cancelledConfiguration)
                 continue;
             phase = o.phase;
         } catch {

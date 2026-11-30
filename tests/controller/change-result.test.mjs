@@ -77,6 +77,59 @@ async function fixture(t, caseCount = 2) {
     return {...f, workId, base, candidate, artifact, candidateData, check, verification, plan, tuple, receipt, review, markReady};
 }
 
+test('owner file inspection compares selected retained bytes and fails closed on artifact or version drift', async t => {
+    const f = await registryWorld(t, 'retained-file-comparison-');
+    const source = path.join(f.root, 'A');
+    await fs.writeFile(path.join(source, 'file.txt'), '\ufeffbase\r\nlast');
+    await fs.writeFile(path.join(source, 'mode.txt'), 'unchanged\n');
+    await fs.writeFile(path.join(source, 'removed.txt'), 'removed\n');
+    await fs.writeFile(path.join(source, 'same.txt'), 'unchanged\n');
+    const { workId } = await f.c.beginChange({projectId:'A',request:'Compare original retained bytes'});
+    const selected = f.c.store.one('SELECT base FROM change_state WHERE work=?', workId);
+    const base = f.c.store.one('SELECT * FROM change_versions WHERE id=?', selected.base);
+    const work = path.join(f.root, 'candidate-work'), artifact = path.join(f.home, 'inputs', 'changed-files');
+    await fs.cp(base.artifact, work, {recursive:true});
+    const proposed = {
+        'file.txt':'candidate\nlast\n', 'binary.txt':Buffer.from([0,1]),
+        'invalid.txt':Buffer.from([0xC0]), 'bytes.txt':'x'.repeat(65537), 'lines.txt':'x\n'.repeat(1025),
+    };
+    for (const [name, text] of Object.entries(proposed)) await fs.writeFile(path.join(work,name), text);
+    await fs.rm(path.join(work,'removed.txt'));
+    await fs.chmod(path.join(work,'mode.txt'), 0o711);
+    await fs.mkdir(path.join(work,'new-directory'));
+    const frozen = await freeze(work, artifact, {}), candidateVersion = 'retained-file-candidate';
+    const candidateData = {manifest:frozen.manifest, delta:delta(parse(base.data).manifest, frozen.manifest)};
+    f.c.store.run('INSERT INTO change_versions VALUES(?,?,?,?,?,?,?)', candidateVersion, workId, 'candidate', base.id, artifact, frozen.digest, JSON.stringify(candidateData));
+    f.c.store.run('UPDATE change_state SET candidate=? WHERE work=?', candidateVersion, workId);
+    const request = {workId, baseVersion:base.id, candidateVersion};
+    const read = relative => f.c.inspectRetainedChangeFile({...request, path:relative});
+    await fs.writeFile(path.join(source,'file.txt'), 'Live project changed and must not be read');
+    const before = ledger(f.c);
+    assert.deepEqual((await read('file.txt')).content, {kind:'text',before:'\ufeffbase\r\nlast',after:proposed['file.txt']});
+    assert.deepEqual(await read('removed.txt'), {
+        before:{kind:'file',mode:0o600,bytes:8}, after:{kind:'absent'},
+        content:{kind:'text',before:'removed\n',after:''},
+    });
+    assert.deepEqual(await read('mode.txt'), {
+        before:{kind:'file',mode:0o600,bytes:10}, after:{kind:'file',mode:0o711,bytes:10}, content:{kind:'metadata'},
+    });
+    assert.deepEqual(await read('new-directory'), {before:{kind:'absent'},after:{kind:'directory'},content:{kind:'metadata'}});
+    for (const [name, kind] of [['binary.txt','binary'],['invalid.txt','binary'],['bytes.txt','limit'],['lines.txt','limit']])
+        assert.deepEqual((await read(name)).content, {kind}, name);
+    for (const relative of ['same.txt','../A/file.txt',source])
+        await assert.rejects(read(relative), /outside the retained result changes/);
+    await assert.rejects(f.c.inspectRetainedChangeFile({...request,workId:f.works[1].workId,path:'file.txt'}), /versions changed/);
+    const selectedFile = path.join(artifact,'file.txt');
+    await fs.writeFile(selectedFile, 'x'.repeat(Buffer.byteLength(proposed['file.txt'])));
+    await assert.rejects(read('file.txt'), /file bytes or identity changed/);
+    await fs.rm(selectedFile);
+    await fs.symlink(path.join(source,'file.txt'), selectedFile);
+    await assert.rejects(read('file.txt'), /does not match its manifest/);
+    assert.deepEqual(ledger(f.c), before, 'Inspection and unavailable leaves preserve all retained rows');
+    f.c.store.run('UPDATE change_state SET candidate=NULL WHERE work=?', workId);
+    await assert.rejects(read('file.txt'), /versions changed/);
+});
+
 for (const workState of ['UNKNOWN','QUARANTINED']) for (const recordedPhase of ['PLANNING', 'BLOCKED', 'REVIEW_READY']) test(`${workState} change inspection holds recorded ${recordedPhase} without rewriting original work`, async t => {
     const f = await registryWorld(t, 'change-unknown-inspection-'), workId = f.works[0].workId;
     const state = f.c.store.one('SELECT * FROM change_state WHERE work=?', workId);
@@ -757,19 +810,27 @@ test('owned settled quota facet guides original work without history reads or le
  assert.match(view.blocked.join(' '),/Original account limit rejection/);assert.equal(view.reviewReady,false);assert.equal(historyReads,0);assert.deepEqual(snapshot(),before);
 });
 
-for(const [label,change]of[
+for(const [label,change,cleanupUnconfirmed]of[
  ['foreign owner session',f=>f.c.store.run("UPDATE role_outputs SET data=json_set(data,'$.providerFailure.ownerSessionId','other') WHERE id=?",f.output)],
  ['malformed facet',f=>f.c.store.run("UPDATE role_outputs SET data=json_set(data,'$.providerFailure.resetsAt','yesterday') WHERE id=?",f.output)],
  ['unexpected facet field',f=>f.c.store.run("UPDATE role_outputs SET data=json_set(data,'$.providerFailure.authorized',1) WHERE id=?",f.output)],
  ['missing checkpoint',f=>f.c.store.run("UPDATE runs SET data=json_remove(data,'$.nativeCheckpoint') WHERE id=?",f.run)],
- ['unsettled run',f=>f.c.store.run("UPDATE runs SET phase='UNKNOWN' WHERE id=?",f.run)],
+ ['unsettled run',f=>f.c.store.run("UPDATE runs SET phase='UNKNOWN' WHERE id=?",f.run),true],
  ['unknown native cleanup',f=>f.c.store.run("UPDATE role_launches SET data=json_set(data,'$.cleanup','quarantined') WHERE id=?",f.launch)],
  ['unknown run cleanup',f=>f.c.store.run("UPDATE runs SET data=json_set(data,'$.cleanup','quarantined') WHERE id=?",f.run)],
  ['non-error terminal',f=>f.c.store.run("UPDATE role_outputs SET data=json_set(data,'$.terminal','aborted') WHERE id=?",f.output)],
 ])test('quota display remains generic for '+label,async t=>{
  const world=await registryWorld(t,'quota-guidance-invalid-'),f={...world,...seedPlanningQuota(world.c,world.works[0].workId)};change(f);
  const before=ledger(f.c),view=f.c.inspectChange(f.workId);
- assert.equal(view.planningFailure.providerFailure,undefined);assert.doesNotMatch(view.nextAction,/provider reported a usage-limit rejection/);assert.deepEqual(ledger(f.c),before);
+ if (cleanupUnconfirmed) {
+  assert.equal(view.planningFailure,undefined);
+  assert.match(view.blocked[0], /execution cleanup is unconfirmed/);
+  assert.ok(view.nextAction.includes('/work ' + f.workId));
+ } else {
+  assert.ok(view.planningFailure);
+  assert.equal(view.planningFailure.providerFailure,undefined);
+ }
+ assert.doesNotMatch(view.nextAction,/provider reported a usage-limit rejection/);assert.deepEqual(ledger(f.c),before);
 });
 
 

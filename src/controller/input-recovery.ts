@@ -6,6 +6,7 @@ import { queuedWaitContinuation } from './consumed-wait.js';
 import { availableWorkAllowance } from './work-recovery.js';
 import { projectProtection } from './protection.js';
 import type { ProjectProtectionBinding } from './protection-types.js';
+import { inspectCapturedInputSource } from './input-context.js';
 
 function protectionAdvanced(store: Store, projectId: string, original?: ProjectProtectionBinding) {
     if (!original || original.version !== 1 || !Number.isSafeInteger(original.revision) || original.revision < 0 ||
@@ -46,8 +47,20 @@ export function inspectPendingInputs(store: Store, stateRoot: string, conversati
     const state = store.one('SELECT * FROM conversation_state WHERE conversation=?', conversationId);
     const stateData = JSON.parse(state.data);
     const reasons = lifecycleReasons(store, conversationId).filter(reason => !reason.startsWith('input:'));
-    const goal = store.one("SELECT id FROM goals WHERE conversation=? AND state NOT IN ('COMPLETED','CANCELLED')", conversationId);
-    const conversationRecoverable = !reasons.length && !goal && !state.archived &&
+    const goal = store.one(`SELECT id,revision,state,
+        CASE WHEN json_valid(data) THEN json_extract(data,'$.pendingInputId') END AS pendingInputId,
+        CASE WHEN json_valid(data) THEN json_extract(data,'$.expectedDirection') END AS expectedDirection,
+        CASE WHEN json_valid(data) AND json_extract(data,'$.ownerContinuation.version')=1
+            THEN json_extract(data,'$.ownerContinuation.eventId') END AS ownerContinuationEvent,
+        CASE WHEN json_valid(data) THEN
+            json_type(data,'$.pendingInputId')='null' AND json_type(data,'$.ownerContinuation') IS NULL
+            AND json_type(data,'$.startedAttempts')='integer' AND json_extract(data,'$.startedAttempts')=0
+            AND json_type(data,'$.projectId') IN ('null','text')
+            AND json_extract(data,'$.projectId') IS ?
+            AND NOT EXISTS (SELECT 1 FROM goal_attempts WHERE goal=goals.id)
+        END AS unstartedScope
+        FROM goals WHERE conversation=? AND state NOT IN ('COMPLETED','CANCELLED')`, conversation.project, conversationId);
+    const conversationSettled = !reasons.length && !state.archived &&
         !Object.hasOwn(stateData, 'role') && !stateData.lifecycle?.deleted;
     const execution = state.work ? store.one(`SELECT b.lim AS "limit",b.consumed,b.reserved
         FROM works w JOIN budgets b ON b.lineage=w.lineage AND b.kind='execution'
@@ -65,6 +78,23 @@ export function inspectPendingInputs(store: Store, stateRoot: string, conversati
         const work = input.work ? store.one('SELECT * FROM works WHERE id=?', input.work) : null;
         const workData = work ? JSON.parse(work.data) : null;
         const legacyHistory = legacyInputHistory(store, stateRoot, conversation, state, input, work, runs[0]);
+        const currentGoalInput = !!(goal && goal.pendingInputId === input.id && source?.conversation === conversationId &&
+            inputs.length === 1 && input.state === 'QUEUED' && input.generation === conversation.generation &&
+            input.work && input.work === state.work && !reasons.length && legacyHistory !== 'held' &&
+            !state.archived && !Object.hasOwn(stateData, 'role') && !stateData.lifecycle?.deleted);
+        const ownerResume = currentGoalInput && origin?.kind === 'owner-conversation-input' &&
+            origin.uid === process.getuid?.() && goal.expectedDirection === state.direction &&
+            typeof goal.ownerContinuationEvent === 'string' && goal.ownerContinuationEvent.length <= 150
+            ? store.one(`SELECT id,data FROM goal_events WHERE id=? AND goal=? AND kind='owner-resume'
+                AND CASE WHEN length(CAST(data AS BLOB))<=65536 AND json_valid(data)
+                    THEN json_extract(data,'$.version')=1 AND json_extract(data,'$.inputId')=?
+                        AND json_extract(data,'$.conversationId')=? AND json_extract(data,'$.uid')=?
+                        AND json_type(data,'$.acceptedGoalRevision')='integer'
+                        AND json_extract(data,'$.acceptedGoalRevision') BETWEEN 1 AND ? ELSE 0 END`,
+                goal.ownerContinuationEvent, goal.id, input.id, conversationId, origin.uid, goal.revision)
+            : undefined;
+        const queuedGoalContinuation = currentGoalInput &&
+            (origin?.kind === 'goal-continuation' && origin.goalId === goal.id || !!ownerResume);
         const canRetireLegacyHistory = typeof legacyHistory === 'object';
         // Decode lazily so short-circuiting proofs keep their original read boundary.
         const proofs: Array<ReturnType<typeof JSON.parse>> = [];
@@ -88,9 +118,10 @@ export function inspectPendingInputs(store: Store, stateRoot: string, conversati
             input.state === 'INITIAL_RESERVED' && runs.length > 0;
         // Dispatch evidence is separate from permission to retry or withdraw.
         const undispatched = input.state === 'INITIAL_RESERVED' && runs.length > 0 && safeRuns;
-        const eligible = !!(conversationRecoverable && legacyHistory !== 'held' &&
+        const ownerInput = legacyHistory !== 'held' &&
             origin?.kind === 'owner-conversation-input' && source.conversation === conversationId &&
-            !data.assignment && !data.goalId && input.mode !== 'manual' &&
+            !data.assignment && !data.goalId;
+        const eligible = !!(conversationSettled && !goal && ownerInput && input.mode !== 'manual' &&
             (!work || work.id === state.work && workData.kind === 'ordinary-conversation' &&
                 !workData.assignmentId && !['CANCELLED', 'UNKNOWN'].includes(work.state)) &&
             recoverableAdmission && safeRuns);
@@ -99,6 +130,22 @@ export function inspectPendingInputs(store: Store, stateRoot: string, conversati
         const roleLaunches = stateData.role && stateData.runId ? store.all('SELECT * FROM role_launches WHERE run=? AND work=? AND role=?', stateData.runId, input.work, stateData.role) : [];
         const roleLaunch = roleLaunches.length === 1 ? roleLaunches[0] : null;
         const direction = store.all("SELECT * FROM conversation_directions WHERE conversation=? AND json_extract(data,'$.inputId')=?", conversationId, input.id);
+        // This permits the first model binding only. The goal still owns any later admission.
+        let goalFirstModelBinding = false;
+        if (goal?.unstartedScope && ['READY', 'PAUSED', 'INTERRUPTED'].includes(goal.state) &&
+            conversationSettled && ownerInput && origin.uid === process.getuid?.() && inputs.length === 1 &&
+            input.state === 'QUEUED' && input.mode === 'idle' && input.generation === conversation.generation &&
+            input.work === null && runs.length === 0 && !Object.hasOwn(data, 'ownerGoalStart') &&
+            direction.length === 1 && direction[0].revision === state.direction && direction[0].source === input.source &&
+            !store.one(`SELECT 1 FROM goal_events WHERE goal=? AND kind='owner-resume'
+                AND CASE WHEN json_valid(data) THEN json_extract(data,'$.ownerGoalStart.inputId')=? END LIMIT 1`, goal.id, input.id)) {
+            try {
+                const captured = inspectCapturedInputSource(store, input.id).value;
+                goalFirstModelBinding = captured ? captured.submissionGeneration === input.generation : source.raw === input.text;
+            } catch {
+                // Unavailable source correspondence cannot authorize even a metadata-only binding.
+            }
+        }
         const workRuns = roleLaunch ? store.all(`SELECT ${runResourceColumns('r')} FROM runs r WHERE r.work=?`, input.work) : [];
         const leases = roleLaunch ? store.all('SELECT * FROM capacity_leases WHERE work=?', input.work) : [];
         const busy = !!work && workBusy(work.id);
@@ -163,7 +210,7 @@ export function inspectPendingInputs(store: Store, stateRoot: string, conversati
         const observedFailure = diagnostic ? JSON.parse(diagnostic.data).error : undefined;
         const routeError = typeof data.routeError === 'string' && data.routeError ? data.routeError.slice(0, 4096) : undefined;
         const failure = typeof observedFailure === 'string' && observedFailure ? observedFailure.slice(0, 4096) : routeError;
-        const fingerprint = createHash('sha256').update(JSON.stringify({ conversation, state, input, source, work, runs, reasons, goal, roleLaunch, direction,
+        const fingerprint = createHash('sha256').update(JSON.stringify({ conversation, state, input, source, work, runs, reasons, goal, ownerResume, roleLaunch, direction,
             workRuns, leases, busy, legacyHistory, interruptedBoundary, ...(waitDelivery ? { waitDelivery } : {}) })).digest('hex');
         return {
             inputId: input.id as string,
@@ -175,7 +222,9 @@ export function inspectPendingInputs(store: Store, stateRoot: string, conversati
             queuedDeliveryIssue: input.state === 'QUEUED' ? routeError : undefined,
             eligible: eligible || roleWithdrawable || !!waitDelivery,
             retryEligible: eligible || !!waitDelivery,
+            goalFirstModelBinding,
             exhaustedRetryWorkId: eligible || waitDelivery ? exhaustedWork : undefined,
+            ...(queuedGoalContinuation ? { queuedGoalContinuation, exhaustedGoalWorkId: exhaustedWork } : {}),
             withdrawEligible: eligible || roleWithdrawable,
             ...(waitDelivery ? { waitDelivery: true } : {}),
             undispatched,

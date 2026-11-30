@@ -1,4 +1,5 @@
 export type GoalState = 'READY' | 'ACTIVE' | 'REVIEWING' | 'PAUSED' | 'WAITING_INPUT' | 'WAITING_DEPENDENCY' | 'BLOCKED' | 'BUDGET_EXHAUSTED' | 'INTERRUPTED' | 'COMPLETED' | 'CANCELLED';
+export type GoalCreationHold = { kind: 'goal'; goalId: string } | { kind: 'inputs' } | { kind: 'conversation' };
 export interface GoalProgress {
     disposition: 'continue' | 'need-owner' | 'wait-external' | 'propose-completion';
     plan: string;
@@ -65,3 +66,12 @@ export interface GoalView {
     };
 }
 export type GoalSummary = Omit<GoalView, 'attempts' | 'events' | 'externalWait'>;
+/** Read-only current owner question; the input receipt and explicit resume own admission. */
+export interface GoalOwnerInputRequest {
+    goalId: string;
+    revision: number;
+    conversationId: string;
+    workId: string;
+    attemptId: string;
+    fingerprint: string;
+}

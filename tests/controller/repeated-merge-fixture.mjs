@@ -14,8 +14,9 @@ const execute = promisify(execFile);
 // nor controller procedure standing; every success below performs actual Git work.
 export async function repeatedMergeFixture(t, receiver, sets) {
     const pulls = new Map(), ci = [], outcomes = [];
+    let mergeRequests = 0;
     let fixture;
-    fixture = await mergeFixture(t, {nativeRepository:{bare:receiver}, intercept:async({req,raw,send,options})=>{
+    fixture = await mergeFixture(t, {nativeRepository:{bare:receiver}, intercept:async({req,send,options})=>{
         const url = new URL(req.url,'https://api.github.com'), route = url.pathname;
         if(route.startsWith('/repos/owner/repo/git/ref/heads/')){const name=decodeURIComponent(route.split('/heads/')[1]);const sha=await fixture.native('--git-dir='+receiver,'rev-parse','refs/heads/'+name);send({ref:'refs/heads/'+name,node_id:'REF-'+name,url:'https://api.github.com/repos/owner/repo/git/refs/heads/'+name,object:{type:'commit',sha}});return true;}
         if(route.startsWith('/repos/owner/repo/rules/branches/')){const ref='refs/heads/'+decodeURIComponent(route.split('/branches/')[1]);send(matchingSets(options.sets,ref).flatMap(set=>set.rules.map(rule=>({...rule,ruleset_source_type:set.source_type,ruleset_source:set.source,ruleset_id:set.id}))));return true;}
@@ -28,17 +29,8 @@ export async function repeatedMergeFixture(t, receiver, sets) {
             if (match[2] === 'reviews') {
                 send(Number(url.searchParams.get('page')??1)>1?[]:[{id:300+number,node_id:'REVIEW'+number,user:{id:22},state:'APPROVED',commit_id:head,submitted_at:'2026-10-30T00:00:00Z'}]);
             } else if (match[2] === 'merge' && req.method === 'PUT') {
-                const request=JSON.parse(raw), destination='refs/heads/main';
-                assert.equal(request.sha,head);
-                assert.equal(pull.merged,null,'A merged PR cannot be replayed');
-                assert.ok(options.sets.some(s=>s.enforcement==='active'&&s.current_user_can_bypass==='never'&&s.conditions.ref_name.include.includes('~ALL')&&s.conditions.ref_name.exclude.length===1&&s.conditions.ref_name.exclude[0]===destination&&s.rules.some(r=>r.type==='creation')&&s.rules.some(r=>r.type==='update')),'Exact original all-other-refs fence must be active at acceptance');
-                await fixture.native('--git-dir='+receiver,'merge-base','--is-ancestor',base,head);
-                const tree=(await fixture.native('--git-dir='+receiver,'merge-tree','--write-tree',base,head)).split('\n')[0];
-                const merged=await fixture.native('--git-dir='+receiver,'commit-tree',tree,'-p',base,'-p',head,'-m',request.commit_title);
-                await fixture.native('--git-dir='+receiver,'update-ref',destination,merged,base);
-                pull.merged=merged;
-                outcomes.push({number,request,base,head,tree,merged});
-                send({message:'Owned native PR was merged.',sha:merged,merged:true});
+                mergeRequests++;
+                send({message:'The application must not send a merge.'},405);
             } else {
                 send({id:number*10,node_id:'PR'+number*10,number,state:pull.merged?'closed':'open',merged:!!pull.merged,draft:false,stack:null,mergeable:true,mergeable_state:'clean',merge_commit_sha:pull.merged,updated_at:'2026-10-30T00:00:00Z',title:'Export '+pull.expected,body:'Distinct original reviewed cycle',user:{id:7},base:{ref:'main',sha:base,repo:{id:9,node_id:'R9',full_name:'owner/repo'}},head:{ref:pull.headRef,sha:head,repo:{id:9,node_id:'R9',full_name:'owner/repo'}}});
             }
@@ -60,18 +52,28 @@ export async function repeatedMergeFixture(t, receiver, sets) {
         return false;
     }});
     const mergeRules=structuredClone(fixture.options.sets);
-    // Review/CI protect the destination; the separate original fence protects
-    // every other ref. Never add a source exception to the fence.
-    mergeRules.find(set=>set.rules.some(rule=>rule.type==='pull_request')).conditions.ref_name={include:['refs/heads/main'],exclude:[]};
     fixture.options.sets=sets;
-    return {...fixture,mergeRules,ci,outcomes,addPull(number,headRef,expected){assert.ok(!pulls.has(number));pulls.set(number,{number,headRef,expected,merged:null});},puts:()=>outcomes.length};
+    const mergeAsMaintainer=async number=>{
+        const pull=pulls.get(number), destination='refs/heads/main';
+        assert.equal(pull.merged,null);
+        const base=await fixture.native('--git-dir='+receiver,'rev-parse',destination);
+        const head=await fixture.native('--git-dir='+receiver,'rev-parse','refs/heads/'+pull.headRef);
+        await fixture.native('--git-dir='+receiver,'merge-base','--is-ancestor',base,head);
+        const tree=(await fixture.native('--git-dir='+receiver,'merge-tree','--write-tree',base,head)).split('\n')[0];
+        const merged=await fixture.native('--git-dir='+receiver,'commit-tree',tree,'-p',base,'-p',head,'-m','Maintainer merges #'+number);
+        await fixture.native('--git-dir='+receiver,'update-ref',destination,merged,base);
+        pull.merged=merged;
+        outcomes.push({number,base,head,tree,merged});
+        return merged;
+    };
+    return {...fixture,mergeRules,ci,outcomes,mergeAsMaintainer,addPull(number,headRef,expected){assert.ok(!pulls.has(number));pulls.set(number,{number,headRef,expected,merged:null});},puts:()=>mergeRequests};
 }
 
 function matchingSets(sets,ref){return sets.filter(set=>set.enforcement==='active'&&set.target==='branch'&&(set.conditions.ref_name.include.includes('~ALL')||set.conditions.ref_name.include.includes(ref))&&!set.conditions.ref_name.exclude.includes(ref));}
 
 // The legacy publication fixture exposes one selected ref and assumes all rules
 // apply to it. Keep its owned identity/inventory transport while supplying exact
-// native effective rows for the base-only policy plus unchanged all-other fence.
+// native effective rows for the unchanged base-only policy.
 export async function cyclePublicationFixture(native,sets,ref){
     const upstream=await policyFixture(native,{normalNative:true,sets,ref});
     const sockets=new Set();

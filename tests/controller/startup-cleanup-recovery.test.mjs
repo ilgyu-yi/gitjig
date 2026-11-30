@@ -177,6 +177,22 @@ test('aggregate original run history remains bounded even when individual manife
     assert.match(result.holds.join('; '), /bounded recovery profile/);
 });
 
+test('an exact startup rejection remains recoverable after more than 128 small settled attempts', async t => {
+    const f = await createStartupCleanupFixture(t);
+    // Controlled earlier capture failures. The original selected startup run stays the latest insertion.
+    const prior = JSON.stringify({kind:'ordinary-conversation',conversation:'C',cleanup:'not-allocated',outcome:'unavailable'});
+    const selected = f.store.one("SELECT rowid AS position FROM runs WHERE id='R'");
+    for (let n = 0; n < 128; n++)
+        f.store.run('INSERT INTO runs(rowid,id,work,epoch,generation,phase,staging,reservation,data) VALUES(?,?,?,?,?,?,?,?,?)',
+            selected.position - n - 1,'older-' + n,'W',1,1,'SETTLED','/unused','released',prior);
+    const original = await f.inspect();
+    assert.equal(original.eligible,true,JSON.stringify(original.holds));
+    assert.doesNotThrow(() => assertStartupCleanupSnapshot(f.store,original.captured));
+    f.store.run("UPDATE runs SET data=json_set(data,'$.cleanup','unknown') WHERE id='older-127'");
+    assert.equal((await f.inspect()).eligible,false);
+    assert.throws(() => assertStartupCleanupSnapshot(f.store,original.captured),/changed/);
+});
+
 function uiHost(controller, choose, show = async (_title, _text, primary) => { await primary?.run(); }) {
     return {
         controller, choose, show, isCurrent: () => true,

@@ -3,6 +3,19 @@ import assert from 'node:assert/strict';
 import {integrationWorld,snapshot} from '../controller/integration-registry-fixture.mjs';
 import {pickLocalIntegration} from './integration-command-fixture.mjs';
 import {repositoryCommands} from '../../dist/ui/repository-commands.js';
+import {integrationOutcomeStatus} from '../../dist/ui/integration-presentation.js';
+import {uiText} from '../../dist/ui/i18n.js';
+for (const locale of ['en', 'ko']) test('compact delivery notice preserves uncertain transmission and observation limits · ' + locale, () => {
+ const confirmed = {phase:'CONFIRMED', transportOutcome:'native-success', observedOutcome:'contains-integration'};
+ assert.equal(integrationOutcomeStatus(confirmed, locale), uiText(locale,'integration.notice.confirmed'));
+ assert.equal(integrationOutcomeStatus({...confirmed,transportOutcome:'uncertain'}, locale), uiText(locale,'integration.notice.confirmedUncertain'));
+ for (const phase of ['UNKNOWN','REFUSED','INVOKING']) {
+  assert.equal(integrationOutcomeStatus({...confirmed,phase,transportOutcome:'uncertain'}, locale), uiText(locale,'integration.notice.uncertain'));
+  assert.notEqual(integrationOutcomeStatus({...confirmed,phase}, locale), uiText(locale,'integration.notice.confirmed'));
+ }
+ assert.equal(integrationOutcomeStatus({...confirmed,observedOutcome:'not-observed'}, locale), uiText(locale,'integration.notice.confirmationRecorded'));
+ assert.equal(integrationOutcomeStatus({...confirmed,observedOutcome:'unknown',transportOutcome:'uncertain'}, locale), uiText(locale,'integration.notice.recordedUncertain'));
+});
 async function world(t){const f=await integrationWorld(t);f.op=await f.prepare();f.conversation=f.c.createConversation().conversationId;return f;}
 function command(f,choices,extra={}){const shown=[],ui=repositoryCommands({controller:f.c,isCurrent:()=>true,choose:async(title,rows)=>{const next=choices.shift();if(typeof next==='function')return next(title,rows);if(next===undefined)return;const pick=rows.find(row=>row.startsWith(next));assert.ok(pick,'Missing '+next+' in '+JSON.stringify(rows));return pick;},input:async()=>assert.fail('No credentials for inspection'),show:async(title,text,primary)=>{shown.push({title,text});await primary?.run();},notice(){},...extra});return {shown,ui,run:()=>ui.commands[0].run('',f.conversation)};}
 test('repository integration browser inspects original facts without granting authority or altering any ledger',async t=>{const f=await world(t),before=snapshot(f.c),h=command(f,['Retained integrations',pickLocalIntegration,'Inspect original integration facts',(title)=>{assert.ok(title.includes(f.op.operationId));return 'Back without action';},'Back','Close']);await h.run();await h.ui.close();assert.equal(snapshot(f.c),before);assert.match(h.shown[0].text,/^Preparation review required\nNext: review preparation/);const detail=JSON.parse(h.shown[0].text.slice(h.shown[0].text.indexOf('\n{')+1));assert.equal(detail.integration.operationId,f.op.operationId);assert.match(h.shown[0].text,/not a fresh native check or current permission/);assert.equal(detail.integration.transportOutcome,null);f.pass();});
@@ -84,7 +97,7 @@ test('Korean retained status and stable action values preserve the exact origina
  const f=await world(t),language=f.c.getConversationLanguage(f.conversation),view=f.c.inspectConversation(f.conversation);f.c.setConversationLanguage({conversationId:f.conversation,expectedGeneration:view.generation,expectedRevision:language.revision,replyLanguage:'ko'});
  const before=snapshot(f.c),actions=['integrations',f.op.operationId,'Inspect original integration facts','Back without action','Back','close'],menus=[];
  const h=command(f,['Retained integrations','Close'],{uiLocale:()=> 'ko',chooseItems:async(title,items)=>{menus.push({title,items});const value=actions.shift();const item=items.find(item=>item.value.startsWith(value)||value===f.op.operationId&&item.value.includes(value));assert.ok(item);return item.value;}});
- await h.run();await h.ui.close();assert.equal(snapshot(f.c),before);assert.match(menus[0].title,/저장소 관리/);assert.match(menus[1].title,/저장된 통합 요청/);assert.match(menus[2].title,/^준비 검토가 필요합니다/);assert.ok(menus[2].items.some(item=>item.value==='Inspect original integration facts'&&item.label==='원래 통합 요청의 상태와 기록 확인'));assert.match(h.shown[0].text,/^준비 검토가 필요합니다\n다음:/);assert.ok(h.shown[0].text.includes(f.op.operationId));f.pass();
+ await h.run();await h.ui.close();assert.equal(snapshot(f.c),before);assert.match(menus[0].title,/저장소 관리/);assert.match(menus[1].title,/저장된 통합 요청/);assert.equal(menus[2].title.split('\n')[0],'원래 통합 요청 · '+f.op.operationId);assert.equal(menus[2].title.split('\n')[1],'준비 검토가 필요합니다');assert.ok(menus[2].items.some(item=>item.value==='Inspect original integration facts'&&item.label==='원래 통합 요청의 상태와 기록 확인'));assert.match(h.shown[0].text,/^준비 검토가 필요합니다\n다음:/);assert.ok(h.shown[0].text.includes(f.op.operationId));f.pass();
 });
 
 test('language drift while an integration picker is open refuses before another view or action',async t=>{

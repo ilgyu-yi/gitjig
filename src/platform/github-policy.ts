@@ -1,8 +1,8 @@
 import { nativeJsonTransport, type NativeJsonTransport, type ReadLimits } from './github-transport.js';
 import { GitHubReadClient } from './github-read-client.js';
 import { fixedClassicTransport, type ClassicObservation } from './github-classic.js';
-import { createNativeCapabilityObserver, type CapabilityTarget, type CapabilityObservation } from './github-capability.js';
-import { normalizePolicyRule, normalizePolicySet, policyCanonical, policyHash, policyId, policyObject, policySetKey, policyText, type NativePolicySet } from './github-policy-schema.js';
+import { createNativeCapabilityObserver, createNativeRepositoryWriterObserver, type CapabilityTarget, type CapabilityObservation } from './github-capability.js';
+import { normalizePolicyRule, normalizePolicySet, policyCanonical, policyHash, policyId, policyObject, policySetKey, policyText, type NativePolicyRule, type NativePolicySet } from './github-policy-schema.js';
 export interface PolicyRequest {
     expectedUserId: number;
     target: CapabilityTarget;
@@ -29,18 +29,19 @@ export interface PolicyRoute {
 }
 export interface HostedPolicyObservation {
     normalVisibility?: {
-        profile: 'public-personal-owner-no-classic/v1';
+        profile: 'public-personal-owner-no-classic/v1' | 'public-repository-writer/v1';
         fingerprintVersion: 'hosted-authority-fingerprint/v1';
         state: 'matched';
     };
     activation: 'disabled';
-    profile: 'personal-nonfork-visible-branch-policy/v1';
+    profile: 'personal-nonfork-visible-branch-policy/v1' | 'public-repository-writer/v1';
     completeVisibleInputs: boolean;
     request: PolicyRequest;
     capability: CapabilityObservation | null;
     fingerprint: string | null;
     sets: readonly NativePolicySet[];
     applicableSetKeys: readonly string[];
+    effectiveRules?: readonly NativePolicyRule[];
     classic: {
         visibility: 'not-established';
         matchedRuleIds: readonly string[];
@@ -124,11 +125,11 @@ export function createOwnedPolicyFixture(options: Options & {
     }, limits);
 }
 /** Internal same-capture normal composition; no public URL or authority input. */
-export function createNativePublicOwnerPolicyObserver(start: NativeJsonTransport, limits?: Partial<ReadLimits>) {
+export function createNativePublicBranchPolicyObserver(start: NativeJsonTransport, limits?: Partial<ReadLimits>) {
     return new PolicyReader(start, policyReadLimits(limits), true);
 }
 /** Internal ordinary PR composition; branch-action capability and verdicts stay separate. */
-export function createNativePublicOwnerMergePolicyObserver(start: NativeJsonTransport, limits?: Partial<ReadLimits>) {
+export function createNativePublicMergePolicyObserver(start: NativeJsonTransport, limits?: Partial<ReadLimits>) {
     return new PolicyReader(start, policyReadLimits(limits), true, 'merge-pull-request');
 }
 class PolicyReader {
@@ -176,7 +177,7 @@ class PolicyReader {
         };
         const read = (url: URL, requestedSignal?: AbortSignal) => bounded(url, { method: 'GET' }, requestedSignal).response;
         const client = new GitHubReadClient(origin, read, this.limits, fixedClassicTransport(origin, bounded));
-        const cap = createNativeCapabilityObserver(read, this.limits.requestTimeoutMs);
+        const cap = (this.normalPublic ? createNativeRepositoryWriterObserver : createNativeCapabilityObserver)(read, this.limits.requestTimeoutMs);
         const repoPath = `/repos/${segment(captured.target.owner)}/${segment(captured.target.repository)}`;
         const capRequest = { expectedUserId: captured.expectedUserId, target: captured.target, action: this.normalPublic ? this.normalAction : 'create-comment' as const };
         const noRoute = (condition: string): PolicyRoute => ({ visiblePolicyFit: 'unknown', state: 'unknown', conditions: [condition] });
@@ -270,9 +271,72 @@ class PolicyReader {
                 throw Error('Initial landing profile requires explicit native nonfork repository; fork inheritance coverage unavailable');
             if (this.normalPublic && (captured.target.visibility !== 'public' || policyObject(latestRepo).private !== false))
                 throw Error('Normal landing supports actual PUBLIC repositories only');
+            const handoff = this.normalPublic && this.normalAction === 'merge-pull-request';
+            if (handoff || capability.profile === 'scope-bearing-user/public-repository-writer/v1') {
+                const assertMergeMethod = () => {
+                    if (handoff && policyObject(latestRepo).allow_merge_commit !== true)
+                        throw Error('The repository must allow merge commits for an exact PR handoff');
+                };
+                const collectShared = async () => {
+                    const { owner, repository } = captured.target;
+                    const base = await ref(captured.branch, captured.expectedBase);
+                    const head = captured.referencedHead ? await ref(captured.referencedHead.branch, captured.referencedHead.expectedCommit) : null;
+                    const { items } = await client.branchRules(owner, repository, captured.branch, signal);
+                    const effective = new Map<string, { type: string; source: string; id: number; rules: NativePolicyRule[] }>();
+                    for (const item of items) {
+                        const row = policyObject(item);
+                        const id = policyId(row.ruleset_id), type = policyText(row.ruleset_source_type), source = policyText(row.ruleset_source);
+                        if (type === 'Repository' ? source !== owner + '/' + repository : type === 'Organization' ? source !== owner : type !== 'Enterprise')
+                            throw Error('Effective rule source does not match the shared repository');
+                        const key = policyCanonical([type, source, id]);
+                        const set = effective.get(key) ?? { type, source, id, rules: [] };
+                        set.rules.push(normalizePolicyRule(row, true));
+                        effective.set(key, set);
+                    }
+                    if (handoff) {
+                        for (const { type, source, id, rules } of effective.values()) {
+                            const response = await client.repositoryRuleset(owner, repository, id, signal);
+                            if (response.status !== 200)
+                                throw Error('Effective PR ruleset detail unavailable');
+                            const set = normalizePolicySet(response.data);
+                            if (set.sourceType !== type || set.source !== source || set.id !== id || set.target !== 'branch' || set.enforcement !== 'active' ||
+                                set.currentBypass !== null && set.currentBypass !== 'never' ||
+                                policyCanonical(set.rules.map(rule => policyCanonical(rule.meaning)).sort()) !==
+                                policyCanonical(rules.map(rule => policyCanonical(rule.meaning)).sort()))
+                                throw Error('Effective PR ruleset differs or the current account has a bypass');
+                        }
+                    } else {
+                        const branchResponse = await client.branch(owner, repository, captured.branch, signal);
+                        const nativeBranch = policyObject(branchResponse.data);
+                        if (branchResponse.status !== 200 || nativeBranch.name !== captured.branch || policyObject(nativeBranch.commit).sha !== captured.expectedBase ||
+                            nativeBranch.protected !== false || effective.size)
+                            throw Error('Shared branch publication requires the exact unprotected ref with no active branch rules');
+                    }
+                    const sets = [...effective.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, set]) =>
+                        ({ ...set, rules: set.rules.sort((a, b) => policyCanonical(a).localeCompare(policyCanonical(b))) }));
+                    return { base, head, sets };
+                };
+                assertMergeMethod();
+                const first = await collectShared();
+                const afterCap = await cap.observePublicationCapability(capRequest, signal);
+                if (afterCap.state !== 'matched' || afterCap.profile !== capability.profile || afterCap.credentialInstanceId !== capability.credentialInstanceId ||
+                    policyCanonical(afterCap.grantedScopes) !== policyCanonical(capability.grantedScopes))
+                    throw Error('Shared repository account or grants changed during observation');
+                assertMergeMethod();
+                if (policyCanonical(first) !== policyCanonical(await collectShared()))
+                    throw Error('Observed shared repository ref or rules changed');
+                const fingerprint = policyHash({ profile: 'public-repository-writer/v1', request: captured, grantedScopes: capability.grantedScopes, policy: first });
+                return {
+                    ...output({ visiblePolicyFit: 'matched', state: 'unknown', conditions: [] }, noRoute('Shared repository evidence grants no override'), true, fingerprint,
+                        ['Observed shared repository write access and effective rules for the exact ref']),
+                    profile: 'public-repository-writer/v1',
+                    normalVisibility: { profile: 'public-repository-writer/v1', fingerprintVersion: 'hosted-authority-fingerprint/v1', state: 'matched' },
+                    effectiveRules: first.sets.flatMap(set => set.rules),
+                };
+            }
             before = await collect();
             const afterCap = await cap.observePublicationCapability(capRequest, signal);
-            if (afterCap.state !== 'matched' || afterCap.credentialInstanceId !== capability.credentialInstanceId || policyCanonical(afterCap.grantedScopes) !== policyCanonical(capability.grantedScopes) || policyObject(latestRepo).fork !== false)
+            if (afterCap.state !== 'matched' || afterCap.profile !== capability.profile || afterCap.credentialInstanceId !== capability.credentialInstanceId || policyCanonical(afterCap.grantedScopes) !== policyCanonical(capability.grantedScopes) || policyObject(latestRepo).fork !== false)
                 throw Error('Native User/grants/visibility/fork state changed during policy observation');
             const after = await collect();
             const signature = (c: Collection) => ({ base: c.base, head: c.head, sets: c.sets, applicable: c.applicable, classic: { rules: c.classic.rules, target: c.classic.target, ...(this.normalPublic ? { admin: c.classic.viewerCanAdminister, direct: c.classic.directRuleId } : {}) } });

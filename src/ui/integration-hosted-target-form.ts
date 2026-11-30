@@ -14,7 +14,7 @@ interface Host extends RecoveryNavigation, ReviewPageHost {
         targetId: string;
     } | undefined>;
 }
-/** Normal public personal-owner GitHub registration; no delegated work or send. */
+/** Public GitHub receiver registration; no delegated work or send. */
 export async function registerHostedTarget(host: Host, c: Controller, projectId: string | null, fixedProject = false) {
     const staged = { projectId: projectId ?? '', ref: '', basisCommit: '', publicationInventory: [] as string[], authorizedDeltaPaths: [] as string[] };
     let completed = false;
@@ -34,7 +34,7 @@ export async function registerHostedTarget(host: Host, c: Controller, projectId:
                 host.guard();
                 return chooseRecoveryEntry(host, host.guard, [{ command: '/repo register', label: 'Register repository identity' }]);
             }
-            const selected = await host.choose('Registered repository identity · public personal-owner GitHub only', [...labels, ...host.navigate ? ['Register repository identity · /repo register'] : [], ...page.nextCursor ? ['Older repositories'] : [], ...newer.length ? ['Newer repositories'] : [], 'Back']);
+            const selected = await host.choose('Registered repository identity · public GitHub only', [...labels, ...host.navigate ? ['Register repository identity · /repo register'] : [], ...page.nextCursor ? ['Older repositories'] : [], ...newer.length ? ['Newer repositories'] : [], 'Back']);
             host.guard();
             if (!selected || selected === 'Back')
                 return;
@@ -53,7 +53,7 @@ export async function registerHostedTarget(host: Host, c: Controller, projectId:
             if (!row)
                 throw Error('Unknown registered repository identity');
             if (row.state !== 'RETAINED' || 'provider' in row.target || row.target.visibility !== 'public') {
-                await host.show('Receiver registration unavailable', 'This form supports an existing public personal-owner GitHub repository only. Gitea, GitLab and private repository integration are not supported by this entry. Unavailable retained identities need inspection through /repo → Registered targets; register the intended supported identity through Register repository.');
+                await host.show('Receiver registration unavailable', 'This form supports existing public GitHub repositories. Gitea, GitLab and private repository integration are not supported by this entry. Unavailable retained identities need inspection through /repo → Registered targets; register the intended supported identity through Register repository.');
                 host.guard();
                 continue;
             }
@@ -140,7 +140,7 @@ export async function registerHostedTarget(host: Host, c: Controller, projectId:
                 throw Error('Original repository identity changed; reopen receiver registration');
         };
         fresh();
-        if (!await showExactReview(host, 'Review exact GitHub integration target', { scope: 'Read the current public personal-owner GitHub identity, existing branch and pinned ancestry through a private native Git client. The credential must identify this registered personal owner; organizations and Bots are unsupported by the normal profile. This records an immutable observed receiver, not current write permission, a work/grant, preparation or send. Exact repeated registration preserves its original target; changed scope refuses replacement. Git and private credential inputs apply to this attempt without changing application settings.', registeredRepositoryId: original.targetId, project, request }, fresh, 'receiver observation', host.locale ?? 'en'))
+        if (!await showExactReview(host, 'Review exact GitHub integration target', { scope: 'Read the public GitHub repository identity, existing branch and pinned ancestry through a private native Git client. Use the credential of the individual GitHub account selected for this receiver. This records an immutable observed receiver, not current write permission, a work/grant, preparation or send. Exact repeated registration preserves its original target; changed scope refuses replacement. Git and private credential inputs apply to this attempt without changing application settings.', registeredRepositoryId: original.targetId, project, request }, fresh, 'receiver observation', host.locale ?? 'en'))
             continue;
         const decision = await host.choose('Confirm GitHub integration target registration', ['Back without registering', 'Register this observed GitHub receiver']);
         fresh();

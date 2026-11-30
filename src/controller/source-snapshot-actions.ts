@@ -1,3 +1,4 @@
+import { unsettledLineageRun } from './run-census.js';
 import { captureSourceNativeProfile, type SourceNativeProfileControls } from './source-native-profile.js';
 import { randomUUID } from 'node:crypto';
 import type { Store } from './store.js';
@@ -180,7 +181,7 @@ export class SourceSnapshotActions {
         this.open();const s=this.h.store,a=original.binding,work=sourceReadWork(s,original.workId),own=runId?this.h.ownsRun(work.id,a.operationId,runId):false;
         if(runId&&!own)throw Error('Exact original read handle unavailable');
         const budgets=s.all("SELECT kind,lim,consumed,reserved FROM budgets WHERE lineage=? AND kind IN ('execution','resolution') ORDER BY kind",work.lineage);
-        const cleanup=s.one(`SELECT 1 AS present FROM runs r JOIN works w ON w.id=r.work WHERE w.lineage=? AND r.id!=? AND (r.phase NOT IN ('SETTLED','INTERRUPTED') OR r.reservation NOT IN ('released','consumed') OR NOT CASE WHEN json_valid(r.data) THEN COALESCE(json_extract(r.data,'$.cleanup') IN ('removed','not-allocated','confirmed','unbound'),0) ELSE 0 END) LIMIT 1`,work.lineage,runId??'');
+        const cleanup=unsettledLineageRun(this.h.store,work.lineage,runId);
         const leases=s.one("SELECT 1 AS present FROM capacity_leases c JOIN works w ON w.id=c.work WHERE w.lineage=? AND c.run!=? AND c.state NOT IN ('RELEASED','CANCELLED') LIMIT 1",work.lineage,runId??'');
         const previews=s.one("SELECT 1 AS present FROM source_branch_previews p JOIN works w ON w.id=p.work WHERE w.lineage=? AND p.state!='SETTLED' LIMIT 1",work.lineage);
         const room=s.one("SELECT COUNT(*) AS used FROM capacity_leases WHERE state IN ('ADMITTED','SETTLING','QUARANTINED')"),queued=s.one("SELECT 1 AS present FROM capacity_leases WHERE state='QUEUED' LIMIT 1");
@@ -529,7 +530,7 @@ export class SourceSnapshotActions {
                         if(!samePreviewDatabaseScope(hold.event.writer,witness) || this.h.busy(a.workId))throw Error('Current source recovery owner/scope unavailable');
                         const work=this.h.store.one('SELECT * FROM works WHERE id=?',a.workId);
                         if(work.state!=='UNKNOWN' || work.source!==a.sourceId || work.epoch!==a.epoch || work.generation!==a.generation)throw Error('Original held work/source changed');
-                        const unsettled=this.h.store.one(`SELECT 1 AS present FROM runs r JOIN works w ON w.id=r.work WHERE w.lineage=? AND (r.phase NOT IN ('SETTLED','INTERRUPTED') OR r.reservation NOT IN ('consumed','released') OR NOT CASE WHEN json_valid(r.data) THEN COALESCE(json_extract(r.data,'$.cleanup') IN ('removed','not-allocated','unbound','confirmed'),0) ELSE 0 END) LIMIT 1`,work.lineage);
+                        const unsettled=unsettledLineageRun(this.h.store,work.lineage);
                         const leases=this.h.store.one("SELECT 1 AS present FROM capacity_leases c JOIN works w ON w.id=c.work WHERE w.lineage=? AND c.state NOT IN ('RELEASED','CANCELLED') LIMIT 1",work.lineage);
                         const previews=this.h.store.one("SELECT 1 AS present FROM source_branch_previews p JOIN works w ON w.id=p.work WHERE w.lineage=? AND p.state!='SETTLED' LIMIT 1",work.lineage);
                         const budgets=this.h.store.all('SELECT kind,lim,consumed,reserved FROM budgets WHERE lineage=?',work.lineage);

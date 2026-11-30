@@ -49,6 +49,9 @@ export class GitHubReadClient {
     branchRules(owner: string, repo: string, name: string, signal?: AbortSignal) {
         return this.collection(`${this.repo(owner, repo)}/rules/branches/${branch(name)}?per_page=100&page=1`, signal);
     }
+    branch(owner: string, repo: string, name: string, signal?: AbortSignal) {
+        return this.get(`${this.repo(owner, repo)}/branches/${branch(name)}`, signal);
+    }
     branchProtection(owner: string, repo: string, name: string, signal?: AbortSignal) {
         return this.get(`${this.repo(owner, repo)}/branches/${branch(name)}/protection`, signal);
     }

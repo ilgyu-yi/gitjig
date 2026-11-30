@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 
 /** Native transport projection only. The scoped controller read remains authoritative. */
 export const nativeResultBytes = 8 * 1024;
-const fullResultBytes = 128 * 1024;
+export const fullResultBytes = 128 * 1024;
 export interface ResultRead {
     resultId: string;
     detail?: 'governed-work-detail/v1';

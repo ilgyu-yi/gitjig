@@ -29,7 +29,7 @@ test('actual SDK ordinary startup captures authority, preserves old and legacy r
  const f=await world(t);
  {
  const cid=f.c.createConversation().conversationId,original=await f.turn(cid);
- assert.deepEqual({...f.c.inspectWork(original.workId).allowance},{limit:32,consumed:1,reserved:0});
+ assert.deepEqual({...f.c.inspectWork(original.workId).allowance},{limit:1000,consumed:1,reserved:0});
  assert.equal(f.c.inspectWorkAllowance(original.workId).resolution.limit,8);
  // Historical limit premise: retained databases are not migrated to the new default.
  f.c.store.run("UPDATE budgets SET lim=8 WHERE lineage=? AND kind='execution'",original.workId);
@@ -37,7 +37,7 @@ test('actual SDK ordinary startup captures authority, preserves old and legacy r
  assert.equal(f.c.inspectConversation(cid).workId,original.workId);
  assert.deepEqual({...f.c.inspectWork(original.workId).allowance},{limit:8,consumed:2,reserved:0});
  const fresh=f.c.createConversation().conversationId,next=await f.turn(fresh);
- assert.deepEqual({...f.c.inspectWork(next.workId).allowance},{limit:32,consumed:1,reserved:0});
+ assert.deepEqual({...f.c.inspectWork(next.workId).allowance},{limit:1000,consumed:1,reserved:0});
  }
  const priorCalls=f.calls;
  {

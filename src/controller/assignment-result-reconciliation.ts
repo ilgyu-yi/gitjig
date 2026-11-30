@@ -1,3 +1,4 @@
+import { matchesPublishedOwnerHandoff, readConfirmedOwnerHandoff, readPendingOwnerHandoff } from './merge-handoff.js';
 import { effectAssignmentProfiles } from './effect-assignment-provenance.js';
 import { sameNativeIdentity } from './native-identity.js';
 import { createHash } from 'node:crypto';
@@ -78,8 +79,13 @@ export function reconcileCompletedAssignmentResults(store: Store, conversationId
             else {
                 const kinds = effectAssignmentProfiles[data.operation];
                 const op = kinds && store.one('SELECT * FROM effect_operations WHERE id=?', data.effectOperationId ?? null);
-                if (!op || op.work !== work.id || op.phase !== 'CONFIRMED' || raw.operationId !== op.id || raw.phase !== 'CONFIRMED') continue;
+                if (!op || op.work !== work.id || raw.operationId !== op.id) continue;
                 const metadata = object(op.data, 1048576);
+                const handoff = data.operation === 'effect-merge' && Object.hasOwn(metadata, 'handoffMode');
+                if (handoff ? !(op.phase === 'CONFIRMED' ? readConfirmedOwnerHandoff(store, op.id, metadata) :
+                    op.phase === 'RESERVED' && readPendingOwnerHandoff(store, op.id, metadata)) ||
+                    !matchesPublishedOwnerHandoff(store, op.id, metadata, raw) :
+                    op.phase !== 'CONFIRMED' || raw.phase !== 'CONFIRMED') continue;
                 const grant = store.one('SELECT root FROM effect_delegations WHERE id=?', op.grant_id);
                 if (!kinds.includes(metadata.kind ?? 'local-git') || metadata.assignmentId !== assignment.id ||
                     metadata.conversationId !== assignment.target || !sameNativeIdentity(metadata.origin?.identity, actor) ||

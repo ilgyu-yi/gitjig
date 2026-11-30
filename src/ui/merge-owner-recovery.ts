@@ -36,7 +36,7 @@ export async function recoverMergeAuthority(host: MergeOwnerRecoveryHost, c: Con
         return false;
     if (!reason.trim() || Buffer.byteLength(reason) > 4096)
         throw Error('Enter a bounded owner ' + action + ' reason');
-    const scope = mode === 'renew' ? 'Renew this same work-only ordinary merge grant for the revived original work epoch. Preserve issuer, target, notification policy, finite limit and cumulative usage. Existing originals retain their old authority until separately reauthorized. No work, operation, model call, execution spend, native request, preparation or send.' : 'Reauthorize this definitely-unsent original using current procedure evidence for the exact originally captured candidate, published head/tree and original owner source. Preserve original operation/work/grant and spent allowances; archive previous authority and clear native preparation and credential readiness. PREPARED only; fresh native preparation and a separate Send remain required. No native request, model call or execution spend.';
+    const scope = mode === 'renew' ? 'Renew this same work-only ordinary merge grant for the revived original work epoch. Preserve issuer, target, notification policy, finite limit and cumulative usage. Existing originals retain their old authority until separately reauthorized. No work, operation, model call, execution spend, native request, preparation or send.' : 'Reauthorize this definitely-unsent original using current procedure evidence for the exact originally captured candidate, published head/tree and original owner source. Preserve original operation/work/grant and spent allowances; archive previous authority and clear native preparation and credential readiness. PREPARED only; fresh native preparation is required before the owner handoff. No native request, model call or execution spend.';
     if (!await showExactReview(host, 'Review original PR merge ' + action, { scope, ...grantRoot ? {} : { operationId: id }, workId: original.workId, targetId: original.targetId, context, reason }, fresh, 'authority only', locale))
         return false;
     const back = 'Back without ' + action, accept = mode === 'renew' ? 'Renew this original PR merge grant' : 'Reauthorize this unsent original PR merge', decision = await host.choose('Confirm original PR merge ' + action, [back, accept]);
@@ -49,7 +49,7 @@ export async function recoverMergeAuthority(host: MergeOwnerRecoveryHost, c: Con
     const result = retainedGrant ?? await host.reauthorize(context as ReturnType<Controller['inspectMergeReauthorization']>, reason, fresh);
     try {
         host.guard();
-        await host.show('Original PR merge ' + action + ' retained · prepare and send separately', JSON.stringify(result, null, 2));
+        await host.show('Original PR merge ' + action + ' retained · prepare the handoff separately', JSON.stringify(result, null, 2));
         host.guard();
     }
     catch (error) {

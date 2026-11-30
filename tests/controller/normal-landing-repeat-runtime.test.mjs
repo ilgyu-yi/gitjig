@@ -73,27 +73,22 @@ async function inspectFirstMergeInTerminal(controller, root, first) {
 }
 
 // Synthetic model/approval decisions; actual SDK, runtime procedures, healthy and
-// adverse checks, HTTPS Git and two distinct native PR merges. Admin fence changes
-// and source sync are EXTERNAL test-operator actions, never agent authority or UI.
-test('two reviewed hosted cycles require explicit external fence transitions and synchronized base ancestry',{timeout:240000},async t=>{
+// adverse checks, HTTPS Git and two distinct PR handoffs. Maintainer merge and
+// source synchronization occur outside the application.
+test('two reviewed hosted cycles preserve colleague branch writes and synchronized base ancestry',{timeout:240000},async t=>{
     for(const name of ['GITJIG_DOCKER_CONFIG_DIRECTORY','GITJIG_RUNTIME_FIXTURE_ROOT']){
         const directory=process.env[name];assert.ok(directory&&path.isAbsolute(directory),'Explicit private '+name+' required');
         assert.equal(await fs.realpath(directory),directory);const stat=await fs.stat(directory);
         assert.ok(stat.isDirectory()&&stat.uid===process.getuid()&&(stat.mode&0o777)===0o700);
     }
     const oldTmp=process.env.TMPDIR,sets=[],f=await subject({normalNative:true,retainSuccess:true,ref:'refs/heads/feature/path',sets,native:{fixtureRoot:process.env.GITJIG_RUNTIME_FIXTURE_ROOT}});
-    let c,branchRest,failure,releaseCurrent=()=>{};const receipts={adminTransitions:[],sourceSync:null,cycles:[]};
+    let c,branchRest,failure,releaseCurrent=()=>{};const receipts={sourceSync:null,cycles:[]};
     try {
         await f.native.command(['update-ref','refs/heads/feature/path',f.native.B]);f.configure();
         const native=await repeatedMergeFixture(t,f.native.receiver,sets);
         branchRest=await cyclePublicationFixture(f.native,sets,'refs/heads/feature/path');
-        const policyFile=path.join(f.native.root,'repeat-enforced-policy.json'),hook=path.join(f.native.root,'repeat-enforce-policy.mjs'),receiveLog=path.join(f.native.root,'repeat-native-receives.jsonl');
-        await fs.writeFile(policyFile,'[]');
-        await fs.writeFile(hook,`import fs from 'node:fs';const sets=JSON.parse(fs.readFileSync(${JSON.stringify(policyFile)},'utf8'));const input=fs.readFileSync(0,'utf8').trim().split('\\n');fs.appendFileSync(${JSON.stringify(receiveLog)},JSON.stringify(input)+'\\n');for(const line of input){const [old,next,ref]=line.split(' ');if(sets.some(s=>s.enforcement==='active'&&s.current_user_can_bypass==='never'&&s.conditions.ref_name.include.includes('~ALL')&&!s.conditions.ref_name.exclude.includes(ref)&&s.rules.some(r=>r.type==='update'||r.type==='creation'&&/^0+$/.test(old)))){process.stderr.write('Native owned policy refused '+ref+'\\n');process.exit(1);}}`);
-        await fs.mkdir(path.join(f.native.receiver,'hooks'),{recursive:true});
-        await fs.writeFile(path.join(f.native.receiver,'hooks/pre-receive'),'#!/bin/sh\nexec '+JSON.stringify(process.execPath)+' '+JSON.stringify(hook)+'\n',{mode:0o700});
-        const fence=native.mergeRules.find(s=>s.rules.some(r=>r.type==='update'));
-        assert.ok(fence);assert.deepEqual(fence.conditions.ref_name,{include:['~ALL'],exclude:['refs/heads/main']});assert.equal(fence.current_user_can_bypass,'never');
+        sets.push(...structuredClone(native.mergeRules));
+        const originalPolicy=structuredClone(sets);
         const transport=['-c','http.sslCAInfo='+f.native.ca,'-c','http.extraHeader=Authorization: Basic '+Buffer.from('x-access-token:'+f.native.token).toString('base64')];
         const gitEnv={PATH:'/opt/homebrew/bin:/usr/bin:/bin',HOME:f.native.root,LANG:'C',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_SYSTEM:'/dev/null',GIT_AUTHOR_NAME:'Owned external operator',GIT_AUTHOR_EMAIL:'operator@example.invalid',GIT_COMMITTER_NAME:'Owned external operator',GIT_COMMITTER_EMAIL:'operator@example.invalid'};
         const runGit=async args=>(await execute(git,args,{env:gitEnv,timeout:10000,maxBuffer:1024*1024})).stdout.trim();
@@ -112,11 +107,6 @@ test('two reviewed hosted cycles require explicit external fence transitions and
             configureOwnedNormalHostedIntegrationFixture(c,{origin:branchRest.origin,token:f.native.token,https:{origin:f.native.origin,caFile:f.native.ca,execPath:f.native.execPath}});
             configureOwnedMergeFixture(c,{origin:native.origin,token:'owned-native-merge-only'});
         }
-        async function rejectPush(sha,ref){
-            let refusal;
-            await assert.rejects(push(sha,ref),error=>{refusal={ref,attempted:sha,exitCode:error.code,stderr:error.stderr};return /Native owned policy refused/.test(error.stderr);});
-            return refusal;
-        }
         async function cycle(number,value,headRef,basis,targets){
             const release=Promise.withResolvers(),held=Promise.withResolvers();releaseCurrent=()=>release.resolve();let calls=0;
             const parent=c.createConversation(), producer=cycleModel(value,(context,turn)=>{
@@ -129,7 +119,7 @@ test('two reviewed hosted cycles require explicit external fence transitions and
                 if(turn===4){const branch=c.store.one("SELECT * FROM effect_operations WHERE target=? AND phase='CONFIRMED'",targets.branchTarget);assert.ok(branch);return{tool:{name:'conversation_merge',arguments:{reviewedAssignmentId:receipt('conversation_assign').assignmentId,targetId:targets.mergeTarget,branchOperationId:branch.id}}};}
                 if(turn===5)return{tool:{name:'conversation_wait',arguments:{resultHandles:[receipt('conversation_merge').assignmentId]}}};
                 if(turn===6)return{tool:{name:'effect_inspect',arguments:{operationId:receipt('conversation_merge').operationId}}};
-                return{text:'Original cycle '+number+' merged; exact native result inspected'};
+                return{text:'Original cycle '+number+' prepared; exact PR handoff inspected'};
             });
             const original=producer.definition.streamSimple;
             const model={...producer,definition:{...producer.definition,streamSimple(m,context,options){
@@ -145,23 +135,17 @@ test('two reviewed hosted cycles require explicit external fence transitions and
             assert.equal(publication.integrationCommit,head);assert.equal((await f.native.command(['rev-parse','refs/heads/main'])).toString().trim(),basis);
             await f.native.command(['merge-base','--is-ancestor',basis,head]);
             const tree=(await f.native.command(['rev-parse',head+'^{tree}'])).toString().trim();assert.equal(publication.tree,tree);
-            sets.splice(0,sets.length,...structuredClone(native.mergeRules));await fs.writeFile(policyFile,JSON.stringify(sets));
-            receipts.adminTransitions.push({operator:'external fixture administrator',action:'activate exact fence after confirmed publication',number,branchOperationId:branch.id,head,basis,fence:structuredClone(sets),at:Date.now()});
-            const adversary=(await f.native.command(['commit-tree',tree,'-p',head],Buffer.from('Forbidden post-fence source update'))).toString().trim();
-            const rejected=await rejectPush(adversary,'refs/heads/'+headRef);
-            const fencedRef='refs/heads/zz-fenced-cycle-'+number;
-            let multiRefRefusal;
-            await assert.rejects(runGit(['--git-dir='+f.native.receiver,...transport,'push','--atomic',f.native.origin+'/owner/repo.git',adversary+':refs/heads/main',adversary+':'+fencedRef]),error=>{multiRefRefusal={exitCode:error.code,stderr:error.stderr,ref:fencedRef};return /Native owned policy refused/.test(error.stderr);});
-            const received=JSON.parse((await fs.readFile(receiveLog,'utf8')).trim().split('\n').at(-1));
-            assert.equal(received.length,2);assert.equal(received[0].split(' ')[2],'refs/heads/main');assert.equal(received[1].split(' ')[2],fencedRef);
-            assert.equal((await f.native.command(['rev-parse','refs/heads/main'])).toString().trim(),basis,'Atomic refusal preserves even the exempt first ref');
-            await assert.rejects(f.native.command(['rev-parse','--verify',fencedRef]),/unknown revision|not a valid|Needed a single|ambiguous/u);
-            multiRefRefusal.received=received;
-            assert.equal((await f.native.command(['rev-parse','refs/heads/'+headRef])).toString().trim(),head);
+            const colleagueRef='refs/heads/colleague-cycle-'+number;
+            await push(basis,colleagueRef);
             release.resolve();const deadline=Date.now()+25000;
             while(!settledRoot(c,parent.conversationId,started.workId,4)){const operations=c.store.all('SELECT * FROM effect_operations WHERE target=?',targets.mergeTarget);if(Date.now()>deadline||operations.some(op=>op.phase==='REFUSED'))throw Error('Cycle '+number+' coordinator did not settle: '+JSON.stringify(operations.map(op=>({id:op.id,phase:op.phase,blocked:JSON.parse(op.data).blocked}))));await new Promise(resolve=>setTimeout(resolve,20));}
-            const merge=c.store.one('SELECT * FROM effect_operations WHERE target=?',targets.mergeTarget);assert.equal(merge.phase,'CONFIRMED');
-            const merged=JSON.parse(merge.data),actual=(await f.native.command(['rev-parse','refs/heads/main'])).toString().trim();assert.equal(merged.mergedCommit,actual);
+            const handoff=c.store.one('SELECT * FROM effect_operations WHERE target=?',targets.mergeTarget);
+            assert.equal(handoff.phase,'RESERVED');assert.equal(c.inspectMerge(handoff.id).ownerHandoff.headCommit,head);
+            await push(head,colleagueRef);
+            assert.equal((await f.native.command(['rev-parse',colleagueRef])).toString().trim(),head);
+            const actual=await native.mergeAsMaintainer(number), observed=await c.reconcileMerge(handoff.id);
+            assert.equal(observed.phase,'CONFIRMED');assert.equal(observed.transportOutcome,null);assert.equal(observed.mergedCommit,actual);
+            const merge=c.store.one('SELECT * FROM effect_operations WHERE id=?',handoff.id);
             assert.equal((await f.native.command(['show','-s','--format=%P',actual])).toString().trim(),basis+' '+head);assert.equal((await f.native.command(['rev-parse',actual+'^{tree}'])).toString().trim(),tree);
             assert.match((await f.native.command(['show',actual+':consumer.cjs'])).toString(),new RegExp('exports='+value));
             assert.equal(c.store.one('SELECT COUNT(*) n FROM budgets WHERE reserved!=0').n,0);assert.equal(c.store.one("SELECT COUNT(*) n FROM capacity_leases WHERE state IN ('QUEUED','ACTIVE','ADMITTED','QUARANTINED')").n,0);
@@ -169,21 +153,16 @@ test('two reviewed hosted cycles require explicit external fence transitions and
             assert.equal(c.inspectChange(assignment.work).reviewReady,true);
             const checks=c.store.all('SELECT * FROM check_runs WHERE work=?',assignment.work);assert.ok(checks.some(check=>check.status==='pass'&&JSON.parse(check.data).caseResults?.complete));
             const history=(await c.getConversationHistory(parent.conversationId)).sessionManager.getEntries();for(const tool of ['conversation_assign','conversation_integrate','conversation_merge','effect_inspect'])assert.ok(history.some(entry=>entry.type==='message'&&entry.message.role==='toolResult'&&entry.message.toolName===tool));
-            const result={number,value,parent:parent.conversationId,workId:started.workId,assignmentWork:assignment.work,targets,basis,head,tree,actual,branch,merge,rejected,multiRefRefusal,checks,roles:c.store.all('SELECT * FROM role_launches WHERE work=?',assignment.work)};
+            const result={number,value,parent:parent.conversationId,workId:started.workId,assignmentWork:assignment.work,targets,basis,head,tree,actual,branch,merge,colleagueRef,checks,roles:c.store.all('SELECT * FROM role_launches WHERE work=?',assignment.work)};
             receipts.cycles.push(result);return result;
         }
         native.addPull(12,'feature/path',3);const firstTargets=await register(f.c,12,'feature/path',f.native.B);await reopen(firstTargets);
         const first=await cycle(12,3,'feature/path',f.native.B,firstTargets);
-        const rejectedCreation=await rejectPush(first.actual,'refs/heads/feature/second');
-        // Fully settle original product execution before external maintenance. The
-        // native administrator disables the unchanged fence, never a source exception.
         await c.ordinaryCore.drain();
         const firstTarget=c.store.one('SELECT * FROM effect_targets WHERE id=?',firstTargets.branchTarget);
         const firstGrant=c.store.one('SELECT * FROM effect_delegations WHERE id=?',first.merge.grant_id);
         receipts.firstMergeTerminal=await inspectFirstMergeInTerminal(c,f.native.root,first);
         c=undefined;
-        sets.find(s=>s.id===fence.id).enforcement='disabled';await fs.writeFile(policyFile,JSON.stringify(sets));
-        receipts.adminTransitions.push({operator:'external fixture administrator',action:'disable same fence after first confirmed endpoint and full drain',after:first.actual,rejectedCreation,fence:structuredClone(sets),at:Date.now()});
         const before=await fs.readFile(path.join(f.source,'consumer.cjs'),'utf8');
         await runGit(['init','--initial-branch=local-original','--template=',f.source]);
         await runGit(['-C',f.source,'add','consumer.cjs','check.cjs']);await runGit(['-C',f.source,'-c','commit.gpgsign=false','commit','-m','Owned pre-sync local snapshot']);
@@ -208,10 +187,10 @@ test('two reviewed hosted cycles require explicit external fence transitions and
         assert.deepEqual(c.store.one('SELECT * FROM effect_targets WHERE id=?',firstTargets.branchTarget),firstTarget);
         assert.deepEqual(c.store.one('SELECT * FROM effect_delegations WHERE id=?',first.merge.grant_id),firstGrant);
         assert.equal(second.basis,first.actual);await f.native.command(['merge-base','--is-ancestor',first.actual,second.head]);
-        assert.equal(native.puts(),2);assert.deepEqual(native.outcomes.map(o=>o.number),[12,13]);assert.ok(native.ci.some(o=>o.number===12&&o.exitCode===0)&&native.ci.some(o=>o.number===13&&o.exitCode===0));
+        assert.equal(native.puts(),0);assert.deepEqual(native.outcomes.map(o=>o.number),[12,13]);assert.ok(native.ci.some(o=>o.number===12&&o.exitCode===0)&&native.ci.some(o=>o.number===13&&o.exitCode===0));
         assert.match(await fs.readFile(path.join(f.source,'consumer.cjs'),'utf8'),/choice: 11/);assert.match(await fs.readFile(path.join(f.source,'consumer.cjs'),'utf8'),/exports=3/,'Second publication and merge do not synchronize original source implicitly');
-        assert.deepEqual(sets.find(s=>s.id===fence.id),fence,'Second merge uses the original exact active fence, no source exception/bypass');
-        receipts.nativeOutcomes=native.outcomes;receipts.nativeCI=native.ci;receipts.supportLimit='External admin disable/reactivate and explicit source sync/new branch are manual prerequisites. Actual owned fixture only; no live-host or ergonomic qualification; no persistent-goal interaction claim.';
+        assert.deepEqual(sets,originalPolicy,'Both handoffs use the same base policy');
+        receipts.nativeOutcomes=native.outcomes;receipts.nativeCI=native.ci;receipts.supportLimit='Owned fixture with explicit maintainer merge and source synchronization. No live-host or installed execution claim.';
         await fs.writeFile(process.env.GITJIG_REPEAT_MERGE_OUTCOME_FILE??path.join(f.native.root,'two-cycle-outcome.json'),JSON.stringify(receipts,null,2),{mode:0o600});
         t.diagnostic('Actual two-cycle procedure/native receipts: '+f.native.root);native.pass();f.pass();
     } catch(error) {failure=error;throw error;} finally {

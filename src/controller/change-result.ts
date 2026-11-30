@@ -95,14 +95,20 @@ export function resultEntries<T>(entries: readonly T[], maximumEntries = 100, ma
     return {entries: visible, total: entries.length, omitted: entries.length - visible.length};
 }
 
-/** The comparison comes from retained worker manifests, not a later original project or artifact read. */
-export function recordedResultChanges(base: {hash: string; data: Record<string, any>}, candidate: {hash: string; data: Record<string, any>}): ChangeResultView['changes'] {
+/** Authenticate the retained worker manifests and their recorded comparison. */
+export function verifiedResultDelta(base: {hash: string; data: Record<string, any>}, candidate: {hash: string; data: Record<string, any>}) {
     const before = validateManifest(base.data.manifest), after = validateManifest(candidate.data.manifest);
     if (hash(effective(before)) !== base.hash || hash(effective(after)) !== candidate.hash)
         throw Error('Selected snapshot manifest identity differs from its recorded version');
     const difference = delta(before, after);
     if (hash(difference) !== hash(candidate.data.delta))
         throw Error('Recorded candidate delta differs from its selected base and candidate manifests');
+    return {before, after, difference};
+}
+
+/** The result roster uses retained metadata and does not read artifact contents. */
+export function recordedResultChanges(base: {hash: string; data: Record<string, any>}, candidate: {hash: string; data: Record<string, any>}): ChangeResultView['changes'] {
+    const {difference} = verifiedResultDelta(base, candidate);
     const entries: ChangeResultView['changes']['entries'] = difference.files.map(file => ({
         path: file.path,
         kind: file.before === null ? 'added' : file.after === null ? 'removed' : file.before === file.after ? 'mode-changed' : 'modified',

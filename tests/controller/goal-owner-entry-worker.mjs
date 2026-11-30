@@ -47,6 +47,48 @@ test('fresh goal creation is pure and actual owner admission captures the origin
     f.pass();
 });
 
+test('an explicit owner input retains its original work allowance recovery until goal resume', async t => {
+    const f = await world(t);
+    const goal = f.c.createGoal({conversationId: f.cid, ...definition, turnLimit: 2});
+    const queued = await f.c.queueConversationInput({conversationId: f.cid,
+        expectedGeneration: f.c.inspectConversation(f.cid).generation, text: 'Use the retained result', mode: 'idle'});
+    const originalInput = () => f.c.inspectConversationInputs(f.cid).find(row => row.inputId === queued.inputId);
+    f.s.run("UPDATE budgets SET lim=consumed WHERE lineage=? AND kind='execution'", f.wid);
+    assert.equal(originalInput().exhaustedGoalWorkId, undefined);
+    const before = f.calls();
+    f.c.startGoal({goalId: goal.goalId, expectedRevision: goal.revision, reconcileInputId: queued.inputId, model: f.model});
+    const blocked = await f.c.waitGoal(goal.goalId);
+    assert.equal(blocked.state, 'BLOCKED');
+    assert.match(blocked.reason, /allowance exhausted/);
+    assert.equal(blocked.startedAttempts, 0);
+    assert.equal(f.calls(), before);
+    assert.equal(originalInput().exhaustedGoalWorkId, f.wid);
+    assert.equal(originalInput().retryEligible, false);
+    assert.equal(originalInput().withdrawEligible, false);
+    const {eventId} = JSON.parse(row(f, goal).data).ownerContinuation;
+    const originalEvent = f.s.one('SELECT data FROM goal_events WHERE id=?', eventId);
+    f.s.run("UPDATE goal_events SET data=json_set(data,'$.inputId','other-input') WHERE id=?", eventId);
+    assert.equal(originalInput().exhaustedGoalWorkId, undefined);
+    f.s.run('UPDATE goal_events SET data=? WHERE id=?', originalEvent.data, eventId);
+
+    f.c.extendWorkAllowance({expected: f.c.inspectWorkAllowance(f.wid), kind: 'execution', additional: 2,
+        reason: 'Allow the original goal request to continue'});
+    assert.equal(originalInput().exhaustedGoalWorkId, undefined);
+    assert.equal(originalInput().queuedGoalContinuation, true);
+    assert.equal(f.calls(), before);
+    let streams = 0;
+    f.setAction(() => ++streams === 1 ? {tool: {name: 'goal_progress', arguments: {disposition: 'need-owner',
+        plan: 'Inspect the retained result', nextAction: 'Await an owner decision', reason: 'Fixture', resultIds: []}}}
+        : {text: 'Original owner input retained'});
+    f.c.startGoal({goalId: goal.goalId, expectedRevision: blocked.revision, reconcileInputId: queued.inputId, model: f.model});
+    const continued = await f.c.waitGoal(goal.goalId);
+    assert.equal(continued.state, 'WAITING_INPUT', continued.reason);
+    assert.equal(continued.startedAttempts, 1);
+    assert.equal(input(f, queued.inputId).state, 'CONSUMED');
+    assert.equal(input(f, queued.inputId).work, f.wid);
+    f.pass();
+});
+
 test('failure inside first owner start rolls back input/source/direction and goal state atomically',async t=>{
     const f=await world(t),g=fresh(f),originalRun=f.s.run.bind(f.s),before=row(f,g),view=f.c.inspectConversation(g.conversationId),sources=f.s.one('SELECT COUNT(*) n FROM sources').n,calls=f.calls();
     const notifications=[],offGoal=f.c.goalCore.subscribe(()=>notifications.push({kind:'goal',inTransaction:f.s.db.isTransaction})),offInteraction=f.c.subscribeInteraction(event=>{if(event.conversationId===g.conversationId)notifications.push({kind:event.type,inTransaction:f.s.db.isTransaction});});

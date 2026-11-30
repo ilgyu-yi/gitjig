@@ -379,7 +379,7 @@ test(replan ? 'explicit replan corrects an erroneous scope and reaches checked i
                         {wait:uiText('en','result.openActions'),...ownerState,queries:acceptedChecks,send:'\r'},
                         ...resumeFromResult.slice(1),
                         {wait:'Resume this original work',...ownerState,queries:acceptedChecks,send:'Resume this original work\r'},
-                        {wait:'Review-ready result recorded',queries:[retainedOwnerDraft],send:'\x07r'},
+                        {wait:'Recorded checks and review passed',queries:[retainedOwnerDraft],send:'\x07r'},
                         {wait:uiText('en','result.ready'),queries:[retainedOwnerDraft],send:'\x1b'},
                         {wait:draft,queries:[retainedOwnerDraft],send:'\x07q'},
                     ]);

@@ -47,11 +47,19 @@ test('branch and merge originals hold the same native receiver in both direction
  s.run('UPDATE effect_operations SET phase=? WHERE id=?','CONFIRMED',op);const prepared=await f.c.prepareOwnerMerge(f.workId,f.targetId,f.branchOperationId);s.run('UPDATE effect_operations SET phase=?,data=json_set(data,\'$.dispatchRun\',1) WHERE id=?','UNKNOWN',prepared.operationId);
  const holds=integrationTransmissionHolds(s,target);assert.ok(holds.some(row=>row.id===prepared.operationId&&row.unavailable===0));assert.equal(f.native.puts(),0);f.native.pass();
 });
-test('send is held until the original can retain its largest native response receipt',async t=>{
- const f=await subject(t);f.grant();const o=await f.c.prepareOwnerMerge(f.workId,f.targetId,f.branchOperationId),merges=f.c.effects.merges;
- assert.deepEqual(merges.inspectDispatch(o.operationId).holds,[]);
- // Controlled historical receipts: 1.5 MiB retained leaves less than one bounded response receipt of room.
- for(const key of ['R-history-1','R-history-2'])f.c.store.run('INSERT INTO effect_receipts VALUES(?,?,?,?)',key,o.operationId,'fixture-history',JSON.stringify({padding:'x'.repeat(786432)}));
- assert.ok(merges.inspectDispatch(o.operationId).holds.includes('Original receipt capacity unavailable'));
- f.pass?.();
+test('owner handoff needs exactly one receipt slot for external observation',async t=>{
+ const f=await subject(t);f.grant();
+ const {operationId}=await f.c.prepareOwnerMerge(f.workId,f.targetId,f.branchOperationId);
+ assert.equal(f.c.inspectMergeReconciliation(operationId).eligible,true);
+ const {n}=f.c.store.one('SELECT COUNT(*) AS n FROM effect_receipts WHERE operation=?',operationId);
+ for(let i=n;i<256;i++)f.c.store.run('INSERT INTO effect_receipts VALUES(?,?,?,?)','R-history-'+i,operationId,'fixture-history','{}');
+ assert.match(f.c.inspectMergeReconciliation(operationId).holds.join(' '),/receipt capacity/);
+ f.c.store.run('DELETE FROM effect_receipts WHERE id=?','R-history-255');
+ assert.equal(f.c.inspectMergeReconciliation(operationId).eligible,true);
+ const external=await f.native.mergeAsMaintainer();
+ const observed=await f.c.reconcileMerge(operationId);
+ assert.equal(observed.mergedCommit,external);
+ assert.equal(observed.transportOutcome,null);
+ assert.equal(f.c.store.one('SELECT COUNT(*) AS n FROM effect_receipts WHERE operation=?',operationId).n,256);
+ f.native.pass();
 });

@@ -2,6 +2,7 @@ import type { Store } from './store.js';
 import { historicalGovernedAssignment } from './assignment-authority.js';
 import { workFamilyUnsettled } from './work-recovery.js';
 import { hash } from './change-files.js';
+import { runCensus, settledRun, standardRunCleanup } from './run-census.js';
 const bounded = (column: string, max: number) => `CASE WHEN length(CAST(${column} AS BLOB))<=${max} THEN ${column} ELSE NULL END`;
 /** One original outgoing task; no current context authority or task is revived here. */
 export function cancelledContextWait(s: Store, work: any, view: any, busy: (id: string) => boolean) {
@@ -33,9 +34,9 @@ export function cancelledContextWait(s: Store, work: any, view: any, busy: (id: 
         s.one('SELECT id FROM effect_operations WHERE work=? LIMIT 1', child.id))
         throw Error('Original task descendants, pending input/goal or native operation require separate recovery');
     const family = s.all('SELECT id,state,epoch,generation FROM works WHERE lineage=? ORDER BY rowid LIMIT 129', child.lineage), budgets = s.all('SELECT kind,lim,consumed,reserved FROM budgets WHERE lineage=? ORDER BY kind', child.lineage);
-    const runs = s.all(`SELECT id,work,phase,reservation,${bounded('data', 65536)} AS data FROM runs WHERE work=? ORDER BY rowid LIMIT 129`, child.id);
+    const runs = runCensus(s, child.id, (run, data) => settledRun(run) && standardRunCleanup(data));
     if (family.length > 128 || workFamilyUnsettled(s, child.lineage, busy) || budgets.length !== 2 || hash(budgets.map(b => b.kind)) !== hash(['execution', 'resolution']) || budgets.some(b => !Number.isSafeInteger(b.lim) || b.lim < 0 || !Number.isSafeInteger(b.consumed) || b.consumed < 0 || b.consumed > b.lim || b.reserved !== 0) ||
-        runs.length > 128 || runs.reduce((n, r) => n + Buffer.byteLength(r.data ?? ''), 0) > 1048576 || runs.some(r => !r.data || !['SETTLED', 'INTERRUPTED'].includes(r.phase) || !['consumed', 'released'].includes(r.reservation) || !['removed', 'not-allocated', 'unbound', 'confirmed'].includes(JSON.parse(r.data).cleanup)) ||
+        !runs.valid ||
         s.one("SELECT c.id FROM capacity_leases c JOIN works w ON w.id=c.work WHERE w.lineage=? AND c.state NOT IN ('RELEASED','CANCELLED') LIMIT 1", child.lineage))
         throw Error('Original inherited task cleanup, producer or finite allowance remains unsettled');
     const receipt = { assignmentId: assignment.id, workId: child.id, childEpoch: child.epoch, childSource: child.source, conversationId: assignment.target, coordinatorWorkId: work.id, proof: saved.proof, cancellationSource: cancellation.id, dependency: dependency[0], previousScheduler: { resource: view.resource, data: view.boundedData } };

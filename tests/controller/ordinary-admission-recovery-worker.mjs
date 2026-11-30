@@ -41,6 +41,36 @@ test('actual ordinary cancellation has explicit same-original admission recovery
  await f.c.queueConversationInput({conversationId:f.cid,expectedGeneration:view.generation,text:'Separate owner continuation after explicit recovery',mode:'idle'});const continued=await f.c.runConversation({conversationId:f.cid,model:f.model});assert.equal(continued.status,'delivered',JSON.stringify(continued));assert.equal(continued.workId,f.wid);assert.equal(f.calls(),2);f.pass();
 });
 
+test('ordinary admission recovery validates and binds every run beyond the former 128-run limit', async t => {
+    const f = await world(t);
+    f.c.recoverOrdinaryWorkAdmission(f.request(), () => {});
+    const turn = async () => {
+        await f.c.queueConversationInput({conversationId: f.cid,
+            expectedGeneration: f.c.inspectConversation(f.cid).generation, text: 'Continue original work', mode: 'idle'});
+        const result = await f.c.runConversation({conversationId: f.cid, model: f.model});
+        assert.equal(result.status, 'delivered');
+        assert.equal(result.workId, f.wid);
+        await f.c.ordinaryCore.drain();
+    };
+    for (let i = 1; i < 129; i++) await turn();
+    await f.c.cancelWork({workId: f.wid});
+    const budget = f.c.inspectWorkAllowance(f.wid).execution;
+    assert.deepEqual(budget, {limit: 1000, consumed: 129, reserved: 0});
+    const original = f.c.inspectOrdinaryWorkRecovery(f.wid);
+    assert.equal(original.eligible, true, JSON.stringify(original.holds));
+    const oldest = f.s.one('SELECT id,data FROM runs WHERE work=? ORDER BY rowid LIMIT 1', f.wid);
+    f.s.run("UPDATE runs SET data=json_set(data,'$.cleanup','unknown') WHERE id=?", oldest.id);
+    assert.equal(f.c.inspectOrdinaryWorkRecovery(f.wid).eligible, false);
+    f.s.run("UPDATE runs SET data=json_set(?,'$.reviewNote','older record changed') WHERE id=?", oldest.data, oldest.id);
+    assert.equal(f.c.inspectOrdinaryWorkRecovery(f.wid).eligible, true);
+    assert.throws(() => f.c.recoverOrdinaryWorkAdmission({...f.request(), expectedContext: original.fingerprint}, () => {}), /changed/);
+    f.c.recoverOrdinaryWorkAdmission(f.request(), () => {});
+    assert.deepEqual(f.c.inspectWorkAllowance(f.wid).execution, budget);
+    await turn();
+    assert.equal(f.c.inspectWorkAllowance(f.wid).execution.consumed, 130);
+    f.pass();
+});
+
 test('ordinary recovery UI Back and reason cancellation are pure; explicit confirmation never dispatches',async t=>{
  const f=await world(t),before=ledger(f.c);
  for(const [choices,inputs]of [[['Review original conversation admission','Back without recovery','Back to work registry'],['Owner reason']],[['Review original conversation admission','Back to work registry'],[undefined]]]){const h=command(f,choices,inputs);await h.run();assert.equal(ledger(f.c),before);}

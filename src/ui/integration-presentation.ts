@@ -13,6 +13,25 @@ const phaseMessages = {
 export function integrationStatus(view: Pick<EffectView, 'phase'>, locale: UiLocale = 'en') {
     return uiText(locale, phaseMessages[view.phase]);
 }
+const outcomeMessages = {
+    PREPARED: 'integration.notice.prepared', REFRESHED: 'integration.notice.prepared',
+    RESERVED: 'integration.notice.reserved', INVOKING: 'integration.notice.invoking',
+    UNKNOWN: 'integration.notice.unknown', REFUSED: 'integration.notice.refused',
+    CONFIRMED: 'integration.notice.confirmationRecorded',
+} as const satisfies Record<EffectView['phase'], MessageId>;
+type RecordedOutcome = Pick<EffectView, 'phase' | 'transportOutcome' | 'observedOutcome' | 'lastAttempt'>;
+const noLaunchRecorded = (view: RecordedOutcome) => view.phase === 'REFUSED' && view.lastAttempt === 'no-launch' &&
+    view.transportOutcome === null && view.observedOutcome === 'not-observed';
+/** Short retained outcome for the composer; receiver confirmation does not resolve an uncertain send. */
+export function integrationOutcomeStatus(view: RecordedOutcome, locale: UiLocale = 'en') {
+    if (noLaunchRecorded(view)) return uiText(locale, 'integration.notice.noLaunch');
+    const receiverConfirmed = view.phase === 'CONFIRMED' && view.observedOutcome === 'contains-integration';
+    if (view.transportOutcome === 'uncertain')
+        return uiText(locale, receiverConfirmed ? 'integration.notice.confirmedUncertain'
+            : view.phase === 'CONFIRMED' ? 'integration.notice.recordedUncertain' : 'integration.notice.uncertain');
+    if (receiverConfirmed) return uiText(locale, 'integration.notice.confirmed');
+    return uiText(locale, outcomeMessages[view.phase]);
+}
 function nextMessage(view: EffectView): Extract<MessageId, `integration.next.${string}`> {
     if (['UNKNOWN', 'INVOKING'].includes(view.phase)) return 'integration.next.read';
     if (view.phase === 'CONFIRMED') return view.transportOutcome === 'uncertain' ? 'integration.next.confirmedUncertain' : 'integration.next.confirmed';
@@ -45,13 +64,18 @@ export function integrationText(original: ReturnType<Controller['inspectRetained
         uiText(locale, 'integration.unavailableNext'),
     ].join('\n') + detail({entry, ...result === undefined ? {} : {result}});
     const field = (id: Extract<MessageId, `integration.field.${string}`>, value: string) => uiText(locale, id) + ': ' + (Buffer.byteLength(value) <= 8192 ? escapeDisplayControls(value) : omitted);
-    const lines = [integrationStatus(view, locale), uiText(locale, nextMessage(view)),
-        field('integration.field.transport', integrationTransportText(view.transportOutcome, locale)),
-        field('integration.field.observed', uiText(locale, observationMessages[view.observedOutcome])), uiText(locale, 'integration.limits'), uiText(locale, 'integration.blockerCount', {count: view.blocked.length}),
+    const noLaunch = noLaunchRecorded(view);
+    const lines = [integrationStatus(view, locale),
+        uiText(locale, noLaunch ? 'integration.noLaunch' : nextMessage(view)),
+        ...(view.blocked.length ? [uiText(locale, 'integration.blockerCount', {count: view.blocked.length}),
+            field('integration.field.blocker', view.blocked[0]!)] : []),
+        field('integration.field.transport', noLaunch ? uiText(locale, 'integration.transport.noLaunch') : integrationTransportText(view.transportOutcome, locale)),
+        field('integration.field.observed', uiText(locale, observationMessages[view.observedOutcome])), uiText(locale, 'integration.limits'),
+        ...(!view.blocked.length ? [uiText(locale, 'integration.blockerCount', {count: 0})] : []),
+        ...view.blocked.slice(1, 8).map(reason => field('integration.field.blocker', reason)),
+        ...view.blocked.length > 8 ? [uiText(locale, 'integration.moreBlockers', { count: view.blocked.length - 8 })] : [],
         field('integration.field.phase', view.phase), field('integration.field.receiver', entry.endpoint), field('integration.field.ref', entry.ref),
         field('integration.field.operation', view.operationId), field('integration.field.work', view.workId),
-        ...view.blocked.slice(0, 8).map(reason => field('integration.field.blocker', reason)),
-        ...view.blocked.length > 8 ? [uiText(locale, 'integration.moreBlockers', { count: view.blocked.length - 8 })] : [],
         ...view.nextAction ? [field('integration.field.guidance', view.nextAction)] : []];
     // Preserve whole identities. The CLI retains the complete original when a
     // summary field or the exact detail block exceeds this existing display scale.

@@ -7,6 +7,8 @@ import {snapshot} from '../controller/integration-registry-fixture.mjs';
 import {uiText} from '../../dist/ui/i18n.js';
 import {browseIntegrations} from '../../dist/ui/integration-browser.js';
 
+const shellQuote=value=>"'"+value.replaceAll("'","'\\''")+"'";
+
 for(const [locale,exitPage] of [['en',1],['ko',2]])test(`closing send review page ${exitPage} returns to the same original in ${locale}`,async t=>{
  const f=await integrationSendWorld(t),before=snapshot(f.c);
  const inspect=f.c.inspectIntegrationDispatch.bind(f.c);
@@ -61,16 +63,147 @@ test('closing a pinned send review returns to its original operation menu',async
 });
 
 for(const configured of [true,false])test('exact original local conditional send through reviewed UI; configured Git='+configured,async t=>{
- const f=await integrationSendWorld(t),before=f.c.inspectIntegrationDispatch(f.op.operationId),original=f.c.store.one('SELECT * FROM effect_operations WHERE id=?',f.op.operationId),grant=f.c.store.all('SELECT * FROM effect_delegations'),sources=f.c.store.all('SELECT * FROM sources');if(!configured)f.c.effects.h.options.effectsProfile=undefined;const notices=[],h=readCommand(f,[...sendChoices],configured?[]:[f.git],{notice:text=>notices.push(text)});await h.run();await h.ui.close();const result=f.c.inspectEffect(f.op.operationId);assert.equal(result.phase,'CONFIRMED',JSON.stringify(result));assert.equal(result.transportOutcome,'native-success');assert.equal(result.observedOutcome,'contains-integration');assert.equal(await f.head(),f.integration);assert.equal(f.c.store.one("SELECT COUNT(*) n FROM effect_receipts WHERE operation=? AND kind='send'",f.op.operationId).n,1);assert.equal(f.c.store.one("SELECT consumed FROM budgets WHERE lineage=? AND kind='execution'",f.op.workId).consumed,before.context.execution.consumed+1);const op=f.c.store.one('SELECT * FROM effect_operations WHERE id=?',f.op.operationId);for(const field of ['work','target','grant_id'])assert.equal(op[field],original[field]);for(const field of ['evidence','expectedBase','integrationCommit','clientRoot','clientInitialized'])assert.deepEqual(JSON.parse(op.data)[field],JSON.parse(original.data)[field]);assert.deepEqual(f.c.store.all('SELECT * FROM effect_delegations'),grant);assert.deepEqual(f.c.store.all('SELECT * FROM sources'),sources);const run=f.c.store.all('SELECT * FROM runs WHERE work=? ORDER BY rowid',f.op.workId).at(-1);assert.equal(run.reservation,'consumed');assert.equal(JSON.parse(run.data).retainedIntegrationRead,undefined);assert.equal(JSON.parse(run.data).cleanup,'removed');assert.equal(h.shown.length,2);assert.deepEqual(notices,['Branch delivery · Integration recorded as confirmed · refs/heads/main · '+f.op.operationId]);assert.equal(f.c.effects.h.options.effectsProfile===undefined,!configured);f.pass();
+ const f=await integrationSendWorld(t),{operationId,workId}=f.op;
+ if(!configured)f.c.effects.h.options.effectsProfile=undefined;
+ const before=f.c.inspectIntegrationDispatch(operationId),original=f.c.store.one('SELECT * FROM effect_operations WHERE id=?',operationId);
+ const grant=f.c.store.all('SELECT * FROM effect_delegations'),sources=f.c.store.all('SELECT * FROM sources'),notices=[];
+ const h=readCommand(f,[...sendChoices],[],{
+  notice:text=>notices.push(text),
+  input:async()=>assert.fail('The reviewed delivery already has its exact Git path'),
+ });
+ try{await h.run();}finally{await h.ui.close();}
+ const result=f.c.inspectEffect(operationId);
+ assert.equal(result.phase,'CONFIRMED',JSON.stringify(result));
+ assert.equal(result.transportOutcome,'native-success');
+ assert.equal(result.observedOutcome,'contains-integration');
+ assert.equal(await f.head(),f.integration);
+ assert.equal(f.c.store.one("SELECT COUNT(*) n FROM effect_receipts WHERE operation=? AND kind='send'",operationId).n,1);
+ assert.equal(f.c.store.one("SELECT consumed FROM budgets WHERE lineage=? AND kind='execution'",workId).consumed,before.context.execution.consumed+1);
+ const op=f.c.store.one('SELECT * FROM effect_operations WHERE id=?',operationId),data=JSON.parse(op.data),originalData=JSON.parse(original.data);
+ for(const field of ['work','target','grant_id'])assert.equal(op[field],original[field]);
+ for(const field of ['evidence','expectedBase','integrationCommit','clientRoot','clientInitialized'])assert.deepEqual(data[field],originalData[field]);
+ assert.deepEqual(f.c.store.all('SELECT * FROM effect_delegations'),grant);
+ assert.deepEqual(f.c.store.all('SELECT * FROM sources'),sources);
+ const run=f.c.store.all('SELECT * FROM runs WHERE work=? ORDER BY rowid',workId).at(-1),runData=JSON.parse(run.data);
+ assert.equal(run.reservation,'consumed');
+ assert.equal(runData.retainedIntegrationRead,undefined);
+ assert.equal(runData.cleanup,'removed');
+ assert.equal(h.shown.length,2);
+ assert.equal(h.shown[0].text.includes(uiText('en','integration.git.previous')+' · '+JSON.stringify(f.git)),!configured);
+ assert.deepEqual(notices,['Receiver confirmed · refs/heads/main · '+operationId]);
+ assert.equal(f.c.effects.h.options.effectsProfile===undefined,!configured);
+ f.pass();
 });
 test('default Back, cancelled binary and pre-admission stale context leave every ledger and receiver unchanged',async t=>{
- const f=await integrationSendWorld(t),before=snapshot(f.c),notices=[],host={notice:text=>notices.push(text)},h=readCommand(f,[...sendChoices.slice(0,3),(title,rows)=>{
+ let launches, binary;
+ const f=await integrationSendWorld(t,{binary:async world=>{
+  launches=path.join(world.root,'git-launches');
+  binary=path.join(world.root,'original-git');
+  await fs.writeFile(binary,'#!/bin/sh\nprintf "git\\n" >> '+shellQuote(launches)+'\nexec '+shellQuote(world.git)+' "$@"\n',{mode:0o700});
+  return binary;
+ }});
+ const originalLaunches=await fs.readFile(launches,'utf8'),before=snapshot(f.c),notices=[],host={notice:text=>notices.push(text)};
+ f.c.effects.h.options.effectsProfile=undefined;
+ const h=readCommand(f,[...sendChoices.slice(0,3),(title,rows)=>{
   assert.ok(title.startsWith('Confirm exact original integration write'));
   assert.equal(rows[0],'Back without sending');
-  for(const value of [f.op.operationId,f.op.workId,'refs/heads/main',f.receiver,'one execution unit'])
+  for(const value of [f.op.operationId,f.op.workId,'refs/heads/main',f.receiver,'one execution unit',uiText('en','integration.git.executable'),binary])
    assert.ok(title.includes(value));
   return rows[0];
- },'Back without action','Back','Close'],[],host);await h.run();await h.ui.close();assert.equal(snapshot(f.c),before);f.c.effects.h.options.effectsProfile=undefined;const cancel=readCommand(f,[...sendChoices],[],host);await cancel.run();await cancel.ui.close();assert.equal(snapshot(f.c),before);const context=f.c.inspectIntegrationDispatch(f.op.operationId);f.c.store.run("UPDATE budgets SET lim=lim+1 WHERE lineage=? AND kind='execution'",f.op.workId);const stale=snapshot(f.c);await assert.rejects(f.c.dispatchRetainedIntegration({operationId:f.op.operationId,expectedContext:context.contextFingerprint,gitProfile:{gitBinary:f.git}}),/context changed/);assert.equal(snapshot(f.c),stale);assert.equal(await f.head(),f.basis);assert.deepEqual(notices,[]);f.pass();
+ },'Back without action','Back','Close'],[],{...host,input:async()=>assert.fail('Back cannot request another Git path')});
+ try{await h.run();}finally{await h.ui.close();}
+ assert.equal(snapshot(f.c),before);
+ const marker=path.join(f.clientRoot,'native-owner.json'),unavailable=marker+'.held';
+ let prompts=0;
+ await fs.rename(marker,unavailable);
+ const cancel=readCommand(f,[...sendChoices],[],{...host,input:async title=>{assert.equal(title,uiText('en','integration.git.send'));prompts++;}});
+ try{await cancel.run();}finally{await cancel.ui.close();await fs.rename(unavailable,marker);}
+ assert.equal(prompts,1);
+ assert.equal(snapshot(f.c),before);
+ const context=f.c.inspectIntegrationDispatch(f.op.operationId);
+ f.c.store.run("UPDATE budgets SET lim=lim+1 WHERE lineage=? AND kind='execution'",f.op.workId);
+ const stale=snapshot(f.c);
+ await assert.rejects(f.c.dispatchRetainedIntegration({operationId:f.op.operationId,expectedContext:context.contextFingerprint,gitProfile:{gitBinary:binary}}),/context changed/);
+ assert.equal(snapshot(f.c),stale);
+ assert.equal(await fs.readFile(launches,'utf8'),originalLaunches);
+ assert.equal(await f.head(),f.basis);
+ assert.deepEqual(notices,[]);
+ f.pass();
+});
+
+test('an unavailable original path keeps the explicit manual review fallback',async t=>{
+ const f=await integrationSendWorld(t),marker=path.join(f.clientRoot,'native-owner.json'),held=marker+'.held';
+ f.c.effects.h.options.effectsProfile=undefined;
+ const before=snapshot(f.c);
+ await fs.rename(marker,held);
+ let prompts=0;
+ const h=readCommand(f,[...sendChoices],[],{input:async title=>{
+  assert.equal(title,uiText('en','integration.git.send'));
+  assert.equal(snapshot(f.c),before);
+  assert.equal(await f.head(),f.basis);
+  prompts++;
+  await fs.rename(held,marker);
+  return f.git;
+ }});
+ try{await h.run();}finally{
+  await h.ui.close();
+  if(!prompts)await fs.rename(held,marker);
+ }
+ assert.equal(prompts,1);
+ assert.ok(!h.shown[0].text.includes(uiText('en','integration.git.previous')));
+ assert.equal(f.c.inspectEffect(f.op.operationId).phase,'CONFIRMED');
+ assert.equal(await f.head(),f.integration);
+ assert.equal(f.c.store.one("SELECT COUNT(*) n FROM effect_receipts WHERE operation=? AND kind='send'",f.op.operationId).n,1);
+ f.pass();
+});
+
+for(const drift of ['review marker','confirmation marker','confirmation source'])test('reviewed initialized Git refuses '+drift+' before another action',async t=>{
+ const f=await integrationSendWorld(t),marker=path.join(f.clientRoot,'native-owner.json'),held=marker+'.held';
+ f.c.effects.h.options.effectsProfile=undefined;
+ const before=snapshot(f.c);
+ const moveMarker=async()=>{await fs.rename(marker,held);changedMarker=true;};
+ let changedMarker=false,expected=before;
+ const h=readCommand(f,[...sendChoices.slice(0,3),async(title,rows)=>{
+  assert.ok(title.includes(uiText('en','integration.git.executable')+' · '+JSON.stringify(f.git)));
+  if(drift==='confirmation marker')await moveMarker();
+  if(drift==='confirmation source'){
+   f.c.store.run('UPDATE works SET generation=generation+1 WHERE id=?',f.op.workId); // Controlled original source drift.
+   expected=snapshot(f.c);
+  }
+  return rows[1];
+ }],[],{
+  input:async()=>assert.fail('A changed reviewed original cannot silently ask for a substitute'),
+  notice:()=>assert.fail('A changed review cannot publish a delivery outcome'),
+  show:async(_title,body,primary)=>{
+   assert.ok(body.includes(uiText('en','integration.git.previous')+' · '+JSON.stringify(f.git)));
+   if(drift==='review marker')await moveMarker();
+   await primary.run();
+  },
+ });
+ try{
+  const expectedError=drift==='confirmation source'?/send context changed/:/reviewed Git executable.*changed/;
+  await assert.rejects(h.run(),expectedError);
+ }finally{await h.ui.close();if(changedMarker)await fs.rename(held,marker);}
+ assert.equal(snapshot(f.c),expected);
+ assert.equal(await f.head(),f.basis);
+ assert.equal(f.c.inspectEffect(f.op.operationId).phase,'RESERVED');
+ f.pass();
+});
+
+test('an explicit different Git profile cannot be superseded by the prepared path',async t=>{
+ const f=await integrationSendWorld(t),different=path.join(f.root,'different-git'),executed=path.join(f.root,'different-git-started');
+ await fs.writeFile(different,'#!/bin/sh\nprintf started > '+shellQuote(executed)+'\nexit 1\n',{mode:0o700});
+ f.c.effects.h.options.effectsProfile={gitBinary:different};
+ const h=readCommand(f,[...sendChoices],[],{input:async()=>assert.fail('Explicit profile must not fall back')});
+ try{await h.run();}finally{await h.ui.close();}
+ assert.ok(!h.shown[0].text.includes(uiText('en','integration.git.previous')));
+ const result=f.c.inspectEffect(f.op.operationId);
+ assert.equal(result.phase,'REFUSED');
+ assert.match(result.blocked.join(' '),/identity mismatch/);
+ assert.equal(await f.head(),f.basis);
+ await assert.rejects(fs.access(executed),{code:'ENOENT'});
+ assert.equal(f.c.store.one("SELECT COUNT(*) n FROM effect_receipts WHERE kind='send'").n,0);
+ f.pass();
 });
 test('genuine unchanged procedure gate refuses synthetic checkpoint without native send or new run',async t=>{const f=await integrationSendWorld(t,{gate:false}),context=f.c.inspectIntegrationDispatch(f.op.operationId),runs=f.c.store.one('SELECT COUNT(*) n FROM runs').n;const result=await f.c.dispatchRetainedIntegration({operationId:f.op.operationId,expectedContext:context.contextFingerprint});assert.equal(result.phase,'REFUSED');assert.ok(result.blocked.length);assert.equal(f.c.store.one('SELECT COUNT(*) n FROM runs').n,runs);assert.equal(f.c.store.one("SELECT COUNT(*) n FROM effect_receipts WHERE kind='send'").n,0);assert.equal(await f.head(),f.basis);f.pass();});
 for(const kind of ['source','commit'])test('native preflight '+kind+' drift refuses before irreversible handoff',async t=>{const f=await integrationSendWorld(t);let current=true;await holdPreflight(f,()=>{if(kind==='source')current=false;else f.c.store.run("UPDATE effect_operations SET data=json_set(data,'$.integrationCommit',?) WHERE id=?",f.basis,f.op.operationId);});const before=f.c.inspectIntegrationDispatch(f.op.operationId),h=readCommand(f,[...sendChoices],[],{isCurrent:()=>current});if(kind==='source')await assert.rejects(h.run(),/source changed/);else await h.run();await h.ui.close();assert.equal(f.c.inspectEffect(f.op.operationId).phase,'REFUSED');assert.equal(await f.head(),f.basis);assert.equal(f.c.store.one("SELECT COUNT(*) n FROM effect_receipts WHERE kind='send'").n,0);assert.equal(Object.hasOwn(JSON.parse(f.c.store.one('SELECT data FROM effect_operations WHERE id=?',f.op.operationId).data),'dispatchRun'),false);assert.equal(f.c.store.one("SELECT consumed FROM budgets WHERE lineage=? AND kind='execution'",f.op.workId).consumed,before.context.execution.consumed+1);f.pass();});

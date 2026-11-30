@@ -149,7 +149,7 @@ export async function browseMergeTargets(host: Host, controller: Controller) {
                 pullRequest: { resourceId: request.resourceId, repository: context.identity.target, number: context.identity.pullNumber, id: context.identity.pullId, nodeId: context.identity.pullNodeId },
                 destinationBranch: context.identity.baseRef,
                 expectedNativeAccountId: context.identity.expectedUserId,
-                scope: 'Read current native PR/account identity and retain its target observation only. No work, grant, procedure standing, merge eligibility, branch write or merge send. The restrictive destination fence and current CI/approvals are checked later, before a separately authorized merge. Exact duplicate registration retains its original target ID; changed identity/ref scope cannot replace it.',
+                scope: 'Read current native PR/account identity and retain its target observation only. No work, grant, procedure standing, merge eligibility, branch write or merge send. Current CI, approvals and exact candidate are checked during a separate read-only handoff review. Exact duplicate registration retains its original target ID; changed identity/ref scope cannot replace it.',
             }, fresh, 'identity reads only', host.locale ?? 'en'))
                 continue;
             const decision = await host.choose('Confirm PR merge target registration', ['Back without registering', 'Register this existing PR identity']);

@@ -8,6 +8,7 @@ import path from 'node:path';
 import { freeze, effective, hash } from '../../dist/controller/change-files.js';
 import { manifestScopeEvidence } from '../../dist/controller/verification-strategies.js';
 import { nativeAdministrativeScopeView, administrativeScopeBaseline } from '../../dist/controller/scope-projection.js';
+import { readSourcePublication } from '../../dist/controller/integration-start.js';
 const strategy = {
     requirementId: 'scope', kind: 'manifest-scope-duty', allowedChangePaths: [
         'consumer.cjs'
@@ -241,4 +242,45 @@ test('later equivalent preparation receipts never change an earlier immutable sc
         }
     };
     assert.throws(() => nativeAdministrativeScopeView(borrowed, 'W', f.base, f.projected, id => f.versions[id]));
+});
+
+test('successive synchronized peer trees account for unchanged author paths and retain explicit protection', async t => {
+    const f = await fixture(t);
+    const file = (path, text) => ({ path, size: Buffer.byteLength(text), sha256: hash(text), mode: 0o644, effectiveMode: 0o600 });
+    const native = files => files.map(({ path, sha256, size }) => ({ path, sha256, size, mode: '100644' }));
+    const initialReadme = file('README.md','base'), updatedReadme = file('README.md','peer update'), updatedAgain = file('README.md','second peer update');
+    const obsolete = file('obsolete.txt','remove me'), peerFile = file('docs/peer.txt','new note'), owner = file('owner.txt','external change');
+    const captured = f.base.data.manifest;
+    captured.files.push(initialReadme, obsolete);
+    const firstAuthor = administrativeScopeBaseline(f.previous.data.manifest);
+    firstAuthor.files.push(initialReadme, obsolete);
+    const firstPeer = [...firstAuthor.files.filter(row=> !['README.md','owner.txt','obsolete.txt'].includes(row.path)), updatedReadme, peerFile, owner];
+    const secondAuthor = {...firstAuthor, files:firstPeer};
+    const secondPeer = [...firstPeer.filter(row=> row.path!=='README.md'),updatedAgain];
+    const baseline = administrativeScopeBaseline(captured,[
+        {previousOperationId:'same-op',before:native(firstAuthor.files),after:native(firstPeer),author:firstAuthor},
+        {previousOperationId:'same-op',before:native(firstAuthor.files),after:native(secondPeer),author:secondAuthor},
+    ],strategy.unchangedPaths);
+    assert.equal(baseline.files.find(row=>row.path==='README.md').sha256,updatedAgain.sha256);
+    assert.equal(baseline.files.some(row=>row.path==='obsolete.txt'),false);
+    assert.equal(baseline.files.find(row=>row.path==='docs/peer.txt').sha256,peerFile.sha256);
+    assert.ok(baseline.directories.some(row=>row.path==='docs'));
+    assert.equal(baseline.files.find(row=>row.path==='owner.txt').sha256,captured.files.find(row=>row.path==='owner.txt').sha256);
+    assert.equal(baseline.files.find(row=>row.path==='consumer.cjs').sha256,captured.files.find(row=>row.path==='consumer.cjs').sha256);
+});
+
+test('historical source publication fingerprint binds native tree evidence and readback', () => {
+    const prior = '2'.repeat(40), tree='3'.repeat(40), basis='1'.repeat(40);
+    const confirmed = {kind:'contains-integration',targetCommit:prior,commands:[]};
+    const operation = {id:'O',work:'W',target:'T',grant_id:'G',phase:'CONFIRMED',data:JSON.stringify({kind:'github-existing-ref',
+        integrationCommit:prior,tree,expectedBase:basis,integrationReceipt:'I',confirmed,evidence:{workId:'W',versions:{candidate:'C'}}})};
+    const integration = {data:JSON.stringify({kind:'candidate',commit:prior,tree,expectedBase:basis,files:[]})};
+    const readback = {data:JSON.stringify(confirmed)};
+    const store = {one(sql){if(sql.includes('effect_operations'))return operation;if(sql.includes("kind='integration'"))return integration;
+        if(sql.includes("kind IN ('readback','reconciliation')"))return readback;return {mode:'ordinary'};}};
+    const exact = readSourcePublication(store,'W','T','O');
+    integration.data=JSON.stringify({...JSON.parse(integration.data),files:[{path:'forged.txt'}]});
+    assert.notEqual(readSourcePublication(store,'W','T','O').fingerprint,exact.fingerprint);
+    readback.data=JSON.stringify({...confirmed,targetCommit:'4'.repeat(40)});
+    assert.throws(()=>readSourcePublication(store,'W','T','O'),/readback receipts do not correspond/);
 });

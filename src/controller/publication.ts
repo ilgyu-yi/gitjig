@@ -881,7 +881,7 @@ export class Publications {
         });
     }
     recover() {
-        for (const run of this.s.all("SELECT * FROM runs WHERE json_extract(data,'$.kind')='publication-judgment' AND phase='INTERRUPTED'")) {
+        for (const run of this.s.all("SELECT * FROM runs WHERE phase='INTERRUPTED' AND CASE WHEN json_valid(data) THEN json_extract(data,'$.kind')='publication-judgment' ELSE 0 END")) {
             const rd = parse(run.data);
             if (rd.operationId) {
                 const op = this.op(rd.operationId);

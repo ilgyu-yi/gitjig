@@ -41,6 +41,70 @@ test('actual stale native B lease refuses overwrite and weak same-target auth ca
  const weak=await fixture({readOnly:true});try{client=await weak.open();await client.fetchHttpsBasis(weak.target,weak.B);const I=await commit(weak.root,path.join(weak.root,'client/client.git'),weak.B,'weak');const p=await client.prepareHttpsForwardSend({operationId:'weak',target:weak.target,expectedBase:weak.B,integrationCommit:I},new AbortController().signal);assert.notEqual((await client.spawnPreparedHttpsForwardSend(p)).transport,'native-success');assert.equal((await command(weak.root,weak.receiver,['rev-parse',weak.target.ref])).toString().trim(),weak.B);}finally{await client?.close();await weak.close();}
 });
 
+test('owned HTTPS reads prove a synchronized source commit and its objects without another receiver update', async () => {
+ const f=await fixture();let client;
+ try {
+  const authored=await commit(f.root,f.receiver,f.B,'reviewed source');
+  const target={...f.target,ref:'refs/heads/source'};
+  await command(f.root,f.receiver,['update-ref',target.ref,authored]);
+  const newEntry=(await command(f.root,f.receiver,['hash-object','-w','--stdin'],Buffer.from('peer change'))).toString().trim();
+  const forTree=async state=>Buffer.concat([await command(f.root,f.receiver,['ls-tree',state]),Buffer.from(`100644 blob ${newEntry}\tpeer.txt\n`)]);
+  const otherTree=(await command(f.root,f.receiver,['mktree'],await forTree(f.B))).toString().trim();
+  const other=(await command(f.root,f.receiver,['commit-tree',otherTree,'-p',f.B],Buffer.from('concurrent target advance'))).toString().trim();
+  await command(f.root,f.receiver,['update-ref',f.target.ref,other,f.B]);
+  const tree=(await command(f.root,f.receiver,['mktree'],await forTree(authored))).toString().trim();
+  const shared=(await command(f.root,f.receiver,['commit-tree',tree,'-p',authored,'-p',other],Buffer.from('synchronized source'))).toString().trim();
+  await command(f.root,f.receiver,['update-ref',target.ref,shared,authored]);
+  client=await f.open();
+  const observed=await client.fetchHttpsPinnedBasis(target,authored);
+  assert.equal(observed.observedBase,shared);
+  await client.fetchHttpsBasis(f.target,other);
+  const proof=await client.verifyHttpsSourceSynchronization(target,authored,other,shared);
+  assert.equal(proof.tree,tree);
+  const current=await client.inspectFetchedHttpsCommit(target,shared);
+  assert.equal(current.tree,tree);
+  assert.equal(current.commit,shared);
+  assert.deepEqual(current.parents,[authored,other]);
+  assert.deepEqual(current.files.map(file=>file.path),['file.txt','peer.txt']);
+  const forged=(await command(f.root,f.receiver,['commit-tree',otherTree,'-p',shared],Buffer.from('unexpected change outside synchronization'))).toString().trim();
+  await command(f.root,f.receiver,['update-ref',target.ref,forged,shared]);
+  await client.fetchHttpsBasis(target,forged);
+  await assert.rejects(client.verifyHttpsSourceSynchronization(target,authored,other,forged),/does not match the clean native merge/);
+  await command(f.root,f.receiver,['update-ref',target.ref,other,forged]);
+  await assert.rejects(client.fetchHttpsPinnedBasis(target,authored));
+  assert.equal(f.requests.filter(row=>row.path.endsWith('/git-receive-pack')).length,0);
+ } finally {await client?.close();await f.close();}
+});
+
+for (const concurrent of [false, true]) test(
+    concurrent ? 'an exact published head already landed by another writer does not establish send causality'
+        : 'conditional HTTPS push lands the exact published head at the authorized base',
+    async () => {
+    const f = await fixture();
+    let client;
+    try {
+        client = await f.open();
+        const head = await commit(f.root, f.receiver, f.B, 'Reviewed PR head');
+        const headRef = { ...f.target, ref: 'refs/heads/reviewed' };
+        await command(f.root, f.receiver, ['update-ref', headRef.ref, head]);
+        await client.fetchHttpsBasis(headRef, head);
+        const input = { operationId: 'indirect-noop', target: f.target, expectedBase: f.B, integrationCommit: head };
+        const prepared = await client.prepareHttpsForwardSend(input, new AbortController().signal);
+        if (concurrent)
+            await command(f.root, f.receiver, ['update-ref', f.target.ref, head, f.B]);
+        const result = await client.spawnPreparedHttpsForwardSend(prepared);
+        assert.equal(result.command.exitCode, 0);
+        if (concurrent)
+            assert.match(result.command.stdout, /\[up to date\]/);
+        assert.equal(result.transport, concurrent ? 'uncertain' : 'native-success');
+        assert.equal((await command(f.root, f.receiver, ['rev-parse', f.target.ref])).toString().trim(), head);
+        assert.equal((await client.reconcileHttpsForward(input)).kind, 'contains-integration');
+    } finally {
+        await client?.close();
+        await f.close();
+    }
+});
+
 
 test('actual invalid CA/redirect/wrong credential and stalled cancellation refuse without fallback',async()=>{
  const f=await fixture(),other=await fixture();let client;

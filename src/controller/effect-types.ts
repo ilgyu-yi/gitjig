@@ -52,6 +52,7 @@ export interface DerivedCandidateInput {
         integrationCommit?: string;
         tree: string;
         receiptId: string;
+        sourceAdvancement?: string;
     };
     effectiveDifferences: readonly {
         path: string;
@@ -82,12 +83,14 @@ export interface DelegateIntegration {
 export type PrepareIntegration = ChangeOperation & {
     targetId: string;
     operationId?: string;
+    previousOperationId?: string;
 };
 export interface EffectView {
     operationId: string;
     workId: string;
     targetId: string;
     phase: 'PREPARED' | 'REFRESHED' | 'RESERVED' | 'INVOKING' | 'CONFIRMED' | 'REFUSED' | 'UNKNOWN';
+    previousOperationId?: string;
     candidateVersion: string | null;
     expectedBase: string | null;
     headCommit: string | null;
@@ -95,6 +98,7 @@ export interface EffectView {
     receiptIds: readonly string[];
     transportOutcome: 'not-started' | 'native-success' | 'native-rejection' | 'uncertain' | null;
     observedOutcome: 'contains-integration' | 'not-observed' | 'unknown';
+    lastAttempt?: 'no-launch';
     blocked: readonly string[];
     nextAction: string;
 }

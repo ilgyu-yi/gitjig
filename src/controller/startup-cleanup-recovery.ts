@@ -5,6 +5,7 @@ import type { Store } from './store.js';
 import { hash } from './change-files.js';
 import { privateFile } from './ownership.js';
 import { isWorkSettlementUnconfirmed } from './work-recovery.js';
+import { runCensus } from './run-census.js';
 import { classifyCreateRejection, classifyLegacyCreateRejection, type CreateRejectionEvidence } from '../execution/create-rejection.js';
 const maxRecordBytes = 65536;
 // A startup run retains the complete captured manifest, unlike its small
@@ -22,7 +23,7 @@ export interface StartupCleanupSnapshot {
     input: Row;
     inputSource: Row;
     run: Row;
-    runs: Row[];
+    runDigest: string;
     observations: Row[];
     observation: Row;
     leases: Row[];
@@ -47,7 +48,7 @@ function noNativeExecution(data: Record<string, any>): boolean {
 function assertRunHistoryBound(store: Store, workId: string): void {
     const size = store.one(`SELECT COUNT(*) AS count,COALESCE(SUM(length(CAST(data AS BLOB))),0) AS bytes,
         COALESCE(MAX(length(CAST(data AS BLOB))),0) AS largest FROM runs WHERE work=?`, workId);
-    if (size.count < 1 || size.count > 128 || size.bytes > maxRunHistoryBytes || size.largest > maxRunRecordBytes)
+    if (size.count < 1 || size.bytes > maxRunHistoryBytes || size.largest > maxRunRecordBytes)
         throw Error('Original startup history exceeds the bounded recovery profile');
 }
 async function readJournal(file: string, directory: string) {
@@ -125,6 +126,9 @@ export function assertUniqueStartupJournal(directory: string, workId: string, ru
 export function assertStartupCleanupSnapshot(store: Store, captured: StartupCleanupSnapshot, expectedJournalDigest = captured.journal.digest): void {
     const workId = captured.work.id, conversationId = captured.conversation.id, runId = captured.run.id;
     assertRunHistoryBound(store, workId);
+    const runs = runCensus(store, workId, () => true, maxRunRecordBytes);
+    if (!runs.valid)
+        throw Error('Original startup history contains an unavailable record');
     const current = {
         work: store.one(`SELECT id,project,source,predecessor,lineage,state,epoch,generation,current_result,${bounded('data', 1048576)} AS data FROM works WHERE id=?`, workId),
         source: store.one(`SELECT id,conversation,${bounded('origin')} AS origin,${bounded('raw', 131072)} AS raw FROM sources WHERE id=?`, captured.source.id),
@@ -132,14 +136,14 @@ export function assertStartupCleanupSnapshot(store: Store, captured: StartupClea
         view: store.one(`SELECT conversation,native_id,work,direction,resource,human_used,archived,${bounded('data')} AS data FROM conversation_state WHERE conversation=?`, conversationId),
         input: store.one(`SELECT id,conversation,generation,work,source,state,mode,${bounded('data')} AS data FROM conversation_inputs WHERE id=?`, captured.input.id),
         inputSource: store.one(`SELECT id,conversation,${bounded('origin')} AS origin FROM sources WHERE id=?`, captured.inputSource.id),
-        runs: store.all(`SELECT id,work,epoch,generation,phase,staging,reservation,${bounded('data', maxRunRecordBytes)} AS data FROM runs WHERE work=? ORDER BY rowid LIMIT 129`, workId),
+        runDigest: runs.digest,
         observations: store.all(`SELECT id,run,${bounded('data')} AS data FROM observations WHERE run=? ORDER BY rowid LIMIT 2`, runId),
         leases: store.all(`SELECT id,work,run,epoch,sequence,state,${bounded('data')} AS data FROM capacity_leases WHERE run=? LIMIT 2`, runId),
         budgets: store.all('SELECT * FROM budgets WHERE lineage=? ORDER BY kind', captured.work.lineage),
     };
     const expected = {
         work: captured.work, source: captured.source, conversation: captured.conversation, view: captured.view,
-        input: captured.input, inputSource: captured.inputSource, runs: captured.runs, observations: captured.observations,
+        input: captured.input, inputSource: captured.inputSource, runDigest: captured.runDigest, observations: captured.observations,
         leases: captured.leases, budgets: captured.budgets,
     };
     if (hash(current) !== hash(expected) ||
@@ -199,9 +203,9 @@ export async function inspectStartupCleanupRecovery(store: Store, home: string, 
             store.one('SELECT work FROM change_state WHERE work=?', workId))
             throw Error('Original work has dependent work, a goal or external-operation obligations');
         assertRunHistoryBound(store, workId);
-        const runs = store.all(`SELECT id,work,epoch,generation,phase,staging,reservation,${bounded('data', maxRunRecordBytes)} AS data FROM runs WHERE work=? ORDER BY rowid LIMIT 129`, workId);
-        const run = runs.at(-1)!;
-        const runData = object(run.data);
+        const run = store.one(`SELECT id,work,epoch,generation,phase,staging,reservation,${bounded('data', maxRunRecordBytes)} AS data
+            FROM runs WHERE work=? ORDER BY rowid DESC LIMIT 1`, workId);
+        const runData = object(run?.data);
         review.runId = run.id;
         if (run.phase !== 'UNKNOWN' || run.reservation !== 'consumed' || run.epoch !== work.epoch ||
             run.generation !== work.generation ||
@@ -210,13 +214,12 @@ export async function inspectStartupCleanupRecovery(store: Store, home: string, 
             runData.outcome !== 'unavailable' || !String(runData.cleanup).startsWith('quarantined') ||
             !runData.attainedCapture || !runData.manifest || !noNativeExecution(runData))
             throw Error('Original run is not a capture-complete failed startup before native execution');
-        for (const prior of runs.slice(0, -1)) {
-            const priorData = object(prior.data);
-            if (prior.phase !== 'SETTLED' || !['consumed', 'released'].includes(prior.reservation) ||
-                priorData.kind !== 'ordinary-conversation' || priorData.conversation !== conversationId ||
-                priorData.outcome !== 'unavailable' || !clean.has(priorData.cleanup) || !noNativeExecution(priorData))
-                throw Error('An earlier original run has execution or cleanup obligations');
-        }
+        const runs = runCensus(store, workId, (prior, priorData) => prior.id === run.id ||
+            prior.phase === 'SETTLED' && ['consumed', 'released'].includes(prior.reservation) &&
+            priorData.kind === 'ordinary-conversation' && priorData.conversation === conversationId &&
+            priorData.outcome === 'unavailable' && clean.has(priorData.cleanup) && noNativeExecution(priorData), maxRunRecordBytes);
+        if (!runs.valid)
+            throw Error('An earlier original run has execution or cleanup obligations or is unavailable');
         const input = store.one(`SELECT id,conversation,generation,work,source,state,mode,${bounded('data')} AS data FROM conversation_inputs WHERE id=?`, runData.initialInputId);
         const inputData = object(input?.data);
         const inputSource = store.one(`SELECT id,conversation,${bounded('origin')} AS origin FROM sources WHERE id=?`, input.source);
@@ -268,7 +271,7 @@ export async function inspectStartupCleanupRecovery(store: Store, home: string, 
             !Number.isSafeInteger(budget.lim) || !Number.isSafeInteger(budget.consumed) || budget.consumed < 0 ||
             budget.consumed > budget.lim || budget.reserved !== 0))
             throw Error('Original spent allowance or shared reservations are unsettled');
-        captured = { work, source, conversation, view, input, inputSource, run, runs, observations, observation, journal, leases, budgets, evidence };
+        captured = { work, source, conversation, view, input, inputSource, run, runDigest: runs.digest, observations, observation, journal, leases, budgets, evidence };
     }
     catch (error) {
         holds.push(error instanceof Error ? error.message : 'Original startup cleanup evidence unavailable');

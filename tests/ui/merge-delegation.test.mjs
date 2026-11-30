@@ -6,7 +6,7 @@ const readCommand=(f,choices,inputs=[],extra={})=>readRepositoryCommand(f,choice
 const tables=['works','change_state','runs','sources','budgets','capacity_leases','effect_operations','effect_delegations','effect_receipts','authority_observations'];
 const snapshot=c=>JSON.stringify(tables.map(name=>[name,c.store.all('SELECT * FROM '+name+' ORDER BY rowid')]));
 async function world(t){const f=await subject(t);return {...f,conversation:f.c.createConversation().conversationId};}
-const choices=(f,decision='Delegate PR merge and its notifications to this work')=>['PR merge targets','P · owner/repo','Delegate ordinary PR merge to owner work',(_title,rows)=>rows.find(row=>row.includes(f.workId)),decision,'Back','Back','Close'];
+const choices=(f,decision='Delegate PR handoff preparation to this work')=>['PR merge targets','P · owner/repo','Delegate ordinary PR merge to owner work',(_title,rows)=>rows.find(row=>row.includes(f.workId)),decision,'Back','Back','Close'];
 const request=(f,context=f.c.inspectMergeDelegation(f.workId,f.targetId),limit=2)=>({workId:f.workId,targetId:f.targetId,operationLimit:limit,notifications:'allow-merge-notifications',expectedContext:context.fingerprint});
 
 test('public /repo records only separate finite merge authority and keeps exact used original on repeat',async t=>{

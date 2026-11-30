@@ -4,12 +4,14 @@ import type { NativeIdentity } from './interaction-types.js';
 import type { PreparedContextComparison } from './input-context.js';
 import type { Store } from './store.js';
 import { sameNativeIdentity } from './native-identity.js';
-import { explicitWaitResultPrefix } from './consumed-wait.js';
+import { explicitWaitResultPrefix } from './wait-input.js';
 import { parseUniqueJson } from '../workflow/json.js';
+import { goalTextIssue, goalTextLimits } from './goal-definition.js';
 
 type UserMessage = Extract<AgentSession['messages'][number], { role: 'user' }>;
 export type CapturedInputPresentation = { text: string; fileCount: number };
 export type NativeInputPresentation = CapturedInputPresentation | { kind: 'goal-start'; objective: string }
+    | { kind: 'goal-author'; objective: string; ordinal: number }
     | { kind: 'wait-resume'; failedOutcomes?: number };
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -59,6 +61,69 @@ function originalPlainInput(store: Store, conversationId: string, runId: string,
           AND s.raw=i.text`, runId, conversationId, sessionId, conversationId);
 }
 
+function acceptedGoalObjective(definition: any, fingerprint: string): string | undefined {
+    const objective = definition?.objective, criteria = definition?.criteria;
+    if (goalTextIssue(objective, goalTextLimits.objective) || !Array.isArray(criteria) || !criteria.length || criteria.length > 16 ||
+        criteria.some(value => goalTextIssue(value, goalTextLimits.criterion))) return;
+    return digest(JSON.stringify({objective, criteria})) === fingerprint ? objective : undefined;
+}
+
+/** A generated input's authority-free label follows its actual author admission and accepted definition. */
+function readGeneratedGoalAuthor(store: Store, conversationId: string, inputId: string, runId?: string) {
+    try {
+        const row = store.one(`SELECT a.id,a.goal,a.ordinal,a.run,a.revision,a.data AS attempt,g.data AS currentGoal,r.work,s.origin
+            FROM conversation_inputs i JOIN sources s ON s.id=i.source AND s.conversation=i.conversation AND s.raw=i.text
+            JOIN goal_attempts a ON a.id=(SELECT id FROM goal_attempts WHERE input=i.id AND conversation=i.conversation AND kind='author' AND goal=
+                CASE WHEN length(CAST(s.origin AS BLOB))<=65536 AND json_valid(s.origin) THEN json_extract(s.origin,'$.goalId') END
+                ${runId === undefined ? '' : 'AND run=?'} ORDER BY ordinal LIMIT 1)
+            JOIN goals g ON g.id=a.goal AND g.conversation=i.conversation
+            JOIN runs r ON r.id=a.run
+            WHERE i.id=? AND i.conversation=?
+              AND length(CAST(i.text AS BLOB))<=131072 AND length(CAST(a.data AS BLOB))<=1048576
+              AND length(CAST(g.data AS BLOB))<=1048576 AND length(CAST(s.origin AS BLOB))<=65536
+              AND CASE WHEN json_valid(r.data) THEN json_extract(r.data,'$.kind')='ordinary-conversation' AND
+                  json_extract(r.data,'$.conversation')=i.conversation AND json_extract(r.data,'$.initialInputId')=i.id END`,
+        ...(runId === undefined ? [] : [runId]), inputId, conversationId);
+        if (!row || !Number.isSafeInteger(row.ordinal) || row.ordinal < 1 || !Number.isSafeInteger(row.revision) || row.revision < 1) return;
+        const origin = JSON.parse(row.origin), attempt = JSON.parse(row.attempt), identity = attempt?.identity, owner = attempt?.ownerContinuation;
+        if (origin?.kind !== 'goal-continuation' || origin.goalId !== row.goal || !Number.isSafeInteger(origin.revision) ||
+            origin.revision < 1 || origin.revision > row.revision ||
+            typeof origin.event !== 'string' || !origin.event || !identity || !Number.isSafeInteger(identity.generation) || identity.generation < 1 ||
+            !Number.isSafeInteger(identity.directionRevision) || identity.directionRevision < 1 ||
+            !sameNativeIdentity(identity, {conversationId, workId: row.work, runId: row.run, launchId: null,
+                generation: identity.generation, directionRevision: identity.directionRevision, initialInputId: inputId}) ||
+            owner?.version !== 1 || owner.goalId !== row.goal || owner.goalRevision !== row.revision || owner.conversationId !== conversationId ||
+            typeof owner.eventId !== 'string' || !owner.eventId || owner.eventId.length > 150 ||
+            typeof owner.definitionHash !== 'string' || !/^[a-f0-9]{64}$/u.test(owner.definitionHash) ||
+            !Number.isSafeInteger(owner.turnLimit) || owner.turnLimit < row.ordinal) return;
+        const retainedEvent = store.one(`SELECT rowid AS sequence,id,goal,kind,data FROM goal_events WHERE id=? AND goal=? AND kind='owner-resume'
+            AND length(CAST(data AS BLOB))<=65536`, owner.eventId, row.goal);
+        if (!retainedEvent) return;
+        const {sequence, ...event} = retainedEvent;
+        if (digest(JSON.stringify(event)) !== owner.eventFingerprint) return;
+        const decision = JSON.parse(event.data);
+        if (decision?.version !== 1 || decision.conversationId !== conversationId || decision.acceptedGoalRevision !== row.revision ||
+            decision.definitionHash !== owner.definitionHash || decision.turnLimit !== owner.turnLimit || decision.uid !== process.getuid?.()) return;
+
+        const result = (objective: string) => ({objective, ordinal: row.ordinal as number, attemptId: row.id as string, identity: identity as NativeIdentity});
+        const current = acceptedGoalObjective(JSON.parse(row.currentGoal), owner.definitionHash);
+        if (current !== undefined) return result(current);
+        // The first definition change after this decision retains the exact
+        // definition then in force. Later events cannot substitute for it.
+        const change = store.one(`SELECT CASE WHEN length(CAST(data AS BLOB))<=65536 THEN data END AS data
+            FROM goal_events WHERE goal=? AND rowid>? AND kind='owner-definition' ORDER BY rowid LIMIT 1`, row.goal, sequence);
+        const saved = change?.data && JSON.parse(change.data);
+        if (!saved || saved.uid !== decision.uid) return;
+        const objective = acceptedGoalObjective(saved.previous, owner.definitionHash);
+        if (objective !== undefined) return result(objective);
+    } catch { /* Unavailable original evidence leaves the literal input. */ }
+}
+
+export function readGeneratedGoalObjective(store: Store, conversationId: string, inputId: string, runId?: string): {objective: string; ordinal: number} | undefined {
+    const author = readGeneratedGoalAuthor(store, conversationId, inputId, runId);
+    return author && {objective: author.objective, ordinal: author.ordinal};
+}
+
 /** Classify only the exact ordered operands of the admitted host continuation. */
 function failedWaitOutcomeCount(text: string, handles?: readonly unknown[], results?: readonly unknown[]): number | undefined {
     if (!text.startsWith(explicitWaitResultPrefix)) return;
@@ -93,11 +158,17 @@ export function observeHostInputPresentation(store: Store, identity: NativeIdent
         if (!input || input.id !== identity.initialInputId || input.generation !== identity.generation || input.text !== text)
             return;
         const origin = JSON.parse(input.origin);
-        let kind: 'goal-start' | 'wait-resume';
+        let kind: 'goal-start' | 'goal-author' | 'wait-resume';
+        let goalAuthor: {attemptId: string; identitySha256: string; ordinal: number} | undefined;
         let failedOutcomes: number | undefined;
         if (origin.kind === 'owner-conversation-input' && input.goalStart &&
             readOriginalGoalObjective(store, identity.conversationId, input)) {
             kind = 'goal-start';
+        } else if (origin.kind === 'goal-continuation') {
+            const author = readGeneratedGoalAuthor(store, identity.conversationId, input.id, identity.runId);
+            if (!author || !sameNativeIdentity(author.identity, identity)) return;
+            kind = 'goal-author';
+            goalAuthor = {attemptId: author.attemptId, identitySha256: digest(JSON.stringify(author.identity)), ordinal: author.ordinal};
         } else if (origin.kind === 'agent-conversation-input' && origin.actor) {
             const row = store.one(`SELECT json_extract(data,'$.explicitContinuation') AS wait FROM conversation_state
                 WHERE conversation=? AND length(CAST(data AS BLOB))<=131072 AND json_valid(data)`, identity.conversationId);
@@ -113,6 +184,7 @@ export function observeHostInputPresentation(store: Store, identity: NativeIdent
             failedOutcomes = failedWaitOutcomeCount(input.text, wait.waitHandles, wait.resultIds);
         } else return;
         observeInputEntry(store, identity, manager, message, text, { kind, inputId: input.id, sourceId: input.source, originSha256: digest(input.origin),
+            ...goalAuthor,
             ...(failedOutcomes ? {failedOutcomes} : {}) });
     } catch { /* Optional presentation evidence must not affect native input accounting. */ }
 }
@@ -125,7 +197,7 @@ export function readNativeInputPresentation(store: Store, conversationId: string
         const receipt = JSON.parse(observation.data);
         if (receipt.kind === 'captured-input-presentation')
             return readCapturedInputPresentation(store, conversationId, sessionId, entryId, nativeText);
-        if (!['goal-start', 'wait-resume'].includes(receipt.kind) || digest(nativeText) !== receipt.nativeTextSha256)
+        if (!['goal-start', 'goal-author', 'wait-resume'].includes(receipt.kind) || digest(nativeText) !== receipt.nativeTextSha256)
             return;
         const input = originalPlainInput(store, conversationId, observation.run, sessionId);
         if (!input || input.id !== receipt.inputId || input.source !== receipt.sourceId || input.text !== nativeText || digest(input.origin) !== receipt.originSha256)
@@ -139,6 +211,12 @@ export function readNativeInputPresentation(store: Store, conversationId: string
         if (receipt.kind === 'goal-start' && origin.kind === 'owner-conversation-input' && input.goalStart) {
             const objective = readOriginalGoalObjective(store, conversationId, input);
             if (objective) return { kind: 'goal-start', objective };
+        }
+        if (receipt.kind === 'goal-author' && origin.kind === 'goal-continuation') {
+            const author = readGeneratedGoalAuthor(store, conversationId, input.id, observation.run);
+            if (author && author.attemptId === receipt.attemptId && author.ordinal === receipt.ordinal &&
+                digest(JSON.stringify(author.identity)) === receipt.identitySha256)
+                return {kind: 'goal-author', objective: author.objective, ordinal: author.ordinal};
         }
     } catch { return undefined; }
 }

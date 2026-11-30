@@ -35,7 +35,7 @@ for(const automatic of [process.env.GITJIG_REENTRY_CASE==='automatic'])test((aut
  const home=path.join(root,'home'),project=path.join(root,'project');await fs.mkdir(project);
  const original='module.exports=2;\n',checker=withValueCases("const value=require('./consumer.cjs');console.log(JSON.stringify({version:1,assertions:[{id:'three',passed:value===3,actual:String(value)}]}));\n");
  await fs.writeFile(path.join(project,'consumer.cjs'),original);await fs.writeFile(path.join(project,'check.cjs'),checker);
- const report={kind:'public-governed-reentry-runtime/v2',automatic,root,runtimeProfile,daemon,learnedModel:false,model:{contextWindow:100000,maxTokens:20000},initialLimits:{execution:32,resolution:8,assignments:1},roles:[],observations:[],complete:false};
+ const report={kind:'public-governed-reentry-runtime/v2',automatic,root,runtimeProfile,daemon,learnedModel:false,model:{contextWindow:100000,maxTokens:20000},initialLimits:{execution:1000,resolution:8,assignments:1},roles:[],observations:[],complete:false};
  const oldTemp=process.env.TMPDIR,oldFetch=globalThis.fetch;process.env.TMPDIR=path.join(home,'artifacts');let c,primaryError,networkCalls=0,release;const held=new Promise(resolve=>{release=resolve;});let entered;const ready=new Promise(resolve=>{entered=resolve;});
  globalThis.fetch=async()=>{networkCalls++;throw Error('No network provider in controlled reentry qualification');};
  try{
@@ -47,7 +47,7 @@ for(const automatic of [process.env.GITJIG_REENTRY_CASE==='automatic'])test((aut
   const retainInitial=()=>{
   assignment=s.one('SELECT * FROM conversation_assignments WHERE source_conversation=?',parent);assert.ok(assignment);assert.equal(assignment.state,'UNAVAILABLE');assert.ok(assignment.work);
   initial=c.inspectChange(assignment.work);assert.equal(initial.phase,'BLOCKED');assert.equal(initial.planVersion,null);assert.equal(initial.candidateVersion,null);assert.equal(initial.occurrences.length,1);assert.match(initial.blocked.join(),/original proposal validation at handoff/);
-  assert.deepEqual({execution:initial.execution.limit,resolution:initial.resolution.limit},{execution:32,resolution:8});assert.equal(initial.execution.reserved,0);assert.equal(initial.resolution.reserved,0);
+  assert.deepEqual({execution:initial.execution.limit,resolution:initial.resolution.limit},{execution:1000,resolution:8});assert.equal(initial.execution.reserved,0);assert.equal(initial.resolution.reserved,0);
   outputs=s.all('SELECT o.* FROM role_outputs o JOIN role_launches l ON l.id=o.launch WHERE l.work=? ORDER BY o.rowid',assignment.work);occurrences=s.all('SELECT * FROM finding_occurrences WHERE work=?',assignment.work);originalBudget=s.all('SELECT * FROM budgets WHERE lineage=(SELECT lineage FROM works WHERE id=?) ORDER BY kind',assignment.work);originalWork=s.one('SELECT * FROM works WHERE id=?',assignment.work);
   assert.equal(outputs.length,3);assert.equal(s.one('SELECT COUNT(*) n FROM check_runs WHERE work=?',assignment.work).n,0);
   report.initial={assignmentId:assignment.id,workId:assignment.work,base:initial.baseVersion,phase:initial.phase,execution:initial.execution,resolution:initial.resolution,outputs:outputs.map(row=>({id:row.id,sha256:sha(JSON.stringify(row))})),occurrences:occurrences.map(row=>({id:row.id,sha256:sha(JSON.stringify(row))}))};
@@ -115,7 +115,7 @@ for(const automatic of [process.env.GITJIG_REENTRY_CASE==='automatic'])test((aut
   for(const row of occurrences){assert.deepEqual(s.one('SELECT * FROM finding_occurrences WHERE id=?',row.id),row);assert.equal(JSON.parse(s.one('SELECT data FROM obligations WHERE id=?',row.id).data).state,'resolved');}
   const currentWork=s.one('SELECT * FROM works WHERE id=?',assignment.work);for(const key of ['id','lineage','source','epoch','generation','predecessor'])assert.equal(currentWork[key],originalWork[key]);
   const currentBudget=s.all('SELECT * FROM budgets WHERE lineage=? ORDER BY kind',originalWork.lineage);for(const old of originalBudget){const now=currentBudget.find(row=>row.kind===old.kind);assert.equal(now.lim,old.lim);assert.ok(now.consumed>=old.consumed);assert.equal(now.reserved,0);}
-  assert.ok(final.execution.consumed>initial.execution.consumed);assert.equal(final.execution.limit,32);assert.equal(final.resolution.limit,8);
+  assert.ok(final.execution.consumed>initial.execution.consumed);assert.equal(final.execution.limit,1000);assert.equal(final.resolution.limit,8);
   assert.equal(await fs.readFile(path.join(project,'consumer.cjs'),'utf8'),original);assert.equal(await fs.readFile(path.join(project,'check.cjs'),'utf8'),checker);
   const candidate=c.changeCore.version(final.candidateVersion);assert.equal(await fs.readFile(path.join(candidate.artifact,'consumer.cjs'),'utf8'),'module.exports=3;\n');assert.equal(await fs.readFile(path.join(candidate.artifact,'check.cjs'),'utf8'),checker);
   report.final={assignment:finalAssignment,workId:final.workId,phase:final.phase,reviewReady:final.reviewReady,checks:final.checks,execution:final.execution,resolution:final.resolution,candidate:final.candidateVersion,dispositions:final.dispositions};

@@ -8,9 +8,12 @@ Enable developers and agents to carry software changes from intent to completion
 
 Provide a coherent workflow through three independently useful levels: agent-level support for agent-driven work, local-level support for developer work, and repo-level support for repository governance. Their combination must preserve a usable end-to-end path rather than accumulate disconnected mechanisms.
 
+Support shared repositories as a normal environment for development and repository administration.
+
 ## M2. Success
 
 - Work has a clear entry and a coherent path through completion, interruption, and resumption.
+- While one change proceeds, other contributors can continue to develop, review, and publish their own changes under the repository’s rules.
 - Changes fulfill agreed intent, receive meaningful verification and independent review, and leave evidence sufficient to explain their acceptance.
 - Developers and repository administrators can use local and repo capabilities without adopting agent-specific procedures.
 - Users can delegate sustained agent-driven development through merge. Contractual procedure completion establishes the agent's scoped representative standing; actual owner permissions and explicit delegation bound the actions it may then perform.
