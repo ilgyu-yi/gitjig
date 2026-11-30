@@ -1,6 +1,13 @@
 /** Authored product copy. Keep IDs and parameters in sync across locales. */
 import type { en } from './en.js';
 export const ko: Record<keyof typeof en, string> = {
+    "task.otherDelegatedActive": "다른 하위 작업은 실행 중",
+    "delegated.responseTimeout": "조사 중단: 응답 시간 제한",
+    "delegated.responseTimeoutLimit": "설정된 응답 시간 제한: {seconds}초",
+    "delegated.reportRequired": "조사 종료: 상위 대화에 보낼 보고서 누락",
+    "delegated.executionUnavailable": "조사 종료: 사용할 수 있는 결과 없음",
+    "delegated.ordinaryFailurePreserved": "이 조사는 완료되지 않았습니다. 원래 실행 기록과 사용량은 보존했습니다. 자동 재시도하지 않았습니다. 다른 작업의 진행 여부는 대화 상태에 별도로 표시됩니다.",
+    "delegated.ordinaryFailureNext": "아래 보존된 상세 기록을 확인하세요. 이 화면에서는 같은 작업을 재시도할 수 없습니다. 메인 대화에 직접 조사를 요청하거나 새 범위의 작업을 명시적으로 요청할 수 있습니다. 새 작업은 기존 결과의 복구가 아닙니다.",
     "review.pageTitle": "{title} · {page}/{pages}쪽 · {suffix}",
     "workRecovery.allowanceChanged": "작업이나 공유 한도가 바뀌었습니다. 한도를 늘리려면 /work를 다시 여세요.",
     "workRecovery.limitInvalid": "변경 후 한도는 안전한 정수 범위 안에 있어야 합니다. 한도는 변경되지 않았습니다.",
@@ -1233,6 +1240,8 @@ export const ko: Record<keyof typeof en, string> = {
     "task.check.settling": "검사 후 정리 중 · {id}",
     "task.relatedAttention": "관련 대화 {count}개 복구 확인 필요",
     "task.relatedActive": "관련 작업 {count}개 진행 중",
+    "task.awaitedCounts": "위임: {running}개 진행 · {returned}개 결과 도착 · {stopped}개 중단",
+    "task.awaitedPending": "{count}개 대기 또는 확인 필요",
     "task.awaiting": "결과 대기: {targets}",
     "task.awaitedTarget": "기다리는 작업 {target} · {status}",
     "task.awaitedMore": "외 {count}개 작업 결과 대기",
@@ -2773,6 +2782,9 @@ export const ko: Record<keyof typeof en, string> = {
     "delegated.openRuntime": "이 작업의 실행 환경 설정 열기",
     "delegated.openCoordinator": "원래 코디네이터 열기",
     "delegated.originalCoordinator": "이 작업을 맡긴 대화 · {id}. 대화를 열어도 메시지는 전송되지 않으며 작업은 재개되지 않습니다.",
+    "delegated.nestedOrdinarySummary": "하위 조사 중단 · 작업을 맡긴 대화 확인",
+    "delegated.nestedOrdinaryWorkIdentity": "중단된 원래 작업 · {id}",
+    "delegated.nestedOrdinaryStopped": "다른 대화를 거쳐 맡긴 조사가 사용 가능한 결과 없이 종료됐습니다. 원래 작업을 살펴보거나 작업을 맡긴 대화를 열어 보존된 원인과 다음 사용자 조치를 확인하세요. 이 화면은 재시도나 자동 후속 실행을 제공하지 않으며, 어느 화면을 열어도 메시지를 보내지 않습니다.",
     "delegated.coordinatorUnavailable": "이 작업을 맡긴 대화로 이동할 근거를 확인할 수 없습니다. 이 화면에서 원래 작업을 살펴보세요.",
     "delegated.ownerActions": "원래 위임 작업 · 다음 동작 선택",
     "delegated.accountSetupHeld": "계정 설정이 보류됐습니다.",

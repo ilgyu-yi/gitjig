@@ -1,7 +1,7 @@
 import { inspectCapturedInputSource } from './input-context.js';
 import { createHash } from 'node:crypto';
 import type { Store } from './store.js';
-import { coordinationBytes, coordinatorReportRequiredFailure, inspectConversationResult, inspectConversationRequestFailure } from './conversation-results.js';
+import { coordinationBytes, coordinatorReportRequiredFailure, ordinaryResponseTimeoutFailure, ordinaryResponseTimeoutEvidence, inspectConversationResult, inspectConversationRequestFailure } from './conversation-results.js';
 import { sameNativeIdentity } from './native-identity.js';
 import { inspectAssignedWorkObligations } from './assigned-work-provenance.js';
 import { isWorkSettlementUnconfirmed } from './work-recovery.js';
@@ -71,10 +71,10 @@ function retainedCriteriaFailure(s: Store, work: any, assignment: any, state: an
         proof.runSetDigest === runSet(s, work.id) && proof.waitDigest === waitBinding(state);
 }
 
-/** Authenticate only the host's missing-report diagnostic, never the hidden human answer.
+/** Authenticate only the host's terminal diagnostic, never the hidden human answer.
  * Ordinary v2 publicationHash belongs to the full original outcome, not this projection.
  */
-function ordinaryMissingReport(s: Store, assignment: any, a: any, work: any, target: any, state: any, raw: any) {
+function ordinaryTerminalDiagnostic(s: Store, assignment: any, a: any, work: any, target: any, state: any, raw: any) {
     if (typeof raw.runId !== 'string' || !raw.runId) return false;
     const run = s.one('SELECT * FROM runs WHERE id=?', raw.runId);
     if (!run || run.work !== work.id || run.epoch !== work.epoch || run.generation !== work.generation ||
@@ -86,14 +86,22 @@ function ordinaryMissingReport(s: Store, assignment: any, a: any, work: any, tar
         !input || input.conversation !== assignment.target || input.work !== work.id || input.source !== work.source ||
         input.generation !== run.generation || input.state !== 'CONSUMED' || object(input.data).assignment !== assignment.id ||
         work.source !== a.instructionsSource || object(work.data).assignmentId !== assignment.id ||
-        rd.ordinaryCoordinatorReportRequired !== true || rd.outcome !== 'delivered' || !clean(rd.cleanup) ||
+        rd.ordinaryCoordinatorReportRequired !== true || !clean(rd.cleanup) ||
         ['ordinaryReportHash', 'ordinaryReportEntryId', 'ordinaryReportToolResultEntryId'].some(key => Object.hasOwn(rd, key)) ||
-        typeof rd.ordinaryAnswerHash !== 'string' || !/^[a-f0-9]{64}$/.test(rd.ordinaryAnswerHash) ||
-        typeof rd.ordinaryAnswerEntryId !== 'string' || !rd.ordinaryAnswerEntryId ||
         typeof rd.nativeSessionId !== 'string' || !rd.nativeSessionId || state.native_id !== rd.nativeSessionId ||
         !cp || cp.sessionId !== rd.nativeSessionId || typeof cp.leafId !== 'string' || !cp.leafId ||
         !Number.isSafeInteger(cp.bytes) || cp.bytes < 1 || cp.bytes > 32 * 1024 * 1024 ||
         typeof cp.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(cp.sha256)) return false;
+    if (raw.responseTimeout !== undefined) {
+        if (!ordinaryResponseTimeoutEvidence(s,run.id,rd,input.id,raw.responseTimeout)) return false;
+        const timeout = {limitMs:raw.responseTimeout.limitMs};
+        return !['ordinaryAnswerHash', 'ordinaryAnswerEntryId'].some(key => Object.hasOwn(rd, key)) &&
+            hash(raw) === hash({conversationId:assignment.target,workId:work.id,runId:run.id,status:'unavailable',
+                cleanup:rd.cleanup,failure:ordinaryResponseTimeoutFailure,responseTimeout:timeout});
+    }
+    if (rd.outcome !== 'delivered' || Object.hasOwn(rd, 'ordinaryResponseTimeout') ||
+        typeof rd.ordinaryAnswerHash !== 'string' || !/^[a-f0-9]{64}$/.test(rd.ordinaryAnswerHash) ||
+        typeof rd.ordinaryAnswerEntryId !== 'string' || !rd.ordinaryAnswerEntryId) return false;
     const expected = {conversationId: assignment.target, workId: work.id, runId: run.id, status: 'unavailable',
         cleanup: rd.cleanup, failure: coordinatorReportRequiredFailure};
     return hash(raw) === hash(expected);
@@ -186,7 +194,7 @@ export function originalFailedWaitOutcome(s: Store, conversationId: string, assi
         const raw = a.result;
         if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Buffer.byteLength(JSON.stringify(raw)) > coordinationBytes || raw.assignmentHold || raw.workId !== work.id)
             return { state: 'held' };
-        if (ordinary ? !(ordinaryMissingReport(s, assignment, a, work, target, targetState, raw) || ordinaryRequestLimit(s, assignment, a, work, raw)) :
+        if (ordinary ? !(ordinaryTerminalDiagnostic(s, assignment, a, work, target, targetState, raw) || ordinaryRequestLimit(s, assignment, a, work, raw)) :
             raw.runId || raw.reviewReady !== false || typeof raw.phase !== 'string' || ['REVIEW_READY', 'CANCELLED', 'UNKNOWN'].includes(raw.phase)) return { state: 'held' };
         const expected = 'result-' + hash([assignment.target, ordinary ? ['ordinary-run', raw.runId] : ['structured', assignmentId, raw]]);
         let historicalDiagnostic: Extract<OriginalFailedWaitOutcome, {state: 'deliverable'}>['historicalDiagnostic'];
@@ -235,7 +243,7 @@ export function originalFailedWaitOutcome(s: Store, conversationId: string, assi
 }
 
 export interface OrdinaryWaitDiagnosticFence {
-    kind: 'ordinary-missing-report-wait/v1' | 'ordinary-failed-wait/v2';
+    kind: 'ordinary-missing-report-wait/v1' | 'ordinary-failed-wait/v2' | 'ordinary-failed-wait/v3';
     assignmentIds: string[];
     requestLimitAssignmentIds?: string[];
     digest: string;
@@ -271,12 +279,14 @@ export function ordinaryWaitDiagnosticDigest(s: Store, conversation: string, act
         const fixed = bounded([a, w, s.one('SELECT * FROM sources WHERE id=?', w.source), s.one('SELECT * FROM sources WHERE id=?', data.instructionsSource),
             s.one('SELECT * FROM conversations WHERE id=?', a.target), s.one('SELECT conversation,native_id,work,direction,resource,archived,data FROM conversation_state WHERE conversation=?', a.target),
             s.one('SELECT * FROM conversation_results WHERE id=?', data.resultId)]);
-        return [fixed,
+        const original = [fixed,
             rows('SELECT * FROM conversation_inputs WHERE conversation=? ORDER BY rowid', a.target),
             rows("SELECT * FROM conversation_results WHERE conversation=? AND json_extract(data,'$.assignmentId')=? ORDER BY rowid", a.target, id),
             rows('SELECT * FROM runs WHERE work=? ORDER BY rowid', w.id), rows('SELECT * FROM role_launches WHERE work=? ORDER BY rowid', w.id),
             rows('SELECT * FROM capacity_leases WHERE work=? ORDER BY rowid', w.id), rows('SELECT * FROM budgets WHERE lineage=? ORDER BY rowid', w.lineage),
             rows('SELECT * FROM conversation_dependencies WHERE assignment=? ORDER BY rowid', id), rows('SELECT * FROM effect_operations WHERE work=? ORDER BY rowid', w.id)];
+        return data.result?.responseTimeout === undefined ? original : [...original,
+            rows("SELECT * FROM observations WHERE run=? AND CASE WHEN json_valid(data) THEN json_extract(data,'$.kind')='ordinary-response-timeout' ELSE 0 END ORDER BY rowid", data.result.runId)];
     });
     if (requestLimitIds === undefined) return hash([root, pending, children]); // Preserve the legacy receipt recipe exactly.
     if (!requestLimitIds.length || requestLimitIds.length > ids.length || new Set(requestLimitIds).size !== requestLimitIds.length ||
@@ -318,13 +328,17 @@ export function assertOrdinaryWaitDiagnosticCurrent(s: Store, conversation: stri
     const state = s.one('SELECT * FROM conversation_state WHERE conversation=?', conversation), data = state && object(state.data), receipt = data?.explicitContinuation;
     if (!receipt || !Object.hasOwn(receipt, 'ordinaryDiagnosticFence')) return;
     const fence = receipt.ordinaryDiagnosticFence as OrdinaryWaitDiagnosticFence;
-    if (!['ordinary-missing-report-wait/v1', 'ordinary-failed-wait/v2'].includes(fence?.kind) ||
-        (fence.kind === 'ordinary-failed-wait/v2' ? !Array.isArray(fence.assignmentIds) || !Array.isArray(fence.requestLimitAssignmentIds) ||
-            !fence.requestLimitAssignmentIds.length || fence.requestLimitAssignmentIds.length > 64 ||
-            new Set(fence.requestLimitAssignmentIds).size !== fence.requestLimitAssignmentIds.length ||
-            fence.requestLimitAssignmentIds.some(id => typeof id !== 'string' || !fence.assignmentIds.includes(id)) : fence.requestLimitAssignmentIds !== undefined) ||
+    if (!['ordinary-missing-report-wait/v1', 'ordinary-failed-wait/v2', 'ordinary-failed-wait/v3'].includes(fence?.kind) ||
         typeof fence.digest !== 'string' || !/^[a-f0-9]{64}$/.test(fence.digest) ||
         typeof receipt.ordinaryDiagnosticInputDigest !== 'string' || !/^[a-f0-9]{64}$/.test(receipt.ordinaryDiagnosticInputDigest)) throw Error('Original diagnostic receipt unavailable');
+    const limitIds = fence.requestLimitAssignmentIds;
+    const hasLimitRoster = fence.kind === 'ordinary-failed-wait/v2' ||
+        fence.kind === 'ordinary-failed-wait/v3' && limitIds !== undefined;
+    if (hasLimitRoster) {
+        if (!Array.isArray(fence.assignmentIds) || !Array.isArray(limitIds) || !limitIds.length || limitIds.length > 64 ||
+            new Set(limitIds).size !== limitIds.length || limitIds.some(id => typeof id !== 'string' || !fence.assignmentIds.includes(id)))
+            throw Error('Original diagnostic receipt unavailable');
+    } else if (limitIds !== undefined) throw Error('Original diagnostic receipt unavailable');
     const input = s.one('SELECT * FROM conversation_inputs WHERE id=?', receipt.inputId), actor = receipt.sourceIdentity;
     if (!input || input.conversation !== conversation || input.source !== receipt.sourceId || input.work !== actor?.workId)
         throw Error('Original diagnostic input binding changed');

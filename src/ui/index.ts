@@ -1,6 +1,6 @@
 import { noticeResultPresentation } from './notice-result.js';
 import { isDeepStrictEqual } from 'node:util';
-import { delegatedStopText, delegatedWaitStatus, hasRecordedDelegatedStop, recommendedDelegatedRecovery, recordedDelegatedResultText, stoppedDelegatedWaitTargets } from './recorded-delegated-result.js';
+import { currentOrdinaryWaitFailures, ordinaryDelegatedFailureText, delegatedStopText, delegatedWaitStatus, hasRecordedDelegatedStop, recommendedDelegatedRecovery, recordedDelegatedResultText, stoppedDelegatedWaitTargets } from './recorded-delegated-result.js';
 import { sourceSaveCommands } from './source-save-commands.js';
 import { resetCommands, type ResetHandoff } from './reset-commands.js';
 import { errorCommands } from './error-commands.js';
@@ -43,7 +43,7 @@ import { NativePane } from './native-pane.js';
 import { hasCleanCleanup, responseOutcome, shellOutcome, preparationLabel, providerActivityLabel, type RequestPreparationStatus } from './conversation-activity.js';
 import type { ConversationProgress } from '../controller/conversation-progress.js';
 import { conversationRequestFailurePresentation } from './conversation-failure.js';
-import { taskPresentation, isActiveTaskConversation, managedChangeCompletionNotice } from './task-presentation.js';
+import { activeOrdinaryWaitBranches, taskPresentation, isActiveTaskConversation, managedChangeCompletionNotice } from './task-presentation.js';
 import { PreparationProgress } from './preparation-progress.js';
 import { createNativeScreen, NativeTerminal } from './native-screen.js';
 import { NativeDialogs } from './native-dialogs.js';
@@ -408,6 +408,16 @@ export async function startConversationUI(options: StartConversationUIOptions): 
                 const related = new Map([...(children.get(view.conversationId) ?? []), ...(roles.get(workId ?? '') ?? [])].map(other => [other.conversationId, other]));
                 if (view.state === 'WAITING' && !waits.has(view.conversationId)) waits.set(view.conversationId, controller.inspectConversationWait(view.conversationId));
                 const wait = waits.get(view.conversationId);
+                const ordinaryWaitFailures = wait ? currentOrdinaryWaitFailures(recorded(view),wait) : [];
+                const ordinaryWaitFailure = ordinaryWaitFailures[0];
+                const activeRelated = activeChildWorks(view);
+                for (const active of activeOrdinaryWaitBranches(wait,roster,id=>{
+                    if (!waits.has(id)) waits.set(id,controller.inspectConversationWait(id));
+                    return waits.get(id);
+                },work=>{
+                    if (!managedActivity.has(work)) managedActivity.set(work,controller.hasLiveChangeOperation(work));
+                    return !!managedActivity.get(work);
+                })) activeRelated.add(active);
                 const waitActivities: NonNullable<ReturnType<Controller['inspectChangeActivity']>>[] = [];
                 for (const target of wait?.targets ?? []) {
                     const other = byId.get(target.conversationId);
@@ -436,18 +446,20 @@ export async function startConversationUI(options: StartConversationUIOptions): 
                 result = taskPresentation({ view, roster: [...related.values()], changeActivity: change(workId), goal: ownGoal,
                     pendingGoalInput: ownGoal?.state === 'WAITING_INPUT' && view.state === 'IDLE' ? inputs(view) : undefined,
                     wait, standaloneManagedWork: standaloneWork,
-                    waitActivities, activeChildWorks: activeChildWorks(view), managedPending: view.conversationId !== settledConversation && managedTasks.has(view.conversationId),
+                    waitActivities, activeChildWorks: activeRelated, managedPending: view.conversationId !== settledConversation && managedTasks.has(view.conversationId),
                     managedPreparation: managedPreparations.get(cid), showResultShortcut: view.conversationId === selected, navigatorRequestLabel,
+                    ordinaryWaitFailureLabel: ordinaryWaitFailure ? ordinaryDelegatedFailureText(ordinaryWaitFailure,locale) : undefined,
                     roleNative: id => controller.getNativeHandle(id), locale });
                 summaries.set(key, result);
             }
             return result;
         };
-        return { roster, change, goal, progress, inputs, summary, activeChildWorks, wait: (view: ConversationView) => waits.get(view.conversationId), recorded: (view: ConversationView) => {
+        const recorded = (view: ConversationView) => {
             if (!recordedResults.has(view.conversationId))
                 recordedResults.set(view.conversationId, observeRecovery(() => controller.inspectRecordedDelegatedResults(view.conversationId)));
             return recordedResults.get(view.conversationId);
-        } };
+        };
+        return { roster, change, goal, progress, inputs, summary, activeChildWorks, wait: (view: ConversationView) => waits.get(view.conversationId), recorded };
     };
     const delegatedRecoveryFor = (view: ConversationView, recorded: ReturnType<Controller['inspectRecordedDelegatedResults']> | undefined,
         wait: ReturnType<Controller['inspectConversationWait']>) => {

@@ -159,6 +159,8 @@ export type ResolvedConversationOptions = Omit<RunConversationOptions, 'model' |
 export interface ConversationTurnResult {
     /** Recorded by the host at its actual request-admission ceiling; no successful-call count. */
     requestLimit?: { limit: number };
+    /** Host response deadline expired; distinct from an owner interruption. */
+    responseTimeout?: { limitMs: number };
     /** Actual runner error for a failed conversation or manual action; never a passing result. */
     failure?: string;
     /** Fixed initialization diagnostic from the original owned Claude turn. */

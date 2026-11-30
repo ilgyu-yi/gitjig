@@ -19,6 +19,8 @@ export interface ControllerOptions {
     capacityLimit?: number;
     /** Optional lower provider request ceiling per ordinary response and governed role. */
     maxProviderRequests?: number;
+    /** Explicit elapsed-time deadline per ordinary response; default null, as for governed roles. */
+    responseTimeoutMs?: number | null;
     completedResources?: import('./completed-resources.js').CompletedResourcePolicy;
     /** Original host route captured before application HOME projection. */
     sourceGitRoute?: import('../effects/source-policy.js').SourceGitRoute;

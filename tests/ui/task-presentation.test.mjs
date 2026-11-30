@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {managedChangeCompletionNotice,taskPresentation} from '../../dist/ui/task-presentation.js';
+import {activeOrdinaryWaitBranches,managedChangeCompletionNotice,taskPresentation} from '../../dist/ui/task-presentation.js';
 
 function conversation(extra = {}) {
     return {conversationId: 'owner', label: 'Owner request', projectId: 'project', generation: 1, state: 'IDLE',
@@ -11,6 +11,30 @@ function conversation(extra = {}) {
 const present = (view, extra = {}) => taskPresentation({view, roster: [view], locale: 'en', ...extra});
 const goal = (view, state) => ({conversationId: view.conversationId, state, startedAttempts: 2, turnLimit: 8,
     nextAction: 'Wait for the owner to provide the deployment result', reason: '\x1b[31mOriginal work execution allowance exhausted\x1b[0m'});
+
+test('nested wait activity requires a current accepted branch and corroborated execution',()=>{
+    const root=conversation({state:'WAITING',workId:'root-work',projectId:null});
+    const middle=conversation({conversationId:'middle',state:'WAITING',workId:'middle-work'});
+    const leaf=conversation({conversationId:'leaf',state:'RUNNING',workId:'leaf-work'});
+    const target=view=>({assignmentId:view.conversationId+'-assignment',conversationId:view.conversationId,workId:view.workId,state:view.state});
+    const wait=(view,targets)=>({conversationId:view.conversationId,workId:view.workId,generation:view.generation,directionRevision:view.directionRevision,omitted:0,targets});
+    const outer=wait(root,[target(middle)]),inner=wait(middle,[target(leaf)]);
+    const check=(outerWait=outer,innerWait=inner,rows=[root,middle,leaf],live=()=>false)=>
+        [...activeOrdinaryWaitBranches(outerWait,rows,()=>innerWait,live)];
+    assert.deepEqual(check(),['middle-work']);
+    for(const changed of [{...inner,conversationId:'other'},{...inner,workId:'other'},
+        {...inner,generation:2},{...inner,directionRevision:1},{...inner,omitted:1},{...inner,settlementUnconfirmed:true},null])
+        assert.deepEqual(check(outer,changed),[]);
+    for(const changed of [{...leaf,archived:true},{...leaf,deleted:true},{...leaf,workId:'replaced'},
+        {...leaf,state:'IDLE'},{...leaf,state:'UNKNOWN'},{...leaf,projectId:'other-project'}])
+        assert.deepEqual(check(outer,inner,[root,middle,changed]),[]);
+    for(const state of ['COMPLETE','UNAVAILABLE','CANCELLED','RECOVERY_READY'])
+        assert.deepEqual(check({...outer,targets:[{...target(middle),state}]},inner,[root,{...middle,state:'RUNNING'},leaf],()=>true),[]);
+    assert.deepEqual(check({...outer,settlementUnconfirmed:true}),[]);
+    assert.deepEqual(check({...outer,targets:[{...target(middle),cleanupUnconfirmed:true}]}),[]);
+    assert.deepEqual(check(outer,{...inner,targets:[target(root)]}),[]);
+    assert.deepEqual(check(outer,inner,[root,middle,{...leaf,state:'IDLE'}],work=>work==='leaf-work'),['middle-work']);
+});
 
 test('one clean queued goal request replaces the unanswered question with its existing goal controls',()=>{
     const view=conversation(),g=goal(view,'WAITING_INPUT');
@@ -60,9 +84,28 @@ test('an idle coordinator shows active related work without claiming a dependenc
     const result = present(owner, {roster: [owner, child], goal: goal(owner, 'COMPLETED')});
     assert.equal(result.resourceLabel, 'Conversation idle');
     assert.equal(result.idleStatus, 'Related work in progress: 1');
-    assert.match(result.navigatorSummary, /Conversation idle.*Related work in progress: 1/);
+    assert.equal(result.navigatorSummary, 'Related work in progress: 1');
     assert.doesNotMatch(result.lines.join('\n'), /waiting for|dependency|ready|complete/i);
     assert.equal(owner.state, 'IDLE');
+});
+
+test('multiple awaited tasks summarize live, returned, stopped and unverified work without claiming success',()=>{
+    const owner=conversation({state:'WAITING',workId:'owner-work'});
+    const rows=[['live','RUNNING','RUNNING'],['returned','IDLE','COMPLETE'],['failed','IDLE','UNAVAILABLE'],['nested','WAITING','WAITING']];
+    const roster=rows.map(([id,state])=>conversation({conversationId:id,workId:id+'-work',parentId:'owner',state}));
+    const wait={conversationId:'owner',workId:'owner-work',generation:owner.generation,directionRevision:owner.directionRevision,omitted:0,
+        targets:rows.map(([id,,state])=>({assignmentId:id+'-assignment',conversationId:id,workId:id+'-work',state}))};
+    const before=structuredClone({owner,roster,wait});
+    for(const locale of ['en','ko']){
+        const result=present(owner,{roster,wait,locale});
+        assert.match(result.waitingStatus,locale==='ko'?/1개 진행.*1개 결과 도착.*1개 중단.*1개 대기/:/1 active.*1 returned.*1 stopped.*1 waiting/);
+        assert.equal(result.attention,true);
+        assert.ok(result.lines.some(line=>line.includes('#nested')));
+        assert.doesNotMatch(result.waitingStatus,/success|completed|성공|완료/iu);
+    }
+    const hidden=present(owner,{roster:[],wait,locale:'en'});
+    assert.match(hidden.waitingStatus,/0 active.*1 returned.*1 stopped.*2 waiting/);
+    assert.deepEqual({owner,roster,wait},before);
 });
 
 test('running roles keep related progress visible while their direct owner conversation is idle', () => {

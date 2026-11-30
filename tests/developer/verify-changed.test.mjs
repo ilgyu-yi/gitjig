@@ -314,7 +314,7 @@ test('installed repository governance selects its real model-free consumer witho
  const plan=selectChanged(['tests/installation/repository.test.mjs']);assert.deepEqual(plan.groups,['repositoryGovernanceInstalled']);assert.equal(plan.decisions[0].owner,'repository-governance-installed');
  assert.deepEqual(requirements(plan),['python']);assert.deepEqual(missingPrerequisites(plan,{}),[]);assert.equal(feedbackBudgetMs(plan),150000);
  const commands=feedbackCommands(plan);assert.equal(commands.filter(command=>command.kind==='build').length,1);
- const focused=commands.find(command=>command.kind==='focused');assert.ok(focused.args.includes('--test-concurrency=1'));assert.deepEqual(focused.args.filter(argument=>argument.endsWith('.test.mjs')),['tests/installation/repository.test.mjs']);assert.equal(focused.timeoutMs,180000);
+ const focused=commands.find(command=>command.kind==='focused');assert.ok(focused.args.includes('--test-concurrency=1'));assert.deepEqual(focused.args.filter(argument=>argument.endsWith('.test.mjs')),['tests/installation/repository.test.mjs']);assert.equal(focused.timeoutMs,150000);
  assert.equal(commands.some(command=>['activation','workflow'].includes(command.kind)),false);assert.equal(feedbackBudgetMs({groups:['integrated','repositoryGovernanceInstalled']}),600000);
  assert.deepEqual(selectChanged(['tests/installation/activation.test.mjs']).groups,['install']);
 });
@@ -690,6 +690,13 @@ test('unit and adapter feedback keep their serial rosters and give the native fo
  assert.equal(feedbackBudgetMs({groups:['integrated','sdk','workflowAdapter']}),900000);
  assert.ok(focused(combined).args.includes('--test-concurrency=1'));assert.deepEqual(requirements(combined),[]);assert.equal(feedbackCommands(unit).find(command=>command.kind==='build').timeoutMs,60000);
  for(const [group,budget]of [['sourceSaveInstalled',360000],['sourceSaveTerminalRuntime',180000],['sourceSaveAdverseTerminalRuntime',240000]])assert.equal(feedbackBudgetMs({groups:[group]}),budget);
+});
+
+test('reported ordinary feedback command deadlines match the actual aggregate ceiling',()=>{
+ for(const group of ['unit','ui','usabilityJourneys','conversationStartInstalled']){
+  const plan=aliasPlan(group),command=feedbackCommands(plan).find(command=>command.kind==='focused');
+  assert.equal(command.timeoutMs,feedbackBudgetMs(plan),group);
+ }
 });
 
 test('captured source discovery selects finite SDK and actual staging joins with explicit runtime storage',()=>{

@@ -25,3 +25,15 @@ test('owned native manual compaction dispatches after checkpoint; tree navigatio
 test('manual compaction checkpoint failure makes no provider request and restores stream',async()=>{const f=await fixture();try{const stream=f.pi.session.agent.streamFunction,before=f.calls;f.fail();await assert.rejects(f.pi.compactOwned(),/durable-checkpoint-unavailable/);assert.equal(f.calls,before);assert.equal(f.pi.session.agent.streamFunction,stream);}finally{await f.pi.session.abort();f.pi.session.dispose();}});
 test('manual compaction actual provider abort settles and restores stream',async()=>{const f=await fixture();try{const original=f.pi.session.agent.streamFunction,before=f.calls;f.stall();const abort=new AbortController();const pending=f.pi.compactOwned(undefined,abort.signal);while(f.calls===before)await new Promise(r=>setImmediate(r));abort.abort(Error('owner interrupted'));await assert.rejects(pending,/abort|cancel/i);assert.equal(f.abortSeen,true);assert.equal(f.pi.session.agent.streamFunction,original);}finally{await f.pi.session.abort();f.pi.session.dispose();}});
 test.after(()=>console.log(JSON.stringify({manualFixture:root,externalCalls:0,historyCreatedBy:'native prompt/provider',treePersistence:'controller marker consumer separate'})));
+
+test('manual summary has no hidden180s clock and retains explicit owner cancellation',{timeout:6000},async t=>{
+ const f=await fixture();try{
+  f.stall();const before=f.calls,abort=new AbortController();let settled=false;
+  t.mock.timers.enable({apis:['setTimeout']});
+  const pending=f.pi.compactOwned(undefined,abort.signal);void pending.then(()=>settled=true,()=>settled=true);
+  while(f.calls===before)await new Promise(resolve=>setImmediate(resolve));
+  t.mock.timers.tick(180001);await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(settled,false);assert.equal(f.abortSeen,false);
+  abort.abort(Error('Owner ended a long summary'));await assert.rejects(pending,/abort|cancel/i);assert.equal(f.abortSeen,true);
+ }finally{await f.pi.session.abort();f.pi.session.dispose();}
+});

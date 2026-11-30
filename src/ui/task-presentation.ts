@@ -26,6 +26,8 @@ export interface TaskPresentationInput {
     managedPreparation?: ReturnType<Controller['inspectConversationChangePreparation']>;
     showResultShortcut?: boolean;
     navigatorRequestLabel?: string | undefined;
+    /** Authenticated failure in the current accepted WAIT; no continuation or liveness authority. */
+    ordinaryWaitFailureLabel?: string | undefined;
     roleNative?: ((conversationId: string) => Pick<NativeRegistration, 'identity' | 'providerActivity'> | null) | undefined;
 }
 export interface TaskPresentation {
@@ -43,6 +45,29 @@ export interface TaskPresentation {
     savedGoalRequest?: true;
 }
 export const isActiveTaskConversation = (view: ConversationView) => ['QUEUED', 'RUNNING', 'SETTLING'].includes(view.state);
+/** Corroborated activity below current accepted waits. Display only; never source, navigation or execution authority. */
+export function activeOrdinaryWaitBranches(wait: ConversationWait | undefined, roster: readonly ConversationView[],
+    readWait: (conversationId: string) => ConversationWait | undefined, liveWork: (workId: string) => boolean): ReadonlySet<string> {
+    const active = new Set<string>(), views = new Map(roster.map(view=>[view.conversationId,view]));
+    if (!wait || wait.omitted || wait.settlementUnconfirmed) return active;
+    let remaining = 24;
+    const inspect = (target: ConversationWait['targets'][number], path: ReadonlySet<string>, depth: number, projectId: string | null): boolean => {
+        if (remaining-- <= 0 || !['QUEUED', 'RUNNING', 'WAITING'].includes(target.state) ||
+            target.cleanupUnconfirmed || !target.workId || path.has(target.conversationId)) return false;
+        const view = views.get(target.conversationId);
+        if (!view || view.archived || view.deleted || view.workId !== target.workId || projectId !== null && view.projectId !== projectId) return false;
+        if (isActiveTaskConversation(view) || liveWork(target.workId)) return true;
+        if (view.state !== 'WAITING' || target.state !== 'WAITING' || depth >= 2) return false;
+        let next: ConversationWait | undefined;
+        try { next = readWait(view.conversationId); } catch { return false; }
+        if (!next || next.conversationId !== view.conversationId || next.workId !== target.workId || next.generation !== view.generation ||
+            next.directionRevision !== view.directionRevision || next.omitted || next.settlementUnconfirmed) return false;
+        return next.targets.some(child=>inspect(child,new Set([...path,view.conversationId]),depth+1,view.projectId));
+    };
+    for (const target of wait.targets)
+        if (target.workId && inspect(target,new Set([wait.conversationId]),0,views.get(wait.conversationId)?.projectId ?? null)) active.add(target.workId);
+    return active;
+}
 const plain = (value: string) => stripTerminalSequences(value).replace(/[\x00-\x1f\x7f-\x9f]/gu, ' ');
 const recordedStages: Readonly<Record<string, Extract<MessageId, `task.stage.${string}`>>> = {
     BASE_CAPTURING: 'task.stage.capture', BASE_CAPTURED: 'task.stage.captured', PLANNING: 'task.stage.planning',
@@ -91,7 +116,7 @@ function goalLabel(goal: GoalSummary, locale: UiLocale): string {
 /** Pure display over supplied observations. Relationships are not dependencies,
  * recorded phases are not current standing, and no label grants admission. */
 export function taskPresentation({ view, roster, changeActivity, goal, pendingGoalInput, locale, wait, waitActivities, activeChildWorks,
-    managedPending = false, standaloneManagedWork, managedPreparation, showResultShortcut = false, navigatorRequestLabel, roleNative }: TaskPresentationInput): TaskPresentation {
+    managedPending = false, standaloneManagedWork, managedPreparation, showResultShortcut = false, navigatorRequestLabel, ordinaryWaitFailureLabel, roleNative }: TaskPresentationInput): TaskPresentation {
     const lines: string[] = [];
     const displayedWork = view.workId ?? standaloneManagedWork;
     const activity = changeActivity?.workId === displayedWork ? changeActivity : undefined;
@@ -162,6 +187,11 @@ export function taskPresentation({ view, roster, changeActivity, goal, pendingGo
 
     const currentWait = view.state === 'WAITING' && !view.archived && !view.deleted && wait?.conversationId === view.conversationId &&
         wait.workId === view.workId && wait.generation === view.generation && wait.directionRevision === view.directionRevision ? wait : undefined;
+    const liveWithOrdinaryFailure = !!ordinaryWaitFailureLabel && !currentWait?.settlementUnconfirmed &&
+        currentWait?.targets.some(target=>!target.cleanupUnconfirmed && ['QUEUED','RUNNING','WAITING'].includes(target.state) &&
+            !!target.workId && activeChildWorks?.has(target.workId));
+    // Keep actual concurrent activity visible when a narrow heading truncates the failure summary.
+    if (liveWithOrdinaryFailure) lines.push(uiText(locale,'task.otherDelegatedActive'));
     const awaited: { label: string; status: string; attention: boolean }[] = [];
     for (const item of currentWait?.targets ?? []) {
         const target = roster.find(other => other.conversationId === item.conversationId && other.workId === item.workId && !other.archived && !other.deleted);
@@ -186,13 +216,24 @@ export function taskPresentation({ view, roster, changeActivity, goal, pendingGo
     if (currentWait?.omitted) lines.push(uiText(locale, 'task.awaitedMore', {count: currentWait.omitted}));
 
     const goalAttention = ownGoal && ['WAITING_INPUT', 'BLOCKED', 'BUDGET_EXHAUSTED', 'INTERRUPTED'].includes(ownGoal.state);
-    const waitAttention = !!currentWait?.settlementUnconfirmed || awaited.some(item => item.attention) || !!goalAttention || !!changeAttention || view.inputNeeded;
+    const waitAttention = !!currentWait?.settlementUnconfirmed || awaited.some(item => item.attention) || !!goalAttention || !!changeAttention || view.inputNeeded || !!ordinaryWaitFailureLabel;
     const attention = view.state === 'UNKNOWN' || view.inputNeeded || !!goalAttention || !!changeAttention || !!relatedAttention || waitAttention;
+    const waitCounts = currentWait && awaited.length > 1 ? uiText(locale,'task.awaitedCounts', {
+        running:currentWait.targets.filter(item => !item.cleanupUnconfirmed && ['QUEUED','RUNNING','WAITING'].includes(item.state) &&
+            roster.some(other => other.conversationId === item.conversationId && other.workId === item.workId &&
+                !other.archived && !other.deleted && (isActiveTaskConversation(other) || activeChildWorks?.has(other.workId ?? '')))).length,
+        returned:currentWait.targets.filter(item=>item.state === 'COMPLETE' && !item.cleanupUnconfirmed).length,
+        stopped:currentWait.targets.filter(item=>item.cleanupUnconfirmed || ['UNAVAILABLE','CANCELLED','RECOVERY_READY'].includes(item.state)).length,
+    }) + ' · ' + uiText(locale,'task.awaitedPending', {count:currentWait.targets.filter(item=>!item.cleanupUnconfirmed &&
+        !['COMPLETE','UNAVAILABLE','CANCELLED','RECOVERY_READY'].includes(item.state) &&
+        !roster.some(other=>other.conversationId === item.conversationId && other.workId === item.workId && !other.archived && !other.deleted &&
+            (isActiveTaskConversation(other) || activeChildWorks?.has(other.workId ?? '')))).length}) : undefined;
     const waitingStatus = view.state !== 'WAITING' ? undefined : currentWait?.settlementUnconfirmed ? uiText(locale, 'task.waitSettlementUnconfirmed') :
-        changeAttention ? changeSummary! : goalAttention ? goalSummary! : awaited.length ?
-        uiText(locale, 'task.awaiting', {targets: awaited.map(item => item.label).join(' · ')}) +
+        changeAttention ? changeSummary! : goalAttention ? goalSummary! : ordinaryWaitFailureLabel
+            ? ordinaryWaitFailureLabel + (waitCounts ? ' · ' + waitCounts : liveWithOrdinaryFailure ? ' · ' + uiText(locale,'task.otherDelegatedActive') : '') : (awaited.length ?
+        (waitCounts ?? uiText(locale, 'task.awaiting', {targets: awaited.map(item => item.label).join(' · ')})) +
             (awaited.length === 1 ? ' · ' + awaited[0]!.status : '') +
-            (currentWait?.omitted ? ' · ' + uiText(locale, 'task.awaitedMore', {count: currentWait.omitted}) : '') : uiText(locale, 'activity.waiting');
+            (currentWait?.omitted ? ' · ' + uiText(locale, 'task.awaitedMore', {count: currentWait.omitted}) : '') : uiText(locale, 'activity.waiting'));
     // Keep physical/resource state first. A completed goal or old review-ready
     // record cannot replace unknown cleanup, a live response or archived state.
     const continuingGoal = ownGoal && !['COMPLETED', 'CANCELLED'].includes(ownGoal.state) ? goalSummary : undefined;
@@ -206,7 +247,7 @@ export function taskPresentation({ view, roster, changeActivity, goal, pendingGo
     const activeResponse = view.state === 'QUEUED' || view.state === 'RUNNING';
     const navigatorResource = !view.archived && !view.deleted && !view.inputNeeded && !checkSummary &&
         (activeResponse || view.state === 'IDLE' && !attention)
-        ? navigatorRequestLabel ?? preparationStatus ?? resourceLabel : resourceLabel;
+        ? navigatorRequestLabel ?? preparationStatus ?? (idle && relatedSummary ? relatedSummary : resourceLabel) : resourceLabel;
     return {
         resourceLabel,
         ...(preparationStatus ? { preparationStatus } : {}),
