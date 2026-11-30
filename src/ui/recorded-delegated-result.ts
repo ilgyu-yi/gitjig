@@ -12,8 +12,20 @@ type WaitTargets = NonNullable<ReturnType<Controller['inspectConversationWait']>
 const isStoppedResult = (entry: RecordedDelegatedResults['entries'][number]) => entry.uncertain || entry.phase === 'BLOCKED' && !entry.reviewReady;
 
 export function hasRecordedDelegatedStop(view: RecordedDelegatedResults | undefined): boolean {
-    return !!(view?.requestFailures?.length || view?.descendantStops?.length || view?.descendantWaitStops?.length ||
+    return !!(view?.ordinaryFailures?.length || view?.requestFailures?.length || view?.descendantStops?.length || view?.descendantWaitStops?.length ||
         view?.descendantContinuationFailures?.length || view?.entries.some(isStoppedResult));
+}
+export function ordinaryDelegatedFailureText(entry: NonNullable<RecordedDelegatedResults['ordinaryFailures']>[number], locale: UiLocale) {
+    return uiText(locale, entry.reason === 'response-timeout' ? 'delegated.responseTimeout'
+        : entry.reason === 'report-required' ? 'delegated.reportRequired' : 'delegated.executionUnavailable');
+}
+/** A display-only stop in this exact accepted wait; never a retry/reentry operand. */
+export function currentOrdinaryWaitFailures(view: RecordedDelegatedResults | undefined, wait: ReturnType<Controller['inspectConversationWait']>) {
+    if (!wait || wait.settlementUnconfirmed) return [];
+    return view?.ordinaryFailures?.filter(failure => wait.targets.some(target => failure.waitAssignmentId
+        ? failure.currentWait === true && target.assignmentId === failure.waitAssignmentId && target.state === 'WAITING'
+        : target.assignmentId === failure.assignmentId && target.conversationId === failure.conversationId && target.workId === failure.workId &&
+            target.state === 'UNAVAILABLE' && target.resultId === failure.resultId)) ?? [];
 }
 export function stoppedDelegatedWaitTargets(wait: ReturnType<Controller['inspectConversationWait']>, recorded?: RecordedDelegatedResults): WaitTargets {
     return wait && !wait.settlementUnconfirmed
@@ -73,9 +85,11 @@ export function recordedDelegatedResultText(view: RecordedDelegatedResults | und
     recovery?: {record?: DelegatedRecovery | undefined; input?: boolean; interrupted?: boolean | undefined; planningQuestion?: boolean;
         stoppedWait?: WaitTargets[number] | undefined; continuationBlocked?: 'parent' | 'delegated' | undefined; confirm: string}): string {
     const selected = recovery?.record;
-    const entry = selected && 'assignmentProof' in selected ? selected : view?.entries.find(item => item.roleRequestLimit) ?? view?.entries[0];
+    const entry = selected && 'assignmentProof' in selected ? selected : view?.entries.find(item => item.uncertain)
+        ?? view?.entries.find(item => item.roleRequestLimit) ?? view?.entries[0];
     const lines: string[] = [];
     const failure = selected && !('assignmentProof' in selected) ? selected : view?.requestFailures?.[0] ?? view?.descendantStops?.[0];
+    const ordinary = view?.ordinaryFailures?.[0];
     const action = commandKey && recovery && uiText(locale, recovery.interrupted ? 'delegated.inputInterruptedKey' : recovery.input ? 'delegated.inputKey'
         : recovery.continuationBlocked === 'parent' ? 'delegated.continuationBlockedKey'
         : recovery.continuationBlocked === 'delegated' ? 'delegated.nestedContinuationKey'
@@ -85,7 +99,11 @@ export function recordedDelegatedResultText(view: RecordedDelegatedResults | und
     if (recovery?.stoppedWait)
         lines.push(delegatedWaitStatus(recovery.stoppedWait, locale) + ' · #' + recovery.stoppedWait.assignmentId.slice(0,8));
     if (view?.waitReviewUnavailable) lines.push(uiText(locale, 'delegated.waitUnverified'));
-    if (failure && (failure === selected || !entry?.roleRequestLimit)) {
+    if (ordinary && !selected && !failure && (!entry || entry.reviewReady && !entry.uncertain && !entry.roleRequestLimit)) {
+        lines.push(ordinaryDelegatedFailureText(ordinary, locale),
+            ...(ordinary.coordinatorConversationId ? [uiText(locale,'delegated.nestedOrdinarySummary')] : []),
+            action || '/result --delegated');
+    } else if (failure && (failure === selected || !entry?.uncertain && !entry?.roleRequestLimit)) {
         lines.push(delegatedStopText(failure, locale).label, action || '/result --delegated');
     } else if (entry) {
         const title = uiText(locale, 'delegated.recorded', {id: entry.assignmentId.slice(0, 8)});
@@ -105,9 +123,9 @@ export function recordedDelegatedResultText(view: RecordedDelegatedResults | und
     }
     if (!view) lines.push(uiText(locale, 'delegated.listUnavailable'));
     else if (view.unavailable) lines.push(uiText(locale, 'delegated.unavailable'));
-    if (view && (view.omitted || view.entries.length + (view.requestFailures?.length ?? 0) + (view.descendantStops?.length ?? 0) +
+    if (view && (view.omitted || view.entries.length + (view.ordinaryFailures?.length ?? 0) + (view.requestFailures?.length ?? 0) + (view.descendantStops?.length ?? 0) +
         (view.descendantWaitStops?.length ?? 0) > 1)) lines.push(uiText(locale, 'delegated.more'));
-    if (!entry && !failure && (action || !view || view.unavailable || view.omitted || view.waitReviewUnavailable))
+    if (!entry && !failure && !ordinary && (action || !view || view.unavailable || view.omitted || view.waitReviewUnavailable))
         lines.push(action || (view?.waitReviewUnavailable ? '/result --delegated' : '/work'));
     return lines.map(line => truncateToWidth(line, Math.max(1, width), '…')).join('\n');
 }

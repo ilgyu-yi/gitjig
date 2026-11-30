@@ -11,7 +11,7 @@ import { inspectCapturedInputSource } from './input-context.js';
 import { parseUniqueJson } from '../workflow/json.js';
 import { unsupportedProjectLinkEntry } from './capture-links.js';
 import { MissingDockerContextError, missingDockerContextRoute } from '../execution/create-rejection.js';
-import { roleRequestLimit } from '../workflow/execution-bounds.js';
+import { roleRequestLimit, validResponseTimeoutMs } from '../workflow/execution-bounds.js';
 import { rolePresentationStage } from './interaction-types.js';
 import type { RoleRequestLimitView } from './change-types.js';
 import { providerUsageLimitRole, validProviderReset } from '../workflow/provider-failure.js';
@@ -22,12 +22,24 @@ import { currentAssignmentResultId } from './assignment-result-attempt.js';
 import type { Role } from '../workflow/types.js';
 export const coordinationBytes = 128 * 1024;
 export const coordinatorReportRequiredFailure = 'COORDINATOR_REPORT_REQUIRED: submit an English conversation_report before the final human reply';
+export const ordinaryResponseTimeoutFailure = 'RESPONSE_TIMEOUT: the host response time limit expired before completion. The original run and partial native history are retained; no automatic retry was started.';
 const nativeProfileMismatchReasons = ['plugins', 'tools', 'MCP-servers', 'duplicate-init'] as const;
 export function nativeBridgeProfileMismatch(message: unknown) {
     return nativeProfileMismatchReasons.find(reason => message === 'BRIDGE_HOST_NATIVE_PROFILE_MISMATCH: ' + reason);
 }
 const parse = (s: string) => JSON.parse(s);
 const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
+/** Exact host deadline evidence, shared by diagnostic continuation and read-only presentation. */
+export function ordinaryResponseTimeoutEvidence(s: Store, runId: string, rd: Record<string, any>, inputId: string, value: unknown) {
+    const timeout = value as {limitMs?: unknown} | undefined;
+    if (!validResponseTimeoutMs(timeout?.limitMs) || rd.outcome !== 'unavailable' ||
+        rd.ordinaryResponsePolicy?.timeoutMs !== timeout.limitMs || hash(rd.ordinaryResponseTimeout) !== hash({limitMs:timeout.limitMs})) return;
+    const markers = s.all(`SELECT id,run,CASE WHEN length(CAST(data AS BLOB))<=65536 THEN data END AS data FROM observations
+        WHERE run=? AND CASE WHEN json_valid(data) THEN json_extract(data,'$.kind')='ordinary-response-timeout' ELSE 0 END LIMIT 2`,runId);
+    if (markers.length !== 1 || !markers[0].data || hash(parseUniqueJson(markers[0].data)) !==
+        hash({kind:'ordinary-response-timeout',inputId,limitMs:timeout.limitMs})) return;
+    return markers;
+}
 export type ConversationNotice = {
     kind: 'result-ready' | 'parent-changed' | 'owner-direction-changed';
     eventKey: string;
@@ -157,8 +169,19 @@ export function publishConversationResult(s: Store, cid: string, assignmentId: s
         // Human prose remains in its original native history/run result, never in this coordinator projection.
         const { answer: _human, coordinatorReport: captured, ...metadata } = result as import('./interaction-types.js').ConversationTurnResult;
         const report = captured?.state === 'delivered' && !coordinatorReportCurrent(s, cid, captured) ? { kind: captured.kind, state: 'unavailable' as const, code: 'COORDINATOR_REPORT_STALE', producer: captured.producer } : captured;
+        let failure = metadata.failure;
+        if (metadata.status === 'delivered') {
+            if (!report) failure = coordinatorReportRequiredFailure;
+        } else if (!failure) {
+            failure = metadata.status === 'interrupted'
+                ? 'Execution was interrupted before a coordinator result was delivered. The stopping cause was not recorded; inspect the original run.'
+                : 'Execution ended without a coordinator result. Inspect the original run for the stopping cause.';
+        }
         publication = {
-            ...metadata, status: metadata.status === 'delivered' && report?.state === 'delivered' ? 'delivered' : 'unavailable', ...(report ? { coordinatorReport: report } : {}), ...(!report && (metadata.status === 'delivered' || !metadata.failure) ? { failure: coordinatorReportRequiredFailure } : {})
+            ...metadata,
+            status: metadata.status === 'delivered' && report?.state === 'delivered' ? 'delivered' : 'unavailable',
+            ...(report ? { coordinatorReport: report } : {}),
+            ...(failure ? { failure } : {}),
         };
     }
     const identity = outcome.runId ? ['ordinary-run', outcome.runId] : ['structured', assignmentId, result];
@@ -307,6 +330,14 @@ export type DescendantContinuationFailure = {
     reason: WaitContinuationFailure;
     proof: string;
 };
+export interface OrdinaryDelegatedFailure {
+    assignmentId: string; conversationId: string; workId: string; resultId: string; publicationHash: string; proof: string;
+    reason: 'response-timeout' | 'report-required' | 'execution-unavailable';
+    /** Display-only original coordinator correspondence, never a recovery operand. */
+    coordinatorConversationId?: string;
+    waitAssignmentId?: string;
+    currentWait?: true;
+}
 function delegatedFailureLabel(s: Store, conversationId: string) {
     const row = s.one(`SELECT CASE WHEN json_valid(data) AND length(CAST(data AS BLOB))<=65536 THEN
         CASE WHEN json_type(data,'$.userLabel')='text' THEN substr(json_extract(data,'$.userLabel'),1,80) END END AS label
@@ -322,6 +353,7 @@ export interface RecordedDelegatedResults {
     omitted: boolean;
     unavailable: boolean;
     requestFailures?: DelegatedRequestFailure[];
+    ordinaryFailures?: OrdinaryDelegatedFailure[];
     descendantStops?: DescendantGovernedStop[];
     descendantCoordinatorRoutes?: Readonly<Record<string, {conversationId: string; proof: string}>>;
     descendantWaitStops?: AcceptedWait['targets'];
@@ -650,14 +682,13 @@ function directRecordedDelegatedResults(s: Store, conversationId: string): Recor
             charge(Buffer.byteLength(assignment.data));
             const data = parseUniqueJson(assignment.data) as any;
             if (data?.operation === 'investigate') {
-                if (!s.one(`SELECT 1 FROM conversation_results WHERE id=? AND
-                    CASE WHEN length(CAST(data AS BLOB))<=? AND json_valid(data)
-                    THEN json_type(data,'$.result.requestLimit.limit')='integer' END`, notice.resultId, coordinationBytes)) continue;
                 const original = boundedPublication(s, assignment, notice.resultId);
                 if (!original) continue;
                 charge(Buffer.byteLength(original.data));
                 const publication = parseUniqueJson(original.data) as any;
-                if (publication.assignmentId !== assignment.id || publication.result?.requestLimit === undefined) continue;
+                if (publication.assignmentId !== assignment.id) continue;
+                // Healthy investigations do not spend the separate failure-proof budget.
+                if (publication.result?.requestLimit === undefined && publication.result?.status !== 'unavailable') continue;
                 if (ordinaryProofCount++ >= 4) { result.omitted = true; continue; }
                 const binding = captureAudience(s, conversationId, publication.projectId);
                 if (!binding || !id(data.delegationRoot) || binding.rootWorkId !== data.delegationRoot ||
@@ -665,6 +696,44 @@ function directRecordedDelegatedResults(s: Store, conversationId: string): Recor
                     !Array.isArray(publication.audience) || !publication.audience.some((audience: Audience) =>
                         audience?.conversationId === conversationId && audience.rootWorkId === data.delegationRoot && audience.projectId === publication.projectId))
                     continue;
+                if (publication.result?.requestLimit === undefined) {
+                    if (publication.result?.status !== 'unavailable') continue;
+                    const raw = publication.result, run = typeof raw?.runId === 'string' && s.one('SELECT work,phase,reservation,data FROM runs WHERE id=? AND length(CAST(data AS BLOB))<=1048576', raw.runId);
+                    const rd = run && parseUniqueJson(run.data) as any;
+                    const input = s.one('SELECT * FROM conversation_inputs WHERE id=? AND length(CAST(data AS BLOB))<=65536 AND length(CAST(text AS BLOB))<=131072',data.inputId);
+                    const source = s.one('SELECT * FROM sources WHERE id=? AND length(CAST(origin AS BLOB))<=65536 AND length(CAST(raw AS BLOB))<=131072',data.instructionsSource);
+                    const work = s.one('SELECT id,project,source,data FROM works WHERE id=? AND length(CAST(data AS BLOB))<=1048576',assignment.work);
+                    const origin = source && parseUniqueJson(source.origin) as any;
+                    const report = raw.coordinatorReport;
+                    const timeoutEvidence = raw.responseTimeout === undefined ? undefined :
+                        ordinaryResponseTimeoutEvidence(s,raw.runId,rd ?? {},data.inputId,raw.responseTimeout);
+                    const allowed = ['conversationId','workId','runId','status','cleanup','failure','responseTimeout','coordinatorReport'];
+                    charge(Buffer.byteLength(JSON.stringify([run,input,source,work])));
+                    if (publication.version !== 2 || original.id !== 'result-' + hash([assignment.target,['ordinary-run',raw.runId]]) ||
+                        raw.conversationId !== assignment.target || raw.workId !== assignment.work ||
+                        run?.work !== assignment.work || run.phase !== 'SETTLED' || run.reservation !== 'consumed' ||
+                        !rd || rd.kind !== 'ordinary-conversation' || rd.ordinaryCoordinatorReportRequired !== true ||
+                        rd.conversation !== assignment.target || rd.initialInputId !== data.inputId || rd.cleanup !== raw.cleanup ||
+                        !['removed','not-allocated','unbound'].includes(rd.cleanup) ||
+                        !input || input.work !== assignment.work || input.conversation !== assignment.target || input.source !== data.instructionsSource ||
+                        rd.raw !== input.text || input.text !== source?.raw ||
+                        !source || source.conversation !== assignment.target || origin?.kind !== 'agent-assignment' || origin.event !== assignment.id ||
+                        !sameNativeIdentity(origin.actor,data.source) || (parseUniqueJson(input.data) as any).assignment !== assignment.id ||
+                        !work || work.project !== publication.projectId || work.source !== source.id ||
+                        (parseUniqueJson(work.data) as any).assignmentId !== assignment.id ||
+                        hash(data.result) !== hash(raw) || Object.keys(raw).some(key=>!allowed.includes(key)) ||
+                        raw.responseTimeout !== undefined && !timeoutEvidence ||
+                        report && (report.kind !== 'ordinary-coordinator-report/v1' || report.state !== 'unavailable' ||
+                            report.text !== undefined || report.textSha256 !== undefined || report.producer?.runId !== raw.runId || report.producer?.sessionId !== rd.nativeSessionId) ||
+                        typeof publication.publicationHash !== 'string' || !/^[a-f0-9]{64}$/.test(publication.publicationHash))
+                        throw Error('Original ordinary failure correspondence unavailable');
+                    (result.ordinaryFailures ??= []).push({assignmentId:assignment.id,conversationId:assignment.target,
+                        workId:assignment.work,resultId:notice.resultId,publicationHash:publication.publicationHash,
+                        proof:hash([assignment,original,run,input,source,work,timeoutEvidence ?? null]),
+                        reason:raw.failure === ordinaryResponseTimeoutFailure && timeoutEvidence ? 'response-timeout'
+                            : raw.failure === coordinatorReportRequiredFailure && rd.outcome === 'delivered' ? 'report-required' : 'execution-unavailable'});
+                    continue;
+                }
                 const failure = inspectConversationRequestFailure(s, assignment.target);
                 if (failure && failure.resultId === notice.resultId && failure.workId === assignment.work &&
                     ['removed', 'not-allocated', 'unbound'].includes(failure.cleanup) &&
@@ -770,7 +839,8 @@ type CoordinatorDescendantFailure = {
     coordinatorConversationId: string;
     temporalScope: 'publication-only';
 } & ({kind: 'local-model-request-limit'; limit: number; used?: number; role?: Role} |
-    {kind: 'provider-usage-limit'; reset: number | null; role?: Role} | {kind: 'blocked' | 'unconfirmed'});
+    {kind: 'provider-usage-limit'; reset: number | null; role?: Role} | {kind: 'blocked' | 'unconfirmed'} |
+    {kind: 'ordinary-failure'; reason: OrdinaryDelegatedFailure['reason']});
 
 /** Exact original ordinary assignment hops can carry a display-only failure
  * up their captured delegation. Visual conversation ancestry grants nothing. */
@@ -779,7 +849,7 @@ function collectRecordedDescendantFailures(s: Store, conversationId: string, res
     const entries: CoordinatorDescendantFailure[] = [];
     const coordinatorRoutes: Record<string, {conversationId: string; proof: string}> = Object.create(null);
     const seen = new Set([conversationId]);
-    const failures = new Set([...(result.requestFailures ?? []), ...result.entries].map(entry => entry.resultId));
+    const failures = new Set([...(result.requestFailures ?? []), ...(result.ordinaryFailures ?? []), ...result.entries].map(entry => entry.resultId));
     let descendantStops = 0;
     let remaining = 12;
     let descendantSearchBounded = false;
@@ -852,7 +922,7 @@ function collectRecordedDescendantFailures(s: Store, conversationId: string, res
                 const childTargets = waitingHere ? currentWaitTargets(assignment.target) : [];
                 const child = directRecordedDelegatedResults(s, assignment.target);
                 if (child.omitted || child.unavailable) descendantSearchBounded = true;
-                const childFailures = [...(child.requestFailures ?? []),
+                const childFailures = [...(child.requestFailures ?? []), ...(child.ordinaryFailures ?? []),
                     ...child.entries.filter(entry => entry.uncertain || entry.phase === 'BLOCKED' && !entry.reviewReady)];
                 for (const failure of childFailures) {
                     if (failures.has(failure.resultId)) continue;
@@ -880,7 +950,7 @@ function collectRecordedDescendantFailures(s: Store, conversationId: string, res
                             CASE WHEN json_valid(data) THEN json_extract(data,'$.assignmentId')=? END ORDER BY rowid DESC LIMIT 1`,
                         failure.conversationId, failure.assignmentId);
                         if (latest?.id !== failure.resultId) return;
-                        if ('limit' in failure && !originalOrdinaryAssignmentInput(s, failure.assignmentId, failure.conversationId,
+                        if (('limit' in failure || 'reason' in failure) && !originalOrdinaryAssignmentInput(s, failure.assignmentId, failure.conversationId,
                             publication.result?.runId, data)) return;
                         return data;
                     };
@@ -889,7 +959,8 @@ function collectRecordedDescendantFailures(s: Store, conversationId: string, res
                         const {assignmentId, conversationId, workId, resultId} = failure;
                         const observed = {assignmentId, conversationId, workId, resultId, coordinatorConversationId:assignment.target,
                             temporalScope:'publication-only' as const};
-                        if ('limit' in failure) entries.push({...observed, kind:'local-model-request-limit', limit:failure.limit});
+                        if ('reason' in failure) entries.push({...observed,kind:'ordinary-failure',reason:failure.reason});
+                        else if ('limit' in failure) entries.push({...observed, kind:'local-model-request-limit', limit:failure.limit});
                         else if (failure.roleRequestLimit) entries.push({...observed, kind:'local-model-request-limit',
                             limit:failure.roleRequestLimit.requestLimit.limit, used:failure.roleRequestLimit.requestLimit.used,
                             role:failure.roleRequestLimit.role});
@@ -924,7 +995,10 @@ function collectRecordedDescendantFailures(s: Store, conversationId: string, res
                         target.conversationId === failure.conversationId && target.workId === failure.workId &&
                         target.state === 'UNAVAILABLE' && target.resultId === failure.resultId);
                     const currentWait = matchesCurrentWait ? {currentWait: true as const} : {};
-                    if (!('assignmentProof' in failure)) {
+                    if ('reason' in failure) {
+                        (result.ordinaryFailures ??= []).push({...failure,waitAssignmentId,...currentWait,
+                            coordinatorConversationId:assignment.target,proof:hash([failure.proof,path,hop])});
+                    } else if (!('assignmentProof' in failure)) {
                         (result.requestFailures ??= []).push({ ...failure, waitAssignmentId, ...currentWait });
                     } else {
                         const {assignmentId, conversationId, workId, resultId, roleRequestLimit, uncertain, providerUsageLimitReset,

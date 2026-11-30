@@ -14,7 +14,7 @@ import { conversationModelChoice } from './model-choice.js';
 import { prepareCapturedInput, assertCapturedInputRun } from './input-context.js';
 import { observeCapturedInputPresentation, observeHostInputPresentation } from './captured-input-presentation.js';
 import { createHash } from 'node:crypto';
-import { inspectConversationResult, nativeBridgeProfileMismatch, publishConversationResult, type AnswerObservation, type CoordinatorReportObservation } from './conversation-results.js';
+import { inspectConversationResult, nativeBridgeProfileMismatch, ordinaryResponseTimeoutFailure, publishConversationResult, type AnswerObservation, type CoordinatorReportObservation } from './conversation-results.js';
 import { captureCoordinatorReport, collectCoordinatorReport, coordinatorReportCurrent, type CoordinatorReportDraft } from './coordinator-report.js';
 import { projectProtection, scopeProtection } from './protection.js';
 import { coordination, type Delegation } from './coordination.js';
@@ -521,6 +521,8 @@ export class Ordinary {
         let missingRuntimeContext: string | undefined;
         let runtimeHelperUnavailable = false;
         let unsupportedCaptureLink: string | undefined;
+        let responseTimeout: ConversationTurnResult['responseTimeout'];
+        let timeoutDiagnosticFailure: string | undefined;
         let reviewedDispatch = false;
         let initialPrepared: Awaited<ReturnType<typeof prepareCapturedInput>> | undefined;
         let reviewedText: string | undefined;
@@ -800,6 +802,8 @@ export class Ordinary {
                     });
                 }) };
             const maxProviderRequests = this.h.options.maxProviderRequests ?? defaultRoleBounds.maxProviderRequests;
+            const responseTimeoutMs = this.h.options.responseTimeoutMs ?? defaultRoleBounds.timeoutMs;
+            this.h.patchRun(a.runId,'RUNNING',{ordinaryResponsePolicy:{timeoutMs:responseTimeoutMs,maxProviderRequests}});
             let requests = 0;
             const systemPrompt = [
                 'Configured integration grants (not proof of procedure or current authority): ' +
@@ -848,6 +852,7 @@ export class Ordinary {
                     this.h.modelDispatch(a.runId, cp);
                     reviewedDispatch = true;
                 }, onModelDispatch: model => { this.h.entry(a.runId); this.h.observe(a.runId, { type: 'resolved-model', model }); },
+                onRequestPrepared: evidence => this.h.observe(a.runId, evidence),
                 onProviderActivity: activity => this.h.interactions.lifecycle.activity?.(a.identity, activity), ...(sessionManager ? { sessionManager } : {}) });
             this.h.history(a.runId, pi.sessionManager.getSessionFile()!, pi.sessionManager.getSessionId());
             let initial = true, settled = false;
@@ -884,7 +889,19 @@ export class Ordinary {
             const before = pi.session.messages.length;
             const beforeEntries = new Set(pi.sessionManager.getBranch().map(e => e.id));
             await this.h.interactions.deliverNotices(a.identity.conversationId);
-            const timeout = setTimeout(abort, 180000);
+            const timeout = responseTimeoutMs === null ? undefined : setTimeout(() => {
+                if (handle.abort.signal.aborted || interruptedAtSettlement !== undefined) return;
+                responseTimeout = { limitMs: responseTimeoutMs };
+                try {
+                    this.h.store.tx(() => {
+                        this.h.patchRun(a.runId, 'RUNNING', { ordinaryResponseTimeout: responseTimeout });
+                        this.h.observe(a.runId, { kind: 'ordinary-response-timeout', inputId: input.id, ...responseTimeout });
+                    });
+                } catch (error) {
+                    timeoutDiagnosticFailure = 'RESPONSE_TIMEOUT: the host deadline expired, but its diagnostic could not be retained: ' + String(error).slice(0,2048);
+                }
+                abort();
+            }, responseTimeoutMs);
             try {
                 this.h.entry(a.runId);
                 if (handle.abort.signal.aborted)
@@ -930,14 +947,14 @@ export class Ordinary {
                 }
             }
             finally {
-                clearTimeout(timeout);
+                if (timeout !== undefined) clearTimeout(timeout);
             }
             beginSettlement();
             await this.h.interactions.drainNativeInputs(a.identity);
             const cp = await nativeCheckpoint(pi.sessionManager.getSessionFile()!);
             this.h.checkpoint(a.runId, cp);
             const last = pi.session.messages.slice(before).filter(m => m.role === 'assistant').at(-1);
-            status = responseInterrupted() ? 'interrupted' : waiting ? 'waiting' : (options.userBash || options.manual) && settled ? 'delivered' : settled && last?.stopReason === 'stop' ? 'delivered' : 'unavailable';
+            status = responseTimeout ? 'unavailable' : responseInterrupted() ? 'interrupted' : waiting ? 'waiting' : (options.userBash || options.manual) && settled ? 'delivered' : settled && last?.stopReason === 'stop' ? 'delivered' : 'unavailable';
             if (!options.manual && !options.userBash && status === 'delivered') {
                 const entries = pi.sessionManager.getBranch().filter(e => !beforeEntries.has(e.id));
                 const current = entries.filter(e => e.type === 'message' && e.message.role === 'assistant').at(-1);
@@ -972,7 +989,7 @@ export class Ordinary {
             if (coordinatorReport?.state === 'delivered')
                 this.h.patchRun(a.runId, 'RUNNING', { ordinaryReportHash: createHash('sha256').update(JSON.stringify(coordinatorReport)).digest('hex'), ordinaryReportEntryId: coordinatorReport.producer.nativeEntryId, ordinaryReportToolResultEntryId: coordinatorReport.producer.toolResultEntryId });
             if (status === 'unavailable') {
-                failure = (last?.errorMessage ?? 'The model response was unavailable; inspect the retained run diagnostics.').slice(0, 4096);
+                failure = responseTimeout ? timeoutDiagnosticFailure ?? ordinaryResponseTimeoutFailure : (last?.errorMessage ?? 'The model response was unavailable; inspect the retained run diagnostics.').slice(0, 4096);
                 if (options.model.bridge && !options.manual && !options.userBash && last?.stopReason === 'error')
                     bridgeProfileMismatch = nativeBridgeProfileMismatch(last.errorMessage);
             }
@@ -980,7 +997,7 @@ export class Ordinary {
                 this.h.observe(a.runId, { kind: 'native-terminal-unavailable', settled, stopReason: last?.stopReason ?? 'no-current-assistant', errorMessage: last?.errorMessage ?? null });
         }
         catch (error) {
-            failure = String(error).slice(0, 4096);
+            failure = responseTimeout ? timeoutDiagnosticFailure ?? ordinaryResponseTimeoutFailure : String(error).slice(0, 4096);
             if (error instanceof MissingDockerContextError)
                 missingRuntimeContext = error.context;
             if (error instanceof RuntimeHelperUnavailableError)
@@ -990,7 +1007,9 @@ export class Ordinary {
             this.h.observe(a.runId, { kind: 'ordinary-response-unavailable', error: String(error),
                 ...runtimeHelperUnavailable ? { runtimeHelperUnavailable: true } : {},
                 ...unsupportedCaptureLink ? { unsupportedCaptureLink } : {} });
-            if (responseInterrupted())
+            if (responseTimeout)
+                status = 'unavailable';
+            else if (responseInterrupted())
                 status = 'interrupted';
         }
         finally {
@@ -1117,6 +1136,7 @@ export class Ordinary {
             coordinatorReport = { kind: coordinatorReport.kind, state: 'unavailable', code: 'COORDINATOR_REPORT_STALE', producer: coordinatorReport.producer };
         const result = { conversationId: a.identity.conversationId, workId: a.work.id, runId: a.runId, status, cleanup,
             ...(failure ? { failure } : {}), ...(requestLimit ? { requestLimit } : {}),
+            ...(responseTimeout ? { responseTimeout } : {}),
             ...(bridgeProfileMismatch && status === 'unavailable' ? { bridgeProfileMismatch } : {}),
             ...(missingRuntimeContext && status === 'unavailable' && cleanup === 'removed' ? { missingRuntimeContext } : {}),
             ...(runtimeHelperUnavailable && status === 'unavailable' && cleanup === 'removed' ? { runtimeHelperUnavailable: true as const } : {}),

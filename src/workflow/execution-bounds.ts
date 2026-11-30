@@ -1,6 +1,15 @@
 /** Requests are bounded; elapsed time alone does not end a governed role.
  * Callers may supply a deadline. Cancellation and owned cleanup stay separate. */
 export const defaultRoleBounds = Object.freeze({ timeoutMs: null, maxProviderRequests: 1000 });
+/** Ordinary dialogue shares the no-deadline default; explicit host deadlines must fit Node timers. */
+export function validResponseTimeoutMs(value: unknown): value is number {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= 2147483647;
+}
+export function configuredResponseTimeoutMs(explicit?: number | null): number | null {
+    const selected = explicit ?? defaultRoleBounds.timeoutMs;
+    if (selected !== null && !validResponseTimeoutMs(selected)) throw Error('responseTimeoutMs must be null or an integer from 1 to 2147483647');
+    return selected;
+}
 // The owned Claude bridge accepts at most 100 turns per structured query.
 export const maxNativeRoleTurns = 100;
 export function nativeRoleTurnLimit(providerRequestLimit: number): number {

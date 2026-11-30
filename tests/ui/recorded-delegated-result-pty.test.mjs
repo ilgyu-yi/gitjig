@@ -265,8 +265,10 @@ for(const {navigate,locale,missingResult,cleanupUnknown,cancelled,nested,unreada
      db.prepare("UPDATE conversation_state SET data=json_set(data,'$.waitHandles',json_array(null)) WHERE conversation=?").run(waiting);
     } finally { db.close(); }
    }
+   // At 72 columns, a loaded-history details shortcut can wrap the key prefix
+   // separately from its leave action. Match the localized action, then use the real chord.
    const steps=[pick(copy('delegated.waitUnverified'),'\x07'),pick(copy('delegated.resultsTitle'),'\r'),
-    ...unavailableActions,pick(copy('footer.leave',{key:'Ctrl+G'}),'\x07q')]
+    ...unavailableActions,pick(copy('footer.leave',{key:''}).trim(),'\x07q')]
     .map(step=>({...step,assertDraft:'Preserved owner draft',expectedSelected:result.parent,queries:result.queries}));
    const unreadable=path.join(root,'unreadable.json');
    await fs.writeFile(unreadable,JSON.stringify({...cfg,steps,rows:18,columns:72,output:unreadable+'.terminal'}));

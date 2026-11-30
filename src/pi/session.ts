@@ -2,7 +2,8 @@ import { assertNativeResponseSchema, assertNativeResponseInput, freezeStructured
 import { assertModelContextBudget, ModelContextBudgetError } from './context-budget.js';
 import { captureProviderDefinition } from './model-identity.js';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/compat';
-import { clampThinkingLevel } from '@earendil-works/pi-ai';
+import { clampThinkingLevel, getCurrentTools, getCurrentSystemMessage } from '@earendil-works/pi-ai';
+import { createHash } from 'node:crypto';
 import { createNativeProviderActivityReporter, type NativeProviderActivity } from './native-provider-activity.js';
 import { isAbsolute, join, resolve } from "node:path";
 import { createAgentSession, ModelRuntime, SessionManager, SettingsManager, type ProviderConfig, type ResourceLoader, type AgentSession, } from "@earendil-works/pi-coding-agent";
@@ -87,6 +88,8 @@ export interface CreatePiSessionOptions {
     beforeModelRequest?: (sessionManager: SessionManager) => Promise<void>;
     /** Actual original provider receives the resolved model, with secrets removed. */
     onModelDispatch?: (evidence: Record<string, unknown>) => void;
+    /** Metadata of the effective Pi dispatch context, not a provider wire receipt. */
+    onRequestPrepared?: (evidence: Record<string, unknown>) => void;
     /** Optional live information only; display failures never replace provider results. */
     onProviderActivity?: (activity: NativeProviderActivity | null) => void;
 }
@@ -531,8 +534,21 @@ export async function createPiSession(options: CreatePiSessionOptions): Promise<
             guardCommand(session, key);
         for (const key of ['prompt', 'continue', 'steer', 'followUp'])
             guardCommand(session.agent, key);
-        const streamFunction = session.agent.streamFunction;
-        session.agent.streamFunction = (...args) => { assertExecution(); return streamFunction(...args); };
+        const streamFunction = session.agent.streamFunction, observeRequest = options.onRequestPrepared;
+        let requestOrdinal = 0;
+        session.agent.streamFunction = (...args) => {
+            assertExecution();
+            if (observeRequest) {
+                const [selected, context] = args, tools = getCurrentTools(context.messages);
+                const policy = getCurrentSystemMessage(context.messages)?.sections?.['gitjig-language'];
+                const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+                observeRequest({kind:'ordinary-request-prepared', boundary:'pi-dispatch-context', ordinal:++requestOrdinal,
+                    provider:selected.provider, modelId:selected.id, api:selected.api,
+                    tools:tools.map(tool=>({name:tool.name, schemaSha256:digest(tool.parameters)})),
+                    languagePolicySha256:typeof policy === 'string' ? digest(policy) : null});
+            }
+            return streamFunction(...args);
+        };
         const canRetainOwned = !model.runtime && !model.managed;
         const joinIdleOwned = async () => {
             if (!executionSealed)
@@ -556,10 +572,10 @@ export async function createPiSession(options: CreatePiSessionOptions): Promise<
                     throw new Error('Owned manual compaction requires an idle conversation');
                 if (!beforeModelRequest)
                     throw new Error('Owned compaction requires a durable dispatch checkpoint callback');
-                const deadline = new AbortController(), signal = outerSignal ? AbortSignal.any([outerSignal, deadline.signal]) : deadline.signal;
+                // The owning controller supplies its captured response deadline/cancellation.
+                // Do not silently shorten that policy with a second summary-only timer.
+                const signal = outerSignal ?? new AbortController().signal;
                 signal.throwIfAborted();
-                const timer = setTimeout(() => deadline.abort(new Error('Owned compaction deadline180s exceeded')), 180000);
-                timer.unref();
                 const restoreStream = session.agent.streamFunction;
                 const nativeStream = budgetEntry ? originalConversationalStream : restoreStream;
                 let requests = 0;
@@ -583,7 +599,6 @@ export async function createPiSession(options: CreatePiSessionOptions): Promise<
                     summaryScope = bridgeSession?.openSummaryOperation(signal, admitSummary);
                 }
                 catch (error) {
-                    clearTimeout(timer);
                     signal.removeEventListener('abort', abort);
                     throw error;
                 }
@@ -615,7 +630,6 @@ export async function createPiSession(options: CreatePiSessionOptions): Promise<
                 }
                 finally {
                     session.agent.streamFunction = restoreStream;
-                    clearTimeout(timer);
                     signal.removeEventListener('abort', abort);
                     await summaryScope?.close();
                 }

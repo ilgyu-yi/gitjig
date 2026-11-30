@@ -22,7 +22,7 @@ import { translator, uiText, type UiLocale } from './i18n.js';
 import { conversationDisplayIdentity, plainTerminalText } from './chrome.js';
 import { chooseUiItem, type UiChoiceHost } from './choices.js';
 import { noticeResultPresentation, recordedGovernedOutcome } from './notice-result.js';
-import { delegatedStopText, delegatedWaitStatus, recordedDelegatedEvidence, stoppedDelegatedWaitTargets, type DelegatedStop } from './recorded-delegated-result.js';
+import { delegatedStopText, delegatedWaitStatus, ordinaryDelegatedFailureText, recordedDelegatedEvidence, stoppedDelegatedWaitTargets, type DelegatedStop } from './recorded-delegated-result.js';
 import { escapeDisplayControls, escapeJsonControls, quoteText } from './inspection-text.js';
 import { ProjectSourceError, readProjectSource, type ProjectSourceIdentity } from './project-source.js';
 import { ownerActivationGuidance } from './startup-guidance.js';
@@ -435,14 +435,15 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
             const view = observeRecovery(read);
             const entries = view?.entries ?? [];
             const failures = [...(view?.requestFailures ?? []), ...(view?.descendantStops ?? [])];
+            const ordinary = view?.ordinaryFailures ?? [];
             const wait = readWait();
             const hasCurrentResult = (item: ReturnType<typeof stoppedDelegatedWaitTargets>[number]) =>
-                [...entries, ...failures].some(result => result.assignmentId === item.assignmentId &&
+                [...entries, ...failures, ...ordinary].some(result => result.assignmentId === item.assignmentId &&
                     result.conversationId === item.conversationId && result.workId === item.workId && result.resultId === item.resultId);
             const stops = stoppedDelegatedWaitTargets(wait,view).filter(item => item.cleanupUnconfirmed || !hasCurrentResult(item));
             const readWork = (id: string) => observeRecovery(() => host.controller.inspectDelegatedWaitWork(target, id));
             const originals = new Map(stops.map(item => [item.assignmentId, readWork(item.assignmentId)]));
-            const hasChoices = entries.length || failures.length || stops.length;
+            const hasChoices = entries.length || failures.length || ordinary.length || stops.length;
             if (!showEmpty && view && !hasChoices && !view.unavailable && !view.omitted && !view.waitReviewUnavailable)
                 return focused ? 'cancelled' : undefined;
             const warning = !view ? t('delegated.listUnavailable') : view.unavailable ? t('delegated.unavailable')
@@ -464,10 +465,49 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
                 ...stops.map(item => ({value: 'wait:' + item.assignmentId,
                     label: delegatedWaitStatus(item, locale) + ' · #' + escapeDisplayControls(item.assignmentId)})),
                 ...failures.map(entry => ({value: 'failure:' + entry.resultId, label: delegatedStopText(entry, locale).label})),
+                ...ordinary.map(entry => ({value:'ordinary:' + entry.resultId,label:ordinaryDelegatedFailureText(entry,locale) + ' · #' + entry.assignmentId.slice(0,8)})),
                 ...choices, {value: 'registry', label: t('delegated.browseChanges')}], initialValue);
             sourceGuard();
             if (picked === 'registry') return 'registry';
             if (!picked || picked === 'back') return 'cancelled';
+            const ordinaryFailure = ordinary.find(entry => 'ordinary:' + entry.resultId === picked);
+            if (ordinaryFailure) {
+                const fresh = () => {
+                    sourceGuard();
+                    if (!observeRecovery(read)?.ordinaryFailures?.some(entry => isDeepStrictEqual(entry, ordinaryFailure)))
+                        throw Error(t('delegated.resultChanged'));
+                };
+                fresh();
+                const publication = host.controller.inspectConversationResult(ordinaryFailure.resultId);
+                if (publication.assignmentId !== ordinaryFailure.assignmentId || publication.workId !== ordinaryFailure.workId ||
+                    publication.conversationId !== ordinaryFailure.conversationId || publication.publicationHash !== ordinaryFailure.publicationHash)
+                    throw Error(t('delegated.resultChanged'));
+                const nested = ordinaryFailure.coordinatorConversationId !== undefined;
+                const route = nested ? coordinatorRoute(ordinaryFailure.resultId) : undefined;
+                if (route && route.conversationId !== ordinaryFailure.coordinatorConversationId)
+                    throw Error(t('delegated.resultChanged'));
+                const details = [...(ordinaryFailure.reason === 'response-timeout' ? [t('delegated.responseTimeoutLimit',
+                        {seconds:(publication.result as {responseTimeout:{limitMs:number}}).responseTimeout.limitMs / 1000})] : []),
+                    t('delegated.ordinaryFailurePreserved'),
+                    ...(nested ? [t('delegated.nestedOrdinaryStopped'),t('delegated.originalCoordinator', {id:quoteText(ordinaryFailure.coordinatorConversationId!)}),
+                        ...(!route ? [t('delegated.coordinatorUnavailable')] : [])] : [t('delegated.ordinaryFailureNext')]),
+                    '',...(nested ? [t('delegated.assignmentIdentity',{id:escapeDisplayControls(ordinaryFailure.assignmentId)}),
+                        t('delegated.nestedOrdinaryWorkIdentity',{id:escapeDisplayControls(ordinaryFailure.workId)}),
+                        t('notice.resultIdentity',{id:escapeDisplayControls(ordinaryFailure.resultId)})]
+                        : [noticeResultPresentation(publication,locale).text])].join('\n');
+                if (!nested || !execute) {
+                    await host.show(ordinaryDelegatedFailureText(ordinaryFailure,locale),details);
+                    fresh();
+                    continue;
+                }
+                if (!await showReviewAction(host,ordinaryDelegatedFailureText(ordinaryFailure,locale),details,
+                    t(route ? 'result.openActions' : 'notice.inspectOriginal'))) { fresh(); continue; }
+                fresh();
+                const outcome = await openOriginal(ordinaryFailure,'/work ' + ordinaryFailure.workId,fresh,undefined,
+                    route ? {...route,resultId:ordinaryFailure.resultId} : undefined);
+                if (outcome !== 'cancelled' || !host.isCurrent(target)) return outcome;
+                continue;
+            }
             if (picked === 'wait-unverified') {
                 if (!observeRecovery(read)?.waitReviewUnavailable) throw Error(t('delegated.resultChanged'));
                 await host.show(t('delegated.waitUnverified'), [

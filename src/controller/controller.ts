@@ -1,4 +1,4 @@
-import { configuredProviderRequestLimit } from '../workflow/execution-bounds.js';
+import { configuredProviderRequestLimit, configuredResponseTimeoutMs } from '../workflow/execution-bounds.js';
 import { captureInterruptedOrdinaryDialog, inspectCoordinationNoticePresentation, inspectDelegatedWaitDialogs, inspectDelegatedWaitWork, inspectRecordedDelegatedResults } from './conversation-results.js';
 import { currentAssignmentResultId } from './assignment-result-attempt.js';
 import { isDeepStrictEqual } from 'node:util';
@@ -1430,7 +1430,8 @@ export class Controller {
                 results.push({ assignmentId: a.id, resultId: result.id, conversationId: a.target, workId: a.work, outcome: a.state });
             }
             const ordinaryDiagnosticFence = ordinaryIds.length ? {
-                kind: requestLimitIds.length ? 'ordinary-failed-wait/v2' as const : 'ordinary-missing-report-wait/v1' as const,
+                kind: ordinaryIds.some(id => parse(this.store.one('SELECT data FROM conversation_assignments WHERE id=?', id).data).result?.responseTimeout)
+                    ? 'ordinary-failed-wait/v3' as const : requestLimitIds.length ? 'ordinary-failed-wait/v2' as const : 'ordinary-missing-report-wait/v1' as const,
                 assignmentIds: ordinaryIds, ...(requestLimitIds.length ? {requestLimitAssignmentIds: requestLimitIds} : {}),
                 digest: ordinaryWaitDiagnosticDigest(this.store, conversationId, identity, ordinaryIds, undefined, requestLimitIds.length ? requestLimitIds : undefined)} : undefined;
             return { view, data, identity, results, ordinaryDiagnosticFence, mergeDiagnosticAssignments };
@@ -4237,6 +4238,7 @@ export async function openController(options: ControllerOptions, opening: import
         opening.prepareStartup !== undefined && typeof opening.prepareStartup !== 'function')
         throw Error('Invalid trusted controller opening');
     const maxProviderRequests = configuredProviderRequestLimit(options.maxProviderRequests);
+    const responseTimeoutMs = configuredResponseTimeoutMs(options.responseTimeoutMs);
     const sourceGitRoute = !Object.hasOwn(options, 'sourceGitRoute') ? captureSourceGitRoute(process.env) : retainSourceGitRoute(options.sourceGitRoute!);
     const completedResources = resourcePolicy(options.completedResources);
     const home = path.resolve(options.installationHome);
@@ -4288,7 +4290,7 @@ export async function openController(options: ControllerOptions, opening: import
         if (prepared !== undefined && (!prepared || typeof prepared !== 'object' || Array.isArray(prepared) || Object.keys(prepared).some(key => key !== 'runtimeProfile')))
             throw Error('Startup preparation accepts only runtimeProfile');
         const selectedRuntime = options.runtimeProfile ?? prepared?.runtimeProfile;
-        const effective: ControllerOptions = { ...options, installationHome: home, completedResources, sourceGitRoute, maxProviderRequests };
+        const effective: ControllerOptions = { ...options, installationHome: home, completedResources, sourceGitRoute, maxProviderRequests, responseTimeoutMs };
         if (options.interactionDelegation) {
             const value = options.interactionDelegation, n = value.maxAssignments ?? 8;
             if (!Number.isSafeInteger(n) || n < 1 || n > 100 || value.projectIds?.some(project => !project || !/^[A-Za-z0-9_-]{1,100}$/.test(project)) || value.projectIds && new Set(value.projectIds).size !== value.projectIds.length)

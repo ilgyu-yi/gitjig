@@ -531,7 +531,7 @@ export function feedbackCommands(plan){
  if(!plan.groups.length)return commands;
  commands.push({kind:'build',args:['tools/build.mjs'],timeoutMs:60000});
  const localTest = ['--import', './tests/normal-hosted/no-external.mjs', '--test'];
- if(tests.length)commands.push({kind:'focused',args:[...localTest,plan.groups.length===1&&plan.groups[0]==='ui'?'--test-concurrency=2':'--test-concurrency=1',...tests],timeoutMs:plan.groups.includes('integrated')?180000:Math.max(180000,baseFeedbackBudgetMs(plan))});
+ if(tests.length)commands.push({kind:'focused',args:[...localTest,plan.groups.length===1&&plan.groups[0]==='ui'?'--test-concurrency=2':'--test-concurrency=1',...tests],timeoutMs:plan.groups.includes('integrated')?180000:baseFeedbackBudgetMs(plan)});
  if (nativeFormat)
   commands.push({ kind: 'native-format', args: [...localTest, '--test-concurrency=1', nativeFormatFile], timeoutMs: nativeFormatBudgetMs });
  if(plan.groups.includes('install')||plan.groups.includes('integrated')){
