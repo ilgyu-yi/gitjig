@@ -71,7 +71,7 @@ test('same work and PR continue from the latest reviewed publication after repea
  f.c.configureMergeCredential = options => configureOwnedMergeFixture(f.c,{...options,origin:f.native.origin});
  const conversation = f.c.createConversation().conversationId;
  const ui = readCommand({...f,conversation}, ['PR merge targets','P · owner/repo','Prepare first PR merge',
-  (_title,rows)=>rows.find(row=>row.includes(f.workId)), 'Review successor handoff','Prepare successor handoff','Back','Back','Close'],
+  (_title,rows)=>rows.find(row=>row.includes(f.workId)), 'Review successor handoff','Prepare successor handoff','Back','Close'],
   [credential], {acceptReviewPages:true});
  try { assert.equal(await ui.run(),'completed'); }
  finally { await ui.ui.close(); }
