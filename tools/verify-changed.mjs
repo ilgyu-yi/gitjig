@@ -451,7 +451,7 @@ const OWNERS=Object.freeze([
  {id:'native-discovery-installed',prefixes:['tests/installation/native-discovery.test.mjs'],groups:['nativeDiscoveryInstalled']},
  {id:'scope-absence-tests',prefixes:['tests/runtime/scope-absence.test.mjs','tests/runtime/native-exec-admission','tests/runtime/start-cancellation.test.mjs'],groups:['scopeAbsence']},
  {id:'shell-observation-recovery',prefixes:['tests/runtime/shell-observation.test.mjs'],groups:['shellObservationRuntime']},
- {id:'known-scope-removal',prefixes:['src/execution/container-scope.ts','tests/runtime/scope-','tests/installation/scope-removal'],groups:['sdk','runtime','scopeAbsence','scopeRemoval','scopeRemovalInstalled','shellObservationRuntime']},
+ {id:'known-scope-removal',prefixes:['src/execution/runtime-profile.ts','src/execution/container-scope.ts','tests/runtime/scope-','tests/installation/scope-removal'],groups:['sdk','runtime','scopeAbsence','scopeRemoval','scopeRemovalInstalled','shellObservationRuntime']},
  // Owner-operated setup helper; it does not change the sandbox recipe or agent execution.
  {id:'ordinary-fixtures',prefixes:['tests/helpers/temporary-directory.mjs'],groups:['unit','ui','runtimePreparation','sdk','sourceNpm']},
  {id:'runtime-selection-tests',prefixes:['tests/app/runtime-application.test.mjs','tests/app/startup-activation.test.mjs'],groups:['unit']},

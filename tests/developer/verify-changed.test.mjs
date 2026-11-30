@@ -816,3 +816,10 @@ test('local startup regressions enter finite unit feedback without selecting eng
  }
  const pending='tests/workflow/planning-pending-accounting.test.mjs';assert.equal(unit.filter(x=>x===pending).length,1);assert.deepEqual(new Set(selectChanged([pending]).groups),new Set(['unit','workflowAdapter','sdk']));
 });
+
+test('extracted runtime profile retains the original scope qualification boundary',()=>{
+ const before=selectChanged(['src/execution/container-scope.ts']);
+ const after=selectChanged(['src/execution/runtime-profile.ts']);
+ assert.deepEqual(after.groups,before.groups);
+ assert.deepEqual(requirements(after),requirements(before));
+});
