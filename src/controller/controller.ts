@@ -64,7 +64,8 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Capacity } from './capacity.js';
 import { Interactions } from './interaction.js';
-import { createScope, reconcileScope, settleRejectedScopeCreate, validateRuntimeProfile, trustedDockerBinary, trustedDockerConfiguration, type ContainerScope } from '../execution/container-scope.js';
+import { createScope, reconcileScope, settleRejectedScopeCreate, type ContainerScope } from '../execution/container-scope.js';
+import { validateRuntimeProfile, trustedDockerBinary, trustedDockerConfiguration } from '../execution/runtime-profile.js';
 import { Store } from './store.js';
 import { capture, validateCaptureProfile, type Manifest } from './capture.js';
 import { privateDirectory, privateFile, acquireOwner, inside, type OwnerLease } from './ownership.js';
@@ -667,14 +668,17 @@ export class Controller {
     assertApplicationMutationAllowed(): void {
         const blocker = this.inspectApplicationMutationBlocker();
         if (!blocker) return;
+        const refuse = (message: string): never => {
+            throw new ControllerError('APPLICATION_MUTATION_HELD', message, 'Review the original conversation or operation holding account configuration');
+        };
         if (blocker.kind === 'managed-operation')
-            throw Error('Settle managed conversation operations before account/model configuration changes');
+            refuse('Settle managed conversation operations before account/model configuration changes');
         if (blocker.kind === 'lifecycle-operation')
-            throw Error('Settle conversation lifecycle/model changes before account configuration changes');
+            refuse('Settle conversation lifecycle/model changes before account configuration changes');
         const next = blocker.kind === 'conversation' ? `conversation ${blocker.conversationId}. ` +
             (blocker.next === 'reclaim' || blocker.next === 'role-reclaim' ? `Use conversation reclaim --conversation ${blocker.conversationId} --generation ${blocker.generation}, then retry`
                 : 'Open its readiness or retained requests to review the hold') : 'a governed operation is active; wait for settlement';
-        throw Error('Settle active, queued or retained conversation obligations before account/model configuration changes; ' + next);
+        refuse('Settle active, queued or retained conversation obligations before account/model configuration changes; ' + next);
     }
     private work(workId: string) {
         const work = this.store.one('SELECT * FROM works WHERE id=?', workId);

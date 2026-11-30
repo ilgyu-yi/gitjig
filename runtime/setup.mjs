@@ -16,6 +16,8 @@ const recipeDirectory = fileURLToPath(new URL('./', import.meta.url));
 const printable = value => typeof value === 'string' && value.length > 0 && !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/u.test(value);
 const validContextName = value => typeof value === 'string' && /^[a-zA-Z0-9_.-]{1,100}$/u.test(value);
 const check = options => { options.signal?.throwIfAborted(); options.guard?.(); };
+const completeOutputBytes = 64 * 1024;
+const invalidObservation = (message, cause) => Object.assign(Error(message, {cause}), {code: 'RUNTIME_PREPARATION_OBSERVATION_INVALID'});
 
 export async function executable(file) {
     if (process.platform === 'win32') throw Error('Native Windows runtime preparation is unavailable; use Linux/WSL');
@@ -65,6 +67,8 @@ export async function runCommand(file, args, options = {}) {
     return new Promise((resolve, reject) => {
         const child = spawn(file, args, {cwd: options.cwd ?? homedir(), env: options.env ?? preparationEnvironment(), detached: true, stdio: ['ignore', 'pipe', 'pipe']});
         let stdout = '', stderr = '', closed = false, failure, failedExit, finished = false, cleanup, grace, poll;
+        const observed = options.completeStdout ? [] : undefined;
+        let observedBytes = 0;
         const gone = () => { if (!child.pid) return true; try { process.kill(-child.pid, 0); return false; } catch (error) { return error.code === 'ESRCH'; } };
         const kill = () => { if (child.pid) try { process.kill(-child.pid, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') failure ??= error; } };
         const release = () => { clearTimeout(deadline); clearTimeout(cleanup); clearTimeout(grace); clearInterval(poll); clearInterval(heartbeat); options.signal?.removeEventListener('abort', abort); };
@@ -72,6 +76,10 @@ export async function runCommand(file, args, options = {}) {
             if (finished || !closed || !gone()) return;
             finished = true; release();
             const durationMs = performance.now() - began;
+            if (!failure && observed) {
+                try { stdout = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(Buffer.concat(observed, observedBytes)); }
+                catch (error) { failure = invalidObservation('Preparation observation requires UTF-8 output', error); }
+            }
             try { options.onOutput?.(`\n${failure ? 'Stopped' : 'Finished'} · ${(durationMs / 1000).toFixed(1)}s\n`); } catch (error) { failure ??= error; }
             if (failure) {
                 if (failure === failedExit && stderr) failure.message += ' ' + stderr.slice(-1200);
@@ -101,10 +109,21 @@ export async function runCommand(file, args, options = {}) {
             const decoder = new StringDecoder('utf8');
             const collect = text => {
                 if (!text) return;
-                if (isError) stderr = (stderr + text).slice(-65536); else stdout = (stdout + text).slice(-65536);
+                if (isError) stderr = (stderr + text).slice(-65536); else if (!observed) stdout = (stdout + text).slice(-65536);
                 try { options.onOutput?.(text); } catch (error) { stop(error); }
             };
-            stream.on('data', bytes => collect(decoder.write(bytes)));
+            stream.on('data', bytes => {
+                if (!isError && observed) {
+                    if (failure) return;
+                    observedBytes += bytes.length;
+                    if (observedBytes > completeOutputBytes) {
+                        stop(invalidObservation('Preparation observation exceeds its 64 KiB stdout limit'));
+                        return;
+                    }
+                    observed.push(bytes);
+                }
+                collect(decoder.write(bytes));
+            });
             stream.on('end', () => collect(decoder.end()));
         }
         child.on('error', stop);
@@ -123,6 +142,13 @@ export async function runCommand(file, args, options = {}) {
         options.signal?.addEventListener('abort', abort, {once: true});
         if (options.signal?.aborted) abort();
     });
+}
+
+async function observePreparationOutput(file, args, options) {
+    const result = await (options.execute ?? runCommand)(file, args, {...options, completeStdout: true});
+    if (typeof result?.stdout !== 'string' || Buffer.byteLength(result.stdout) > completeOutputBytes)
+        throw invalidObservation('Preparation observation exceeds its 64 KiB stdout limit or is unavailable');
+    return result.stdout;
 }
 
 async function futurePath(file) {
@@ -217,6 +243,31 @@ const contextMetadataUnavailable = cause => Object.assign(
     {code: 'RUNTIME_ROUTE_METADATA_UNAVAILABLE'},
 );
 
+/** Read no more than the size already admitted by the caller, plus one byte to detect growth. */
+async function readObservedFile(file, expected, options, changed) {
+    const matches = current => current.isFile() && current.dev === expected.dev && current.ino === expected.ino &&
+        current.uid === expected.uid && current.mode === expected.mode && current.size === expected.size &&
+        current.mtimeMs === expected.mtimeMs && current.ctimeMs === expected.ctimeMs;
+    check(options);
+    const handle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+        if (!matches(await handle.stat())) throw Error(changed);
+        const contents = Buffer.alloc(expected.size + 1);
+        let length = 0;
+        while (length < contents.length) {
+            check(options);
+            const {bytesRead} = await handle.read(contents, length, contents.length - length, length);
+            if (!bytesRead) break;
+            length += bytesRead;
+        }
+        if (length !== expected.size || !matches(await handle.stat()) || !matches(await fs.lstat(file)))
+            throw Error(changed);
+        return contents.subarray(0, length);
+    } finally {
+        await handle.close();
+    }
+}
+
 async function readRouteIdentity(input, options, selectedContext) {
     input = {...input};
     check(options);
@@ -266,11 +317,13 @@ async function readRouteIdentity(input, options, selectedContext) {
         if (!value.isFile()) throw Error('Docker route metadata requires regular files');
         bytes += value.size;
         if (value.size > 1024 * 1024 || bytes > 8 * 1024 * 1024) throw Error('Docker route metadata exceeds the preparation byte bound');
-        const contents = await fs.readFile(name).catch(error => {
-            if (required && error.code === 'ENOENT') throw contextMetadataUnavailable(error);
+        try {
+            const contents = await readObservedFile(name, value, options, 'Docker route metadata changed during observation');
+            node(name, value); hash.update(contents); check(options);
+        } catch (error) {
+            if (required && error?.code === 'ENOENT') throw contextMetadataUnavailable(error);
             throw error;
-        });
-        node(name, value); hash.update(contents); check(options);
+        }
     };
     const tree = async (name, value) => {
         if (value.isFile()) return file(name, true);
@@ -335,9 +388,7 @@ async function inspectSelectedContext(dockerBinary, dockerConfigDirectory, conte
     try {
         const args = ['--config', dockerConfigDirectory, 'context', 'inspect', '--format', dockerContextInspectionFormat, context];
         const quiet = { ...options, env: preparationEnvironment(options.env), timeoutMs: 15000, onOutput: undefined };
-        const result = await (options.execute ? options.execute(dockerBinary, args, quiet) : runCommand(dockerBinary, args, quiet));
-        if (typeof result?.stdout !== 'string' || Buffer.byteLength(result.stdout) > 65536) throw Error('Unsupported Docker context observation');
-        return JSON.parse(result.stdout);
+        return JSON.parse(await observePreparationOutput(dockerBinary, args, quiet));
     } catch (error) {
         if (['RUNTIME_PREPARATION_CLEANUP_UNKNOWN', 'RUNTIME_DISCOVERY_CLEANUP_UNKNOWN', 'RUNTIME_PREPARATION_CANCELLED'].includes(error?.code) ||
             options.signal?.aborted && error === options.signal.reason) throw error;
@@ -388,15 +439,14 @@ function localRouteCheck(captured, before, changed) {
     };
 }
 
-const dockerCommandUnavailable = error => ['RUNTIME_PREPARATION_COMMAND_FAILED', 'RUNTIME_PREPARATION_TIMEOUT'].includes(error?.code);
+const dockerCommandUnavailable = error => ['RUNTIME_PREPARATION_COMMAND_FAILED', 'RUNTIME_PREPARATION_TIMEOUT', 'RUNTIME_PREPARATION_OBSERVATION_INVALID'].includes(error?.code);
 
 async function observeDockerServer(captured, args, options, assertSameRoute) {
-    const execute = options.execute ?? runCommand;
     let failure;
     try {
-        const result = await execute(captured.dockerBinary, [...args, 'version', '--format', '{{json .Server.Version}}'], {...options, timeoutMs: 15000});
+        const stdout = await observePreparationOutput(captured.dockerBinary, [...args, 'version', '--format', '{{json .Server.Version}}'], {...options, timeoutMs: 15000});
         check(options);
-        const version = JSON.parse(result.stdout.trim());
+        const version = JSON.parse(stdout.trim());
         if (printable(version) && version.trim()) return version;
     } catch (error) {
         if (!dockerCommandUnavailable(error) && !(error instanceof SyntaxError)) throw error;
@@ -442,7 +492,8 @@ export async function buildImage(input, options = {}) {
         await assertSameRoute();
         const info = await fs.lstat(idFile);
         if (!info.isFile() || info.size > 256) throw Error('Build did not produce a fresh regular image-ID file');
-        const image = (await fs.readFile(idFile, 'utf8')).trim();
+        const contents = await readObservedFile(idFile, info, execution, 'Build image-ID file changed during observation');
+        const image = contents.toString('utf8').trim();
         if (!/^sha256:[a-f0-9]{64}$/u.test(image)) throw Error('Build did not return an immutable image ID');
         check(execution); return {...captured, image};
     } finally { await fs.rm(root, {recursive: true, force: true}); }
@@ -463,20 +514,19 @@ export async function checkRuntime(input, options = {}) {
     const captured = await route(input, execution);
     const { assertSameRoute, assertLocalRoute } = await capturePreparationRoute(captured, execution, 'Docker route changed since runtime check');
     const args = ['--config', captured.dockerConfigDirectory, '--context', captured.dockerContext];
-    const execute = options.execute ?? runCommand;
     const engineVersion = await observeDockerServer(captured, args, execution, assertSameRoute);
     await assertSameRoute();
     let inspected, failure;
     try {
-        inspected = await execute(captured.dockerBinary, [...args, 'image', 'inspect', '--format', '{{json .Id}}', image], {...execution, timeoutMs: 15000});
+        inspected = await observePreparationOutput(captured.dockerBinary, [...args, 'image', 'inspect', '--format', '{{json .Id}}', image], {...execution, timeoutMs: 15000});
     } catch (error) {
         if (!dockerCommandUnavailable(error)) throw error;
         failure = error;
     }
     await assertSameRoute();
     let id;
-    if (inspected) {
-        try { id = JSON.parse(inspected.stdout.trim()); }
+    if (inspected !== undefined) {
+        try { id = JSON.parse(inspected.trim()); }
         catch (error) {
             if (!(error instanceof SyntaxError)) throw error;
             failure = error;
@@ -574,7 +624,7 @@ export async function prepareColima(input, options = {}) {
         await phase(brew, {...options, env: {...options.env ?? preparationEnvironment(), NONINTERACTIVE: '1', HOMEBREW_NO_AUTO_UPDATE: '1'}}, {
             args: ['install', 'colima', 'docker', 'docker-buildx'],
         }); check(options);
-        const prefix = (await (options.execute ?? runCommand)(brew, ['--prefix'], options)).stdout.trim();
+        const prefix = (await observePreparationOutput(brew, ['--prefix'], options)).trim();
         if (!path.isAbsolute(prefix) || !printable(prefix)) throw Error('Homebrew did not report an absolute prefix');
         dockerBinary = path.join(prefix, 'bin/docker'); colimaBinary = path.join(prefix, 'bin/colima');
         // Add only a new plugin link; never overwrite existing client configuration or plugins.
@@ -640,7 +690,9 @@ export async function interactiveSetup({ask, choose, output, signal, guard, chec
         reviewedFailure = { error, dismissed: action === undefined };
         return action === 'retry';
     };
-    const existingDocker = await findExecutable('docker', options.env.PATH ?? '');
+    const stagedDocker = initialRuntime.dockerBinary
+        ? await executable(initialRuntime.dockerBinary).catch(() => undefined) : undefined;
+    const existingDocker = stagedDocker ?? await findExecutable('docker', options.env.PATH ?? '');
     const reusableImage = !options.extraPackages && initialRuntime.image &&
         /^(?:sha256:[a-f0-9]{64}|[^\s]+@sha256:[a-f0-9]{64})$/u.test(initialRuntime.image);
     if (!reusableImage || !choose) output(t('intro') + '\n');
@@ -692,7 +744,8 @@ export async function interactiveSetup({ask, choose, output, signal, guard, chec
                 let dockerBinary = await findExecutable('docker', options.env.PATH ?? ''), colimaBinary = await findExecutable('colima', options.env.PATH ?? '');
                 const installPackages = !dockerBinary || !colimaBinary || await confirm(t('installPackages'), 'n');
                 const brewBinary = installPackages ? await findExecutable('brew', options.env.PATH ?? '') : undefined;
-                if (installPackages && !brewBinary) throw Error(t('homebrewMissing'));
+                if (installPackages && !brewBinary)
+                    throw Object.assign(Error(t('homebrewMissing')), {code:'RUNTIME_PACKAGE_MANAGER_MISSING'});
                 const profile = await ask(t('colimaProfile'), profileDraft);
                 if (profile === undefined) return;
                 if (!/^[a-zA-Z0-9_-]{1,48}$/u.test(profile)) throw Error(t('invalidProfile'));
@@ -746,7 +799,8 @@ export async function interactiveSetup({ask, choose, output, signal, guard, chec
                 output(t('routeStopped', { reason: error.message }) + '\n');
             }
             const action = await select(t(choice === '4' ? 'savedCheckRecovery' : 'routeRecovery'), [
-                { id: 'finish' }, ...(choice === '4' ? [{ id: 'checkSavedFirst' }] : []), { id: 'useDocker' }, { id: 'reviewColima' },
+                { id: 'finish' }, ...(choice === '4' ? [{ id: 'checkSavedFirst' }] : []), { id: 'useDocker' },
+                ...(error.code === 'RUNTIME_PACKAGE_MANAGER_MISSING' ? [] : [{ id: 'reviewColima' }]),
             ]);
             if (!action || action === 'finish') return;
             forcedChoice = action === 'checkSavedFirst' ? '4' : action === 'useDocker' ? '1' : '2';
@@ -805,7 +859,7 @@ const helperFile = fileURLToPath(import.meta.url);
 if (entryFile && (path.resolve(entryFile) === helperFile || await fs.realpath(entryFile).catch(() => undefined) === helperFile)) {
     if (process.argv.includes('--help')) console.log('Usage: node runtime/setup.mjs [--home ABSOLUTE_PATH]\nInteractive existing-Docker/Colima preparation and execution-image build. Requires Node >=22.19 and an interactive terminal; automatic packages require existing Homebrew.');
     else {
-        let terminal, controller, interrupted, standaloneText;
+        let terminal, controller, interrupted, standaloneText, saved = false;
         const abort = new AbortController();
         const stop = () => abort.abort();
         try {
@@ -827,10 +881,11 @@ if (entryFile && (path.resolve(entryFile) === helperFile || await fs.realpath(en
             const edit = await ApplicationStartup.open(controller).prepareRuntimeEdit();
             const guard = () => { abort.signal.throwIfAborted(); edit.assertCurrent(); };
             await interactiveSetup({home, locale, signal: abort.signal, guard, checkPath: edit.checkPath, initialRuntime: edit.runtime ?? {},
-                saveRuntime: runtime => edit.save({...edit.runtime, ...runtime}, guard),
+                saveRuntime: async runtime => { await edit.save({...edit.runtime, ...runtime}, guard); saved = true; },
                 ask: async (question, value) => (await terminal.question(`${question} [${value}]: `, {signal: abort.signal})).trim() || value,
-                onProgress: milliseconds => process.stdout.write(`Running · ${(milliseconds / 1000).toFixed(0)}s elapsed\n`),
+                onProgress: milliseconds => process.stdout.write(standaloneText('runtime.install.running', {seconds: (milliseconds / 1000).toFixed(0)}) + '\n'),
                 output: text => process.stdout.write(text)});
+            if (!saved) process.stdout.write(standaloneText('runtime.install.notSaved') + '\n');
         } catch (error) {
             const unknown = error.code === 'RUNTIME_PREPARATION_CLEANUP_UNKNOWN';
             const reason = unknown ? error.code + ' · ' + error.message : error.message;

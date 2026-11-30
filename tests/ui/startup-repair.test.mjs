@@ -24,6 +24,7 @@ function command(f,extra={}) {
     const notices=[],inputs=[],choices=[];
     const registry=new HostCommands(configurationCommands({controller:f.c,accounts:f.accounts,models:f.models,settings:f.settings,
         isCurrent:()=>true,input:async(...args)=>{inputs.push(args);return undefined;},choose:async(...args)=>{choices.push(args);return undefined;},
+        show:async()=>assert.fail('Unexpected inspection during direct repair'),
         notice:value=>notices.push(value),apply(){},assertPresentationChange(){},commandKey:'ctrl+g',...extra}));
     return {notices,inputs,choices,run:(text='/setup save')=>registry.execute(text,f.source.conversationId)};
 }

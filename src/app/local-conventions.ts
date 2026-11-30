@@ -2,9 +2,10 @@ import { join } from 'node:path';
 import { statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { isUtf8 } from 'node:buffer';
+import { isDeepStrictEqual } from 'node:util';
 import type { Controller } from '../controller/controller.js';
 import { ControllerError } from '../controller/types.js';
-import { directory, existingDirectory, readObject, writeObject } from './storage.js';
+import { directory, existingDirectory, readObjectSnapshot, writeObject } from './storage.js';
 import { parseUniqueJson } from '../workflow/json.js';
 export interface LocalConventions {
     protectedBranches: string[];
@@ -58,21 +59,19 @@ export class ApplicationLocalConventions {
             throw unavailable('Registered project source is unavailable or unsafe; restore its canonical directory or register a distinct project identity');
         }
         const file = join(this.folder, `local-conventions-${projectId}.json`);
-        let bytes = Buffer.alloc(0), value: Record<string, unknown>;
+        let bytes: Buffer | undefined, value: Record<string, unknown>;
         try {
-            value = readObject(file, true, raw => {
-                if (!isUtf8(raw))
-                    throw Error('Invalid UTF-8');
-                if (raw.length)
-                    parseUniqueJson(raw.toString('utf8'));
-                bytes = Buffer.from(raw);
-            });
+            ({bytes, value} = readObjectSnapshot(file, true));
+            if (bytes) {
+                if (!isUtf8(bytes)) throw Error('Invalid UTF-8');
+                parseUniqueJson(bytes.toString('utf8'));
+            }
         }
         catch {
             throw unavailable('Owned local conventions are invalid, unsafe or oversized');
         }
         let revision = 0, rules: LocalConventions | null = null;
-        if (bytes.length) {
+        if (bytes) {
             if (Object.keys(value).length !== 6 || value.version !== 1 || value.projectId !== projectId || value.sourceRoot !== project.sourceRoot || JSON.stringify(value.sourceIdentity) !== JSON.stringify(identity) || !Number.isSafeInteger(value.revision) || Number(value.revision) < 1)
                 throw unavailable('Stored conventions no longer match this project/root or have an invalid revision; register a distinct project identity for a replacement repository');
             revision = Number(value.revision);
@@ -84,7 +83,7 @@ export class ApplicationLocalConventions {
         const source = this.snapshot(projectId);
         const assertCurrent = () => {
             const now = this.snapshot(projectId);
-            if (now.project.sourceRoot !== source.project.sourceRoot || JSON.stringify(now.identity) !== JSON.stringify(source.identity) || !now.bytes.equals(source.bytes))
+            if (now.project.sourceRoot !== source.project.sourceRoot || JSON.stringify(now.identity) !== JSON.stringify(source.identity) || !isDeepStrictEqual(now.bytes, source.bytes))
                 throw unavailable('Local conventions or project source changed during preparation; reopen and retry');
         };
         return { project: structuredClone(source.project), view: { projectId, sourceRoot: source.project.sourceRoot, path: source.file, state: source.rules ? 'CONFIGURED' : 'NOT_CONFIGURED', revision: source.revision, rules: source.rules, hash: source.rules ? hash(source.rules) : null, scope: 'Developer-local preferences only; hosting rules and agent procedures remain separate' }, assertCurrent };
@@ -102,7 +101,7 @@ export class ApplicationLocalConventions {
         const guard = () => {
             this.owner();
             const now = this.snapshot(projectId);
-            if (now.project.sourceRoot !== source.project.sourceRoot || JSON.stringify(now.identity) !== JSON.stringify(source.identity) || !now.bytes.equals(source.bytes))
+            if (now.project.sourceRoot !== source.project.sourceRoot || JSON.stringify(now.identity) !== JSON.stringify(source.identity) || !isDeepStrictEqual(now.bytes, source.bytes))
                 throw unavailable('Local conventions or project source changed during configuration; inspect again');
         };
         guard();

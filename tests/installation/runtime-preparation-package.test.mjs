@@ -15,7 +15,7 @@ test('packed runtime helper and original prepared editor resolve entirely inside
     let passed=false;
     t.after(async()=>{if(passed)await fs.rm(root,{recursive:true,force:true});else t.diagnostic('Retained preparation package '+root);});
     const owner=path.join(root,'owner');await fs.mkdir(owner,{mode:0o700});
-    const env={...process.env,HOME:owner,TMPDIR:root,NODE_OPTIONS:'',NODE_PATH:'',npm_config_offline:'true',npm_config_cache:path.join(root,'npm-cache'),npm_config_userconfig:path.join(root,'empty-npmrc')};
+    const env={...process.env,HOME:owner,TMPDIR:root,LANG:'C.UTF-8',LC_ALL:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:'',npm_config_offline:'true',npm_config_cache:path.join(root,'npm-cache'),npm_config_userconfig:path.join(root,'empty-npmrc')};
     const npm=await fs.realpath(path.join(path.dirname(process.execPath),'npm'));
     const packed=await execute(process.execPath,[npm,'pack','--ignore-scripts','--quiet','--pack-destination',root],{cwd:source,env,timeout:45000,maxBuffer:2**20});
     assert.equal(packed.stdout.trim(),'gitjig-0.0.0.tgz');
@@ -64,7 +64,28 @@ test('packed runtime helper and original prepared editor resolve entirely inside
     const terminal=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',scenario],{timeout:13000})).stdout);
     assert.deepEqual([terminal.exitCode,terminal.stages,terminal.terminalRestored],[0,steps.length,true]);
     assert.match(await fs.readFile(output,'utf8'),/Engine owned-engine · image/);
+    assert.match(await fs.readFile(output,'utf8'),/This run did not save runtime settings/);
     assert.deepEqual(await fs.readFile(savedPath),saved);
     assert.deepEqual(await fs.readFile(receipt),buildReceipt);
+    const {uiText}=await import(pathToFileURL(path.join(payload,'dist/ui/i18n.js')).href);
+    for(const locale of ['en','ko']){
+        const skipHome=path.join(root,'skipped-'+locale),file=path.join(root,'skip-'+locale+'.json'),terminalOutput=file+'.output';
+        const localeEnv={...env,LANG:locale==='ko'?'ko_KR.UTF-8':'C.UTF-8',LC_ALL:locale==='ko'?'ko_KR.UTF-8':'C.UTF-8'};
+        const noNative=path.join(root,'no-native-'+locale+'.mjs');
+        await fs.writeFile(noNative,`import cp from 'node:child_process';import {syncBuiltinESMExports} from 'node:module';import http from 'node:http';import https from 'node:https';
+let attempted=0;const deny=()=>{attempted++;throw Error('Skipping runtime preparation cannot start a native process or request');};
+for(const key of ['spawn','spawnSync','exec','execSync','execFile','execFileSync','fork'])cp[key]=deny;
+http.request=deny;https.request=deny;globalThis.fetch=deny;syncBuiltinESMExports();process.on('exit',()=>{if(attempted)process.exitCode=1;});`);
+        await fs.writeFile(file,JSON.stringify({command:[process.execPath,'--import',noNative,helper,'--home',skipHome],env:localeEnv,
+            steps:[{wait:locale==='ko'?'3 취소':'3 Cancel',send:'3\r'}],output:terminalOutput,timeoutSeconds:6,noForceKill:true,gracefulShutdownSeconds:2}));
+        const actual=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:9000})).stdout);
+        assert.deepEqual([actual.exitCode,actual.stages,actual.terminalRestored],[0,1,true]);
+        const shown=await fs.readFile(terminalOutput,'utf8');
+        assert.ok(shown.includes(uiText(locale,'runtime.install.notSaved')));
+        assert.ok(!shown.includes(uiText(locale,'runtime.install.saved')));
+        await assert.rejects(fs.access(path.join(skipHome,'config/startup.json')),{code:'ENOENT'});
+        assert.deepEqual(await fs.readFile(savedPath),saved);
+        assert.deepEqual(await fs.readFile(receipt),buildReceipt);
+    }
     passed=true;
 });

@@ -5,8 +5,9 @@ import { isDeepStrictEqual } from 'node:util';
 import { ModelRuntime, CredentialSynchronizationError } from '@earendil-works/pi-coding-agent';
 import { InMemoryModelsStore, type AuthInteraction, type AuthType } from '@earendil-works/pi-ai';
 import type { Controller } from '../controller/controller.js';
+import { ControllerError } from '../controller/types.js';
 import { ApplicationSettings } from './settings.js';
-import { InvalidConfigurationJsonError, directory, existingDirectory, readObject, writeObject } from './storage.js';
+import { InvalidConfigurationJsonError, decodeObject, directory, existingDirectory, readConfigurationBytes, readObject, writeObject } from './storage.js';
 import { ownSelectedProvider } from '../pi/selected-provider.js';
 import { advanceSourceEpoch } from './source-generations.js';
 import { admitCredentials, admitModelConfiguration, isObject, literalValue, configuredCredentialType, metadataCredentials } from './model-config.js';
@@ -31,11 +32,11 @@ export interface AccountResult {
 type RepairFileKind = 'models' | 'auth';
 function readRepairFile(folder: string, kind: RepairFileKind) {
     const file = join(folder, kind + '.json');
-    let bytes = Buffer.alloc(0);
+    const bytes = readConfigurationBytes(file, true);
     let value: Record<string, unknown> = {};
     let reason: string | undefined;
     try {
-        value = readObject(file, true, raw => { bytes = Buffer.from(raw); });
+        value = decodeObject(bytes);
     }
     catch (error) {
         if (!(error instanceof InvalidConfigurationJsonError))
@@ -188,7 +189,8 @@ export class ApplicationAccounts {
             return { savedScope: 'application', patterns, models, activeExecutionChanged: false };
         }, true);
     }
-    configure(config: Record<string, unknown>) {
+    async configure(config: Record<string, unknown>) {
+        const candidate = structuredClone(config);
         return this.serial(async () => {
             this.controller.assertApplicationMutationAllowed();
             admitCredentials(readObject(join(this.directory, 'auth.json'), true));
@@ -201,16 +203,16 @@ export class ApplicationAccounts {
                 if (!(error instanceof InvalidConfigurationJsonError))
                     throw error;
             }
-            admitModelConfiguration(config);
+            admitModelConfiguration(candidate);
             // Validate through original Pi composition before committing. A bad
             // endpoint/model must not destroy the previous usable configuration.
             const staged = join(this.directory, `models.${randomUUID()}.tmp`);
             try {
                 directory(this.directory, true, true);
-                writeObject(staged, config, this.assertOwner);
+                writeObject(staged, candidate, this.assertOwner);
                 await this.catalogue({ modelsPath: staged });
                 this.controller.assertApplicationMutationAllowed();
-                writeObject(join(this.directory, 'models.json'), config, this.assertOwner);
+                writeObject(join(this.directory, 'models.json'), candidate, this.assertOwner);
             }
             finally {
                 try {
@@ -243,7 +245,7 @@ export class ApplicationAccounts {
                 if (now?.dev !== folder?.dev || now?.ino !== folder?.ino)
                     throw Error('Model/account configuration directory changed while reviewing repair; reopen /model-repair');
                 for (const kind of ['models', 'auth'] as const)
-                    if (!take(kind).bytes.equals(captured[kind].bytes))
+                    if (!isDeepStrictEqual(take(kind).bytes, captured[kind].bytes))
                         throw Error('Model/account configuration changed while reviewing repair; reopen /model-repair');
             };
             check();
@@ -262,7 +264,7 @@ export class ApplicationAccounts {
                         guard();
                     };
                     assertCurrent();
-                    writeRepairBackup(backup, selected.bytes);
+                    writeRepairBackup(backup, selected.bytes ?? Buffer.alloc(0));
                     // Exact private backup precedes the guarded atomic replacement. No catalogue/account startup is required.
                     writeObject(selected.file, kind === 'models' ? { providers: {} } : {}, assertCurrent);
                     return {
@@ -334,6 +336,8 @@ export class ApplicationAccounts {
                 committed = true;
             }
             catch (error) {
+                if (error instanceof ControllerError && error.code === 'APPLICATION_MUTATION_HELD')
+                    throw error;
                 if (error instanceof CredentialSynchronizationError) {
                     committed = true;
                     synchronized = false;

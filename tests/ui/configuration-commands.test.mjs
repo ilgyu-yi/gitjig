@@ -73,6 +73,7 @@ test('configuration host preserves original scope/default semantics, overrides, 
     initTheme('dark', false); createNativeEditorFactory();
     const notices = []; let chosen, entered, applied = 0, selection = false;
     const registry = new HostCommands(configurationCommands({isCurrent:()=>true, controller, accounts, settings, models, choose: async () => chosen, input: async () => entered,
+        show: async () => assert.fail('Unexpected inspection'),
         notice: value => notices.push(value), apply: () => applied++, assertPresentationChange: () => { if (selection) throw Error('Active selection'); }, commandKey: 'Ctrl+G' }));
     try {
         await accounts.configure({ providers: { 'config-fixture': { api: 'openai-completions', apiKey: 'DUMMY_CONFIG', baseUrl: 'http://127.0.0.1:9/v1', models: [

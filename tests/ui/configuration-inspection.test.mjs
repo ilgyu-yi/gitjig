@@ -20,7 +20,8 @@ async function fixture(t) {
         await fs.rm(root, { recursive: true, force: true });
     });
     const base = {
-        controller: c, settings, accounts, models, isCurrent: () => true, input: async () => undefined, choose: async () => undefined, notice() { }, apply() { }, assertPresentationChange() { }, commandKey: 'Ctrl+G'
+        controller: c, settings, accounts, models, isCurrent: () => true, input: async () => undefined, choose: async () => undefined,
+        show: async () => assert.fail('No inspection fixture supplied'), notice() { }, apply() { }, assertPresentationChange() { }, commandKey: 'Ctrl+G'
     };
     return {
         root, home, c, settings, accounts, models, cid: view.conversationId, base, commands: extra => new HostCommands(configurationCommands({ ...base, ...extra }))

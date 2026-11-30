@@ -9,6 +9,7 @@ import {buildImage, checkRuntime, prepareColima, runCommand, interactiveSetup} f
 import {openController} from '../../dist/controller/index.js';
 import {ApplicationStartup} from '../../dist/app/startup.js';
 import {editRuntimeFields} from '../../dist/ui/runtime-fields.js';
+import {runtimeOptions} from '../helpers/runtime-options.mjs';
 import {PreparationProgress} from '../../dist/ui/preparation-progress.js';
 import {stripTerminalSequences} from '@earendil-works/pi-tui';
 import {createNativeEditorFactory} from '../../dist/ui/native-editor.js';
@@ -42,6 +43,46 @@ test('actual build copies only installed assets, streams output, stages a fresh 
     const receipt=JSON.parse(await fs.readFile(f.receipt));assert.deepEqual(receipt.files.sort(),['Dockerfile','Dockerfile.dockerignore','io-helper.mjs']);
     assert.deepEqual(receipt.args.slice(0,5),['--config',f.config,'--context','owned','build']);
     await assert.rejects(fs.access(path.dirname(receipt.args.at(-1))));
+});
+
+for (const change of ['growth', 'replacement']) test(`actual build refuses image-ID ${change} during its bounded read`, async t => {
+    const f = await world(t), dockerBinary = await docker(f);
+    const open = fs.open.bind(fs), requested = [];
+    let imageIdFile, injected = false;
+    t.mock.method(fs, 'open', async (file, ...options) => {
+        if (typeof file !== 'string' || path.basename(file) !== 'image-id' || path.dirname(path.dirname(file)) !== f.root)
+            return open(file, ...options);
+        imageIdFile = file;
+        if (change === 'replacement') {
+            await fs.rename(file, file + '.original');
+            await fs.writeFile(file, image);
+            injected = true;
+        }
+        const handle = await open(file, ...options);
+        const stat = handle.stat.bind(handle), read = handle.read.bind(handle);
+        if (change === 'growth') t.mock.method(handle, 'stat', async (...statOptions) => {
+            const snapshot = await stat(...statOptions);
+            if (!injected) {
+                assert.equal(snapshot.size, image.length);
+                // A permissive path read followed by trim would accept the enlarged file as the same image.
+                await fs.appendFile(file, ' '.repeat(256));
+                injected = true;
+            }
+            return snapshot;
+        });
+        t.mock.method(handle, 'read', (buffer, offset, length, position) => {
+            requested.push(length);
+            return read(buffer, offset, length, position);
+        });
+        return handle;
+    });
+    await assert.rejects(buildImage({dockerBinary, dockerConfigDirectory: f.config, dockerContext: 'owned'}, {temporaryRoot: f.root}),
+        /Build image-ID file changed during observation/);
+    assert.equal(injected, true);
+    assert.deepEqual(requested, change === 'growth' ? [image.length + 1] : []);
+    const receipt = JSON.parse(await fs.readFile(f.receipt));
+    assert.equal(receipt.args[receipt.args.indexOf('--iidfile') + 1], imageIdFile);
+    await assert.rejects(fs.access(path.dirname(imageIdFile)), {code: 'ENOENT'});
 });
 
 for (const [action, run] of [['build',buildImage],['check',checkRuntime]]) for (const fail of [false, true]) test(`Docker configuration changed during the server check prevents ${action} from continuing, failed server check=${fail}`, async t => {
@@ -189,7 +230,7 @@ test('original runtime form confirms Build, streams it, then requires explicit S
     t.after(()=>c.close());const startup=ApplicationStartup.open(c),edit=await startup.prepareRuntimeEdit();let prepared=0;
     const choices=['Edit runtime fields','Prepare an execution image','Build execution image','Review and save runtime','Save and apply runtime'];
     const inputs=[binary,'owned','',f.config];
-    const result=await editRuntimeFields({guard(){},notice(){},show:async(_title,_text,primary)=>{await primary?.run();},input:async()=>inputs.shift(),choose:async(_title,rows)=>{const next=choices.shift();assert.ok(rows.includes(next),String(next));return next;},
+    const result=await editRuntimeFields({guard(){},notice(){},show:async(_title,_text,primary)=>{await primary?.run();},input:async()=>inputs.shift(),choose:runtimeOptions(async(_title,rows)=>{const next=choices.shift();assert.ok(rows.includes(next),String(next));return next;}),
         runPreparation:async(_title,task)=>{prepared++;return task(new AbortController().signal,()=>{});}},edit);
     assert.equal(result,'completed');assert.equal(prepared,1);assert.equal((await startup.inspect()).saved.runtime.image,image);
     const before=await fs.readFile(path.join(f.root,'home/config/startup.json'));
@@ -232,11 +273,11 @@ else throw Error('Only metadata check allowed');`);
     let checks = 0;
     const shown = [];
     assert.equal(await editRuntimeFields({guard(){},notice(){},input:async()=>assert.fail('Unexpected edits'),
-        choose:async(title,rows)=>{
+        choose:runtimeOptions(async(title,rows)=>{
             const next = choices.shift(), action = typeof next === 'function' ? next(title,rows) : next;
             assert.ok(rows.includes(action),action);
             return action;
-        },
+        }),
         show:async(title,text,primary)=>{shown.push({title,text});await primary?.run();},
         runPreparation:async(_title,task)=>{
             checks++;
@@ -516,6 +557,23 @@ for (const scenario of ['failed', 'timeout', 'malformed', 'route drift', 'cancel
         return error.code==='RUNTIME_DOCKER_IMAGE_UNAVAILABLE' && (scenario==='malformed'||error.cause===failure);
     });
     assert.deepEqual(entered,['version','image']);
+});
+
+test('runtime preparation recommends the staged trusted Docker executable outside PATH',async t=>{
+ const f=await world(t),binary=await script(path.join(f.root,'trusted-docker'),'');let prompts=0;
+ assert.equal(await interactiveSetup({initialRuntime:{dockerBinary:binary},ownerHome:f.root,env:{PATH:''},stageOnly:true,
+  ask:async(_question,value)=>{prompts++;assert.equal(value,'1');return '3';},output(){},
+  execute:()=>assert.fail('Inspecting the recommendation ran a command')}),undefined);
+ assert.equal(prompts,1);
+});
+
+for(const locale of ['en','ko']) test('missing Homebrew names recovery without offering the same unavailable Colima route · '+locale,async t=>{
+ const f=await world(t);let output='',menus=0;
+ assert.equal(await interactiveSetup({locale,ownerHome:f.root,env:{PATH:''},stageOnly:true,
+  ask:async(_question,value)=>{assert.equal(value,'2');return '2';},
+  choose:async(_title,rows)=>{menus++;assert.equal(rows.length,2);return undefined;},output:text=>{output+=text;},
+  execute:()=>assert.fail('Missing prerequisites started native preparation')}),undefined);
+ assert.equal(menus,1);assert.match(output,/Homebrew/);assert.match(output,/--setup-runtime/);
 });
 
 test('interactive image retry retains prepared route and retries only the failed build',async t=>{

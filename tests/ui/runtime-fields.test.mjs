@@ -1,14 +1,16 @@
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
 import {editRuntimeFields} from '../../dist/ui/runtime-fields.js';
+import {runtimeOptions} from '../helpers/runtime-options.mjs';
+import {uiText} from '../../dist/ui/i18n.js';
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs/promises';import path from 'node:path';import {createHash} from 'node:crypto';
 import {openController} from '../../dist/controller/index.js';import {ApplicationStartup} from '../../dist/app/startup.js';import {ApplicationModels} from '../../dist/app/models.js';import {ApplicationAccounts} from '../../dist/app/accounts.js';import {ApplicationSettings} from '../../dist/app/settings.js';import {HostCommands} from '../../dist/ui/host-commands.js';import {configurationCommands} from '../../dist/ui/configuration-commands.js';
-async function world(t){const root=await temporaryDirectory('runtime-fields');for(const name of ['host','agent','agent/home','native-account','docker'])await fs.mkdir(path.join(root,name),{recursive:true,mode:0o700});const c=await openController({installationHome:path.join(root,'home')}),startup=ApplicationStartup.open(c),models=new ApplicationModels(c),accounts=ApplicationAccounts.open(c),settings=ApplicationSettings.open(c),conversation=await models.newConversation();t.after(async()=>{await c.close();await fs.rm(root,{recursive:true,force:true});});return{root,c,startup,models,accounts,settings,conversation};}
+async function world(t){const root=await temporaryDirectory('runtime-fields');for(const name of ['host','agent','agent/home','native-account','docker'])await fs.mkdir(path.join(root,name),{recursive:true,mode:0o700});const c=await openController({installationHome:path.join(root,'home')}),startup=ApplicationStartup.open(c,undefined,{...process.env,HOME:root,PATH:path.join(root,'bin')+path.delimiter+path.dirname(process.execPath)}),models=new ApplicationModels(c),accounts=ApplicationAccounts.open(c),settings=ApplicationSettings.open(c),conversation=await models.newConversation();t.after(async()=>{await c.close();await fs.rm(root,{recursive:true,force:true});});return{root,c,startup,models,accounts,settings,conversation};}
 test('runtime fields preserve bridge and resource limits, cancel atomically and reject invalid or stale saved setup',async t=>{
  const f=await world(t),executable=await fs.realpath(process.execPath),bridge={profile:{kind:'installed-claude-bridge',cwd:path.join(f.root,'host'),agentDir:path.join(f.root,'agent'),executable:{file:executable,sha256:createHash('sha256').update(await fs.readFile(executable)).digest('hex')}},nativeAccountDirectory:path.join(f.root,'native-account')};
  await fs.writeFile(path.join(f.root,'agent/claude-bridge.json'),'{"askClaude":{"enabled":false},"provider":{"strictMcpConfig":true,"autoMemoryEnabled":false}}',{mode:0o600});
  const runtime={dockerBinary:'/usr/bin/false',dockerContext:'OLD',image:'sha256:'+'0'.repeat(64),dockerConfigDirectory:path.join(f.root,'docker'),memoryMiB:1024,cpus:2};await f.startup.save({version:1,runtime,bridge});
  const notices=[];let choices=['Edit runtime fields','Review and save runtime','Save and apply runtime'],values=['/usr/bin/false','NEW',runtime.image,runtime.dockerConfigDirectory];
- const registry=new HostCommands(configurationCommands({isCurrent:()=>true,controller:f.c,models:f.models,accounts:f.accounts,settings:f.settings,choose:async()=>choices.shift(),show:async(_title,_text,primary)=>{await primary?.run();},input:async()=>values.shift(),notice:text=>notices.push(text),apply(){},assertPresentationChange(){},commandKey:'Ctrl+G'}));
+ const registry=new HostCommands(configurationCommands({isCurrent:()=>true,controller:f.c,models:f.models,accounts:f.accounts,settings:f.settings,choose:runtimeOptions(async()=>choices.shift()),show:async(_title,_text,primary)=>{await primary?.run();},input:async()=>values.shift(),notice:text=>notices.push(text),apply(){},assertPresentationChange(){},commandKey:'Ctrl+G'}));
  await registry.execute('/setup runtime',f.conversation.conversationId);let inspected=await f.startup.inspect();assert.equal(inspected.saved.runtime.dockerContext,'NEW');assert.equal(inspected.saved.runtime.memoryMiB,1024);assert.equal(inspected.saved.runtime.cpus,2);assert.deepEqual(inspected.saved.bridge,bridge);assert.equal(f.c.options.runtimeProfile.dockerContext,'NEW');assert.equal(inspected.effective.runtime.dockerContext,'NEW');assert.equal(inspected.effective.bridge,undefined);assert.equal(inspected.restartRequired,true);assert.match(notices.at(-1),/saved and applied.*current process/);
  const file=path.join(f.c.applicationHome(),'config/startup.json'),before=await fs.readFile(file);choices=['Edit runtime fields','Cancel'];values=['/usr/bin/false',undefined];assert.equal(await registry.execute('/setup runtime',f.conversation.conversationId),'cancelled');assert.ok((await fs.readFile(file)).equals(before));
  const edit=await f.startup.prepareRuntimeEdit();await f.startup.clear();await assert.rejects(edit.save({...runtime,dockerContext:'STALE'}),/changed while editing/);assert.deepEqual((await f.startup.inspect()).saved,{version:1});
@@ -17,11 +19,41 @@ test('runtime fields preserve bridge and resource limits, cancel atomically and 
 function command(f,choices,inputs=[],extra={},argument='runtime'){
  const shown=[],defaults=[];
  const registry=new HostCommands(configurationCommands({controller:f.c,models:f.models,accounts:f.accounts,settings:f.settings,isCurrent:()=>true,
-  choose:async(title,rows)=>{const next=choices.shift();if(typeof next==='function')return next(title,rows);if(next!==undefined)assert.ok(rows.includes(next));return next;},
+  choose:runtimeOptions(async(title,rows)=>{const next=choices.shift();if(typeof next==='function')return next(title,rows);if(next!==undefined)assert.ok(rows.includes(next));return next;}),
   input:async(title,value)=>{defaults.push(value);return inputs.shift();},show:async(title,text,primary)=>{shown.push({title,text});await primary?.run();},notice(){},apply(){},assertPresentationChange(){},commandKey:'Ctrl+G',...extra}));
  return {shown,defaults,run:context=>registry.execute('/setup '+argument,f.conversation.conversationId,context)};
 }
 const image='sha256:'+'0'.repeat(64);
+for (const locale of ['en','ko']) test('fresh runtime defaults use trusted launch paths once and optional edits survive returning · '+locale,async t=>{
+ const f=await world(t),bin=path.join(f.root,'bin'),config=path.join(f.root,'.docker'),binary=path.join(bin,'docker');
+ await fs.mkdir(bin,{mode:0o700});await fs.mkdir(config,{mode:0o700});
+ await fs.writeFile(binary,'#!/bin/sh\nexit 91\n',{mode:0o700});
+ const prepared=await f.startup.prepareRuntimeEdit(),values=[];let menus=0,suggestions=0;
+ await editRuntimeFields({locale,guard(){},notice(){},choose:async()=>assert.fail('Expected typed choices'),
+  chooseItems:async(title,rows)=>{
+   const choices=rows.map(row=>row.value);menus++;
+   if(menus===1){assert.deepEqual(choices,['Choose Docker context','More runtime options','Cancel']);assert.ok(title.includes(uiText(locale,'runtime.defaultsSuggested')));return 'More runtime options';}
+   if(menus===2){assert.ok(choices.includes('Edit runtime fields'));return 'Edit runtime fields';}
+   if(menus===3)return 'Back to recommended setup';
+   assert.equal(menus,4);assert.deepEqual(choices,['Interactive runtime installer','More runtime options','Cancel']);
+   assert.ok(!title.includes(uiText(locale,'runtime.defaultsSuggested')));return undefined;
+  },input:async(_title,value)=>{values.push(value);return '';},show:async()=>assert.fail('Editing defaults opened an effect review'),
+  runPreparation:async()=>assert.fail('Opening setup ran a native operation')},
+  {...prepared,suggestPaths:async guard=>{suggestions++;return prepared.suggestPaths(guard);}});
+ assert.equal(suggestions,1);assert.deepEqual(values,[binary,'','',config]);assert.equal((await f.startup.inspect()).saved,null);
+ assert.equal(f.c.store.one('SELECT COUNT(*) n FROM runs').n,0);
+});
+
+for (const mode of ['saved','active','focused','fields-only']) test('runtime '+mode+' setup keeps its own operands without automatic path defaults',async t=>{
+ const f=await world(t),prepared=await f.startup.prepareRuntimeEdit(),runtime={dockerBinary:'/usr/bin/false',dockerContext:'owned',image};
+ await editRuntimeFields({guard(){},notice(){},focus:mode==='focused'?'context':undefined,fieldsOnly:mode==='fields-only',
+  chooseItems:async()=>undefined,choose:async()=>assert.fail('Expected typed choices'),input:async()=>assert.fail('No field edit selected'),
+  show:async()=>assert.fail('No inspection selected')},
+  {...prepared,...mode==='saved'?{runtime,savedRuntime:runtime}:mode==='active'?{activeRuntime:runtime}:{},
+   suggestPaths:async()=>assert.fail('Existing or targeted setup probed automatic defaults')});
+ assert.equal((await f.startup.inspect()).saved,null);
+});
+
 test('current and saved runtime entries retain their own full profiles with the same context and image', async t => {
  const f = await world(t);
  const original = {dockerBinary:'/usr/bin/false',dockerConfigDirectory:path.join(f.root,'docker'),dockerContext:'same-context',image,memoryMiB:1024,cpus:1};
@@ -94,7 +126,7 @@ test('closing runtime review preserves the staged route and Back is the default 
  const file=path.join(f.c.applicationHome(),'config/startup.json'),before=await fs.readFile(file),active=f.c.options.runtimeProfile;
  let reviews=0;
  const choices=['Edit runtime fields','Review and save runtime',(title,rows)=>{
-  assert.match(title,/^Runtime setup · staged values\n.*NEW/);return rows[0];
+  assert.match(title,/^Runtime setup · staged values · More runtime options\n.*NEW/);return rows[0];
  },(title,rows)=>{
   assert.equal(title,'Explicit runtime setup action\nLast check · no successful check for this draft');
   assert.deepEqual(rows,['Back without saving','Save and apply runtime']);
@@ -164,9 +196,22 @@ test('reviewed runtime candidate cannot redirect a canonical executable path bef
  }
 });
 
+for(const locale of ['en','ko']) for(const partial of [false,true]) test('unchanged runtime suggestions explain missing prerequisites without an empty adoption review · '+locale+' · partial='+partial,async t=>{
+ const f=await world(t),prepared=await f.startup.prepareRuntimeEdit();let menus=0;const shown=[];
+ await editRuntimeFields({locale,guard(){},notice(){},input:async()=>assert.fail('Empty suggestions opened field input'),
+  chooseItems:async(_title,rows)=>{menus++;if(menus===1)return 'More runtime options';if(menus===2)return 'Suggest local Docker paths';
+   assert.equal(rows[0].value,'Interactive runtime installer');return 'Cancel';},
+  choose:async()=>assert.fail('Expected typed rows'),show:async(title,text)=>{shown.push({title,text});},
+  runPreparation:async()=>assert.fail('A suggestion ran native preparation')}, {...prepared,
+   runtime:partial?{dockerBinary:'/usr/bin/false'}:undefined,
+   suggestPaths:async guard=>{guard();return partial?{dockerBinary:'/usr/bin/false'}:{};}});
+ assert.equal(menus,3);assert.equal(shown.length,1);assert.match(shown[0].text,locale==='en'?/Nothing was staged/:/편집 값은 바뀌지/);
+ assert.equal((await f.startup.inspect()).saved,null);assert.equal(f.c.store.one('SELECT COUNT(*) n FROM runs').n,0);
+});
+
 test('Enter defaults follow staged metadata and empty images recommend help when building is unavailable',async t=>{
  const f=await world(t),prepared=await f.startup.prepareRuntimeEdit(),menus=[],config=path.join(f.root,'docker');let reads=0;
- const expected=['Suggest local Docker paths','Choose Docker context','Choose existing runtime image','Runtime setup help'];
+ const expected=['Choose Docker context','Choose existing runtime image','Runtime setup help'];
  const edit={...prepared,suggestPaths:async guard=>{guard();return{dockerBinary:'/usr/bin/false',dockerConfigDirectory:config};},discover:async(kind,_input,guard)=>{guard();reads++;return{kind,candidates:kind==='contexts'?['owned']:[],labels:kind==='contexts'?['owned']:[],dockerBinary:'/usr/bin/false',dockerConfigDirectory:config};}};
  const result=await editRuntimeFields({guard:()=>{},notice(){},show:async(_title,_text,primary)=>{await primary?.run();},input:async(_title,value)=>value,choose:async(title,rows)=>{
   if(title.startsWith('Runtime setup ·')){menus.push(rows[0]);assert.equal(rows[0],expected[menus.length-1]);return menus.length===expected.length?'Cancel':rows[0];}
@@ -177,15 +222,15 @@ test('Enter defaults follow staged metadata and empty images recommend help when
  assert.equal(result,'cancelled');assert.equal(reads,2);assert.deepEqual(menus,expected);assert.equal((await f.startup.inspect()).saved,null);assert.equal(f.c.store.one('SELECT COUNT(*) AS n FROM runs').n,0);
 });
 
-test('missing image-build prerequisites return to the applicable path action',async t=>{
+test('missing image-build prerequisites lead through path suggestions to help when none are available',async t=>{
  const f=await world(t),prepared=await f.startup.prepareRuntimeEdit();let menu=0;
- await editRuntimeFields({guard:()=>{},notice(){},show:async(_title,_text,primary)=>{await primary?.run();},input:async()=>undefined,choose:async(title,rows)=>{
+ await editRuntimeFields({guard:()=>{},notice(){},show:async(_title,_text,primary)=>{await primary?.run();},input:async()=>undefined,choose:runtimeOptions(async(title,rows)=>{
   menu++;if(menu===1)return 'Prepare an execution image';
   if(title==='Choose a recovery action'){assert.equal(rows[0],'Back to runtime setup');assert.ok(rows.includes('Suggest local Docker paths'));assert.ok(!rows.includes('Prepare an execution image'));return'Suggest local Docker paths';}
   if(title==='Stage suggested paths?')return'Back without changes';
-  assert.equal(rows[0],'Suggest local Docker paths');return'Cancel';
- }},prepared);
- assert.equal(menu,4);assert.equal((await f.startup.inspect()).saved,null);
+  assert.equal(rows[0],'Runtime setup help');return'Cancel';
+ })},{...prepared,suggestPaths:async()=>({})});
+ assert.equal(menu,3);assert.equal((await f.startup.inspect()).saved,null);
 });
 
 test('retry from image inventory reviews the same unstaged Docker route again', async t => {
@@ -198,11 +243,11 @@ test('retry from image inventory reviews the same unstaged Docker route again', 
  let builds = 0;
  const result = await editRuntimeFields({
   guard(){}, notice(){}, input:async()=>fields.shift(),
-  choose:async(_title,rows)=>{
+  choose:runtimeOptions(async(_title,rows)=>{
    const action = decisions.shift();
    assert.ok(rows.includes(action), `Missing ${action} from ${rows.join(', ')}`);
    return action;
-  },
+  }),
   show:async(title,text,primary)=>{
    if(title.startsWith('Review execution image build')) reviews.push(JSON.parse(text).route);
    await primary?.run();
@@ -233,7 +278,7 @@ test('a redirected image discovery route cannot open build review', async t => {
  const choices = ['Choose existing runtime image','Discover with this route','Prepare an execution image','Back to runtime setup','Cancel'];
  const result = await editRuntimeFields({
   guard(){}, notice(){}, input:async()=>fields.shift(),
-  choose:async(title,rows)=>{
+  choose:runtimeOptions(async(title,rows)=>{
    const action = choices.shift();
    assert.ok(rows.includes(action), `Missing ${action} from ${rows.join(', ')}`);
    if (title.startsWith('No images found')) {
@@ -245,7 +290,7 @@ test('a redirected image discovery route cannot open build review', async t => {
     assert.ok(!rows.includes('Prepare an execution image'));
    }
    return action;
-  },
+  }),
   show:async(title,text,primary)=>{
    assert.doesNotMatch(title,/Review execution image build/);
    if (title.startsWith('Docker discovery unavailable')) assert.match(text,/observed Docker route changed/);

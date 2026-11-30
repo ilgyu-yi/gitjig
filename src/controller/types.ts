@@ -1,18 +1,6 @@
 import type { PiModelSelection } from '../pi/session.js';
-export interface RuntimeProfile {
-    dockerBinary: string;
-    dockerContext: string;
-    dockerConfigDirectory?: string;
-    image: string;
-    uid?: number;
-    gid?: number;
-    memoryMiB?: number;
-    cpus?: number;
-    pidsLimit?: number;
-    scratchMiB?: number;
-    maxOutputBytes?: number;
-    defaultTimeoutMs?: number;
-}
+import type { RuntimeProfile } from '../execution/runtime-profile.js';
+export type { RuntimeProfile } from '../execution/runtime-profile.js';
 export interface CaptureProfile {
     maxEntries?: number;
     maxBytes?: number;

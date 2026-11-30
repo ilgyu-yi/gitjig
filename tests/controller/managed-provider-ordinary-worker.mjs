@@ -47,7 +47,9 @@ try {
     for (const result of outcomes) assert.equal(result.status, 'delivered', JSON.stringify(result));
     const actualAlpha = requests.find(request => request.body.model === 'alpha'), actualBeta = requests.find(request => request.body.model === 'beta');
     assert.ok(actualAlpha && actualBeta); assert.equal(actualAlpha.body.reasoning_effort, 'high'); assert.equal(actualBeta.body.reasoning_effort, undefined);
-    assert.ok(actualBeta.headers.get('x-opencode-session')); assert.equal(actualBeta.headers.get('x-opencode-client'), 'pi');
+    // Pi keeps OpenCode session routing separate from telemetry-controlled client attribution.
+    assert.ok(actualBeta.headers.get('x-opencode-session'));
+    assert.equal(actualBeta.headers.get('x-opencode-client'), null);
     for (const request of requests) { assert.equal(request.headers.get('authorization'), 'Bearer DUMMY_CONFIG_SECRET'); assert.equal(request.headers.get('x-managed-token'), 'DUMMY_HEADER_SECRET'); }
     alphaView = controller.inspectConversation(a.conversationId); first = outcomes[0];
     assert.equal(controller.getNativeHandle(a.conversationId), null);

@@ -8,7 +8,7 @@ import type { Controller } from '../controller/controller.js';
 import type { RuntimeProfile } from '../controller/types.js';
 import type { LocalRuntimeConfiguration } from '../controller/local-inspection.js';
 import { inside } from '../controller/ownership.js';
-import { validateRuntimeProfile, trustedDockerBinary } from '../execution/container-scope.js';
+import { validateRuntimeProfile, trustedDockerBinary } from '../execution/runtime-profile.js';
 import { suggestRuntimePaths } from '../execution/runtime-paths.js';
 import { parseNativeClaudeProfile, parseNativeClaudeProfileShape, validateNativeClaudeAccountHome, type NativeClaudeProfile } from '../pi/claude-profile.js';
 import { assertNativeExecutableIdentity } from '../pi/native-process.js';
@@ -365,7 +365,7 @@ export class ApplicationStartup {
             if (guard() !== undefined)
                 throw Error('Synchronous runtime setup guard required');
         };
-        const suggestPaths = (guard: () => void) => this.serial(async () => suggestRuntimePaths({ guard: guarded(guard), checkPath }, undefined, join(this.runtimeEnvironment.HOME!, '.docker')));
+        const suggestPaths = (guard: () => void) => this.serial(async () => suggestRuntimePaths({ guard: guarded(guard), checkPath, searchPath: this.runtimeEnvironment.PATH }, undefined, join(this.runtimeEnvironment.HOME!, '.docker')));
         const discoveryRouteInputs = (kind: 'contexts' | 'images', input: RuntimeDiscoveryInput, guard: () => void) => {
             const captured = structuredClone(input);
             return this.serial(() => resolveRuntimeRoute(kind, captured, { guard: guarded(guard), checkPath }));

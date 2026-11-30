@@ -3,6 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { acquireOwner, privateDirectory, type OwnerLease } from '../controller/ownership.js';
 import { inventoryTree, assetIdentity, type Asset } from './tree.js';
+import { readPrivateBytes } from './private-files.js';
 
 type Snapshot = { kind: 'missing' } | { kind: 'directory' | 'link'; dev: number; ino: number; mode: number; target?: string };
 interface Candidate { format: 1; prefix: string; id: string; artifact: string; inventory: string; root: Snapshot }
@@ -36,15 +37,16 @@ async function snapshot(file: string): Promise<Snapshot> {
     throw unavailable('Unexpected installation path type: ' + file);
 }
 async function readJson(file: string, maximumBytes = 16384): Promise<unknown> {
-    const handle = await fs.open(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    let bytes: Buffer;
     try {
-        const stat = await handle.stat();
-        if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid?.() || stat.mode & 0o022 || stat.size > maximumBytes)
-            throw unavailable('Unsafe installation metadata: ' + file);
-        const text = await handle.readFile('utf8');
-        try { return JSON.parse(text); }
-        catch { throw unavailable('Invalid JSON installation metadata: ' + file + '. Preserve the original file and inspect this path before retrying.'); }
-    } finally { await handle.close(); }
+        bytes = await readPrivateBytes(file, maximumBytes);
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code)
+            throw error;
+        throw unavailable((error as Error).message);
+    }
+    try { return JSON.parse(bytes.toString('utf8')); }
+    catch { throw unavailable('Invalid JSON installation metadata: ' + file + '. Preserve the original file and inspect this path before retrying.'); }
 }
 async function syncDirectory(file: string) {
     const handle = await fs.open(file, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);

@@ -1,6 +1,7 @@
-import { directory, existingDirectory, readObject, writeObject, encodeObject } from './storage.js';
+import { directory, existingDirectory, readObject, readObjectSnapshot, writeObject, encodeObject } from './storage.js';
 export { directory, readObject, writeObject, InvalidConfigurationJsonError } from './storage.js';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { SettingsManager } from '@earendil-works/pi-coding-agent';
 import type { Controller } from '../controller/controller.js';
 export { resolveApplicationHome } from './home.js';
@@ -136,16 +137,16 @@ export class ApplicationSettings {
         const take = () => {
             this.assertOwner();
             const root = projectId === undefined ? undefined : this.project(projectId);
-            const bytes = (file: string, privateMode: boolean) => { let value = Buffer.alloc(0); readObject(file, privateMode, raw => { value = Buffer.from(raw); }); return value; };
+            const bytes = (file: string, privateMode: boolean) => readObjectSnapshot(file, privateMode).bytes;
             const global = bytes(join(this.directory, 'settings.json'), true), approvals = bytes(join(this.directory, 'project-approvals.json'), true);
             const trusted = root !== undefined && this.approved(projectId!, root);
             const folderPresent = trusted && existingDirectory(join(root!, '.gitjig'), false);
-            const project = folderPresent ? bytes(join(root!, '.gitjig/settings.json'), false) : Buffer.alloc(0);
+            const project = folderPresent ? bytes(join(root!, '.gitjig/settings.json'), false) : undefined;
             return { root, trusted, folderPresent, global, approvals, project };
         };
         const before = take(), assertCurrent = () => {
             const now = take();
-            if (now.root !== before.root || now.trusted !== before.trusted || now.folderPresent !== before.folderPresent || !now.global.equals(before.global) || !now.approvals.equals(before.approvals) || !now.project.equals(before.project))
+            if (!isDeepStrictEqual(now, before))
                 throw Error('Preferences changed while editing; reopen the setting before saving');
         };
         const view = this.inspect(projectId);

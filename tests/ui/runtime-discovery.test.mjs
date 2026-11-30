@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {runtimeOptions} from '../helpers/runtime-options.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -9,7 +10,7 @@ import {dockerContextInspectionFormat} from '../../runtime/setup.mjs';
 const calls=async f=>(await fs.readFile(f.calls,'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse);
 const ledger=f=>Object.fromEntries(['works','runs','budgets','conversation_inputs'].map(table=>[table,f.c.store.all('SELECT * FROM '+table+' ORDER BY rowid')]));
 function command(f,choices,inputs=[],extra={}){const shown=[],defaults=[];const commands=new HostCommands(configurationCommands({controller:f.c,accounts:f.accounts,models:f.models,settings:f.settings,isCurrent:()=>true,
-    choose:async(title,rows)=>{const next=choices.shift();if(typeof next==='function')return next(title,rows);if(next!==undefined)assert.ok(rows.includes(next),'Missing choice: '+next);return next;},input:async(title,value)=>{defaults.push({title,value});return inputs.shift();},show:async(title,text,primary)=>{shown.push({title,text});await primary?.run();},notice(){},apply(){},assertPresentationChange(){},commandKey:'ctrl+g',...extra}));return {shown,defaults,run:()=>commands.execute('/setup runtime',f.source.conversationId)};}
+    choose:runtimeOptions(async(title,rows)=>{const next=choices.shift();if(typeof next==='function')return next(title,rows);if(next!==undefined)assert.ok(rows.includes(next),'Missing choice: '+next);return next;}),input:async(title,value)=>{defaults.push({title,value});return inputs.shift();},show:async(title,text,primary)=>{shown.push({title,text});await primary?.run();},notice(){},apply(){},assertPresentationChange(){},commandKey:'ctrl+g',...extra}));return {shown,defaults,run:()=>commands.execute('/setup runtime',f.source.conversationId)};}
 
 test('explicit native discovery binds exact routing, ignores ambient overrides, deduplicates full IDs and leaves authority/setup untouched',async t=>{
     const f=await discoveryFixture(t),before=await fs.readFile(f.file),prior=ledger(f),edit=await f.startup.prepareRuntimeEdit(),old=process.env.DOCKER_HOST;process.env.DOCKER_HOST='MUST_NOT_USE';

@@ -4,6 +4,7 @@ import { parseUniqueJson } from '../workflow/json.js';
 import { editRuntimeFields } from './runtime-fields.js';
 import { editBridgeFields } from './bridge-fields.js';
 import { editCombinedStartupFields } from './startup-settings.js';
+import type { ReviewPageHost } from './exact-review.js';
 import { connectBridge } from './bridge-setup.js';
 import type { ClaudeOperatorEnvironment } from '../app/bridge-connection.js';
 import { restartCommand, startupComponentLabel, startupSaveNotice } from './startup-guidance.js';
@@ -18,7 +19,7 @@ import type { ApplicationModels } from '../app/models.js';
 import { applicationModelRoles, type ApplicationModelRole } from '../app/models.js';
 import { ApplicationStartup } from '../app/startup.js';
 import type { HostCommand, HostCommandContext, HostCommandExecutor, HostCommandOutcome } from './host-commands.js';
-interface ConfigurationCommands extends UiChoiceHost {
+interface ConfigurationCommands extends UiChoiceHost, ReviewPageHost {
     controller: Controller;
     operatorClaude?: Readonly<ClaudeOperatorEnvironment> | undefined;
     restartArguments?: readonly string[] | undefined;
@@ -30,7 +31,6 @@ interface ConfigurationCommands extends UiChoiceHost {
     accounts: ApplicationAccounts;
     models: ApplicationModels;
     input(title: string, value: string, description?: string): Promise<string | undefined>;
-    show?(title: string, text: string, primary?: import('./exact-review.js').ReviewPrimaryAction): Promise<void>;
     runPreparation?<T>(title: string, task: (signal: AbortSignal, output: (text: string) => void) => Promise<T>, presentation?: { running: string; cancelling: string; cancelHint: string }): Promise<T>;
     isCurrent(target: string): boolean;
     notice(text: string, wrap?: boolean): void;
@@ -126,7 +126,7 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
         guard();
         const edit = await startup.prepareBridgeConnection(host.operatorClaude ?? {});
         guard();
-        return connectBridge({ choose: host.choose, ...(host.chooseItems ? { chooseItems: host.chooseItems } : {}), ...(host.show ? { show: host.show } : {}), notice: host.notice, ...(host.runPreparation ? { runPreparation: host.runPreparation } : {}), locale: host.uiLocale?.(target) ?? 'en', guard,
+        return connectBridge({ choose: host.choose, ...(host.chooseItems ? { chooseItems: host.chooseItems } : {}), show: host.show.bind(host), notice: host.notice, ...(host.runPreparation ? { runPreparation: host.runPreparation } : {}), locale: host.uiLocale?.(target) ?? 'en', guard,
             inspect: () => startup.inspect(), restartCommand: restartCommand(controller.applicationHome(), target, undefined, undefined, startup.continuationArguments(host.restartArguments ?? [])),
             ...(host.execute ? { execute: (command: string) => host.execute!(command, target, context) } : {}),
         }, edit);
@@ -159,11 +159,9 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
                 if (action === 'connect')
                     return connectClaude(target, context, startupGuard);
                 if (action === 'combined') {
-                    const show = host.show;
-                    if (!show) throw Error('Combined settings review requires an inspection view; use gitjig setup edit with the same --home');
                     return editCombinedStartupFields({ locale, guard: startupGuard,
                         choose: (title, rows) => host.choose(title, rows), input: (title, value, description) => host.input(title, value, description),
-                        show: (title, text, primary) => show.call(host, title, text, primary), notice: text => {
+                        show: host.show.bind(host), notice: text => {
                             try { startupGuard(); } catch { return; }
                             host.notice(text, text.includes('\n'));
                         },
@@ -202,14 +200,7 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
                     const title = t('startup.inspectTitle');
                     const status = view.activation.runtime === 'unknown' ? [view.diagnostic ?? t('value.activationUnknown')] :
                         (['runtime', 'bridge'] as const).map(component => startupComponentLabel(component, view.activation[component], t));
-                    if (host.show)
-                        await host.show(title, `${status.join('\n')}\n\n${t('startup.sources')} · ${JSON.stringify(view.sources)}\n\n${t('startup.saved')}\n${JSON.stringify(view.saved, null, 2)}\n\n${t('startup.effective')}\n${JSON.stringify(view.effective, null, 2)}`);
-                    else
-                        await host.choose(title, [
-                            ...status,
-                            `${t('startup.saved')} · ${JSON.stringify(view.saved)}`, `${t('startup.effective')} · ${JSON.stringify(view.effective)}`,
-                            `${t('startup.sources')} · ${JSON.stringify(view.sources)}`,
-                        ]);
+                    await host.show(title, `${status.join('\n')}\n\n${t('startup.sources')} · ${JSON.stringify(view.sources)}\n\n${t('startup.saved')}\n${JSON.stringify(view.saved, null, 2)}\n\n${t('startup.effective')}\n${JSON.stringify(view.effective, null, 2)}`);
                     startupGuard();
                 }
                 else {
@@ -330,7 +321,7 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
                 const inspect = 'Inspect effective values and sources';
                 const reset = uiText(host.uiLocale?.(target) ?? 'en', 'reset.settingsEntry');
                 const match = /^(\S+)(?:\s+([\s\S]+))?$/u.exec(argument);
-                const key = match?.[1] || await host.choose('Application preferences · values may be overridden by approved project preferences', [...(host.show ? [inspect] : []), ...inspected.supportedPreferences, ...(host.reset ? [reset] : [])]);
+                const key = match?.[1] || await host.choose('Application preferences · values may be overridden by approved project preferences', [inspect, ...inspected.supportedPreferences, ...(host.reset ? [reset] : [])]);
                 edit.assertCurrent();
                 if (!key)
                     return 'cancelled';
@@ -339,8 +330,6 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
                 if (key === 'inspect' || key === inspect) {
                     if (match?.[2])
                         throw Error('Use /settings inspect');
-                    if (!host.show)
-                        throw Error('Preference details are unavailable in this entry');
                     await host.show('Preferences · effective values and sources', JSON.stringify({
                         projectApproved: inspected.projectApproved, application: inspected.global, project: inspected.project, effective: inspected.effective, sources: inspected.sources, diagnostics: inspected.diagnostics
                     }, null, 2) + '\n\nOmitted preferences use product defaults. Editing changes application preferences; approved project values can remain effective.');

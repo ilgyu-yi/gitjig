@@ -22,12 +22,22 @@ test('exact historical row acknowledgement is separate from new diagnosis and ev
  const overlap={...value,decisions:[...value.decisions,d('D','rejected')]};structural(overlap,true);assert.equal(parse(overlap).value,null,'A reference cannot also request a fresh judgment for its subject');
 });
 test('accepted-plan choices retain the unconditional closed grammar and empty ordinary domains remain usable',()=>{
- for(const planAccepted of [true,false])for(const mutation of [v=>v.extra=true,v=>v.decisions[0].extra=true,v=>v.decisions[0].occurrenceId='foreign',v=>v.decisions[0].witnesses=1]){
+ for(const planAccepted of [true,false])for(const mutation of [v=>v.extra=true,v=>v.decisions[0].extra=true,v=>v.decisions[0].occurrenceId='foreign']){
   const value=accepted();value.planAccepted=planAccepted;mutation(value);structural(value,false);assert.equal(parse(value).value,null);
  }
  const tooMany=accepted();tooMany.decisions.push(...Array(1023).fill(tooMany.decisions[0]));structural(tooMany,false);
  const onlyHistorical={...constraints,decisionReferences:{version:3,occurrenceIds:['D'],diagnosisOccurrenceIds:['D'],pendingOrdinaryIndexes:[],blockingOrdinaryIndexes:[],retentionChoices:[refs.retentionChoices[0]]}};
  const value={...base,retainedDispositions:['old-D'],decisions:[]};structural(value,true,onlyHistorical);assert.ok(parse(value,onlyHistorical).value);
+});
+test('SDK witness coercion does not admit a literal non-array witness',()=>{
+ const schema=roleOutputSchema('adjudicator','planning-adjudication',[],constraints),validate=new Ajv2020({strict:false}).compile(schema);
+ for(const planAccepted of [true,false]){
+  const value=accepted();value.planAccepted=planAccepted;value.decisions[0].witnesses=1;
+  const raw=JSON.stringify(value);assert.equal(validate(value),false);
+  const normalized=validateToolArguments({name:'judge',parameters:schema},{type:'toolCall',id:'original-call',name:'judge',arguments:value});
+  assert.deepEqual(normalized.decisions[0].witnesses,['1']);assert.equal(JSON.stringify(value),raw);
+  assert.equal(parseRoleOutput(raw,'adjudicator',[],constraints).value,null);
+ }
 });
 test('conditional plan acceptance preserves complete plan grammar, strategy capabilities and criteria requirements',()=>{
  const c={planningProfile:initialVerificationProfile},plan=mixedPlan();

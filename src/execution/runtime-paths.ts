@@ -1,12 +1,16 @@
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, isAbsolute, join } from 'node:path';
 import { realpath } from 'node:fs/promises';
-import { trustedDockerBinary, trustedDockerConfiguration } from './container-scope.js';
+import { trustedDockerBinary, trustedDockerConfiguration } from './runtime-profile.js';
 /** Explicit local metadata suggestions, never native discovery or ambient routing. */
 export async function suggestRuntimePaths(options: {
     guard(): void;
     checkPath(file: string): void;
-}, candidates: readonly string[] = ['/opt/homebrew/bin/docker', '/usr/local/bin/docker', '/usr/bin/docker'], configuration = join(homedir(), '.docker')) {
+    searchPath?: string | undefined;
+}, candidates: readonly string[] = [...new Set([
+    ...(options.searchPath ?? '').split(delimiter).filter(isAbsolute).map(directory => join(directory, 'docker')),
+    '/opt/homebrew/bin/docker', '/usr/local/bin/docker', '/usr/bin/docker',
+])], configuration = join(homedir(), '.docker')) {
     const result: {
         dockerBinary?: string;
         dockerConfigDirectory?: string;

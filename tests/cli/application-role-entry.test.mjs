@@ -87,7 +87,8 @@ test('reachable role commands and retained governed CLI entry preserve desired m
                 if (items.some(item => item.value.startsWith('model:')))
                     assert.ok(items.some(item => item.value === 'model:["fixture","alpha/slash"]' && item.label.includes('context 8,192')));
                 return choices.shift();
-            }, input: async () => undefined, notice: value => notices.push(value), apply() {}, assertPresentationChange() {}, commandKey: 'Ctrl+G' }));
+            }, input: async () => undefined, show: async () => assert.fail('Role selection opened an unexpected inspection'),
+            notice: value => notices.push(value), apply() {}, assertPresentationChange() {}, commandKey: 'Ctrl+G' }));
         assert.match(commands.help(), /\/role-model/);
         for (const selection of [[], ['planner'], ['planner', 'model:["fixture","alpha/slash"]']]) {
             const before = models.rolePreferences(); choices = selection; assert.equal(await commands.execute('/role-model', target.conversationId), 'cancelled'); assert.deepEqual(models.rolePreferences(), before);
