@@ -54,13 +54,10 @@ export function readConfigurationBytes(file: string, privateMode: boolean): Buff
         closeSync(handle);
     }
 }
-export function readObject(file: string, privateMode: boolean, snapshot?: (bytes: Buffer) => void): JsonObject {
-    const bytes = readConfigurationBytes(file, privateMode);
-    if (!bytes) {
-        snapshot?.(Buffer.alloc(0));
+/** Decode exactly the captured file; an absent file is distinct from an empty invalid file. */
+export function decodeObject(bytes: Buffer | undefined): JsonObject {
+    if (bytes === undefined)
         return {};
-    }
-    snapshot?.(bytes);
     let value: unknown;
     try {
         value = JSON.parse(bytes.toString('utf8'));
@@ -71,6 +68,13 @@ export function readObject(file: string, privateMode: boolean, snapshot?: (bytes
     if (!object(value))
         throw new InvalidConfigurationJsonError();
     return value;
+}
+export function readObjectSnapshot(file: string, privateMode: boolean): { bytes: Buffer | undefined; value: JsonObject } {
+    const bytes = readConfigurationBytes(file, privateMode);
+    return { bytes, value: decodeObject(bytes) };
+}
+export function readObject(file: string, privateMode: boolean): JsonObject {
+    return readObjectSnapshot(file, privateMode).value;
 }
 export function encodeObject(value: JsonObject): string {
     const encoded = JSON.stringify(value, null, 2) + '\n';

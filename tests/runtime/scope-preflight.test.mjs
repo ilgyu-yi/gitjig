@@ -34,6 +34,8 @@ test('scope and standalone profile capture caller operands before async metadata
     const f = await world(t), profile = {...f.options};
     const pending = validateRuntimeProfile(profile);profile.dockerContext = 'changed';profile.image = 'changed';
     const captured = await pending;assert.equal(captured.dockerContext,'fixture');assert.equal(captured.image,f.options.image);
+    assert.deepEqual(captured, f.options);
+    assert.equal(Object.isFrozen(captured), true);
     const options = {...f.options,protectedPaths:[]}, sentinel = new Error('ORIGINAL_ADMISSION_REFUSAL');let attempts = 0;
     const scope = createScope(options, () => {attempts++;throw sentinel;});
     options.workRoot = path.join(f.root,'missing');options.protectedPaths.push('../outside');options.image = 'changed';
@@ -46,14 +48,23 @@ test('journal attempt is reported before journal open failure and keeps native u
     finally {await fs.chmod(f.options.stateRoot,0o700);}
 });
 
-test('post-journal native uncertainty retains the journal and exactly one admission marker', async t => {
+for (const limits of [{}, {uid:1234, gid:2345, memoryMiB:256, cpus:1.5, pidsLimit:64, scratchMiB:32}])
+test('scope uses checked runtime limits and retains post-journal failure · ' + (limits.uid ? 'explicit' : 'defaults'), async t => {
     const f = await world(t);let attempts = 0;
-    await assert.rejects(createScope(f.options, () => {attempts++;}));
+    await assert.rejects(createScope({...f.options,...limits}, () => {attempts++;}));
     assert.equal(attempts,1);
     const files = (await fs.readdir(f.options.stateRoot)).filter(name => name.endsWith('.json'));
     assert.equal(files.length,1);
     const journal = JSON.parse(await fs.readFile(path.join(f.options.stateRoot,files[0]),'utf8'));
     assert.equal(journal.runId,'owned-run');assert.notEqual(journal.state,'removed');
     const calls = (await fs.readFile(path.join(f.root,'native-calls'),'utf8')).trim().split('\n').map(JSON.parse);
-    assert.ok(calls.some(args=>args.includes('create')));
+    const create = calls.find(args => args.includes('create'));
+    assert.ok(create);
+    for (const [flag, expected] of [
+        ['--user', `${limits.uid ?? 1000}:${limits.gid ?? 1000}`],
+        ['--memory', `${limits.memoryMiB ?? 512}m`],
+        ['--cpus', String(limits.cpus ?? 1)],
+        ['--pids-limit', String(limits.pidsLimit ?? 128)],
+        ['--tmpfs', `/scratch:rw,nosuid,nodev,size=${limits.scratchMiB ?? 64}m,mode=1777`],
+    ]) assert.equal(create[create.indexOf(flag) + 1], expected);
 });

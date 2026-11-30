@@ -1,4 +1,4 @@
-import { trustedDockerBinary, trustedDockerConfiguration } from './container-scope.js';
+import { trustedDockerBinary, trustedDockerConfiguration } from './runtime-profile.js';
 import { assertDockerPreparationRoute } from './docker-environment.js';
 import { readNativeObservation } from './native-observation.js';
 import { parseUniqueJson } from '../workflow/json.js';

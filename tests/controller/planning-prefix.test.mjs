@@ -46,7 +46,7 @@ async function world(t,failedRole,prepare=()=>{},retainedCandidate=false){
  }
  const model=scripted(undefined,({role,body,result})=>{
   const live=c.store.one("SELECT l.data FROM role_launches l JOIN runs r ON r.id=l.run WHERE l.work=? AND l.status='RUNNING' AND r.phase='RUNNING' ORDER BY l.rowid DESC LIMIT 1",workId);
-  assert.deepEqual(JSON.parse(live.data).bounds,{timeoutMs:null,maxProviderRequests:16},'Admitted bounds exist before the original provider callback');
+  assert.deepEqual(JSON.parse(live.data).bounds,{timeoutMs:null,maxProviderRequests:1000},'Admitted bounds exist before the original provider callback');
   calls.push({mode,role,body:structuredClone(body)});
   if(mode==='fail')prepare({role,body,result});
   if(mode==='fail'&&role===failedRole){result.unexpected='Controlled unusable output';result.findings=[{requirementId:'R1',severity:'blocking',repair:'substantive',description:'Original failed producer concern must survive retry',evidence:['base:consumer.cjs exports2']}];}
@@ -1460,7 +1460,7 @@ for(const stop of ['cancel','close'])test('governed '+stop+' joins a role with n
   const pending=c.planChange({workId,model,signal:t.signal}).then(value=>({value}),error=>({error}));await started;await new Promise(resolve=>setImmediate(resolve));
   t.mock.timers.tick(3600001);await new Promise(resolve=>setImmediate(resolve));assert.equal(abortObserved,false);
   const launch=c.store.one('SELECT * FROM role_launches WHERE work=?',workId),runId=launch.run;
-  assert.deepEqual(JSON.parse(launch.data).bounds,{timeoutMs:null,maxProviderRequests:16});
+  assert.deepEqual(JSON.parse(launch.data).bounds,{timeoutMs:null,maxProviderRequests:1000});
   if(stop==='cancel')await c.cancelWork({workId,expectedEpoch:begun.epoch});else await c.close();
   const settled=await pending;if(stop==='close')assert.equal(settled.error?.code,'CONTROLLER_CLOSING');else assert.equal(settled.error,undefined);assert.equal(abortObserved,true);
   if(stop==='close')c=await openController({installationHome:home,runtimeProfile:{dockerBinary:process.execPath,dockerContext:'controlled',image:'sha256:'+'a'.repeat(64)}});

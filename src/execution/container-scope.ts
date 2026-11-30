@@ -6,27 +6,17 @@ import os from 'node:os';
 import { captureProjectExecutionContext, type ProjectExecutionContext } from './project-context.js';
 import { dockerEnvironment } from './docker-environment.js';
 import { classifyCreateRejection, MissingDockerContextError, validCreateRejectionEvidence, type CreateRejectionEvidence } from './create-rejection.js';
-export interface ScopeConfig {
-    dockerContext: string;
-    dockerConfigDirectory?: string;
-    image: string;
+import { finiteRuntimeNumber as finite, resolveRuntimeProfile, trustedDockerBinary, trustedDockerConfiguration, type RuntimeProfile } from './runtime-profile.js';
+export { trustedDockerBinary, trustedDockerConfiguration, validateRuntimeProfile } from './runtime-profile.js';
+export interface ScopeConfig extends RuntimeProfile {
     workRoot: string;
     stateRoot: string;
     workId: string;
     runId: string;
     signal?: AbortSignal;
-    uid?: number;
-    gid?: number;
     inputRoot?: string;
     protectedPaths?: string[];
     readOnlyWork?: boolean;
-    memoryMiB?: number;
-    cpus?: number;
-    pidsLimit?: number;
-    scratchMiB?: number;
-    maxOutputBytes?: number;
-    defaultTimeoutMs?: number;
-    dockerBinary: string;
 }
 export interface ExecutionResult {
     stdout: string;
@@ -47,42 +37,7 @@ interface RunOptions {
     limit?: number;
 }
 const inside = (p: string, r: string) => p === r || p.startsWith(r + path.sep);
-const finite = (n: number, min: number, max: number, label: string) => { if (!Number.isFinite(n) || n < min || n > max)
-    throw new Error(`invalid ${label}`); return n; };
-export async function trustedDockerBinary(binary: string) { if (!binary || !path.isAbsolute(binary))
-    throw new Error('absolute trusted Docker client required'); const canonical = await fs.realpath(binary), stat = await fs.stat(canonical); if (!stat.isFile() || (stat.mode & 0o022) !== 0 || (stat.mode & 0o111) === 0 || (stat.uid !== 0 && stat.uid !== process.getuid?.()))
-    throw new Error('Docker client must be trusted owner executable'); return canonical; }
-export async function trustedDockerConfiguration(directory: string) {
-    if (!path.isAbsolute(directory) || await fs.realpath(directory) !== directory)
-        throw Error('Docker configuration directory must be canonical and absolute');
-    const info = await fs.lstat(directory);
-    if (!info.isDirectory() || info.isSymbolicLink() || (info.mode & 0o022) !== 0 || (info.uid !== 0 && info.uid !== process.getuid?.()))
-        throw Error('Docker configuration directory must be trusted');
-    return directory;
-}
 const dockerRoute = (directory?: string) => directory ? ['--config', directory] : [];
-/** Local metadata validation only; never invokes Docker or resolves a context. */
-export async function validateRuntimeProfile(value: import('../controller/types.js').RuntimeProfile): Promise<import('../controller/types.js').RuntimeProfile> {
-    value = { ...value };
-    const dockerBinary = await trustedDockerBinary(value.dockerBinary);
-    if (typeof value.dockerContext !== 'string' || !/^[a-zA-Z0-9_.-]{1,100}$/.test(value.dockerContext))
-        throw Error('explicit Docker context required');
-    if (typeof value.image !== 'string' || !/^(?:[^\s]+@)?sha256:[a-f0-9]{64}$/.test(value.image))
-        throw Error('immutable image ID/digest required');
-    for (const key of ['uid', 'gid'] as const) {
-        const n = finite(value[key] ?? 1000, 1, 2 ** 31 - 1, key);
-        if (!Number.isInteger(n))
-            throw Error('uid/gid must be integers');
-    }
-    finite(value.memoryMiB ?? 512, 32, 65536, 'memory');
-    finite(value.cpus ?? 1, 0.1, 64, 'cpu');
-    finite(value.pidsLimit ?? 128, 8, 4096, 'pids');
-    finite(value.scratchMiB ?? 64, 1, 4096, 'scratch');
-    finite(value.maxOutputBytes ?? 2 * 1024 * 1024, 1024, 32 * 1024 * 1024, 'output');
-    finite(value.defaultTimeoutMs ?? 60000, 1, 3600000, 'timeout');
-    const dockerConfigDirectory = value.dockerConfigDirectory === undefined ? undefined : await trustedDockerConfiguration(value.dockerConfigDirectory);
-    return Object.freeze({ ...value, dockerBinary, ...(dockerConfigDirectory ? { dockerConfigDirectory } : {}) });
-}
 async function journalWrite(file: string, value: unknown, exclusive = false) {
     const text = JSON.stringify(value) + '\n';
     const handle = await fs.open(exclusive ? file : file + '.next', exclusive ? 'wx' : 'w', 0o600);
@@ -622,14 +577,11 @@ export async function createScope(config: ScopeConfig, onCreationJournalAttempt?
     config = { ...config, ...(config.protectedPaths === undefined ? {} : { protectedPaths: [...config.protectedPaths] }) };
     if (config.signal?.aborted)
         throw new Error('scope creation aborted');
-    config = { ...config, ...await validateRuntimeProfile(config) };
+    const { profile, limits } = await resolveRuntimeProfile(config);
+    config = profile;
     const dockerBinary = config.dockerBinary;
     identity(config.workId);
     identity(config.runId);
-    if (!/^[a-zA-Z0-9_.-]{1,100}$/.test(config.dockerContext))
-        throw new Error('explicit Docker context required');
-    if (!/^(?:[^\s]+@)?sha256:[a-f0-9]{64}$/.test(config.image))
-        throw new Error('immutable image ID/digest required');
     const workRoot = await fs.realpath(config.workRoot), stateRoot = await fs.realpath(config.stateRoot);
     const stateStat = await fs.stat(stateRoot);
     if (!stateStat.isDirectory() || stateStat.uid !== process.getuid?.() || (stateStat.mode & 0o022) !== 0)
@@ -647,12 +599,7 @@ export async function createScope(config: ScopeConfig, onCreationJournalAttempt?
         throw new Error('input must not contain host home/auth root');
     if (inputRoot && (inside(stateRoot, inputRoot) || inside(inputRoot, stateRoot) || inside(inputRoot, workRoot) || inside(workRoot, inputRoot)))
         throw new Error('input, work and state roots must be disjoint');
-    const uid = finite(config.uid ?? 1000, 1, 2 ** 31 - 1, 'uid'), gid = finite(config.gid ?? 1000, 1, 2 ** 31 - 1, 'gid');
-    if (!Number.isInteger(uid) || !Number.isInteger(gid))
-        throw new Error('uid/gid must be integers');
-    const memory = finite(config.memoryMiB ?? 512, 32, 65536, 'memory'), cpus = finite(config.cpus ?? 1, 0.1, 64, 'cpu'), pids = finite(config.pidsLimit ?? 128, 8, 4096, 'pids'), scratch = finite(config.scratchMiB ?? 64, 1, 4096, 'scratch');
-    finite(config.maxOutputBytes ?? 2 * 1024 * 1024, 1024, 32 * 1024 * 1024, 'output');
-    finite(config.defaultTimeoutMs ?? 60000, 1, 3600000, 'timeout');
+    const { uid, gid, memoryMiB: memory, cpus, pidsLimit: pids, scratchMiB: scratch } = limits;
     // A bind carries existing socket/device inodes too: network-none alone does not
     // prevent an AF_UNIX relay through an ordinary project directory.
     let scanned = 0;
@@ -714,7 +661,7 @@ export async function createScope(config: ScopeConfig, onCreationJournalAttempt?
     await journalWrite(journal, { ...original, state: 'creating', creationBinding: binding }, true);
     if (inside(dockerBinary, workRoot) || (inputRoot && inside(dockerBinary, inputRoot)))
         throw new Error('Docker client must not be project controlled');
-    const normalized: ScopeConfig = { ...config, workRoot, stateRoot };
+    const normalized: ScopeConfig = { ...config, ...limits, workRoot, stateRoot };
     if (inputRoot)
         normalized.inputRoot = inputRoot;
     const docker = (args: string[], options: RunOptions = {}) => processRun(config.dockerBinary, [...dockerRoute(config.dockerConfigDirectory), '--context', config.dockerContext, ...args], options);

@@ -1340,7 +1340,7 @@ export class ChangeCore {
                     requirements:r.data.requirementVersion, contracts:r.data.contractsVersion};
                 if (hash(verification) !== version.hash) throw Error('Required check declaration identity differs');
                 if (!Array.isArray(verification?.checks) || verification.checks.length > 1024) throw Error('Required check roster unavailable');
-                const output = this.describeCheckOutput(workId, r, this.checkOutputSources(workId, r));
+                const output = this.describeCheckOutput(r, this.checkOutputSources(workId, r));
                 const outputFailures = new Map(output.view?.failures.map(failure => [failure.receiptId, failure]));
                 let baselineIds: Set<string> | undefined;
                 const entries: ChangeResultView['checks']['entries'] = verification.checks.map((check: any) => {
@@ -6744,7 +6744,7 @@ export class ChangeCore {
         });
     }
     /** Current diagnostic for a single synchronous read of the selected sources. */
-    private describeCheckOutput(work: string, r: ReturnType<ChangeCore['row']>, checks: ReturnType<ChangeCore['checkOutputSources']>) {
+    private describeCheckOutput(r: ReturnType<ChangeCore['row']>, checks: ReturnType<ChangeCore['checkOutputSources']>) {
         const failures:{receiptId:string;runId:string;checkId:string;checkBinding:string;candidateVersion:string;verificationVersion:string;production:ReturnType<typeof recordedCheckProduction>;diagnosis:ReturnType<typeof observeCheckOutput>['diagnosis']}[]=[];
         const unavailable: string[] = [];
         for (const {check,row,run} of checks) {
@@ -6779,7 +6779,7 @@ export class ChangeCore {
                 verification: this.s.one('SELECT * FROM change_versions WHERE id=? AND work=?', r.verification, work), checks };
         };
         const original = capture(), fingerprint = hash(original);
-        const { view, hold } = this.describeCheckOutput(work, this.row(work), original.checks);
+        const { view, hold } = this.describeCheckOutput(this.row(work), original.checks);
         const viewHash=hash(view??null);
         const assertCurrent=()=>{if(hash(capture())!==fingerprint||hash(view??null)!==viewHash)throw Error('Selected check-output recovery source changed');};
         const assertAvailable=()=>{if(hold)throw Error(hold);};

@@ -682,8 +682,12 @@ async function main(args: readonly string[]): Promise<number> {
                     result = await accounts.setScope(patterns);
                 }
                 else {
-                    const { readObject } = await import('../app/settings.js');
-                    result = await accounts.configure(readObject(required(options, 'file'), true));
+                    const { readOwnerJson } = await import('../app/owner-json.js');
+                    const { isObject } = await import('../app/model-config.js');
+                    const candidate = await readOwnerJson(required(options, 'file'), controller.listProjects().map(project => project.sourceRoot), 'Model configuration', 128 * 1024);
+                    if (!isObject(candidate))
+                        throw new UsageError('Model configuration requires a JSON object');
+                    result = await accounts.configure(candidate);
                 }
                 break;
             }

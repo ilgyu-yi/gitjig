@@ -49,6 +49,53 @@ test('context catalogue binds metadata roster and files but never unrelated TLS 
     assert.notEqual(await routeIdentity(catalogue, f.options), before);
     f.pass();
 });
+for (const kind of ['complete 64 KiB', 'truncated valid tail', 'over byte limit', 'invalid UTF-8'])
+    test('actual context client requires a complete UTF-8 observation · ' + kind, async t => {
+        const f = await world(t);
+        const binary = path.join(f.root, 'fixture-docker');
+        const observation = JSON.stringify(f.contexts.A);
+        const exact = Buffer.from(' '.repeat(65536 - Buffer.byteLength(observation)) + observation);
+        let output = exact;
+        if (kind === 'truncated valid tail') output = Buffer.concat([Buffer.from('not JSON\n'), exact]);
+        if (kind === 'over byte limit') output = Buffer.from(JSON.stringify({...f.contexts.A, Docker: {Host:'unix:///' + 'é'.repeat(33000)}}));
+        if (kind === 'invalid UTF-8') {
+            output = Buffer.from(observation);
+            output[observation.indexOf(f.contexts.A.Docker.Host)] = 255;
+        }
+        const script = `process.stdout.write(Buffer.from('${output.toString('base64')}', 'base64'));`;
+        await fs.writeFile(binary, '#!' + process.execPath + '\n' + script + '\n', {mode:0o700});
+        const input = {...f.input, dockerBinary:binary};
+        const options = {cwd:f.root, env:f.options.env};
+        if (kind === 'complete 64 KiB') {
+            assert.match(await routeIdentity(input, options), /^[a-f0-9]{64}$/u);
+        } else {
+            await assert.rejects(routeIdentity(input, options), error => {
+                assert.equal(error.code, 'RUNTIME_ROUTE_METADATA_UNAVAILABLE');
+                assert.equal(error.cause?.code, 'RUNTIME_PREPARATION_OBSERVATION_INVALID');
+                assert.match(error.cause.message, kind === 'invalid UTF-8' ? /UTF-8/ : /64 KiB/);
+                return true;
+            });
+        }
+        f.pass();
+    });
+
+test('route metadata binds the complete file at its size limit', async t => {
+    const f = await world(t), config = path.join(f.config, 'config.json');
+    const input = {dockerBinary:f.input.dockerBinary, dockerConfigDirectory:f.config};
+    await fs.writeFile(config, Buffer.alloc(1024 * 1024));
+    const first = await routeIdentity(input, f.options);
+    const file = await fs.open(config, 'r+');
+    try {
+        await file.write(Buffer.from('x'), 0, 1, 1024 * 1024 - 1);
+    } finally {
+        await file.close();
+    }
+    assert.notEqual(await routeIdentity(input, f.options), first);
+    await fs.appendFile(config, 'x');
+    await assert.rejects(routeIdentity(input, f.options), /metadata exceeds the preparation byte bound/);
+    assert.deepEqual(f.calls, []);
+    f.pass();
+});
 test('default context uses only its actual in-memory route and common config', async (t) => {
     const f = await world(t), input = { ...f.input, dockerContext: 'default' }, before = await routeIdentity(input, f.options);
     await fs.symlink(f.root, path.join(f.contexts.A.Storage.MetadataPath, 'unrelated-link'));

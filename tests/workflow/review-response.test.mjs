@@ -7,6 +7,7 @@ import {parseRoleOutput,MAX_FINAL_BYTES} from '../../dist/workflow/protocol.js';
 import {roleFraming} from '../../dist/workflow/role-framing.js';
 import {roleOutputSchema} from '../../dist/workflow/role-output-shape.js';
 import {prepareSubjectActionInput} from '../../dist/workflow/subject-actions.js';
+import {roleRecipeGuidance} from './role-recipe-guidance.mjs';
 
 const ids=Array.from({length:77},(_,i)=>'original-subject-'+i);
 const refs={version:3,occurrenceIds:ids,diagnosisOccurrenceIds:ids.slice(75),pendingOrdinaryIndexes:ids.slice(0,74).map((_,i)=>i),blockingOrdinaryIndexes:ids.slice(0,74).map((_,i)=>i),retentionChoices:ids.slice(74).map((occurrenceId,i)=>({occurrenceId,dispositionId:'retained-'+i,sha256:String(i+1).repeat(64)}))};
@@ -17,11 +18,16 @@ const wire=()=>({version:1,summary:'Current evidence',findings:[],assessedScope:
 const fence=body=>'```json\n'+body+'\n```';
 const parse=(raw,constraints=framing.constraints)=>parseRoleOutput(raw,'adjudicator',[],constraints);
 
-test('declared version1 review framing keeps the pinned compatible recipe',()=>{
+test('declared version1 review keeps its wire grammar beside current check instructions',()=>{
  const refs={version:3,occurrenceIds:['F','E','D'],diagnosisOccurrenceIds:['D'],pendingOrdinaryIndexes:[0,1],blockingOrdinaryIndexes:[0,1],retentionChoices:[{occurrenceId:'D',dispositionId:'OLD-D',sha256:'a'.repeat(64)}]};
  const f=roleFraming('adjudicator',{requirements:[],contracts:'Actual requirements',sources:[],context:{stage:'review-adjudication',reviewResolutionInput:{version:1},decisionReferences:refs}});
  const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
- assert.equal(hash(f.systemPrompt),'4b3e166eea938bf37b770175f071a46b4d4ee885f15d707df356a43eadab9510');
+ // Historical role-guidance pins live in review-resolution.test.mjs. The
+ // execution-command contract evolves separately and has its own exact pin.
+ const guidance=roleRecipeGuidance(f.systemPrompt);
+ assert.ok(guidance.includes('Review resolution version1 separates validity from completion. Every upheld decision explicitly selects resolution: pending, repaired or diagnosed.'));
+ assert.doesNotMatch(guidance,/Review response grammar version[234]/);
+ assert.deepEqual(f.constraints.reviewResolution,{version:1,stage:'review-adjudication'});
  assert.equal(hash(f.prompt),'cdf52cfdb5d8f31531cc7264776c8aad196e2f21fc1d3ce06185e29556cf990b');
  assert.equal(hash(f.schema),'5cc21fe672ff6fa7f3c73f533f21247c68649781c631f8264eb570f56da2fa91');
 });

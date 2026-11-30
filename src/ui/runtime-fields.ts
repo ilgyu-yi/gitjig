@@ -6,15 +6,14 @@ import type { ApplicationStartup, StartupConfiguration } from '../app/startup.js
 import { runtimePrerequisites, runtimeImageBuildHelp } from './runtime-setup-help.js';
 import { quoteIdentity } from './inspection-text.js';
 import { plainTerminalText } from './chrome.js';
-import { showExactReview, showReviewAction, type ReviewPrimaryAction } from './exact-review.js';
+import { showExactReview, showReviewAction, type ReviewPageHost } from './exact-review.js';
 import type { HostCommandContext } from './host-commands.js';
 import { startupSaveNotice } from './startup-guidance.js';
-interface Host extends UiChoiceHost {
+interface Host extends UiChoiceHost, ReviewPageHost {
     locale?: UiLocale;
     fieldsOnly?: boolean;
     focus?: HostCommandContext['runtimeSetupFocus'];
     input(title: string, value: string, description?: string): Promise<string | undefined>;
-    show?(title: string, text: string, primary?: ReviewPrimaryAction): Promise<void>;
     runPreparation?<T>(title: string, task: (signal: AbortSignal, output: (text: string) => void) => Promise<T>,
         presentation?: { running: string; cancelling: string; cancelHint: string }): Promise<T>;
     guard(): void;
@@ -46,6 +45,7 @@ export async function editRuntimeFields(host: Host, edit: RuntimeFieldEdit) {
     const saveAction = stageForReview ? 'Keep runtime changes for combined review' : appliesRuntime ? 'Save and apply runtime' : 'Save runtime for next launch';
     const draftSource = edit.draftSource && t(edit.draftSource === 'current' ? 'runtime.currentDraft' : 'runtime.savedDraft');
     const replacesSaved = edit.draftSource === 'current' && edit.savedRuntime;
+    const seeded = !!(edit.runtime || edit.activeRuntime || edit.savedRuntime);
     const actionCopy = {
         'Interactive runtime installer': 'runtime.install',
         'Suggest local Docker paths': 'runtime.suggest',
@@ -74,6 +74,8 @@ export async function editRuntimeFields(host: Host, edit: RuntimeFieldEdit) {
         'Keep runtime changes for combined review': 'runtime.keepStage',
         'Back without saving': 'runtime.backSave',
         'Back to runtime setup': 'runtime.backSetup',
+        'More runtime options': 'runtime.more',
+        'Back to recommended setup': 'runtime.backRecommended',
     } as const;
     const chooseActions = async (title: string, values: string[]) => {
         // Legacy action values remain exact; only authored labels are localized.
@@ -87,27 +89,13 @@ export async function editRuntimeFields(host: Host, edit: RuntimeFieldEdit) {
         host.guard();
         edit.assertCurrent();
     };
-    const show = async (title: string, value: unknown) => {
-        guard();
-        const text = JSON.stringify(value, null, 2);
-        if (host.show)
-            await host.show(title, text);
-        else
-            await host.choose(title, [text, 'Back']);
-        guard();
-    };
     const reviewAction = (title: string, value: unknown) => {
         guard();
-        if (!host.show)
-            throw Error(t('runtime.actionReviewUnavailable'));
-        return showExactReview({ show: host.show.bind(host) }, title, value, guard, t('review.only'), locale);
+        return showExactReview(host, title, value, guard, t('review.only'), locale);
     };
     const explain = async (title: string, text: string) => {
         guard();
-        if (host.show)
-            await host.show(title, text);
-        else
-            await host.choose(title, [text, 'Back']);
+        await host.show(title, text);
         guard();
     };
     const fields = [
@@ -123,6 +111,8 @@ export async function editRuntimeFields(host: Host, edit: RuntimeFieldEdit) {
         dockerConfigDirectory: t('runtime.describeDockerConfig'),
     };
     let staged = Object.fromEntries(fields.map(([key]) => [key, edit.runtime?.[key] ?? ''])) as Record<typeof fields[number][0], string>;
+    let suggestedDefaults = false;
+    let moreOptions = false;
     let lastCheck: RuntimeCheck | undefined;
     const forgetCheckForDifferentRoute = (route: Partial<CheckedRoute> | undefined) => {
         const checked = lastCheck;
@@ -147,6 +137,8 @@ export async function editRuntimeFields(host: Host, edit: RuntimeFieldEdit) {
         }
     };
     const stage = (next: typeof staged) => {
+        if (next.dockerBinary !== staged.dockerBinary || next.dockerConfigDirectory !== staged.dockerConfigDirectory)
+            suggestedDefaults = false;
         if (fields.some(([key]) => next[key] !== staged[key])) {
             staged = next;
             lastCheck = undefined;
@@ -157,11 +149,18 @@ export async function editRuntimeFields(host: Host, edit: RuntimeFieldEdit) {
     let suggested = false, pendingAction: string | undefined;
     let cancelledDiscovery = false;
     let pendingBuildRoute: BuildRoute | undefined;
+    if (!seeded && !host.fieldsOnly && !host.focus) {
+        guard();
+        const found = await edit.suggestPaths(guard);
+        guard();
+        suggested = true;
+        if (found.dockerBinary) staged.dockerBinary = found.dockerBinary;
+        if (found.dockerConfigDirectory) staged.dockerConfigDirectory = found.dockerConfigDirectory;
+        suggestedDefaults = !!found.dockerBinary || !!found.dockerConfigDirectory;
+    }
     const openRecovery = async (title: string, detail: string) => {
         guard();
-        const label = t('runtime.openRecovery');
-        const opened = host.show ? await showReviewAction({ show: host.show.bind(host) }, title, detail, label) :
-            await host.choose(title, [detail, t('runtime.backSetup'), label]) === label;
+        const opened = await showReviewAction(host, title, detail, t('runtime.openRecovery'));
         guard();
         return opened;
     };
@@ -197,9 +196,14 @@ export async function editRuntimeFields(host: Host, edit: RuntimeFieldEdit) {
         const outcome = lastCheck;
         const problem = outcome && 'reason' in outcome ? outcome : undefined;
         const prepareCompleteRoute = canCheck && outcome?.kind !== 'passed' ? 'Check runtime connection and image' : 'Review and save runtime';
-        let recommended = nextAction ?? (staged.dockerBinary && staged.dockerContext && staged.image ? prepareCompleteRoute :
-            !staged.dockerBinary || !staged.dockerConfigDirectory ? suggested ? 'Edit runtime fields' : 'Suggest local Docker paths' :
-                !staged.dockerContext ? 'Choose Docker context' : host.runPreparation ? 'Prepare an execution image' : 'Choose existing runtime image');
+        let recommended = nextAction;
+        if (!recommended) {
+            if (staged.dockerBinary && staged.dockerContext && staged.image) recommended = prepareCompleteRoute;
+            else if (!staged.dockerBinary || !staged.dockerConfigDirectory)
+                recommended = !suggested ? 'Suggest local Docker paths' : host.runPreparation ? 'Interactive runtime installer' : 'Edit runtime fields';
+            else if (!staged.dockerContext) recommended = 'Choose Docker context';
+            else recommended = host.runPreparation ? 'Prepare an execution image' : 'Choose existing runtime image';
+        }
         const actions = [...host.fieldsOnly ? ['Edit runtime fields', 'Review and save runtime', 'Runtime setup help'] :
             ['Interactive runtime installer', 'Suggest local Docker paths', 'Edit runtime fields', 'Choose Docker context', 'Choose existing runtime image', 'Prepare an execution image', 'Extra image packages', 'Check runtime connection and image', 'Review and save runtime', 'Runtime setup help'],
             ...edit.activeRuntime ? ['Inspect current runtime'] : [],
@@ -210,7 +214,7 @@ export async function editRuntimeFields(host: Host, edit: RuntimeFieldEdit) {
         const changedFields = active ? fields.filter(([key]) => (active[key] ?? '') !== staged[key]) : [];
         const changedPaths = changedFields.flatMap(([, , name]) => name ? [name] : []);
         const title = [
-            t('runtime.title'),
+            t('runtime.title') + (moreOptions ? ' · ' + t('runtime.more') : ''),
             ...(changedPaths.length ? [t('runtime.routeDifferences', { fields: changedPaths.join(' · ') })] : []),
             ...(active && changedFields.length ? [
                 t('runtime.activeRoute', { context: quoteIdentity(active.dockerContext, 160), image: quoteIdentity(active.image, 180) }),
@@ -219,22 +223,37 @@ export async function editRuntimeFields(host: Host, edit: RuntimeFieldEdit) {
             t('runtime.stagedImage', { value: staged.image ? quoteIdentity(staged.image, 180) : t('value.unselected') }),
             ...(draftSource ? [draftSource] : []),
             ...(replacesSaved ? [t('runtime.replacesSaved')] : []),
+            ...(suggestedDefaults ? [t('runtime.defaultsSuggested')] : []),
             ...(cancelledDiscovery ? [t('runtime.discoveryCancelled')] : []),
-            ...(host.fieldsOnly ? [] : [checkStatus(outcome)]),
+            ...(!host.fieldsOnly && (outcome || moreOptions || seeded) ? [checkStatus(outcome)] : []),
         ].join('\n');
-        const action = pendingAction ?? await chooseActions(title, [recommended, ...actions.filter(label => label !== recommended)]);
+        const overview = [recommended,
+            ...(recommended === 'Prepare an execution image' ? ['Choose existing runtime image'] : []),
+            ...(problem && recommended !== 'Inspect last runtime check' ? ['Inspect last runtime check'] : []),
+            'More runtime options', 'Cancel'];
+        const visible = host.fieldsOnly ? [recommended, ...actions.filter(label => label !== recommended)] : moreOptions
+            ? [recommended, 'Back to recommended setup', ...actions.filter(label => label !== recommended)] : overview;
+        const action = pendingAction ?? await chooseActions(title, visible);
         pendingAction = undefined;
-        cancelledDiscovery = false;
         guard();
+        if ((!action && moreOptions) || action === 'Back to recommended setup') {
+            moreOptions = false;
+            continue;
+        }
         if (!action || action === 'Cancel')
             return 'cancelled' as const;
+        if (action === 'More runtime options') {
+            moreOptions = true;
+            continue;
+        }
+        cancelledDiscovery = false;
         nextAction = undefined;
         if (action === 'Inspect current runtime' && edit.activeRuntime) {
-            await show(t('runtime.inspectActiveTitle'), edit.activeRuntime);
+            await explain(t('runtime.inspectActiveTitle'), JSON.stringify(edit.activeRuntime, null, 2));
             continue;
         }
         if (action === 'Inspect saved runtime' && edit.savedRuntime) {
-            await show(t('runtime.inspectSavedTitle'), edit.savedRuntime);
+            await explain(t('runtime.inspectSavedTitle'), JSON.stringify(edit.savedRuntime, null, 2));
             continue;
         }
         if (action === 'Inspect last runtime check' && problem) {
@@ -311,15 +330,23 @@ export async function editRuntimeFields(host: Host, edit: RuntimeFieldEdit) {
                 next.dockerBinary = found.dockerBinary;
             if (!next.dockerConfigDirectory && found.dockerConfigDirectory)
                 next.dockerConfigDirectory = found.dockerConfigDirectory;
+            if (next.dockerBinary === staged.dockerBinary && next.dockerConfigDirectory === staged.dockerConfigDirectory) {
+                await explain(t('runtime.noPathsTitle'), t('runtime.noPathsBody'));
+                if (!staged.dockerBinary || !staged.dockerConfigDirectory)
+                    nextAction = host.runPreparation ? 'Interactive runtime installer' : 'Runtime setup help';
+                continue;
+            }
             if (!await reviewAction(t('runtime.suggestReview'), {
                 scope: t('runtime.suggestReviewScope'), suggested: found, staged: next,
             }))
                 continue;
             const decision = await chooseActions(t('runtime.stageTitle'), ['Back without changes', 'Use these paths']);
             guard();
-            if (decision === 'Use these paths')
+            if (decision === 'Use these paths') {
                 stage(next);
-            else
+                if (!staged.dockerBinary || !staged.dockerConfigDirectory)
+                    nextAction = host.runPreparation ? 'Interactive runtime installer' : 'Edit runtime fields';
+            } else
                 nextAction = 'Suggest local Docker paths';
             continue;
         }
@@ -595,14 +622,12 @@ export async function editRuntimeFields(host: Host, edit: RuntimeFieldEdit) {
         catch (error) {
             guard();
             nextAction = 'Edit runtime fields';
-            await show(t('runtime.unavailable'), {
+            await explain(t('runtime.unavailable'), JSON.stringify({
                 reason: error instanceof Error ? error.message : 'Validation unavailable',
                 nextAction: t('runtime.helpInvalidFields'),
-            });
+            }, null, 2));
             continue;
         }
-        if (!host.show)
-            throw Error('Runtime settings review requires an inspection view; use gitjig setup edit with the same --home');
         forgetCheckForDifferentRoute(valid.runtime);
         await refreshCheck();
         const reviewedCheck = lastCheck;
@@ -619,7 +644,7 @@ export async function editRuntimeFields(host: Host, edit: RuntimeFieldEdit) {
             scope: t(stageForReview ? 'runtime.stageScope' : appliesRuntime ? 'runtime.applyScope' : 'runtime.nextLaunchScope')
         }, null, 2);
         guard();
-        const confirm = await showReviewAction({ show: host.show.bind(host) }, reviewTitle, review, t('common.openSettingsConfirmation'));
+        const confirm = await showReviewAction(host, reviewTitle, review, t('common.openSettingsConfirmation'));
         guard();
         if (!confirm)
             continue;

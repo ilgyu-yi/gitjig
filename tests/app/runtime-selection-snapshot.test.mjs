@@ -67,7 +67,7 @@ for(const entry of ['helper','application'])test(`interactive ${entry} captures 
     const f=await world(t),initial={...f.input},defaults=[];let c;
     const wizard=id=>uiText('ko','runtime.install.'+id);
     const host={locale:'ko',ask:async(question,value)=>{
-        if(question===wizard('chooseRoute'))return '1';
+        if(['chooseRoute','chooseSavedRoute','chooseAlternativeRoute'].some(id=>question===wizard(id)))return '1';
         if(question===wizard('context'))defaults.push(value);
         if(question===wizard('createConfig')||question===wizard('build'))return 'n';
         assert.ok(['executable','configDirectory','context'].some(id=>wizard(id)===question),question);

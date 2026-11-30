@@ -4,9 +4,10 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { temporaryDirectory } from '../helpers/temporary-directory.mjs';
 
 test('managed original Pi codecs bind source, distinct models, thinking and resumed history', { timeout: 12000 }, async t => {
-    const root = await fs.realpath(await fs.mkdtemp(path.resolve('.runtime-fixtures/managed-ordinary-')));
+    const root = await temporaryDirectory('managed-ordinary');
     for (const name of ['user', 'tmp', 'stock']) await fs.mkdir(path.join(root, name), { mode: 0o700 });
     let passed = false;
     t.after(async () => { if (passed) await fs.rm(root, { recursive: true, force: true }); else t.diagnostic('Retained managed world: ' + root); });

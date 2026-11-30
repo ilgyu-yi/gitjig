@@ -174,6 +174,52 @@ for (const value of [null, {name: 'another-package'}, 'malformed']) test('invali
     assert.equal(await fs.readFile(file, 'utf8'), bytes);
 });
 
+test('source activation refuses metadata growth after descriptor stat without reading the appended data', async t => {
+    const f = await fixture(t), original = await activateNpmPayload(f.options());
+    const marker = path.join(original.versions, 'marker.json'), before = await fs.readFile(marker);
+    // Trailing JSON whitespace is valid, so parsing the appended file would admit the same marker.
+    const appended = Buffer.alloc(16 * 1024, ' '), open = fs.open.bind(fs);
+    const requested = [];
+    let injected = false;
+    t.mock.method(fs, 'open', async (...args) => {
+        const handle = await open(...args);
+        if (args[0] !== marker || injected) return handle;
+        const stat = handle.stat.bind(handle), read = handle.read.bind(handle);
+        t.mock.method(handle, 'stat', async (...options) => {
+            const snapshot = await stat(...options);
+            assert.equal(snapshot.size, before.length);
+            await fs.appendFile(marker, appended);
+            injected = true;
+            return snapshot;
+        });
+        t.mock.method(handle, 'read', (buffer, offset, length, position) => {
+            requested.push(length);
+            return read(buffer, offset, length, position);
+        });
+        return handle;
+    });
+    await assert.rejects(activateNpmPayload({...f.options('next'), install: async () => assert.fail('Changed marker cannot begin staging')}),
+        /SOURCE_INSTALLATION_HELD: Installation metadata size changed during read/);
+    assert.equal(injected, true);
+    assert.deepEqual(requested, [before.length + 1]);
+    assert.deepEqual(await fs.readFile(marker), Buffer.concat([before, appended]));
+    assert.equal(await fs.realpath(f.bin), original.entry);
+    await assert.rejects(fs.access(path.join(original.versions, 'state/pending.json')), {code: 'ENOENT'});
+});
+
+test('source activation retains a malformed pending record and releases its owner without staging', async t => {
+    const f = await fixture(t), original = await activateNpmPayload(f.options());
+    const state = path.join(original.versions, 'state'), pending = path.join(state, 'pending.json');
+    const malformed = Buffer.from('PRIVATE_PENDING_VALUE_NOT_FOR_DIAGNOSTICS');
+    await fs.writeFile(pending, malformed, {mode: 0o600});
+    await assert.rejects(activateNpmPayload({...f.options('next'), install: async () => assert.fail('Malformed journal cannot begin staging')}),
+        error => error.message.includes('SOURCE_INSTALLATION_HELD: Invalid JSON installation metadata: ' + pending) &&
+            !error.message.includes(malformed.toString()));
+    assert.deepEqual(await fs.readFile(pending), malformed);
+    await assert.rejects(fs.access(path.join(state, 'owner.json')), {code: 'ENOENT'});
+    assert.equal(await fs.realpath(f.bin), original.entry);
+});
+
 test('unexpected command registration is not adopted or exposed to npm', async t => {
     const f = await fixture(t), original = await activateNpmPayload(f.options());
     const options = f.options('replacement'), install = options.install;let unexpected;

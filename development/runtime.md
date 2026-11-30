@@ -2,6 +2,8 @@
 
 Audience: contributors maintaining the execution boundary. Users should follow [runtime setup and recovery](../docs/usage.md) and [capabilities and limits](../docs/capabilities.md). Design D10 and the runtime contracts remain authoritative.
 
+Runtime metadata and operational limits belong to [runtime-profile.ts](../src/execution/runtime-profile.ts). Saved profiles retain their sparse frozen shape; container creation consumes the validated effective limits once. Metadata admission does not probe an engine or establish isolation. Standalone preparation keeps progress tails separate from complete bounded machine responses.
+
 ## Ownership and retained outcomes
 
 The executor owns its native client, container scope and cleanup journal through settlement. A result does not discharge cleanup; uncertain native execution or cleanup remains held. Original work/run identity, retained observations and charged allowance survive interruption and recovery. Reopening does not manufacture a successful check or retry an owner request.

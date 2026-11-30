@@ -1,6 +1,7 @@
 import type { ChangeOperation } from '../controller/change-types.js';
 import { captureWorkModelBaseline, type ApplicationRoleModelRequest, type WorkModelBaseline } from '../controller/application-model.js';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { ModelRuntime, resolveModelScopeWithDiagnostics } from '@earendil-works/pi-coding-agent';
 import { clampThinkingLevel, InMemoryModelsStore, type ModelThinkingLevel } from '@earendil-works/pi-ai';
 import type { Controller } from '../controller/controller.js';
@@ -8,7 +9,7 @@ import type { ModelChoiceInput } from '../controller/model-choice.js';
 import type { PiModelSelection } from '../pi/session.js';
 import { resolveManagedModel } from '../pi/managed-provider.js';
 import { ApplicationSettings } from './settings.js';
-import { directory, existingDirectory, readObject, writeObject } from './storage.js';
+import { directory, existingDirectory, readObject, readObjectSnapshot, writeObject } from './storage.js';
 import { admitModelConfiguration, metadataCredentials } from './model-config.js';
 import { captureSessionPreferences } from '../pi/session-preferences.js';
 import { captureNativeModelSelection } from '../pi/model-identity.js';
@@ -281,13 +282,11 @@ export class ApplicationModels {
         const take = () => {
             this.controller.applicationHome();
             existingDirectory(this.settings.directory, true);
-            let bytes = Buffer.alloc(0);
-            readObject(join(this.settings.directory, 'role-models.json'), true, raw => { bytes = Buffer.from(raw); });
-            return bytes;
+            return readObjectSnapshot(join(this.settings.directory, 'role-models.json'), true).bytes;
         };
         const before = take(), preferences = this.rolePreferences();
         const assertCurrent = () => {
-            if (!take().equals(before))
+            if (!isDeepStrictEqual(take(), before))
                 throw Error('Role model preferences changed; reopen /role-model');
         };
         assertCurrent();

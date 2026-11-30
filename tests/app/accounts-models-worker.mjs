@@ -142,7 +142,28 @@ for (const [file, args] of [['auth.json', ['auth', 'status']], ['models.json', [
 }
 const repairFile = path.join(root, 'replacement-models.json');
 await fs.writeFile(repairFile, JSON.stringify(config), { mode: 0o600 });
-const repaired = await execute(process.execPath, ['dist/cli/main.js', 'models', 'configure', '--home', cliHome, '--file', repairFile], { env: process.env, timeout: 4000 });
+const configureFile = file => execute(process.execPath, ['dist/cli/main.js', 'models', 'configure', '--home', cliHome, '--file', file], {env: process.env, timeout: 4000});
+const repaired = await configureFile(repairFile);
 assert.equal(JSON.parse(repaired.stdout).savedScope, 'application');
+const installedModels = path.join(cliHome, 'config/models.json');
+const originalModels = await fs.readFile(installedModels);
+const project = path.join(root, 'registered-model-input'), projectConfig = path.join(project, 'models.json');
+await fs.mkdir(project, {mode: 0o700});
+controller = await openController({installationHome: cliHome});
+try { await controller.registerProject({id: 'P', sourceRoot: project}); }
+finally { await controller.close(); }
+await fs.writeFile(projectConfig, '{}', {mode: 0o600});
+const duplicate = path.join(root, 'duplicate-models.json');
+await fs.writeFile(duplicate, '{"providers":{"PRIVATE_DUPLICATE":{}},"providers":{}}', {mode: 0o600});
+for (const [file, reason] of [[path.join(root, 'missing-models.json'), /ENOENT/],
+    [path.relative(process.cwd(), repairFile), /absolute owner-only JSON file/], [projectConfig, /outside registered project input/],
+    [duplicate, /invalid or ambiguous JSON/]]) {
+    await assert.rejects(configureFile(file), error => error.code === 2 && reason.test(error.stderr) && !error.stderr.includes('PRIVATE_DUPLICATE'));
+    assert.deepEqual(await fs.readFile(installedModels), originalModels);
+}
+await fs.writeFile(repairFile, '{"providers":{}}');
+const cleared = await configureFile(repairFile);
+assert.equal(JSON.parse(cleared.stdout).savedScope, 'application');
+assert.deepEqual(JSON.parse(await fs.readFile(installedModels)), {providers: {}});
 assert.equal(network, 0);
 console.log(JSON.stringify({ outcome: 'passed', network, generation: 0, envDenied, fileDenied, underlyingLoginJoined: true, originalConsumerOAuthIdentity: true }));

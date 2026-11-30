@@ -12,17 +12,6 @@ export async function privateDirectory(directory: string) {
     if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0 || await fs.realpath(directory) !== directory)
         throw Error('Installation storage is not canonical owner-only directory: ' + directory);
 }
-export async function privateFile(file: string) {
-    try {
-        const stat = await fs.lstat(file);
-        if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.uid !== process.getuid?.() || (stat.mode & 0o022) !== 0)
-            throw Error('Unsafe installation metadata leaf: ' + file);
-    }
-    catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== 'ENOENT')
-            throw e;
-    }
-}
 export async function readPrivateBytes(file: string, maxBytes: number): Promise<Buffer> {
     const handle = await fs.open(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
     try {

@@ -5,7 +5,7 @@ import { isUtf8 } from 'node:buffer';
 import type { Controller } from './controller.js';
 import { ControllerError } from './types.js';
 import { ApplicationLocalConventions, validateLocalConventions, type LocalConventions } from '../app/local-conventions.js';
-import { directory, readObject, encodeObject } from '../app/storage.js';
+import { directory, readObjectSnapshot, encodeObject } from '../app/storage.js';
 import { parseUniqueJson } from '../workflow/json.js';
 import { LocalMessageInputUnavailable, matchesLocalMessage, messageSnapshot, prepareLocalChange } from './local-preparation.js';
 import { inspectLocalEvidence, localEvidenceBinding, originalLocalEvidence, type LocalEvidenceSource } from './local-evidence.js';
@@ -89,21 +89,21 @@ function storage(controller: Controller, create = false) {
             directory(folder, true);
         } };
 }
+function readCandidate(file: string) {
+    const {bytes, value} = readObjectSnapshot(file, true);
+    if (!bytes || !isUtf8(bytes)) throw Error('Invalid UTF-8');
+    parseUniqueJson(bytes.toString('utf8'));
+    return {bytes, record: validate(value)};
+}
 function load(controller: Controller, id: string, projectId: string) {
     if (!uuid(id))
         throw unavailable('Select an exact retained candidate UUID');
     let store: ReturnType<typeof storage>, file: string;
-    let raw = Buffer.alloc(0), record: Candidate;
+    let raw: Buffer, record: Candidate;
     try {
         store = storage(controller);
         file = join(store.folder, id + '.json');
-        record = validate(readObject(file, true, bytes => {
-            if (!isUtf8(bytes))
-                throw Error('Invalid UTF-8');
-            if (bytes.length)
-                parseUniqueJson(bytes.toString('utf8'));
-            raw = Buffer.from(bytes);
-        }));
+        ({bytes: raw, record} = readCandidate(file));
     }
     catch (error) {
         throw new LocalCandidateReceiptUnavailable(error instanceof ControllerError ? error.message : 'Retained candidate is missing, unsafe, malformed or oversized');
@@ -113,13 +113,13 @@ function load(controller: Controller, id: string, projectId: string) {
         const project = controller.listProjects().find(p => p.id === projectId);
         if (record.id !== id || record.projectId !== projectId || record.home.path !== store.home || !same(record.home.identity, identity(store.home, true)) || !project || project.sourceRoot !== record.source.path)
             throw new LocalCandidateReceiptUnavailable('Candidate belongs to another home, project or registered source path');
-        let later = Buffer.alloc(0);
+        let later: Buffer | undefined;
         try {
-            readObject(file, true, bytes => { later = Buffer.from(bytes); });
+            later = readObjectSnapshot(file, true).bytes;
         } catch {
             throw new LocalCandidateReceiptUnavailable('Retained candidate is unsafe, malformed or oversized');
         }
-        if (!raw.equals(later))
+        if (!later || !raw.equals(later))
             throw new LocalCandidateReceiptUnavailable('Retained candidate changed or disappeared while it was open');
     };
     const hasSource = () => {
@@ -276,11 +276,7 @@ export function listLocalCandidates(controller: Controller, projectId: string) {
         store.owner();
         const id = name.slice(0, -5);
         try {
-            const attributed = validate(readObject(join(store.folder, name), true, bytes => {
-                if (!isUtf8(bytes))
-                    throw Error('Invalid UTF-8');
-                parseUniqueJson(bytes.toString('utf8'));
-            }));
+            const attributed = readCandidate(join(store.folder, name)).record;
             if (attributed.projectId !== projectId)
                 continue;
             const { record, fingerprint } = load(controller, id, projectId);
