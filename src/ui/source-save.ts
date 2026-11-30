@@ -268,17 +268,18 @@ export async function saveSourceProposal(host: SourceSaveHost, c: Controller, in
 }
 
 async function saveField(host: SourceSaveHost, title: SaveMessage, initial: string,
-    valid: (value: string) => boolean, invalid: SaveMessage): Promise<string | undefined> {
+    valid: (value: string) => boolean, invalid: SaveMessage, help?: SaveMessage): Promise<string | undefined> {
     return readSingleLineInput(async (value, explanation) => {
         fresh(host);
-        const entered = await host.input(text(host, title), value, explanation);
+        const description = [explanation,...(help ? [text(host,help)] : [])].filter(Boolean).join('\n\n') || undefined;
+        const entered = await host.input(text(host, title), value, description);
         fresh(host);
         return entered;
     }, initial, text(host, 'save.fieldSingleLine'), value => valid(value) ? undefined : text(host, invalid));
 }
 
 export async function prepareSourceSave(host: SourceSaveHost, c: Controller, workId: string) {
-    const editBranch = (initial: string) => saveField(host, 'save.branch', initial, isSourceSaveBranchName, 'save.branchInvalid');
+    const editBranch = (initial: string) => saveField(host, 'save.branch', initial, isSourceSaveBranchName, 'save.branchInvalid','save.branchPrerequisite');
     const initialBranch = await editBranch('');
     if (initialBranch === undefined) return;
     let branch = initialBranch;

@@ -433,7 +433,8 @@ test('invalid source-save fields reopen with exact values before any proposal pr
  f.host.input=async(title,value,reason)=>{
   const [key,initial,error,answer]=expected.shift();
   assert.equal(title,uiText('ko',key));assert.equal(value,initial);
-  assert.equal(reason,error?uiText('ko',error):undefined);
+  const explanation=[...(error?[uiText('ko',error)]:[]),...(key==='save.branch'?[uiText('ko','save.branchPrerequisite')]:[])].join('\n\n')||undefined;
+  assert.equal(reason,explanation);
   return answer;
  };
  await prepareSourceSave(f.host,f.c,'W');

@@ -23,6 +23,13 @@ const result = overrides => ({
     limitations:['Recorded metadata only.'], ...overrides,
 });
 
+for(const locale of ['en','ko'])test('review-ready result explains candidate use and unsupported preview before delivery actions · '+locale,()=>{
+ const view=result({reviewReady:true,state:'DELIVERED',recordedPhase:'REVIEW_READY'}),before=structuredClone(view);
+ const text=changeResultText(view,locale,false,false,{deliveryAvailable:true});
+ assert.ok(text.includes(uiText(locale,'result.useCandidate')));assert.ok(text.indexOf(uiText(locale,'result.useCandidate'))<text.indexOf(uiText(locale,'result.nextReadyActions')));
+ assert.deepEqual(view,before);assert.ok(!changeResultText(result({reviewReady:false}),locale).includes(uiText(locale,'result.useCandidate')));
+});
+
 for (const locale of ['en','ko']) test(locale+' separates a delivered review-ready checkpoint from a current criteria hold', () => {
     const earlier = uiText(locale, 'result.readyUnderEarlierCriteria');
     const current = uiText(locale, 'result.ready');
@@ -114,6 +121,7 @@ function deliveryReads(view) {
     return {
         inspectDeliveryWork: () => ({workId:view.workId,projectId:view.projectId,sourceRoot:view.registeredSourceRoot,fingerprint:'original-work'}),
         listIntegrations: () => ({operations:[]}),
+        listReviewedFolderCopies: () => [],
         listMerges: () => ({operations:[]}),
     };
 }

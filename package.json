@@ -125,6 +125,7 @@
     "test:install:goal:endpoint": "npm run build && node --test --test-concurrency=1 tests/installation/goal-endpoint.test.mjs",
     "test:install:context:assignment:abrupt": "npm run build && node --test --test-concurrency=1 tests/installation/context-assignment-abrupt.test.mjs",
     "test:reset": "npm run build && node --test --test-concurrency=1 tests/app/reset.test.mjs tests/cli/reset-disposition.test.mjs tests/installation/reset-gate.test.mjs tests/ui/reset-commands.test.mjs tests/ui/reset-pty.test.mjs",
+    "test:usability:delivery": "node tools/verify-changed.mjs --group noviceDelivery",
     "test:usability:journeys": "node tools/verify-changed.mjs --group usabilityJourneys",
     "test:bridge:setup": "node tools/verify-changed.mjs --group bridgeSetup",
     "test:bridge:routes": "npm run build && node --test --test-concurrency=1 tests/app/bridge-account-home.test.mjs tests/app/bridge-account-route-drift.test.mjs tests/pi/bridge-native-preflight.test.mjs tests/app/bridge-native.test.mjs",

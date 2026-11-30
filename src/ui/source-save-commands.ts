@@ -7,6 +7,7 @@ import { escapeDisplayControls, quoteIdentity } from './inspection-text.js';
 import { uiText, type UiLocale } from './i18n.js';
 import { observeRecovery } from './recovery-navigation.js';
 import { showReviewAction } from './exact-review.js';
+import { copyReviewedResultFolder } from './reviewed-folder-copy.js';
 
 interface Host {
     controller: Controller;
@@ -34,7 +35,7 @@ export function sourceSaveCommands(host: Host) {
     const c = host.controller, abort = new AbortController(), pending = new Set<Promise<unknown>>();
     let closing = false;
     const commands: HostCommand[] = [{ name: 'save', descriptionId: 'command.description.save',
-        argumentHint: '[WORK_ID | list | history WORK_ID | operation OPERATION_ID | proposal WORK_ID PROPOSAL_ID]',
+        argumentHint: '[WORK_ID | folder WORK_ID | list | history WORK_ID | operation OPERATION_ID | proposal WORK_ID PROPOSAL_ID]',
         async run(argument, target) {
             const captured = c.inspectConversation(target), language = c.getConversationLanguage(target).revision,
                 model = c.getConversationModelChoice(target).revision, locale = host.locale(target);
@@ -231,6 +232,10 @@ export function sourceSaveCommands(host: Host) {
                 }
             };
             const words = argument.trim().split(/\s+/u).filter(Boolean);
+            if (words.length === 2 && ['folder','folder-history'].includes(words[0]!)) {
+                const work = captureDeliveryWork(c,words[1]!,locale);
+                return copyReviewedResultFolder({...ui,guard:()=>{guard();work.assertCurrent();}},c,words[1]!,words[0]==='folder-history');
+            }
             if (!words.length) {
                 if (captured.workId) {
                     const observed = readWork(captured.workId);

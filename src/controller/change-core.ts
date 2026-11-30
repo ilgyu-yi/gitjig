@@ -1,4 +1,5 @@
 import { isPlanningGrammar } from '../workflow/types.js';
+import { folderCopyCompatibility } from './folder-copy-compatibility.js';
 import {expandNativeTransport} from '../workflow/native-transport.js';
 import { capturePlanningRepair, changedPlanningRepairHash, isVerificationPlanRepair, planningRepairProfile, verificationCaseAdditions, type PlanningRepairProfile } from '../workflow/planning-repair.js';
 import { captureScopeAmendment, scopeAmendmentProfile, scopeStrategyDigest, validateScopeAmendmentDecisions } from '../workflow/scope-amendment.js';
@@ -1327,7 +1328,8 @@ export class ChangeCore {
                 const candidate = selectedCandidate();
                 if (typeof candidate.artifact !== 'string' || !path.isAbsolute(candidate.artifact) || candidate.artifact.length > 8192 || !/^[a-f0-9]{64}$/u.test(candidate.hash))
                     throw Error('Recorded candidate location or digest unavailable');
-                result.candidate = {versionId: candidate.id, path: candidate.artifact, hash: candidate.hash};
+                result.candidate = {versionId: candidate.id, path: candidate.artifact, hash: candidate.hash,
+                    copyCompatibility: folderCopyCompatibility(candidate.data.manifest,candidate.hash)};
                 result.changes = this.readResultChanges(selectedRecord(r.base, 'base'), candidateRecord(), candidate.data);
             } catch (error) { result.changes.reason = reason(error); }
         }
@@ -7045,6 +7047,30 @@ export class ChangeCore {
         this.h.assertOpen();
         if (hash(this.sourceSaveSelection(snapshot.workId)) !== snapshot.scopeDigest) throw Error('Original source-save scope changed');
         this.assertCurrentEvidence(snapshot.evidence);
+    }
+    /** Reuse only the database-backed capture selection. Current quality and native-history evidence are checked every time. */
+    sourceSaveInputGuard(snapshot: SourceSaveInputSnapshot) {
+        const captured = structuredClone(snapshot);
+        let previous: string | undefined;
+        const token = () => {
+            const local = this.s.one('SELECT total_changes() AS changes').changes;
+            const external = this.s.one('PRAGMA data_version').data_version;
+            const schema = this.s.one('PRAGMA schema_version').schema_version;
+            if (![local,external,schema].every(value=>Number.isSafeInteger(value) && value >= 0))
+                throw Error('Source-save database mutation identity unavailable');
+            return JSON.stringify([local,external,schema,loadCriteriaHashSync()]);
+        };
+        const check = (full: boolean) => {
+            this.h.assertOpen();
+            const before = token();
+            if (full || previous !== before) {
+                this.assertSourceSaveInput(captured);
+            } else this.assertCurrentEvidence(captured.evidence);
+            if (token() !== before) throw Error('Source-save evidence changed during validation');
+            previous = before;
+        };
+        check(true);
+        return {assertCurrent:()=>check(false),revalidate:()=>check(true)};
     }
     assertCurrentEvidence(snapshot: CurrentEvidence): void {
         const current = this.evidenceAt(snapshot.workId, loadCriteriaHashSync(), true);
