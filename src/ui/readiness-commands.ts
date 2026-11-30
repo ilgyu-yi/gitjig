@@ -21,6 +21,7 @@ import { observeRecovery } from './recovery-navigation.js';
 import { preparationLabel } from './conversation-activity.js';
 import { inspectQueuedTaskRecovery, recoverQueuedTask, type QueuedTaskRecovery } from './queued-assignment-recovery.js';
 import { interruptedOriginalInput, type RetainedInput, type ReviewRetainedInput } from './input-commands.js';
+import { inspectAccountSetupHold, accountSetupHoldGuidance, type AccountSetupHold } from './account-setup-hold.js';
 type QueueRecovery = { kind: 'review'; entry: QueuedTaskRecovery } | { kind: 'held' | 'unavailable' | 'lookup-unavailable' };
 type OriginalWorkRoute = { kind: 'work'; workId: string; epoch: number; state: string } |
     { kind: 'held'; workId: string } | { kind: 'none' | 'unavailable' };
@@ -55,7 +56,8 @@ function readinessWorkflow(controller: Controller, view: ConversationView) {
         live: controller.inspectConversationChangeOperation(id),
         progress: ['QUEUED', 'RUNNING'].includes(view.state) ? controller.inspectConversationProgress(id) : undefined,
         activeProducer: controller.hasActiveConversationProducer(id),
-        goal: goal && { id: goal.goalId, revision: goal.revision, state: goal.state },
+        goal: goal && { id: goal.goalId, revision: goal.revision, state: goal.state,
+            startedAttempts: goal.startedAttempts, turnLimit: goal.turnLimit },
         inputsUnavailable: inputs === undefined,
         hasInputs: !!inputs?.length,
         eligibleInput: inputs?.some(input => input.eligible) ?? false,
@@ -72,7 +74,9 @@ export function readinessCommands(host: ReadinessHost): HostCommand[] {
                 let details: boolean = false;
                 let refreshNotice = false;
                 const systemLanguage = host.hostLanguage ?? hostUiLanguage();
-                while (host.isCurrent(target)) {
+                const requestSetupCurrent = context?.requestSetupCurrent;
+                const goalSetupCurrent = context?.goalSetupCurrent;
+                while (host.isCurrent(target) && (!requestSetupCurrent || requestSetupCurrent()) && (!goalSetupCurrent || goalSetupCurrent())) {
                     const selectedView = host.controller.inspectConversation(target), choice = host.controller.getConversationModelChoice(target);
                     const language = host.controller.getConversationLanguage(target);
                     const interfaceLanguage = resolveUiLanguage(language.replyLanguage, systemLanguage), t = translator(interfaceLanguage.locale);
@@ -81,7 +85,8 @@ export function readinessCommands(host: ReadinessHost): HostCommand[] {
                     const changed = 'Readiness target changed; return to the intended conversation and reopen /ready';
                     const readCurrentScope = () => {
                         const now = host.controller.inspectConversation(target);
-                        if (!host.isCurrent(target) || now.projectId !== selectedView.projectId || now.role !== selectedView.role ||
+                        if (!host.isCurrent(target) || requestSetupCurrent && !requestSetupCurrent() || goalSetupCurrent && !goalSetupCurrent() ||
+                            now.projectId !== selectedView.projectId || now.role !== selectedView.role ||
                             now.parentId !== selectedView.parentId || now.deleted || now.archived ||
                             host.controller.getConversationLanguage(target).revision !== language.revision ||
                             host.controller.getConversationModelChoice(target).revision !== choice.revision)
@@ -147,6 +152,15 @@ export function readinessCommands(host: ReadinessHost): HostCommand[] {
                         accountConnection?: true;
                         queuedTask?: QueuedTaskRecovery;
                         retainedInput?: RetainedInput;
+                        accountHold?: AccountSetupHold;
+                    };
+                    const accountHoldGuidance = (hold: AccountSetupHold) => accountSetupHoldGuidance(hold,interfaceLanguage.locale,
+                        !!goalSetupCurrent && hold.kind === 'blocked' && hold.blocker.kind === 'conversation' && hold.blocker.conversationId === target);
+                    const accountSetupAction = (row: Row): Row => {
+                        if (!host.accounts || !/^\/login(?:\s|$)/u.test(row.command ?? '')) return row;
+                        const hold = inspectAccountSetupHold(host.controller);
+                        return hold.kind === 'eligible' ? row : {...row,label:t('account.reviewHold'),accountHold:hold,
+                            setupStatus:accountHoldGuidance(hold).join('\n')};
                     };
                     const heldInput: Row = { label: t('ready.heldNext'), command: '/inputs' };
                     const unavailableInput = t('ready.inputsUnavailable');
@@ -356,7 +370,7 @@ export function readinessCommands(host: ReadinessHost): HostCommand[] {
                                 !startupView?.effective?.bridge && !startupView?.saved?.bridge && accounts.value.some(account => account.methods.length)) {
                                 const savedAccount = accounts.value.find(account => account.provider === listedDefault?.provider && account.methods.length);
                                 return { label: savedAccount ? t('ready.connectAccountFor', { provider: savedAccount.provider }) : t('ready.loginNext'),
-                                    command: savedAccount ? providerLoginCommand(savedAccount.provider) : '/login', setupStatus: t('ready.noAccountSetup') };
+                                    ...(savedAccount ? {command:providerLoginCommand(savedAccount.provider)} : accountConnection), setupStatus: t('ready.noAccountSetup') };
                             }
                             return { label: t('ready.modelNext'), command: host.models ? '/model' : undefined, setupStatus: t('ready.noCurrentModel') };
                         }
@@ -372,7 +386,12 @@ export function readinessCommands(host: ReadinessHost): HostCommand[] {
                                 { label: t(view.projectId ? 'request.next' : promptDraft ? 'request.chatDraftNext' : 'request.chatNext'), requestMethods: true };
                     };
                     const workflowNext = existingWorkflowAction();
-                    const next = await (workflowNext ?? recommendNextAction());
+                    const goalPrerequisite = workflowNext?.command === '/goal' && goal && goal.startedAttempts < goal.turnLimit &&
+                        !['ACTIVE','REVIEWING'].includes(goal.state) && (!hasInputs || goalSetupCurrent && !unresolvedDelivery) && !inputsUnavailable &&
+                        !activeProducer && !localRequest && ['IDLE', 'WAITING'].includes(view.state)
+                        ? await recommendNextAction() : undefined;
+                    const goalRepair = goalPrerequisite && goalPrerequisite.command !== '/goal' ? goalPrerequisite : undefined;
+                    const next = accountSetupAction(await (goalRepair ?? workflowNext ?? recommendNextAction()));
                     const workflowCurrent = (now: ConversationView) => localRequestCurrent(now) &&
                         isDeepStrictEqual(workflow, readinessWorkflow(host.controller, now)) &&
                         (inspectOriginal || queue === undefined || queue.kind === 'review' || readQueue()?.kind === queue.kind);
@@ -382,8 +401,10 @@ export function readinessCommands(host: ReadinessHost): HostCommand[] {
                         continue;
                     if (startupSelection && !startupSelection.isCurrent())
                         continue;
+                    if (requestSetupCurrent && next.requestMethods && promptDraft)
+                        return 'completed';
                     const catalogueUnavailable = catalogue.status === 'rejected';
-                    const accountAction: Row = externalRoute || !host.accounts ? {
+                    const accountAction: Row = accountSetupAction(externalRoute || !host.accounts ? {
                         label: t('ready.externalAccount'), command: undefined,
                     } : accounts.status === 'rejected' ? {
                         label: t('value.repair'), command: '/model-repair',
@@ -392,7 +413,7 @@ export function readinessCommands(host: ReadinessHost): HostCommand[] {
                         command: host.models ? startupUnavailable ? '/setup inspect' : '/bridge' : undefined,
                     } : choice.kind === 'unbound' && host.models ? {
                         label: t('ready.chooseAccountSource'), ...accountConnection,
-                    } : { label: t('value.login'), command: '/login' };
+                    } : { label: t('value.login'), command: '/login' });
                     const modelAction = externalRoute ? {
                         label: t('ready.useExternal'), command: undefined,
                     } : !host.models ? { label: '', command: undefined } : {
@@ -470,15 +491,18 @@ export function readinessCommands(host: ReadinessHost): HostCommand[] {
                         item('return-request', { label: t('ready.returnRequest') }),
                     ] : [
                         item('next', next),
-                        ...(host.show ? [item('getting-started', { label: t('ready.gettingStarted'), detail: t('ready.gettingStartedBody', { home: host.controller.applicationHome() }) })] : []),
-                        projectRow,
-                        ...(!next.setupStatus ? [modelRow, ...(host.accounts || externalRoute ? [accountRow] : [])] : []),
-                        ...(view.projectId || activeRuntime || startupView?.saved?.runtime ? [runtimeRow] : []),
-                        ...startupActions,
+                        ...(goalRepair && workflowNext ? [item('goal-continuation', workflowNext)] : []),
+                        ...(requestSetupCurrent ? [] : [
+                            ...(host.show ? [item('getting-started', { label: t('ready.gettingStarted'), detail: t('ready.gettingStartedBody', { home: host.controller.applicationHome() }) })] : []),
+                            projectRow,
+                            ...(!next.setupStatus ? [modelRow, ...(host.accounts || externalRoute ? [accountRow] : [])] : []),
+                            ...(view.projectId || activeRuntime || startupView?.saved?.runtime ? [runtimeRow] : []),
+                            ...startupActions,
+                        ]),
                         item('more-settings', { label: t('ready.more') }),
                         item('return-request', { label: t('ready.returnRequest') }),
                     ];
-                    const title = [t(details ? 'ready.detailsTitle' : 'ready.title'),
+                    const title = [t(details ? 'ready.detailsTitle' : requestSetupCurrent ? 'ready.requestTitle' : 'ready.title'),
                         ...(!details && next.setupStatus ? [next.setupStatus] : []),
                         ...(refreshNotice ? [t('ready.updated')] : []),
                         ...(inputsUnavailable && (details || next.label !== unavailableInput) ? [unavailableInput] : []),
@@ -500,6 +524,8 @@ export function readinessCommands(host: ReadinessHost): HostCommand[] {
                         continue;
                     }
                     const recommendationCurrent = async (now: ConversationView, readScope: () => ConversationView = assertCurrent): Promise<boolean> => {
+                        if (row.accountHold && !isDeepStrictEqual(row.accountHold,inspectAccountSetupHold(host.controller))) return false;
+                        if (row.id === 'goal-continuation') return workflowCurrent(now);
                         if (row.id !== 'next') return true;
                         if (projectFolder) {
                             const folder = await inspectProjectFolder(projectFolder.id);
@@ -514,10 +540,11 @@ export function readinessCommands(host: ReadinessHost): HostCommand[] {
                                 return false;
                             now = readScope();
                         }
-                        return row.requestMethods ? localRequestCurrent(now) : workflowCurrent(now);
+                        return (!row.accountHold || isDeepStrictEqual(row.accountHold,inspectAccountSetupHold(host.controller))) &&
+                            (row.requestMethods ? localRequestCurrent(now) : workflowCurrent(now));
                     };
                     const startupCurrent = () => {
-                        const dependsOnStartup = (row.id === 'next' && !workflowNext) ||
+                        const dependsOnStartup = (row.id === 'next' && (!workflowNext || goalRepair)) ||
                             /^(startup$|runtime-|bridge-(active|saved|activation)$)/u.test(row.id) || row.accountConnection || row.command === '/bridge';
                         if (dependsOnStartup && startupSelection && !startupSelection.isCurrent()) {
                             refreshNotice = true;
@@ -573,6 +600,7 @@ export function readinessCommands(host: ReadinessHost): HostCommand[] {
                         if (originalRepair) assertOriginalRepairCurrent();
                     }
                     let command = row.command;
+                    let accountSetupReview = !!row.accountHold;
                     if (row.reviewDefaultModel) {
                         const selectedModel = await chooseUiItem(host, t('ready.reviewDefaultModel', { model: row.reviewDefaultModel }), [
                             { value: 'back', label: t('request.back') },
@@ -586,16 +614,24 @@ export function readinessCommands(host: ReadinessHost): HostCommand[] {
                         command = '/model ' + row.reviewDefaultModel;
                     }
                     if (row.accountConnection) {
-                        const source = await chooseUiItem(host, t('bridge.accountChoice'), [
-                            { value: 'native', label: t('bridge.nativeAccount') },
-                            { value: 'direct', label: t('bridge.directAccount') },
+                        const hold = inspectAccountSetupHold(host.controller);
+                        const source = await chooseUiItem(host, [t('bridge.accountChoice'),
+                            ...accountHoldGuidance(hold)].join('\n'), [
                             { value: 'back', label: t('request.back') },
+                            { value: 'native', label: t('bridge.nativeAccount') },
+                            { value: 'direct', label: hold.kind === 'eligible' ? t('bridge.directAccount') :
+                                t('account.directHeld',{account:t('bridge.directAccount')}) },
                         ]);
                         const now = assertCurrent();
                         if (!source || source === 'back')
                             continue;
                         if (!await recommendationCurrent(now) || !nextActionOriginalCurrent() || !startupCurrent())
                             continue;
+                        if (source === 'direct' && !isDeepStrictEqual(hold,inspectAccountSetupHold(host.controller))) {
+                            refreshNotice = true;
+                            continue;
+                        }
+                        if (source === 'direct' && hold.kind !== 'eligible') accountSetupReview = true;
                         command = source === 'native' ? '/bridge' : '/login';
                     }
                     if (row.requestMethods) {
@@ -663,7 +699,9 @@ export function readinessCommands(host: ReadinessHost): HostCommand[] {
                     }
                     if (!command)
                         continue;
-                    const outcome = await host.execute(command, target, context);
+                    if (command === '/goal' && goalSetupCurrent)
+                        return completedAction ? 'completed' : 'cancelled';
+                    const outcome = await host.execute(command, target, accountSetupReview ? {...context,accountSetupReview:true} : context);
                     if (outcome === 'started')
                         return 'started';
                     if (outcome === 'cancelled')

@@ -78,10 +78,12 @@ interface ActivityOptions {
     editorKeyOwner?: () => 'completion' | 'composer' | undefined;
     setupNeeded?: boolean;
     setupHandoff?: boolean;
+    entryAction?: 'message' | 'command' | undefined;
     context?: string | null;
     operation?: string | null;
     outcome?: Pick<ConversationTurnResult, 'status' | 'cleanup'> | undefined;
     pending?: boolean;
+    savedGoalRequest?: boolean;
     inputNeeded?: boolean;
     error?: string | undefined;
     waitingStatus?: string | undefined;
@@ -95,6 +97,7 @@ export class ConversationActivity extends Text {
     private toolName = '';
     private retry = { attempt: 0, max: 0 };
     private get locale(): UiLocale { return this.options.locale ?? 'en'; }
+    private get ownsComposer(): boolean { return !this.options.editorKeyOwner || this.options.editorKeyOwner() === 'composer'; }
     private phaseLabel(locale = this.locale): string {
         if (this.phase === 'tool')
             return uiText(locale, 'activity.tool', { name: this.toolName });
@@ -238,17 +241,23 @@ export class ConversationActivity extends Text {
                 if (this.options.pending) {
                     if (outcome && hasCleanCleanup(outcome.cleanup) && (outcome.status === 'interrupted' || outcome.status === 'cancelled'))
                         return uiText(this.locale, 'activity.stoppedWithRetained', { outcome: responseOutcome(outcome, this.locale) });
+                    if (this.options.savedGoalRequest && this.options.context)
+                        return this.options.context;
                     return uiText(this.locale, 'activity.retained');
                 }
                 if (this.options.context)
                     return this.options.context;
                 if (this.options.setupNeeded)
-                    return this.options.setupHandoff && this.options.editorKeyOwner?.() !== 'completion'
-                        ? uiText(this.locale, 'activity.setup', { submit: submitKeyLabel() })
+                    return this.options.setupHandoff && this.ownsComposer
+                        ? uiText(this.locale, compact ? 'activity.setupShort' : 'activity.setup', { submit: submitKeyLabel() })
                         : uiText(this.locale, 'activity.setupBlocked');
-                return outcome ? responseOutcome(outcome, this.locale) : (this.options.editorKeyOwner?.() === 'completion'
-                    ? uiText(this.locale, 'activity.readyWithoutSubmit')
-                    : uiText(this.locale, 'activity.ready', { submit: submitKeyLabel() }));
+                if (outcome) {
+                    if (outcome.status === 'delivered' && hasCleanCleanup(outcome.cleanup) && this.ownsComposer && this.options.entryAction === 'message')
+                        return uiText(this.locale, 'activity.completedSend', { submit: submitKeyLabel() });
+                    return responseOutcome(outcome, this.locale);
+                }
+                return !this.ownsComposer ? uiText(this.locale, 'activity.readyWithoutSubmit') :
+                    uiText(this.locale, this.options.entryAction === 'command' ? 'activity.command' : 'activity.ready', { submit: submitKeyLabel() });
             }
             case 'QUEUED': return activityLabel(this.locale, 'activity.queued', compact);
             case 'RUNNING': return this.phaseLabel();
@@ -288,7 +297,18 @@ export class ConversationActivity extends Text {
             text = [status + interrupt, compactStatus + interrupt, spinner + compact + interrupt].find(fits) ??
                 shortened ?? [compactStatus, spinner + compact].find(fits) ?? compact;
         }
-        this.setText(truncateToWidth(chrome(busy ? 'active' : this.state === 'UNKNOWN' || this.state === 'WAITING' && (this.options.waitAttention || this.options.inputNeeded || this.options.error) ? 'attention' : 'secondary', text), width, '…'));
+        const idleEntry = this.state === 'IDLE' && !busy && !this.options.cancelling && !this.options.cancellingSend &&
+            !this.options.inputNeeded && !this.options.error && !this.options.pending;
+        const entryHint = idleEntry && this.options.context && this.options.entryAction === 'message' && this.ownsComposer
+            ? this.options.setupNeeded ? this.options.setupHandoff ? uiText(this.locale, 'activity.setupShort', {submit: submitKeyLabel()}) : undefined
+                : uiText(this.locale, 'activity.ready', {submit: submitKeyLabel()}) : undefined;
+        const outcome = this.options.outcome;
+        const wrapAction = idleEntry && !this.options.context && this.ownsComposer &&
+            (this.options.setupNeeded ? this.options.setupHandoff : !outcome ||
+                outcome.status === 'delivered' && hasCleanCleanup(outcome.cleanup) && this.options.entryAction === 'message');
+        const primary = chrome(busy ? 'active' : this.state === 'UNKNOWN' || this.state === 'WAITING' && (this.options.waitAttention || this.options.inputNeeded || this.options.error) ? 'attention' : 'secondary', text);
+        this.setText([wrapAction ? primary : truncateToWidth(primary, width, '…'),
+            ...(entryHint ? [chrome('secondary', entryHint)] : [])].join('\n'));
         return super.render(width);
     }
     private stop(): void {

@@ -6,7 +6,7 @@ Audience: developers preparing local Git changes. These operations do not requir
 
 If the registered project folder is unavailable, `/local` can still show retained checks, candidates and their recorded output. Restore the original folder and reopen `/local` to use worktree actions.
 
-Select or register the intended project with `/project`, then open `/local` (also available from `/ready`). The menu shows the exact project and source directory. It works without a model or execution engine. Native Git process-group ownership supports macOS and Linux, including WSL; native Windows is unavailable.
+Open `/local` (also available from `/ready`). If no project is selected, choose or register one through its project action; successful attachment continues to local tools in the same conversation. You can also select the project first with `/project`. Back keeps your draft. The menu shows the exact project and source directory. It works without a model or execution engine. Native Git process-group ownership supports macOS and Linux, including WSL; native Windows is unavailable.
 
 Inspection and preparation screens start with a readable outcome and the next useful step. Git paths distinguish staged, unstaged, untracked and conflicting changes; preparation lists the configured rules that passed or need attention. Scroll to **Original observation · details** for the captured record. Reading or scrolling these screens does not run another check or change the project.
 

@@ -113,6 +113,7 @@ function deliveryReads(view) {
     return {
         inspectDeliveryWork: () => ({workId:view.workId,projectId:view.projectId,sourceRoot:view.registeredSourceRoot,fingerprint:'original-work'}),
         listIntegrations: () => ({operations:[]}),
+        listMerges: () => ({operations:[]}),
     };
 }
 
@@ -176,6 +177,7 @@ test(locale+' retained delivered result offers the same feedback resume route ·
                 conversationId:'original-owner',sourceConversationId:'original-owner',...budget}),
             inspectConversation:()=>({archived,deleted:false}),
             hasLiveChangeOperation:()=>scenario==='live',
+            inspectWorkAllowanceExtension:()=>({snapshot:{workId:held.workId,...budget},unsettled:false}),
             inspectChangeContinuationPrerequisites:()=>({allowanceHold:'execution'})},
         controls:{},locale:()=>locale,isCurrent:()=>true,
         show:async(_title,text,primary)=>{
@@ -435,7 +437,8 @@ test('delegated result choices distinguish separate assignments to the same conv
         },
         async show(_title, text, action) {
             assert.match(text, /Original result result-2/);
-            assert.match(text, /continue assignment sameprefix-2/);
+            // Assignment identity remains readable when current recovery is unavailable.
+            assert.match(text, /Original assignment sameprefix-2/);
             await action.run();
         },
         async execute(command, target) { opened.push([command, target]); return 'completed'; },

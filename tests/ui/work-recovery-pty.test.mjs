@@ -65,7 +65,7 @@ test('opened work and result commands leave no submitted draft after terminal sh
    {wait:'Model: not selected',assertDraft:'',send:command+'\r'},
    ...(closeAndReopen ? [
     {wait:marker,assertDraft:draft,send:'\x1b'},
-    {wait:'AI input',assertDraft:'',send:command+'\r'},
+    {wait:'Setup needed before sending',assertDraft:'',send:command+'\r'},
    ] : []),
    {wait:marker,assertDraft:draft,terminate:true,send:''},
   ];
@@ -77,7 +77,7 @@ test('opened work and result commands leave no submitted draft after terminal sh
   assert.equal(report.stages,steps.length);
   assert.equal(report.terminalRestored,true);
  };
- await terminal('work','/work '+id,'Work recovery · #'+id,'',true);
+ await terminal('work','/work '+id,'Work recovery · ACTIVE · #'+id,'',true);
  await terminal('result','/result '+id,'Task result','');
  await terminal('change-result','/change result '+id,'Task result','');
  await terminal('change-inspect','/change inspect '+id,'Managed change · inspection only','',true);
@@ -217,7 +217,8 @@ for(const locale of ['en','ko'])test('work registry retains its scope after an u
   step(tr('workRecovery.projectRegistryTitle',{project:'A'}),tr('workRecovery.allProjects')+'\r'),
   step(selectedScope,broken+'\r'),diagnostic,
   step(selectedScope,healthy+'\r'),
-  step(healthyTitle,tr('workRecovery.details')+'\r'),details,
+  step(healthyTitle,tr('workRecovery.more')+'\r'),
+  step(tr('workRecovery.backToSummary'),tr('workRecovery.details')+'\r'),details,
   step(healthyTitle,tr('workRecovery.back')+'\r'),
   step(selectedScope,tr('workRecovery.closeRegistry')+'\r'),
   step(draft,'\x07q'),
@@ -253,22 +254,23 @@ test('actual source CLI finds original work from readiness and extends its budge
   {wait:'More settings and details · current and saved configuration',send:'Work recovery\r'},
   {wait:'Original work and allowances · project A',send:'All projects · first page\r'},
   {wait:'Original work and allowances · all projects',send:foreign+'\r'},
-  {wait:'Work recovery · #'+foreign,send:'\x1b'},
+  {wait:'Work recovery · ACTIVE · #'+foreign,send:'\x1b'},
   {wait:'Original work and allowances · all projects',assertDraft:draft,send:'Current project only · A\r'},
   {wait:'Original work and allowances · project A',send:id+'\r'},
-  {wait:'Work recovery · #'+id,mutations:[{sql:'UPDATE works SET epoch=epoch+1 WHERE id=?',params:[id]}],send:'Extend shared execution\r'},
+  {wait:'Work recovery · ACTIVE · #'+id,send:'More work options\r'},
+  {wait:'Back to this work',mutations:[{sql:'UPDATE works SET epoch=epoch+1 WHERE id=?',params:[id]}],send:'Extend shared execution\r'},
   {wait:'Work changed while this menu was open',assertDraft:draft,send:'Inspect retained\r'},
   {wait:'Original work · inspection only',send:'\x1b'},
-  {wait:'Work recovery · #',send:'Review managed change\r'},
+  {wait:'Work recovery · ACTIVE · #',send:'Review managed change\r'},
   {wait:'Managed change · inspection only',send:'\x1b'},
-  {wait:'Work recovery · #',send:'Review resume\r'},
+  {wait:'Work recovery · ACTIVE · #',send:'Review resume\r'},
   {wait:'Managed work needs an active runtime',send:'\r'},
-  {wait:'Work recovery · #'+id,assertDraft:draft,send:'Extend shared execution\r'},
+  {wait:'Back to this work',assertDraft:draft,send:'Extend shared execution\r'},
   {wait:'Additional execution units',send:'3\r'},
   {wait:'Owner reason',send:'Owner confirms a bounded retry\r'},
   {wait:'Review shared allowance change',send:'\r'},
   {wait:'Extend execution',send:'Add 3 execution\r'},
-  {wait:'Work recovery · #'+id,assertDraft:draft,queries:[{sql:'SELECT lim,consumed,reserved FROM budgets WHERE lineage=? AND kind=?',params:[snapshot.lineageRoot,'execution'],rows:[[snapshot.execution.limit+3,snapshot.execution.consumed,snapshot.execution.reserved]]},{sql:"SELECT json_extract(data,'$.turnLimit') FROM goals WHERE id=?",params:[goal.goalId],rows:[[3]]}],terminate:true,send:''},
+  {wait:'Work recovery · ACTIVE · #'+id,assertDraft:draft,queries:[{sql:'SELECT lim,consumed,reserved FROM budgets WHERE lineage=? AND kind=?',params:[snapshot.lineageRoot,'execution'],rows:[[snapshot.execution.limit+3,snapshot.execution.consumed,snapshot.execution.reserved]]},{sql:"SELECT json_extract(data,'$.turnLimit') FROM goals WHERE id=?",params:[goal.goalId],rows:[[3]]}],terminate:true,send:''},
  ];
  await fs.writeFile(file,JSON.stringify({command:[process.execPath,...moduleGuard,'--import','./tests/ui/reopen-no-dispatch.mjs',process.env.GITJIG_TEST_CLI_ENTRY??'dist/cli/entry.js','conversation','ui','--home',f.home,'--conversation',cid],env:{...process.env,HOME:f.root,GITJIG_HOME:f.home,PATH:path.dirname(process.execPath),TERM:'xterm-256color',NODE_OPTIONS:'',NODE_PATH:''},steps,timeoutSeconds:16,expectedInputs:0,database:path.join(f.home,'state/controller.sqlite'),output:file+'.terminal'}));
  const result=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:20000,maxBuffer:2**20}).catch(async error=>{const retained=await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-work-recovery-failed-'));await fs.cp(f.root,path.join(retained,'fixture'),{recursive:true});t.diagnostic('Retained terminal failure '+retained);throw error;})).stdout);assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);

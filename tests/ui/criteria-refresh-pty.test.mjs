@@ -28,7 +28,7 @@ for (const locale of ['en', 'ko']) test('original ' + locale + ' terminal review
     const old = [{ sql: 'SELECT epoch FROM works WHERE id=?', params: [f.workId], rows: [[reviewed.epoch]] },
         { sql: "SELECT json_extract(data,'$.contractsVersion') FROM change_state WHERE work=?", params: [f.workId], rows: [[reviewed.fromContractsVersion]] }];
     const catalogue = uiText(locale, 'result.title') + ' · ' + uiText(locale, 'change.registry.allScope');
-    const work = uiText(locale, 'workRecovery.title', {id:f.workId,state:''});
+    const work = uiText(locale, 'workRecovery.title', {id:f.workId,state:reviewed.state ?? 'ACTIVE'});
     const route = (advance = true) => [
         { wait: draft, assertDraft: draft, send: '\x07r' },
         { wait: catalogue, send: 'Preserve original project purpose\r' },

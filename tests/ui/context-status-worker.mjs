@@ -120,20 +120,23 @@ try {
     const escaped = c.inspectConversationContext({ conversationId: rtl.conversationId, expectedGeneration: 0 }).rows.join('\n'); assert.ok(!escaped.includes('\u202e')); assert.match(escaped, /u\{202e\}/);
     await c.close(); c = await openController({ installationHome: home });
     assert.match(status(), /"file.txt" · different/); assert.match(status(), /"gone.txt" · missing/);
-    let labels; const registry = new HostCommands(conversationCommands({ controller: c, resume: async () => 'cancelled', fork: async () => 'cancelled',
-        choose: async (_title, values) => { labels = values; return undefined; }, input: async () => undefined, copy: async () => {}, notice() {} }));
+    c.setConversationView({ selectedId: cid });
+    let detail, rendered = 0; const registry = new HostCommands(conversationCommands({ controller: c, resume: async () => 'cancelled', fork: async () => 'cancelled',
+        isCurrent: target => c.store.one('SELECT selected FROM interaction_view WHERE id=1').selected === target, locale: () => 'en',
+        show: async (_title, text, primary) => { assert.equal(primary, undefined); detail = text; rendered++; }, input: async () => undefined, copy: async () => {}, notice() {} }));
     const before = JSON.stringify([c.store.all('SELECT * FROM conversation_inputs'), c.store.all('SELECT * FROM sources'), c.store.all('SELECT * FROM works'), c.store.all('SELECT * FROM runs')]);
-    assert.equal(await registry.execute('/session', cid), 'cancelled');
-    const joined = labels.join('\n'); assert.match(joined, /"file.txt" · different/); assert.match(joined, /Recorded usage · unavailable/);
+    assert.equal(await registry.execute('/session', cid), 'completed');
+    const joined = detail; assert.match(joined, /"file.txt" · different/); assert.match(joined, /"gone.txt" · missing/); assert.match(joined, /Recorded tokens unavailable/);
     assert.doesNotMatch(joined, /PRIVATE_|BOUND_PRIVATE|FORMAT_PRIVATE|\/state\/|\/artifacts\/|gitjig-input-context|[a-f0-9]{64}/);
     assert.ok(!joined.includes(root)); assert.ok(!joined.includes(prepared.comparison.inputManifestSha256));
     const history = c.getConversationHistory.bind(c);
     c.getConversationHistory = async id => { const result = await history(id); c.setConversationView({ selectedId: empty.conversationId }); return result; };
-    await registry.execute('/session', cid); assert.equal(c.store.one('SELECT selected FROM interaction_view WHERE id=1').selected, empty.conversationId); assert.match(labels.join('\n'), /"gone.txt" · missing/);
+    await assert.rejects(registry.execute('/session', cid), /Conversation changed during session inspection/);
+    assert.equal(c.store.one('SELECT selected FROM interaction_view WHERE id=1').selected, empty.conversationId); assert.equal(rendered, 1);
     let shown = false;
-    const stale = new HostCommands(conversationCommands({ controller: c, resume: async () => 'cancelled', fork: async () => 'cancelled', choose: async () => { shown = true; }, input: async () => undefined, copy: async () => {}, notice() {} }));
+    const stale = new HostCommands(conversationCommands({ controller: c, resume: async () => 'cancelled', fork: async () => 'cancelled', isCurrent: () => true, locale: () => 'en', show: async () => { shown = true; }, input: async () => undefined, copy: async () => {}, notice() {} }));
     c.getConversationHistory = async id => { const result = await history(id); c.store.run('UPDATE conversations SET generation=3 WHERE id=?', id); return result; };
-    await assert.rejects(stale.execute('/session', cid), /history or model changed/); assert.equal(shown, false); c.store.run('UPDATE conversations SET generation=2 WHERE id=?', cid);
+    await assert.rejects(stale.execute('/session', cid), /Conversation changed during session inspection/); assert.equal(shown, false); c.store.run('UPDATE conversations SET generation=2 WHERE id=?', cid);
     c.getConversationHistory = history;
     assert.equal(JSON.stringify([c.store.all('SELECT * FROM conversation_inputs'), c.store.all('SELECT * FROM sources'), c.store.all('SELECT * FROM works'), c.store.all('SELECT * FROM runs')]), before);
     assert.deepEqual(await fs.readFile(file), nativeBytes); assert.equal(requests, 0);

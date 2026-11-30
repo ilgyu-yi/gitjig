@@ -24,7 +24,7 @@ test('actual source CLI starts without profile/engine, retains setup draft and b
         GITJIG_UI_WIRE_FILE: receipt, TERM: 'xterm-256color', LANG: 'C.UTF-8', NODE_OPTIONS: '', NODE_PATH: '', PI_PACKAGE_DIR: '' };
     const steps = [
         { wait: 'Model: not selected', send: 'KEEP_SETUP_DRAFT\r' },
-        { wait: 'Request not sent · your text is kept', assertDraft: 'KEEP_SETUP_DRAFT', send: 'Return to request\r' },
+        { wait: 'Set up this request · draft kept', assertDraft: 'KEEP_SETUP_DRAFT', send: 'Return to request\r' },
         { wait: 'Setup needed · Enter for options', assertDraft: 'KEEP_SETUP_DRAFT', send: '\u0015/unknown-host-command\r' },
         { wait: 'Unknown command · Ctrl+G / to search commands', assertDraft: '/unknown-host-command', send: '\u0015/hel' },
         { wait: 'Search commands and run the selected action', send: '\r' },
@@ -91,7 +91,7 @@ test('actual source CLI starts without profile/engine, retains setup draft and b
         await fs.writeFile(check, JSON.stringify({ command: [process.execPath, '--import', './tests/cli/managed-ui-wire.mjs', 'dist/cli/main.js', 'conversation', 'ui', '--home', home,
             '--conversation', targets[kind]], env,
             steps: [{ wait: kind === 'project' ? 'Model: alpha' : 'external profile required', send: input + '\r' },
-                { wait: 'Request not sent · your text is kept', assertDraft: input, send: 'Return to request\r' },
+                { wait: kind === 'project' ? 'Runtime setup · staged values' : 'Set up this request · draft kept', assertDraft: input, send: kind === 'project' ? '\u001b' : 'Return to request\r' },
                 { wait: 'Setup needed · Enter for options', assertDraft: input, send: '\u0015/quit\r' }],
             database: path.join(home, 'state/controller.sqlite'), expectedInputs: 1, output: check + '.terminal' }), { mode: 0o600 });
         const outcome = JSON.parse((await promisify(execFile)('/usr/bin/python3', ['tests/cli/managed-ui-pty.py', check], { timeout: 12000, maxBuffer: 1024 * 1024 })).stdout);

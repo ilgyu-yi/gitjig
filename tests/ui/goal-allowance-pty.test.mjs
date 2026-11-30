@@ -7,10 +7,42 @@ import {pathToFileURL} from 'node:url';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {uiText} from '../../dist/ui/i18n.js';
+import {ApplicationAccounts} from '../../dist/app/accounts.js';
+import {ApplicationModels} from '../../dist/app/models.js';
 
 const packageRoot = path.resolve(process.env.GITJIG_TEST_PACKAGE_ROOT ?? '.');
 const {openController} = await import(pathToFileURL(path.join(packageRoot, 'dist/controller/index.js')));
 const execute = promisify(execFile);
+
+for (const locale of ['en','ko']) test('goal model repair returns through readiness to the same explicit Resume · '+locale,{timeout:12000},async t=>{
+    const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-goal-model-repair-'))),home=path.join(root,'home');
+    let passed=false;t.after(async()=>{if(passed)await fs.rm(root,{recursive:true,force:true});else t.diagnostic('Retained goal model repair terminal '+root);});
+    const c=await openController({installationHome:home}),draft='Keep my separate request · 한글';
+    let cid,goal;
+    try{
+        await ApplicationAccounts.open(c).configure({providers:{'goal-repair':{api:'openai-completions',baseUrl:'http://127.0.0.1:9/v1',apiKey:'UNUSED',models:[{id:'original'}]}}});
+        cid=c.createConversation().conversationId;
+        c.setConversationLanguage({conversationId:cid,expectedGeneration:0,expectedRevision:0,replyLanguage:locale});
+        c.setDraft({conversationId:cid,expectedRevision:0,text:draft});
+        const created=c.createGoal({conversationId:cid,objective:'Continue my original objective',criteria:['Explicitly resume after setup'],turnLimit:3});
+        goal=await c.pauseGoal({goalId:created.goalId,expectedRevision:created.revision,reason:'Owner pause'});
+    }finally{await c.close();}
+    const queries=[{sql:'SELECT state,revision FROM goals WHERE id=?',params:[goal.goalId],rows:[['PAUSED',goal.revision]]},
+        ...['goal_attempts','runs','works','conversation_inputs'].map(table=>({sql:'SELECT COUNT(*) FROM '+table,rows:[[0]]}))];
+    const text=key=>uiText(locale,key),step=(wait,send)=>({wait,send,queries,assertDraft:draft});
+    const steps=[step(draft,'\x07/'),step(text('command.discovery.title'),'/goal\r'),
+        step(text('goal.setup'),text('goal.setup')+'\r'),step(text('ready.modelNext'),'\r'),
+        step(uiText(locale,'model.catalogue',{title:text('model.title')}),'goal-repair/original\r'),
+        step(text('ready.goalNext'),'\r'),step(text('goal.resume'),text('goal.close')+'\r'),step(draft,'\x07q')];
+    steps[6].queries=[...queries,{sql:"SELECT json_extract(data,'$.modelChoice.provider'),json_extract(data,'$.modelChoice.revision') FROM conversation_state WHERE conversation=?",params:[cid],rows:[['goal-repair',1]]}];
+    const file=path.join(root,'terminal.json');
+    await fs.writeFile(file,JSON.stringify({command:[process.execPath,'--import',path.resolve('tests/ui/readiness-no-execution.mjs'),
+        process.env.GITJIG_TEST_CLI_ENTRY??path.join(packageRoot,'dist/cli/entry.js'),'conversation','ui','--home',home,'--conversation',cid],
+        env:{PATH:path.dirname(process.execPath),HOME:root,GITJIG_HOME:home,TERM:'xterm-256color',LANG:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:''},
+        columns:80,rows:24,database:path.join(home,'state/controller.sqlite'),output:file+'.terminal',steps,timeoutSeconds:8,expectedInputs:0}));
+    const result=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:10000,maxBuffer:2**20})).stdout);
+    assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);passed=true;
+});
 
 for (const locale of ['en','ko']) test('linked work closes back to its goal entry in '+locale,{timeout:14500},async t=>{
     const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-goal-work-return-'))),home=path.join(root,'home'),source=path.join(root,'source');
@@ -41,10 +73,12 @@ for (const locale of ['en','ko']) test('linked work closes back to its goal entr
             ...['runs','works','goal_attempts'].map(table=>({sql:'SELECT COUNT(*) FROM '+table,rows:[[1]]}))];
     }finally{await c.close();}
     const text=(key,args)=>uiText(locale,key,args),step=(wait,send)=>({wait,send,queries,assertDraft:draft});
-    const menu=text('goal.menu',{state:text('goal.state.BLOCKED'),objective}),registry=text('workRecovery.projectRegistryTitle',{project:'P'});
+    const menu=text('goal.overviewTitle',{state:text('goal.state.BLOCKED')});
     const workMenu=text('workRecovery.title',{id:work,state:'ACTIVE'}),details=text('goal.openPendingWork');
-    const steps=[step(draft,'\x07/'),step(text('command.discovery.title'),'/goal\r'),step(menu,text('goal.work')+'\r'),
-        step(registry,work+'\r'),step(workMenu,'\x1b'),step(registry,'\x1b'),step(menu,text('goal.details')+'\r'),
+    const steps=[step(draft,'\x07/'),step(text('command.discovery.title'),'/goal\r'),
+        step(menu,details+'\r'),step(workMenu,'\x1b'),step(menu,text('goal.more')+'\r'),
+        step(text('goal.backToOverview'),text('goal.work')+'\r'),step(workMenu,'\x1b'),
+        step(text('goal.backToOverview'),'\x1b'),step(objective,text('goal.details')+'\r'),
         step(details,'\r'),step(workMenu,'\x1b'),step(details,'\x1b'),step(menu,text('goal.close')+'\r'),step(draft,'\x07q')];
     const file=path.join(root,'terminal.json');
     await fs.writeFile(file,JSON.stringify({command:[process.execPath,...(process.env.GITJIG_UI_MODULE_GUARD?['--import',process.env.GITJIG_UI_MODULE_GUARD]:[]),
@@ -64,8 +98,10 @@ for(const locale of ['en','ko'])test('retained goal request Escape and default B
     const text='Original request · '+ 'Retained '.repeat(14)+'END OF ORIGINAL';
     let cid,input,goal;
     try {
+        await ApplicationAccounts.open(c).configure({providers:{'goal-input':{api:'openai-completions',baseUrl:'http://127.0.0.1:9/v1',apiKey:'UNUSED',models:[{id:'original'}]}}});
         cid=c.createConversation().conversationId;
         c.setConversationLanguage({conversationId:cid,expectedGeneration:0,expectedRevision:0,replyLanguage:locale});
+        await new ApplicationModels(c).select({conversationId:cid,expectedGeneration:0,expectedRevision:0,provider:'goal-input',modelId:'original'});
         const created=c.createGoal({conversationId:cid,objective:'Preserve original goal',criteria:['Keep the explicit record'],turnLimit:4});
         goal=await c.pauseGoal({goalId:created.goalId,expectedRevision:created.revision,reason:'Owner pauses before resuming'});
         input=await c.queueConversationInput({conversationId:cid,expectedGeneration:0,text,mode:'idle'});
@@ -80,22 +116,23 @@ for(const locale of ['en','ko'])test('retained goal request Escape and default B
     const open=[
         {wait:ready,assertDraft:draft,queries:unchanged,send:'\x07/'},
         {wait:locale==='ko'?'gitjig 명령 검색':'Gitjig commands · search',send:'/goal\r'},
-        {wait:label('goal.resume'),send:label('goal.resume')+'\r'},
+        {wait:label('goal.resume'),send:label('goal.more')+'\r'},
+        {wait:label('goal.backToOverview'),send:label('goal.resume')+'\r'},
     ];
-    const menu=(key)=>({wait:label('goal.resume'),assertDraft:draft,queries:unchanged,send:label(key)+'\r'});
+    const menu=(key)=>({wait:label('goal.backToOverview'),assertDraft:draft,queries:unchanged,send:label(key)+'\r'});
     const steps=[...open,
         {wait:'END OF ORIGINAL',queries:unchanged,send:'\x1b'},
         menu('goal.resume'),
         {wait:label('review.openConfirmation'),queries:unchanged,send:'\r'},
         {wait:label('goal.inputConfirmTitle'),queries:unchanged,send:'\r'},
-        menu('goal.extend'),
+        {wait:label('goal.backToOverview'),assertDraft:draft,queries:unchanged,send:label('goal.extend')+'\r'},
         {wait:label('goal.additionalTurnsInput'),send:'2\r'},
         {wait:label('goal.extensionReason'),queries:unchanged,send:'\x1b'},
-        menu('goal.revise'),
+        {wait:label('goal.backToOverview'),assertDraft:draft,queries:unchanged,send:label('goal.revise')+'\r'},
         {wait:label('goal.objectiveInput'),queries:unchanged,send:'\x1b'},
-        menu('goal.cancel'),
+        {wait:label('goal.backToOverview'),assertDraft:draft,queries:unchanged,send:label('goal.cancel')+'\r'},
         {wait:label('goal.cancelScope'),queries:unchanged,send:'\r'},
-        menu('goal.close'),
+        {wait:label('goal.backToOverview'),assertDraft:draft,queries:unchanged,send:label('goal.close')+'\r'},
         {wait:ready,assertDraft:draft,queries:unchanged,send:'\x07q'},
     ];
     await fs.writeFile(file,JSON.stringify({command:[process.execPath,'--import',path.resolve('tests/ui/readiness-no-execution.mjs'),
@@ -153,7 +190,11 @@ for (const locale of ['en','ko']) test('project goal runtime setup returns to ex
     const c=await openController({installationHome:home}),draft='Separate draft 한국어',objective='Tracked project goal 한국어';
     let cid,goal;
     try {
-        await c.registerProject({id:'P',sourceRoot:project});cid=c.createConversation({projectId:'P'}).conversationId;
+        await c.registerProject({id:'P',sourceRoot:project});
+        const accounts=ApplicationAccounts.open(c);
+        await accounts.configure({providers:{'goal-runtime':{api:'openai-completions',baseUrl:'http://127.0.0.1:9/v1',apiKey:'UNUSED',models:[{id:'original'}]}}});
+        await accounts.setDefault('goal-runtime','original');
+        cid=(await new ApplicationModels(c).newConversation({projectId:'P'})).conversationId;
         c.setConversationLanguage({conversationId:cid,expectedGeneration:0,expectedRevision:0,replyLanguage:locale});
         goal=c.createGoal({conversationId:cid,objective,criteria:['Track the original project result'],turnLimit:4});
         c.setDraft({conversationId:cid,expectedRevision:0,text:draft});
@@ -168,8 +209,9 @@ for (const locale of ['en','ko']) test('project goal runtime setup returns to ex
         {wait:label('goal.runtimeRequired'),queries:noAdmission,send:label('requestSetup.openRuntime')+'\r'},
         {wait:label('runtime.title'),send:label('runtime.cancel')+'\r'},
         {wait:label('goal.runtimeRequired'),queries:noAdmission,send:label('requestSetup.openRuntime')+'\r'},
+        {wait:label('runtime.title'),send:label('runtime.more')+'\r'},
         {wait:label('runtime.title'),send:label('runtime.edit')+'\r'},
-        {wait:label('runtime.dockerField'),send:'/usr/bin/false\r'},
+        {wait:label('runtime.dockerField'),send:'\x15/usr/bin/false\r'},
         {wait:label('runtime.contextField'),send:'REPAIRED\r'},
         {wait:label('runtime.imageField'),send:'sha256:'+'0'.repeat(64)+'\r'},
         {wait:label('runtime.configField'),send:'\r'},
@@ -210,12 +252,12 @@ for (const mode of ['correction','custom','default','korean']) test('original nu
         {wait: korean?'목표 · 이루려는 결과':'Goal objective', send: objective+'\r'},
         ...criteria.flatMap((value,index)=>[
             {wait:korean?`완료 기준 ${index+1} · 확인할 수 있는 결과`:'Completion criterion 1',send:value+'\r'},
-            {wait:korean?'목표 완료 기준':'Goal completion criteria',send:(korean?index===0?'완료 기준 추가':'이 기준 사용':'Use these criteria')+'\r'},
+            {wait:korean?'목표 완료 기준':'Goal completion criteria',send:(index<criteria.length-1?'완료 기준 추가':korean?'실행 횟수 직접 설정':mode==='default'?'Save goal · 8 turns':'Set a custom turn allowance')+'\r'},
         ]),
         ...(mode === 'correction'||korean ? [
             {wait: korean?'목표 실행 횟수':'Goal turn allowance', send: '1.5\r'},
             {wait: korean?'정수를 입력하세요':'Enter a whole number', queries: [...empty,{sql:'SELECT COUNT(*) FROM goals',rows:[[0]]}], send: '\x01\x0b6\r'},
-        ] : [{wait: 'Goal turn allowance', send: mode === 'custom' ? '12\r' : '\r'}]),
+        ] : mode==='default'?[]:[{wait: 'Goal turn allowance', send: '12\r'}]),
         {wait: korean?'목표가 저장됨':'Goal saved', queries: [...empty,
             {sql: "SELECT state, json_extract(data,'$.objective'),json_extract(data,'$.criteria'),json_extract(data,'$.turnLimit'),json_extract(data,'$.startedAttempts') FROM goals", rows: [['READY',objective,JSON.stringify(criteria),mode === 'custom' ? 12 : mode === 'default' ? 8 : 6,0]]}], send: '\x07q'},
     ];

@@ -1,7 +1,7 @@
 // Controlled result/procedure premises test navigation, never qualify actual review or delivery.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {changeCommands} from '../../dist/ui/change-commands.js';
+import {changeCommands,reviewChangeResult} from '../../dist/ui/change-commands.js';
 import {repositoryCommands} from '../../dist/ui/repository-commands.js';
 import {HostCommands} from '../../dist/ui/host-commands.js';
 import {browseIntegrationTargets} from '../../dist/ui/integration-target-browser.js';
@@ -74,6 +74,53 @@ test('review-ready results distinguish new delivery and direct history for the s
   assert.equal(scoped,2);
   assert.deepEqual(snapshot(f.c),before);
  } finally {await repo.close();}
+ f.pass();
+});
+
+for(const scenario of ['hidden unavailable original','different candidate','replacement after display'])test(
+ `a result shortcut never selects ambiguous, unrelated or replaced delivery · ${scenario}`,async t=>{
+ const f=await integrationWorld(t),original=await f.prepare(),cid=f.c.createConversation().conversationId;
+ const {workId,operationId,targetId}=original,basis=f.basis;
+ const row=f.c.store.one('SELECT * FROM effect_operations WHERE id=?',operationId);
+ const data=JSON.parse(row.data),candidate=data.evidence.versions.candidate;
+ f.c.store.run('UPDATE effect_operations SET phase=?,data=? WHERE id=?','RESERVED',JSON.stringify({
+  ...data,expectedBase:basis,headCommit:'b'.repeat(40),integrationCommit:'c'.repeat(40),
+ }),operationId);
+ if(scenario==='hidden unavailable original')f.c.store.run(
+  'INSERT INTO effect_operations(rowid,id,work,target,grant_id,phase,data) VALUES(?,?,?,?,?,?,?)',
+  0,'older-unavailable',workId,targetId,row.grant_id,'UNKNOWN','{unavailable');
+ const page=f.c.listIntegrations({workId,limit:1});
+ assert.equal(page.operations[0].state,'RETAINED');
+ assert.equal(page.operations[0].operationId,operationId);
+ assert.equal(page.nextCursor!==null,scenario==='hidden unavailable original');
+ const originalResult=f.c.inspectChangeResult.bind(f.c);
+ f.c.inspectChangeResult=(id,options)=>({...originalResult(id,options),reviewReady:true,candidate:{
+  versionId:scenario==='different candidate'?'different-version':candidate,path:f.source,hash:'synthetic-result',
+ }});
+ const draft='Original draft kept without delivery';
+ f.c.setDraft({conversationId:cid,expectedRevision:0,text:draft});
+ let reads=0,choices=0,expected=snapshot(f.c);
+ const shortcut=uiText('en','result.preparedDelivery');
+ const host={controller:f.c,isCurrent:()=>true,execute:async()=>assert.fail('Unverified operation was opened'),
+  show:async(_title,_text,primary)=>{if(++reads===1)await primary.run();},
+  choose:async(_title,rows)=>{
+   choices++;
+   assert.ok(rows.includes(uiText('en','result.reviewDelivery'))&&rows.includes(uiText('en','result.deliveryHistory')));
+   assert.equal(rows.includes(shortcut),scenario==='replacement after display');
+   if(scenario!=='replacement after display')return rows[0];
+   const replacement='prepared-after-display';
+   f.c.store.run('UPDATE effect_operations SET id=? WHERE id=?',replacement,operationId);
+   assert.equal(f.c.listIntegrations({workId,limit:1}).operations[0].operationId,replacement);
+   expected=snapshot(f.c);
+   return shortcut;
+  },
+ };
+ const open=reviewChangeResult(host,workId,cid,()=>{});
+ if(scenario==='replacement after display')await assert.rejects(open,{message:uiText('en','result.changed')});
+ else await open;
+ assert.equal(choices,1);
+ assert.equal(f.c.inspectConversation(cid).draft.text,draft);
+ assert.deepEqual(snapshot(f.c),expected);
  f.pass();
 });
 

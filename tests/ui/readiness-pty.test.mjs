@@ -404,7 +404,7 @@ for (const locale of ['en','ko']) for (const stage of ['plan','checks','accepted
     ] : [];
     const added=kindKey==='resolution'?1:2;
     const confirmation=step(tr('workRecovery.extendTitle',{kind,id,lineage:id}).split(' · ')[0],tr('workRecovery.confirmAllowance',{kind,additional:added})+'\r');
-    const refreshedWork=step(tr('workRecovery.title',{id,state:''}),'\x1b',added);
+    const refreshedWork=step(tr('workRecovery.title',{id,state:'ACTIVE'}),'\x1b',added);
     const steps=[...resultInspection,step(draft,'\x07t'),step(reason,'\r'),
         step(next,tr('workRecovery.'+kindKey)+'\r'),step(tr('workRecovery.additional',{kind,available:0}),added+'\r'),
         step(tr('workRecovery.allowanceReason'),'Owner reviews the original execution allowance\r'),step(tr('workRecovery.reviewAllowance'),'\r'),
@@ -455,13 +455,14 @@ test('fresh source UI edits runtime with fields and relaunch shows active setup 
  ],['conversation','ui','--docker-binary','/usr/bin/false','--docker-context','INVOCATION','--image','sha256:'+'0'.repeat(64)],invocationHome);
  await assert.rejects(fs.access(path.join(invocationHome,'config/startup.json')),{code:'ENOENT'});
  await run('save',[
-  {wait:'Start with /ready to check setup',send:'KEEP 한국어\x07t'},
+  {wait:'Type a question or describe',send:'KEEP 한국어\x07t'},
   {wait:'Setup and next actions',send:'More settings and details\r'},
   {wait:'More settings and details · current and saved configuration',send:'Active runtime\r'},
   {wait:'Runtime setup · staged values',assertDraft:'KEEP 한국어',send:'\x1b'},
   {wait:'More settings and details · current and saved configuration',assertDraft:'KEEP 한국어',send:'Active runtime\r'},
+  {wait:'Runtime setup · staged values',send:'More runtime options\r'},
   {wait:'Runtime setup · staged values',send:'Edit runtime fields\r'},
-  {wait:'Docker executable',send:'/usr/bin/false\r'},
+  {wait:'Docker executable',send:'\x15/usr/bin/false\r'},
   {wait:'Docker context',send:'NO_ENGINE\r'},
   {wait:'Runtime image',send:'latest\r'},
   {wait:'Docker configuration directory',send:'\r'},
@@ -485,9 +486,10 @@ test('fresh source UI edits runtime with fields and relaunch shows active setup 
  await run('relaunch',[
   {wait:'/ready setup',send:'KEEP runtime draft\x07t'},
   {wait:'Active runtime',send:'Active runtime\r'},
+  {wait:'Runtime setup · staged values',assertDraft:'KEEP runtime draft',send:'More runtime options\r'},
   {wait:'Runtime setup · staged values',assertDraft:'KEEP runtime draft',send:'Inspect current runtime\r'},
   {wait:'Current runtime · read only',assertDraft:'KEEP runtime draft',queries:[{sql:'SELECT COUNT(*) FROM runs',rows:[[0]]}],send:'\x1b'},
-  {wait:'Runtime setup · staged values',assertDraft:'KEEP runtime draft',send:'\x1b'},
+  {wait:'Runtime setup · staged values',assertDraft:'KEEP runtime draft',send:'Cancel\r'},
   {wait:'Setup and next actions · configuration facts',assertDraft:'KEEP runtime draft',send:'Return to request\r'},
   {wait:'INPUT',send:'\x15/quit\x1b\r'},
  ]);
@@ -551,6 +553,7 @@ for(const locale of ['en','ko'])test('terminal shows distinct pending runtime an
   {wait:tr('ready.title'),frame:{contains:[tr('request.next'),runtimeCue,bridgeCue]},queries:empty,send:bridgeCue+'\r'},
   {wait:en?'Close normally with /quit':'/quit로 정상 종료',queries:empty,send:'\x1b'},
   {wait:tr('ready.title'),frame:{contains:[activeRow,runtimeCue,bridgeCue]},send:activeRow+'\r'},
+  {wait:tr('runtime.title'),send:tr('runtime.more')+'\r'},
   {wait:tr('runtime.title'),frame:{contains:[
    tr('runtime.stagedContext',{value:'"same-context"'}),tr('runtime.currentDraft'),tr('runtime.replacesSaved'),
   ]},queries:empty,assertDraft:draft,send:tr('runtime.inspectActive')+'\r'},
@@ -562,7 +565,8 @@ for(const locale of ['en','ko'])test('terminal shows distinct pending runtime an
   {wait:tr('runtime.title'),frame:{contains:[
    tr('runtime.stagedContext',{value:'"same-context"'}),routeDifference,
    tr('runtime.savedDraft'),tr('runtime.noCheckResult'),
-  ]},send:tr('runtime.review')+'\r'},
+  ]},send:tr('runtime.more')+'\r'},
+  {wait:tr('runtime.title'),send:tr('runtime.review')+'\r'},
   {wait:tr('common.openSettingsConfirmation'),send:'\r'},
   {wait:tr('runtime.saveTitle'),send:tr('runtime.save')+'\r'},
   applied,

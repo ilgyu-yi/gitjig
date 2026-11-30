@@ -4,6 +4,7 @@ import {openController} from '../../dist/controller/index.js';
 import {seedForkUI} from './fork-fixture.mjs';
 import {nodePreloads} from '../helpers/node-preloads.mjs';
 import {pathToFileURL} from 'node:url';
+import {uiText} from '../../dist/ui/i18n.js';
 const execute=promisify(execFile);
 const cli=process.env.GITJIG_TEST_CLI_ENTRY ?? 'dist/cli/entry.js';
 const controllerModule=new URL('../controller/controller.js',pathToFileURL(await fs.realpath(cli))).href;
@@ -11,12 +12,14 @@ async function world(t){const root=await temporaryDirectory('reopen'),home=path.
 async function launch(f, name, steps, args = [], columns = 140, preload) {
  const file = path.join(f.root, name + '.json');
  const guard = process.env.GITJIG_UI_MODULE_GUARD ? ['--import', process.env.GITJIG_UI_MODULE_GUARD] : [];
+ const sample=steps.some(step=>step.frame);
  const command = [process.execPath, ...nodePreloads(), ...guard, '--import', './tests/ui/reopen-no-dispatch.mjs',
+  ...(sample ? ['--import','./tests/ui/inspection-pty-observer.mjs'] : []),
   ...(preload ? ['--import', preload] : []), cli,
   ...(args.length ? ['conversation', 'ui', '--home', f.home, ...args] : [])];
  await fs.writeFile(file, JSON.stringify({
-  command, env: {...process.env, HOME:f.root, GITJIG_HOME:f.home, PATH:path.dirname(process.execPath), TERM:'xterm-256color', NODE_OPTIONS:'', NODE_PATH:''},
-  steps, columns, timeoutSeconds:5, expectedInputs:0, database:path.join(f.home, 'state/controller.sqlite'), output:file+'.terminal',
+  command, env: {...process.env, HOME:f.root, GITJIG_HOME:f.home, PATH:path.dirname(process.execPath), TERM:'xterm-256color', NODE_OPTIONS:'', NODE_PATH:'',GITJIG_RESULT_OBSERVATION:file+'.frame'},
+  steps, columns, timeoutSeconds:5, expectedInputs:0, database:path.join(f.home, 'state/controller.sqlite'), observation:file+'.frame',output:file+'.terminal',
  }));
  const result = JSON.parse((await execute('/usr/bin/python3', ['tests/cli/fork-ui-pty.py', file], {timeout:7000, maxBuffer:2**20})).stdout);
  assert.equal(result.exitCode, 0);
@@ -32,12 +35,26 @@ test('bare source CLI reopens exact selected conversation and draft; explicit ID
  const pair=(selected,second)=>({sql:'SELECT selected,second FROM interaction_view',rows:[[selected,second]]});
  const noRuns={sql:'SELECT COUNT(*) FROM runs',rows:[[0]]};
  const bare=await launch(f,'bare',[{wait:secondDraft,assertDraft:draft,expectedSelected:a.conversationId,queries:[pair(a.conversationId,b.conversationId),{sql:'SELECT COUNT(*) FROM conversations',rows:[[2]]},noRuns],terminate:true,send:''}]);
- assert.match(bare,/Reopened retained conversation/);
+ assert.ok(!bare.includes('Reopened retained conversation'));
  await launch(f,'narrow',[{wait:'side by side needs 100 columns',assertDraft:draft,queries:[pair(a.conversationId,b.conversationId),noRuns],send:'\x07w'},
   {wait:secondDraft,assertDraft:secondDraft,queries:[pair(b.conversationId,a.conversationId),noRuns],send:'\x07w'},
   {wait:'REOPEN_SOURCE',assertDraft:draft,queries:[pair(a.conversationId,b.conversationId),noRuns],terminate:true,send:''}],[],80);
  await launch(f,'explicit',[{wait:'EXPLICIT_OTHER',assertDraft:secondDraft,expectedSelected:b.conversationId,queries:[pair(b.conversationId,null),noRuns],terminate:true,send:''}],['--conversation',b.conversationId]);
  await launch(f,'project',[{wait:'Investigation',assertDraft:'',queries:[{sql:'SELECT COUNT(*) FROM conversations',rows:[[3]]},{sql:'SELECT c.project FROM conversations c JOIN interaction_view v ON c.id=v.selected',rows:[['P']]}],terminate:true,send:''}],['--project','P']);f.pass();
+});
+for(const locale of ['en','ko'])for(const columns of [40,80])test(`normal reopening restores a usable conversation without a generic entry banner · ${locale} · ${columns}`,{timeout:9000},async t=>{
+ const f=await world(t),view=f.c.createConversation(),cid=view.conversationId,draft='Continue here · 이어서 질문',name='BACK_TO_QUESTION';
+ f.c.setConversationName({conversationId:cid,expectedGeneration:0,name});
+ f.c.setConversationLanguage({conversationId:cid,expectedGeneration:0,expectedRevision:0,replyLanguage:locale});
+ f.c.setDraft({conversationId:cid,expectedRevision:0,text:draft});f.c.setConversationView({selectedId:cid});await f.c.close();
+ const empty=['runs','works','conversation_inputs'].map(table=>({sql:'SELECT COUNT(*) FROM '+table,rows:[[0]]}));
+ const editor={selected:cid,editorFocused:true,draft,contains:[name],excludes:['Reopened retained conversation']};
+ const output=await launch(f,'quiet-'+locale+'-'+columns,[
+  {wait:draft,frame:editor,queries:empty,send:'\x07/'},
+  {wait:uiText(locale,'command.discovery.title').split(' · ')[0],frame:{editorFocused:false,draft},queries:empty,send:'\x1b'},
+  {wait:'',frame:editor,queries:empty,send:'\x07q'},
+ ],[],columns);
+ assert.ok(!output.includes('Reopened retained conversation'));f.pass();
 });
 test('recovery-held legacy conversation opens without rebinding, spending allowance or resuming retained dependencies',{timeout:10000},async t=>{
  const f=await world(t),a=f.c.createConversation(),draft='Keep uncertain owner input',goal=f.c.createGoal({conversationId:a.conversationId,objective:'Retained objective',criteria:['Retain exact state'],turnLimit:3});
@@ -59,7 +76,7 @@ test('entry fallback ignores stale selection and never-viewed background roles; 
  const before=f.c.inspectConversation(b.conversationId);
  assert.deepEqual(f.c.inspectConversationEntry(),{conversationId:b.conversationId,reason:'recent-view'});
  assert.deepEqual(f.c.inspectConversation(b.conversationId),before);await f.c.close();
- await launch(f,'fallback',[{wait:'Reopened retained conversation',assertDraft:'',expectedSelected:b.conversationId,terminate:true,send:''}]);f.pass();
+ await launch(f,'fallback',[{wait:'Model: not selected',assertDraft:'',expectedSelected:b.conversationId,queries:[{sql:'SELECT COUNT(*) FROM runs',rows:[[0]]}],terminate:true,send:''}]);f.pass();
  const fresh=await world(t);await fresh.c.close();await launch(fresh,'fresh',[
   {wait:'Model: not selected',queries:[{sql:'SELECT COUNT(*) FROM conversations',rows:[[1]]}],send:'\x1bOS'},
   {wait:'Use /new to open another conversation',queries:[{sql:'SELECT COUNT(*) FROM conversations',rows:[[1]]},{sql:'SELECT second FROM interaction_view',rows:[[null]]}],terminate:true,send:''},

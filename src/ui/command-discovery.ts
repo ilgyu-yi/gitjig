@@ -1,7 +1,7 @@
 import type { Controller } from '../controller/controller.js';
 import type { HostCommand, HostCommands } from './host-commands.js';
 import { chooseUiItem, type UiChoiceHost } from './choices.js';
-import { hostUiLanguage, resolveUiLanguage, translator } from './i18n.js';
+import { hostUiLanguage, resolveUiLanguage, translator, uiText } from './i18n.js';
 /** Reuse the actual slash registry and its original dispatch, including nested outcomes. */
 export function commandDiscovery(host: UiChoiceHost & {
     controller: Controller;
@@ -14,11 +14,20 @@ export function commandDiscovery(host: UiChoiceHost & {
             const language = host.controller.getConversationLanguage(target), registry = host.registry();
             const { locale } = resolveUiLanguage(language.replyLanguage, host.hostLanguage ?? hostUiLanguage());
             const t = translator(locale);
+            const actions = registry.commands.filter(command => command.name !== 'help').flatMap(command => {
+                const name = '/' + command.name;
+                const items = [{ value: name, label: name + ' — ' + uiText(locale, command.descriptionId) }];
+                for (const action of command.discoveryActions ?? []) {
+                    const value = name + ' ' + action.argument;
+                    if (!action.argument.trim() || registry.prepare(value)?.name !== command.name)
+                        throw Error(t('command.discovery.unavailable'));
+                    items.push({ value, label: value + ' — ' + uiText(locale, action.descriptionId) });
+                }
+                return items;
+            });
             const selected = await chooseUiItem(host, t('command.discovery.title'), [
                 { value: 'close', label: t('command.discovery.close') },
-                ...registry.commands.filter(command => command.name !== 'help').map(command => ({
-                    value: '/' + command.name, label: registry.label(command, locale),
-                })),
+                ...actions,
             ]);
             const now = host.controller.inspectConversation(target);
             if (!host.isCurrent(target) || now.generation !== view.generation || now.projectId !== view.projectId || now.archived || now.deleted ||

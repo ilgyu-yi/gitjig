@@ -10,6 +10,47 @@ function host(f,overrides={}){
  const h={controller:f.c,isCurrent:()=>current,choose:async(title,rows)=>rows[title.startsWith('Start managed work')?1:0],show:async(_title,_text,primary)=>{await primary?.run();},controls:{models:f.models,input:async()=>undefined,draft:()=>'',notice:text=>notices.push(text),activateSource:async cid=>{sources.push(cid);},launch:(cid,task,id)=>{tasks.push({cid,task,id});void task.catch(()=>{});}}};
  Object.assign(h,overrides);return{h,tasks,notices,sources,setCurrent:value=>current=value,registry:()=>new HostCommands(changeCommands(h))};
 }
+for(const selected of [false,true])test(`project prerequisite preserves the original managed request · select=${selected}`,async t=>{
+ const f=await managedWorld(t,null),cid=f.c.createConversation().conversationId,draft='/change start Keep this exact request';
+ f.c.setDraft({conversationId:cid,expectedRevision:0,text:draft});
+ const h=host(f),calls=[];
+ h.h.controls.draft=()=>f.c.inspectConversation(cid).draft.text;
+ h.h.choose=async(title,rows)=>{
+  assert.equal(title,uiText('en','change.startProjectRequired'));
+  assert.equal(rows[0],uiText('en','change.reviewBack'));
+  return rows[selected?1:0];
+ };
+ h.h.execute=async(command,target,context)=>{
+  calls.push(command);assert.equal(target,cid);assert.equal(context,undefined,'Project selection cannot acknowledge the submitted change request');
+  f.c.setConversationProject({conversationId:cid,expectedGeneration:0,projectId:'P'});
+  return 'completed';
+ };
+ assert.equal(await h.registry().execute(draft,cid),'cancelled');
+ assert.deepEqual(calls,selected?['/project']:[]);
+ assert.equal(f.c.inspectConversation(cid).projectId,selected?'P':null);
+ assert.equal(f.c.inspectConversation(cid).draft.text,draft);
+ assert.equal(h.tasks.length,0);assert.equal(h.notices.length,selected?1:0);
+ for(const table of ['works','runs','budgets','conversation_inputs'])assert.equal(f.c.store.one('SELECT COUNT(*) n FROM '+table).n,0);
+ f.pass();
+});
+for(const changed of ['draft','project','language','model','selection'])test(`stale project prerequisite cannot select a project · ${changed}`,async t=>{
+ const f=await managedWorld(t,null),cid=f.c.createConversation().conversationId,draft='/change start Keep original intent';
+ f.c.setDraft({conversationId:cid,expectedRevision:0,text:draft});
+ const h=host(f);h.h.controls.draft=()=>f.c.inspectConversation(cid).draft.text;
+ h.h.execute=async()=>assert.fail('Stale project action must not execute');
+ h.h.choose=async(_title,rows)=>{
+  if(changed==='draft')f.c.setDraft({conversationId:cid,expectedRevision:1,text:'Newer draft'});
+  if(changed==='project')f.c.setConversationProject({conversationId:cid,expectedGeneration:0,projectId:'P'});
+  if(changed==='language')f.c.setConversationLanguage({conversationId:cid,expectedGeneration:0,expectedRevision:0,replyLanguage:'ko'});
+  if(changed==='model')await f.c.setConversationModelChoice({conversationId:cid,expectedGeneration:0,expectedRevision:0,choice:{kind:'unbound',reason:'Independent model update'}});
+  if(changed==='selection')h.setCurrent(false);
+  return rows[1];
+ };
+ await assert.rejects(h.registry().execute(draft,cid),/Change inspection target changed/);
+ assert.equal(h.tasks.length,0);assert.equal(h.notices.length,0);
+ for(const table of ['works','runs','budgets','conversation_inputs'])assert.equal(f.c.store.one('SELECT COUNT(*) n FROM '+table).n,0);
+ f.pass();
+});
 for(const state of ['criteria','activation','resolution','delivered','live'])
 test('managed inspection keeps the current hold and original read-only evidence · '+state,async t=>{
  const f=await managedWorld(t),c=f.c,locale='ko',shown=[];
@@ -95,7 +136,7 @@ test('explicit start captures selected model rather than future default and retu
   return rows[1];
  };
  const outcome=await h.registry().execute('/change start Original 한국어 request',f.cid);assert.equal(outcome,'started');assert.equal(h.tasks.length,1);const view=await h.tasks[0].task;
- assert.match(startReview,/New work allowance\nExecution: 0 consumed \+ 0 reserved \/ 32 · 32 available\nResolution: 0 consumed \+ 0 reserved \/ 8 · 8 available/);
+ assert.match(startReview,/New work allowance\nExecution: 0 consumed \+ 0 reserved \/ 1000 · 1000 available\nResolution: 0 consumed \+ 0 reserved \/ 8 · 8 available/);
  const base=view.versions.find(version=>version.kind==='base');
  assert.equal(await fs.readFile(path.join(base.artifact,'file.txt'),'utf8'),'Updated during review');
  assert.equal(f.c.inspectConversation(f.cid).label,'Original 한국어 request');
@@ -501,6 +542,21 @@ for(const changed of ['text','origin'])test('resume review describes held owner 
  f.pass();
 });
 
+for(const locale of ['en','ko']) for(const configured of [false,true]) test('cancelled original with an unknown run cannot reach runtime setup or resume confirmation · '+locale+' · runtime='+configured,async t=>{
+ const f=await managedWorld(t),h=host(f);
+ await h.registry().execute('/change start Original cleanup correspondence',f.cid);
+ h.h.locale=()=>locale;
+ const {workId}=await h.tasks[0].task;
+ await f.c.cancelWork({workId});f.c.store.run("UPDATE runs SET phase='UNKNOWN' WHERE work=?",workId);
+ if(!configured)f.c.options.runtimeProfile=undefined;
+ const before=workLedger(f.c),shown=[];
+ h.h.choose=async()=>assert.fail('Unconfirmed cleanup reached execution confirmation');
+ h.h.execute=async()=>assert.fail('Unconfirmed cleanup opened runtime setup');
+ h.h.show=async(title,text)=>{shown.push({title,text});assert.ok(text.includes(uiText(locale,'change.resumeCleanupHeld',{id:workId})));};
+ assert.equal(await h.registry().execute('/change resume '+workId,f.cid),'cancelled');
+ assert.equal(shown.length,1);assert.deepEqual(workLedger(f.c),before);f.pass();
+});
+
 for (const state of ['UNKNOWN','QUARANTINED']) test('held '+state+' resume offers exact original cleanup inspection without setup',async t=>{
  const f=await managedWorld(t),h=host(f);
  await h.registry().execute('/change start Original unknown cleanup',f.cid);
@@ -671,7 +727,12 @@ test('held request routes through original work details to existing resume confi
  const choose=async(title,rows)=>{
   if(title.startsWith('Retained requests'))return ++requestMenus===1?rows[0]:undefined;
   if(title==='Retained request · recovery held')return ++heldMenus===1?rows[1]:rows[0];
-  if(title.startsWith('Work recovery')){assert.equal(rows[0],'Back');workMenus++;return workMenus===3?undefined:rows.find(row=>row.startsWith(workMenus===1?'Review managed change':'Review resume'));}
+  if(title.startsWith('Work recovery')){
+   if(workMenus===0&&rows.includes(uiText('en','workRecovery.more')))return uiText('en','workRecovery.more');
+   workMenus++;
+   assert.equal(rows[0],'Back to this work');
+   return workMenus===3?rows.find(row=>row==='Back'):rows.find(row=>row.startsWith(workMenus===1?'Review managed change':'Review resume'));
+  }
   if(title.startsWith('Resume ·')){confirmations++;assert.equal(rows[0],'Back without changes');return rows[0];}
   assert.fail('Unexpected dialog '+title);
  };

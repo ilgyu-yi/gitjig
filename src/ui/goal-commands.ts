@@ -1,21 +1,26 @@
-import { goalAllowance, maximumGoalTurns } from '../controller/goal-allowance.js';
+import { defaultGoalTurns, goalAllowance, maximumGoalTurns } from '../controller/goal-allowance.js';
+import { goalTextIssue, goalTextLimits } from '../controller/goal-definition.js';
 import type { Controller } from '../controller/controller.js';
 import type { ConversationModelRequest, ConversationTurnResult } from '../controller/interaction-types.js';
 import { uiText, translator, type UiLocale } from './i18n.js';
-import type { GoalSummary } from '../controller/goal-types.js';
+import type { GoalProgress, GoalSummary } from '../controller/goal-types.js';
 import type { HostCommand, HostCommandOutcome, HostCommandContext } from './host-commands.js';
 import { showReviewAction, showReviewText, type ReviewPageHost } from './exact-review.js';
 import { quoteText } from './inspection-text.js';
 import { plainTerminalText } from './chrome.js';
 import { truncateToWidth } from '@earendil-works/pi-tui';
 import { observeRecovery } from './recovery-navigation.js';
+import { acceptsSingleLineInput, readSingleLineInput } from './product-input.js';
+import { availableWorkAllowance } from '../controller/work-recovery.js';
 interface GoalCommandHost {
     controller: Controller;
     isCurrent(target: string): boolean;
-    input(title: string, value: string, description?: string): Promise<string | undefined>;
+    input(title: string, value: string, description?: string, pasteIssue?: string): Promise<string | undefined>;
     choose(title: string, labels: string[]): Promise<string | undefined>;
     resolve(target: string): Promise<ConversationModelRequest>;
     configureRuntime?(target: string): Promise<boolean>;
+    readiness?(target: string, context?: HostCommandContext): Promise<HostCommandOutcome>;
+    setupRequired?(target: string): boolean;
     notice(text: string): void;
     show?: ReviewPageHost['show'];
     locale?(target: string): UiLocale;
@@ -23,6 +28,12 @@ interface GoalCommandHost {
     inputs?(target: string, context?: HostCommandContext): Promise<HostCommandOutcome>;
 }
 type GoalView = ReturnType<Controller['inspectGoal']>;
+
+/** Known owner-work spend is guidance; ordinary admission remains authoritative. */
+export function goalAnswerWorkAvailable(controller: Controller, target: string, workId: string): boolean {
+    return !controller.isOrdinaryOwnerWork(target, workId) ||
+        availableWorkAllowance(controller.inspectWorkAllowance(workId).execution) > 0;
+}
 
 function goalActivity(view: GoalView, conversation: ReturnType<Controller['inspectConversation']>) {
     const terminal = ['COMPLETED', 'CANCELLED'].includes(view.state);
@@ -34,35 +45,6 @@ function goalActivity(view: GoalView, conversation: ReturnType<Controller['inspe
 
 export function goalCommands(host: GoalCommandHost): HostCommand[] {
     const { controller } = host;
-    const definition = async (t: ReturnType<typeof translator>, old?: GoalSummary, initial?: string, guard: () => void = () => { }) => {
-        guard();
-        const objective = initial || await host.input(t('goal.objectiveInput'), old?.objective ?? '');
-        guard();
-        if (objective === undefined)
-            return;
-        const values: string[] = [];
-        let index = 0;
-        do {
-            const criterion = await host.input(t('goal.criterionInput', { index: index + 1 }), old?.criteria[index] ?? '');
-            guard();
-            if (criterion === undefined)
-                return;
-            values.push(criterion);
-            index++;
-            if (old && index < old.criteria.length)
-                continue;
-            const action = await host.choose(t('goal.criteriaInput'), [t('goal.criteriaUse'), t('goal.criteriaAdd')]);
-            guard();
-            if (!action)
-                return;
-            if (action === t('goal.criteriaUse'))
-                break;
-        } while (index < 16);
-        return {
-            objective,
-            criteria: values
-        };
-    };
     const act = async (action: string, target: string, argument = '', context?: HostCommandContext): Promise<HostCommandOutcome> => {
         const before = controller.inspectConversation(target), goal = controller.conversationGoal(target);
         const model = controller.getConversationModelChoice(target), language = controller.getConversationLanguage(target);
@@ -70,19 +52,95 @@ export function goalCommands(host: GoalCommandHost): HostCommand[] {
         const current = () => { const now = controller.inspectConversation(target); if (!host.isCurrent(target) || now.generation !== before.generation || now.projectId !== before.projectId || now.archived || now.deleted || controller.getConversationModelChoice(target).revision !== model.revision || controller.getConversationLanguage(target).revision !== language.revision)
             throw Error(t('goal.sourceChanged')); };
         const choose = async (title: string, rows: string[]) => { current(); const selected = await host.choose(title, rows); current(); return selected; };
-        const input = async (title: string, value: string, description?: string) => { current(); const text = await host.input(title, value, description); current(); return text; };
-        const allowanceInput = async (title: string, initial: string, maximum: number, validate: (value: number) => number) => {
-            let staged = '';
-            const unchangedGoal = () => {
-                current();
-                const now = controller.conversationGoal(target);
-                if (now?.goalId !== goal?.goalId || now?.revision !== goal?.revision || now?.turnLimit !== goal?.turnLimit || now?.startedAttempts !== goal?.startedAttempts)
-                    throw Error(t('goal.allowanceChanged'));
-            };
+        const input = async (title: string, value: string, description?: string, pasteIssue?: string) => { current(); const text = await host.input(title, value, description, pasteIssue); current(); return text; };
+        const unchangedGoal = (issue: 'goal.definitionChanged' | 'goal.allowanceChanged' = 'goal.definitionChanged') => {
+            current();
+            const now = controller.conversationGoal(target);
+            if (now?.goalId !== goal?.goalId || now?.revision !== goal?.revision || now?.turnLimit !== goal?.turnLimit || now?.startedAttempts !== goal?.startedAttempts)
+                throw Error(t(issue));
+        };
+        const creation = () => observeRecovery(() => controller.inspectGoalCreation(target));
+        const currentForm = (issue: 'goal.definitionChanged' | 'goal.allowanceChanged' = 'goal.definitionChanged') => {
+            unchangedGoal(issue);
+            if (action === 'create' && creation()?.hold !== null) throw Error(t('goal.createChanged'));
+        };
+        const reviewCreation = async (fromEmpty = false): Promise<HostCommandOutcome | undefined> => {
+            let reviewed = false;
             while (true) {
                 unchangedGoal();
-                const raw = await input(title, staged, t('allowance.default', { value: initial, maximum }));
+                const observed = creation(), hold = observed?.hold;
+                if (hold === null) {
+                    if (reviewed && !fromEmpty) { host.notice(t('goal.createChanged')); return 'cancelled'; }
+                    return;
+                }
+                reviewed = true;
+                const routes = new Map<string, 'goal' | 'inputs' | 'setup'>();
+                if (hold?.kind === 'goal' && hold.goalId === goal?.goalId) routes.set(t('goal.openExisting'),'goal');
+                if (hold?.kind === 'inputs' && host.inputs) routes.set(t('goal.inspectInputs'),'inputs');
+                if (hold?.kind !== 'goal' && host.readiness) routes.set(t('goal.setup'),'setup');
+                const title = !observed || hold?.kind === 'goal' && hold.goalId !== goal?.goalId ? t('goal.createUnavailable')
+                    : t(hold?.kind === 'goal' ? 'goal.createBlockedGoal' : hold?.kind === 'inputs' ? 'goal.createBlockedInputs' : 'goal.createBlockedConversation');
+                const picked = await choose(title,[t('goal.back'),...routes.keys()]);
                 unchangedGoal();
+                if (!picked || picked === t('goal.back')) return 'cancelled';
+                if (JSON.stringify(creation()) !== JSON.stringify(observed)) continue;
+                const route = routes.get(picked);
+                if (!route) throw Error(t('goal.unknownChoice'));
+                // Recovery is a separate owner action, never acknowledgement of
+                // this unsent creation request or permission to create afterwards.
+                const outcome = route === 'goal' ? await act('inspect',target)
+                    : route === 'inputs' ? await host.inputs!(target) : await host.readiness!(target);
+                if (outcome === 'started') return outcome;
+                if (!host.isCurrent(target) || !fromEmpty) return 'cancelled';
+            }
+        };
+        const textIssue = (value: string, limit: number) => {
+            const issue = goalTextIssue(value, limit);
+            return issue === 'required' ? t('goal.textRequired') : issue === 'tooLong' ? t('goal.textTooLong',{limit})
+                : issue ? t('goal.textSingleLine') : undefined;
+        };
+        const textInput = (title: string, initial: string, limit: number, initialIssue?: string) => readSingleLineInput(
+            async (value, issue) => {
+                currentForm();
+                const entered = await input(title,value,issue ?? initialIssue,t('goal.textSingleLine'));
+                currentForm();
+                return entered;
+            }, initial, t('goal.textSingleLine'), value => textIssue(value,limit));
+        const definition = async (old?: GoalSummary, initial?: string) => {
+            currentForm();
+            if (old && [old.objective,...old.criteria].some(value => !acceptsSingleLineInput(value)))
+                throw Error(t('goal.textLegacy'));
+            const initialIssue = initial === undefined ? undefined :
+                !acceptsSingleLineInput(initial) ? t('goal.textSingleLine') : textIssue(initial,goalTextLimits.objective);
+            const objective = initial !== undefined && !initialIssue ? initial :
+                await textInput(t('goal.objectiveInput'),initial ?? old?.objective ?? '',goalTextLimits.objective,initialIssue);
+            if (objective === undefined) return;
+            const values: string[] = [];
+            let index = 0, customizeAllowance = false;
+            do {
+                const criterion = await textInput(t('goal.criterionInput',{index:index+1}),old?.criteria[index] ?? '',goalTextLimits.criterion);
+                if (criterion === undefined) return;
+                values.push(criterion);
+                index++;
+                if (old && index < old.criteria.length) continue;
+                const save = old ? t('goal.criteriaUse') : t('goal.saveDefault',{limit:defaultGoalTurns});
+                const action = await choose(t('goal.criteriaInput'),[save,
+                    ...(!old ? [t('goal.customAllowance')] : []),
+                    ...(index < 16 ? [t('goal.criteriaAdd')] : [])]);
+                currentForm();
+                if (!action) return;
+                if (!old && action === t('goal.customAllowance')) { customizeAllowance = true; break; }
+                if (action === save) break;
+                if (action !== t('goal.criteriaAdd')) throw Error(t('goal.unknownChoice'));
+            } while (index < 16);
+            return {value:{objective,criteria:values},customizeAllowance};
+        };
+        const allowanceInput = async (title: string, initial: string, maximum: number, validate: (value: number) => number) => {
+            let staged = '';
+            while (true) {
+                currentForm('goal.allowanceChanged');
+                const raw = await input(title, staged, t('allowance.default', { value: initial, maximum }));
+                currentForm('goal.allowanceChanged');
                 if (raw === undefined) return;
                 staged = raw;
                 try {
@@ -97,16 +155,19 @@ export function goalCommands(host: GoalCommandHost): HostCommand[] {
         };
         current();
         if (action === 'create') {
-            const draft = await definition(t, undefined, argument || undefined, current);
+            const blocked = await reviewCreation();
+            if (blocked) return blocked;
+            const draft = await definition(undefined, argument || undefined);
             if (!draft)
                 return 'cancelled';
-            const limit = await allowanceInput(t('goal.allowanceInput'), '8', maximumGoalTurns, goalAllowance);
+            const limit = draft.customizeAllowance
+                ? await allowanceInput(t('goal.allowanceInput'), String(defaultGoalTurns), maximumGoalTurns, goalAllowance) : defaultGoalTurns;
             if (limit === undefined)
                 return 'cancelled';
-            current();
+            currentForm();
             controller.createGoal({
                 conversationId: target,
-                ...draft,
+                ...draft.value,
                 turnLimit: limit
             });
             host.notice(t('goal.saved'));
@@ -120,6 +181,8 @@ export function goalCommands(host: GoalCommandHost): HostCommand[] {
             };
             while (true) {
                 assertEmpty();
+                const blocked = await reviewCreation(true);
+                if (blocked) return blocked;
                 const chosen = await choose(t('goal.empty'), [t('goal.emptyBack'), t('goal.createEntry')]);
                 assertEmpty();
                 if (!chosen || chosen === t('goal.emptyBack'))
@@ -152,8 +215,12 @@ export function goalCommands(host: GoalCommandHost): HostCommand[] {
                 ? observeRecovery(() => controller.inspectConversationInputs(target)) : [];
             const input = inputs?.find(row => row.inputId === receipt?.inputId);
             const original = input?.state === 'QUEUED' && input.text !== null ? input : undefined;
-            const unavailable = pending === undefined || inputs === undefined;
-            return { original, unavailable, blocked: unavailable || !!receipt && !original };
+            const allowance = original?.workId && original.workId === before.workId
+                ? observeRecovery(() => goalAnswerWorkAvailable(controller,target,original.workId!)) : true;
+            const ownerWork = allowance === false ? original?.workId : undefined;
+            const unavailable = pending === undefined || inputs === undefined || allowance === undefined;
+            return { original: original && {...original, exhaustedGoalWorkId: original.exhaustedGoalWorkId ?? ownerWork},
+                unavailable, blocked: unavailable || !!receipt && !original };
         };
         const checkGoalState = (view: GoalView) => {
             unchanged();
@@ -173,9 +240,51 @@ export function goalCommands(host: GoalCommandHost): HostCommand[] {
             checkGoalState(view);
             return applied && !runtimeRequired();
         };
+        const reviewSetup = async (view: GoalView, setupContext?: HostCommandContext) => {
+            checkGoalState(view);
+            if (!host.readiness || !goalActivity(view, controller.inspectConversation(target)).canStart || pendingInput().blocked)
+                return 'cancelled' as const;
+            const source = controller.inspectConversation(target);
+            const retainedInput = () => {
+                const {original, blocked, unavailable} = pendingInput();
+                return JSON.stringify({pending:pendingGoalInputs(),blocked,unavailable,original:original && {
+                    inputId:original.inputId,state:original.state,text:original.text,workId:original.workId,runId:original.runId,
+                    exhaustedGoalWorkId:original.exhaustedGoalWorkId,
+                }});
+            };
+            const pending = retainedInput();
+            const setupCurrent = () => {
+                const now = controller.inspectConversation(target), latest = controller.inspectGoal(goal.goalId);
+                return host.isCurrent(target) && !now.deleted && !now.archived && now.generation === source.generation &&
+                    now.state === source.state && now.projectId === source.projectId && now.workId === source.workId && now.relationRevision === source.relationRevision &&
+                    now.directionRevision === source.directionRevision && now.draft.revision === source.draft.revision &&
+                    latest.revision === view.revision && latest.state === view.state && latest.startedAttempts === view.startedAttempts &&
+                    latest.turnLimit === view.turnLimit && retainedInput() === pending;
+            };
+            const outcome = await host.readiness(target, {...setupContext, goalSetupCurrent:setupCurrent,
+                modelSelectionGuard:() => { setupContext?.modelSelectionGuard?.(); if (!setupCurrent()) throw Error(t('goal.sourceChanged')); }});
+            if (outcome === 'started') return outcome;
+            if (!host.isCurrent(target)) return 'cancelled' as const;
+            if (!setupCurrent()) throw Error(t('goal.sourceChanged'));
+            return outcome;
+        };
         if (action === 'start' || action === 'resume') {
             const view = controller.inspectGoal(goal.goalId);
+            const answer = action === 'resume' ? context?.submittedGoalAnswer : undefined;
             const {original, blocked} = pendingInput();
+            // Enter on the current question already expresses continuation.
+            // A retained answer, repaired prerequisite or later visit still needs review.
+            if (answer && (!answer.isCurrent() || answer.goalId !== goal.goalId || answer.revision !== goal.revision ||
+                view.state !== 'WAITING_INPUT' || view.startedAttempts < 1 || !goalActivity(view,before).canStart ||
+                blocked || original?.inputId !== answer.inputId || original.fingerprint !== answer.fingerprint ||
+                original.exhaustedGoalWorkId || runtimeRequired() || host.setupRequired?.(target))) {
+                host.notice(t('input.goalAnswerReceived'));
+                return 'cancelled';
+            }
+            if (!goalActivity(view,before).terminal && view.startedAttempts >= view.turnLimit)
+                return act('inspect',target,'',context);
+            if (original?.exhaustedGoalWorkId)
+                return act('inspect', target, '', context);
             if (blocked) {
                 const {terminal, coordinating} = goalActivity(view, before);
                 if (host.inputs && !terminal && !coordinating)
@@ -195,16 +304,27 @@ export function goalCommands(host: GoalCommandHost): HostCommand[] {
                 }
                 return 'cancelled';
             }
+            if (host.readiness && goalActivity(view,before).canStart && host.setupRequired?.(target)) {
+                // Setup does not submit this command or accept a retained request.
+                const outcome = await reviewSetup(view);
+                if (outcome === 'started') return outcome;
+                if (host.isCurrent(target)) host.notice(t('goal.setupKept'));
+                return 'cancelled';
+            }
             const fresh = () => {
                 checkGoalState(view);
+                if (answer && (!answer.isCurrent() || host.setupRequired?.(target)))
+                    throw Error(t('input.goalAnswerReceived'));
                 const now = pendingInput();
                 if (now.blocked || now.original?.inputId !== original?.inputId ||
                     now.original?.fingerprint !== original?.fingerprint)
                     throw Error(t('goal.inputChanged'));
+                if (now.original?.exhaustedGoalWorkId)
+                    throw Error(t('goal.workAllowanceExhausted'));
                 if (runtimeRequired())
                     throw Error(t('goal.runtimeHelp'));
             };
-            if (original?.text != null && host.show) {
+            if (!answer && original?.text != null && host.show) {
                 const review = [
                     t('goal.inputScope'), t('goal.turns', {used:view.startedAttempts, limit:view.turnLimit}),
                     `${t('input.recoveryRequest')}\n${quoteText(original.text)}`,
@@ -226,28 +346,29 @@ export function goalCommands(host: GoalCommandHost): HostCommand[] {
                 ...request,
                 ...(original ? {reconcileInputId:original.inputId} : {})
             });
-            host.notice(t('goal.startedNotice'));
+            host.notice('');
             return 'completed';
         }
         if (action === 'pause' || action === 'cancel') {
-            await controller.pauseGoal({
+            const stopped = await controller.pauseGoal({
                 ...control,
                 reason: action === 'pause' ? 'Owner requested pause from /goal' : 'Owner cancelled goal coordination from /goal',
                 cancel: action === 'cancel'
             });
-            host.notice(t(action === 'pause' ? 'goal.pausedNotice' : 'goal.cancelledNotice'));
+            host.notice(action === 'pause' ? t('goal.pausedNotice') : stopped.startedAttempts === 0
+                ? '' : t('goal.cancelledNotice'));
             return 'completed';
         }
         if (action === 'revise') {
-            const draft = await definition(t, goal, undefined, current);
+            const draft = await definition(goal);
             if (!draft)
                 return 'cancelled';
-            const reason = await input(t('goal.revisionReason'), '');
+            const reason = await textInput(t('goal.revisionReason'), '', goalTextLimits.reason);
             if (reason === undefined)
                 return 'cancelled';
             controller.reviseGoal({
                 ...control,
-                ...draft,
+                ...draft.value,
                 reason
             });
             host.notice(t('goal.revisedNotice'));
@@ -263,7 +384,7 @@ export function goalCommands(host: GoalCommandHost): HostCommand[] {
             });
             if (units === undefined)
                 return 'cancelled';
-            const reason = await input(t('goal.extensionReason'), '');
+            const reason = await textInput(t('goal.extensionReason'), '', goalTextLimits.reason);
             if (reason === undefined)
                 return 'cancelled';
             controller.extendGoal({
@@ -285,6 +406,7 @@ export function goalCommands(host: GoalCommandHost): HostCommand[] {
             }
         };
         let detail: { text: string; work: string | undefined; scrollTop: number } | undefined;
+        let moreOptions = false;
         while (true) {
             unchanged();
             const view = controller.inspectGoal(goal.goalId);
@@ -338,19 +460,39 @@ export function goalCommands(host: GoalCommandHost): HostCommand[] {
             }
             const pending = !terminal && !coordinating ? pendingInput() : undefined;
             const blockedInput = pending?.blocked ?? false;
-            const needsRuntime = canStart && !blockedInput && runtimeRequired();
+            const exhaustedWork = pending?.original?.exhaustedGoalWorkId;
+            const lastAuthor = view.attempts.at(-1);
+            const report = (lastAuthor?.data as {report?: GoalProgress} | undefined)?.report;
+            const savedRequest = view.state === 'WAITING_INPUT' && !view.externalWait &&
+                conversation.state === 'IDLE' && !conversation.inputNeeded && !blockedInput &&
+                !!pending?.original && !pending.original.queuedDeliveryIssue &&
+                lastAuthor?.kind === 'author' && lastAuthor.state === 'SETTLED' &&
+                lastAuthor.conversationId === target && lastAuthor.ordinal === view.startedAttempts &&
+                report?.disposition === 'need-owner' && report.reason === view.reason &&
+                report.nextAction === view.nextAction && report.plan === view.plan;
+            const blockedWork = view.state === 'BLOCKED' && host.work ? pendingSourceWork() : undefined;
+            const linkedWorks = host.work ? observeRecovery(() => controller.goalRecoveryWorkIds(goal.goalId)) : [];
+            const needsRuntime = canStart && !blockedInput && !exhaustedWork && runtimeRequired();
+            const needsSetup = !!host.setupRequired?.(target);
+            const create = terminal ? creation() : undefined;
             const routes = new Map<string, string>();
+            if (exhaustedWork && host.work) routes.set(t('input.recoveryReviewAllowance'), 'allowance');
+            if (blockedWork) routes.set(t('goal.openPendingWork'), 'pending-work');
             routes.set(t('goal.details'), 'details');
             if (terminal) {
-                if (conversation.state === 'IDLE' && pendingGoalInputs()?.length === 0)
+                if (create?.hold === null)
                     routes.set(t('goal.new'), 'create');
+                else if (create?.hold?.kind === 'inputs' && host.inputs)
+                    routes.set(t('goal.inspectInputs'),'inputs');
+                else if ((!create || create.hold?.kind === 'conversation') && host.readiness)
+                    routes.set(t('goal.setup'),'creation-setup');
             } else if (coordinating) {
                 routes.set(t('goal.pause'), 'pause');
                 routes.set(t('goal.cancel'), 'cancel');
             } else {
                 if (blockedInput && host.inputs) {
                     routes.set(t('goal.inspectInputs'), 'inputs');
-                } else if (canStart && !blockedInput) {
+                } else if (canStart && !blockedInput && !exhaustedWork) {
                     if (configureRuntime && needsRuntime) routes.set(runtimeAction, 'runtime');
                     else routes.set(t(view.state === 'READY' ? 'goal.start' : 'goal.resume'), view.state === 'READY' ? 'start' : 'resume');
                 }
@@ -359,39 +501,96 @@ export function goalCommands(host: GoalCommandHost): HostCommand[] {
                 if (view.startedAttempts < view.turnLimit && view.turnLimit < maximumGoalTurns) routes.set(t('goal.extend'), 'extend');
                 routes.set(t('goal.cancel'), 'cancel');
             }
-            if (host.work && !terminal) routes.set(t('goal.work'), 'work');
+            if (host.work && (!terminal || linkedWorks === undefined || linkedWorks.length > 0)) routes.set(t('goal.work'), 'work');
+            if (host.readiness && canStart && !blockedInput) routes.set(t('goal.setup'), 'setup');
             routes.set(t('goal.close'), 'close');
             const excerpt = (value: string) => truncateToWidth(plainTerminalText(value).replace(/\s+/gu, ' ').trim(), 82, '…');
             const exhausted = !terminal && !coordinating && view.startedAttempts >= view.turnLimit;
-            const explain = ['WAITING_DEPENDENCY', 'WAITING_INPUT', 'BLOCKED'].includes(view.state);
+            const actions = new Map([...routes].map(([label,action]) => [action,label]));
+            const priority = terminal ? ['inputs','work','create','creation-setup','details'] : coordinating ? ['pause','details']
+                : ['inputs','allowance','pending-work',...(exhausted ? ['extend'] : []),'runtime',
+                    ...(needsSetup ? ['setup'] : []),'start','resume','details'];
+            const primary = priority.find(action => actions.has(action))!;
+            const main = [...new Set(['close',primary,'details'])];
+            const optional = [...actions.keys()].some(action => !main.includes(action));
+            actions.set('more',t('goal.more'));
+            actions.set('overview',t('goal.backToOverview'));
+            const visible: string[] = moreOptions ? ['overview',primary,...[...routes.values()].filter(action => action !== primary)]
+                : [...main,...(optional ? ['more'] : [])];
+            const explain = !savedRequest && ['WAITING_DEPENDENCY', 'WAITING_INPUT', 'BLOCKED'].includes(view.state);
             const guidance = [
-                ...(explain ? [t('goal.reason', {value: excerpt(view.reason)})] : []),
+                ...(terminal && create?.hold?.kind === 'inputs' ? [t('goal.createBlockedInputs')] : []),
+                ...(terminal && !create ? [t('goal.createUnavailable')] :
+                    terminal && create?.hold?.kind === 'conversation' ? [t('goal.createBlockedConversation')] : []),
+                ...(exhaustedWork ? [t('goal.workAllowanceExhausted')] :
+                    explain ? [t('goal.reason', {value: excerpt(view.reason)})] : []),
                 ...(blockedInput ? [t(pending?.unavailable ? 'input.recoveryListUnavailable' : 'goal.inputHeld')] : []),
                 ...(exhausted ? [
-                    t('goal.turns', {used: view.startedAttempts, limit: view.turnLimit}),
                     t(routes.has(t('goal.extend')) ? 'goal.exhaustedExtend' : 'goal.exhaustedMaximum')
-                ] : explain && !blockedInput
+                ] : explain && !blockedInput && !exhaustedWork
                     ? [t('goal.next', {value: excerpt(view.nextAction)})] : []),
             ];
-            const title = [t('goal.menu', {state: status, objective: excerpt(view.objective)}),
-                ...(needsRuntime ? [t('goal.runtimeRequired')] : []), ...guidance].join('\n');
-            const chosen = await choose(title, [...routes.keys()]);
+            const title = [t('goal.overviewTitle', {state:savedRequest ? t('goal.requestSaved') : status}), moreOptions ? t('goal.more') : excerpt(view.objective),
+                t('goal.turns',{used:view.startedAttempts,limit:view.turnLimit}),
+                ...(needsRuntime ? [t('goal.runtimeRequired')] : []), ...guidance,
+                ...(linkedWorks === undefined ? [t('goal.workLinksUnavailable')] : []),
+                t('goal.nextControl',{action:actions.get(primary)!})].join('\n');
+            const chosen = await choose(title,visible.map(action => actions.get(action)!));
             unchanged();
-            if (!chosen || routes.get(chosen) === 'close') return 'cancelled';
-            const next = routes.get(chosen);
+            if (!chosen && moreOptions) { moreOptions = false; continue; }
+            if (!chosen) return 'cancelled';
+            const next = visible.find(action => actions.get(action) === chosen);
             if (!next) throw Error(t('goal.unknownChoice'));
+            if (next === 'close') return 'cancelled';
+            if (next === 'more' || next === 'overview') {
+                checkGoalState(view);
+                moreOptions = next === 'more';
+                continue;
+            }
             if (next === 'runtime') {
                 await applyRuntime(view);
                 continue;
             }
             checkGoalState(view);
+            if (next === 'creation-setup' && host.readiness) {
+                if (JSON.stringify(creation()) !== JSON.stringify(create)) continue;
+                const outcome = await host.readiness(target);
+                if (outcome === 'started') return outcome;
+                if (!host.isCurrent(target)) return 'cancelled';
+                return act('inspect',target);
+            }
+            if (['setup','start','resume'].includes(next) && needsSetup !== !!host.setupRequired?.(target)) continue;
+            if (next === 'setup' && host.readiness) {
+                const outcome = await reviewSetup(view,context);
+                if (outcome === 'started' || !host.isCurrent(target)) return outcome;
+                return act('inspect', target, '', context);
+            }
+            if (next === 'pending-work' && host.work && blockedWork) {
+                if (pendingSourceWork() !== blockedWork)
+                    throw Error(t('goal.pendingWorkChanged'));
+                const outcome = await host.work(target, context, blockedWork);
+                if (outcome !== 'cancelled' || !host.isCurrent(target)) return outcome;
+                continue;
+            }
+            if (next === 'allowance' && host.work && exhaustedWork) {
+                const current = pendingInput().original;
+                if (current?.inputId !== pending?.original?.inputId || current?.fingerprint !== pending?.original?.fingerprint ||
+                    current?.exhaustedGoalWorkId !== exhaustedWork)
+                    continue;
+                const outcome = await host.work(target, context, exhaustedWork);
+                if (outcome !== 'cancelled' || !host.isCurrent(target)) return outcome;
+                continue;
+            }
             if (next === 'inputs' && host.inputs) {
-                if (!pendingInput().blocked) continue;
+                if (terminal ? creation()?.hold?.kind !== 'inputs' : !pendingInput().blocked) continue;
                 const outcome = await host.inputs(target, context);
                 if (outcome !== 'cancelled' || !host.isCurrent(target)) return outcome;
                 continue;
             }
-            if ((next === 'start' || next === 'resume') && (pendingInput().blocked || runtimeRequired())) continue;
+            if (next === 'start' || next === 'resume') {
+                const current = pendingInput();
+                if (current.blocked || current.original?.exhaustedGoalWorkId || runtimeRequired()) continue;
+            }
             if (next === 'details') {
                 detail = { text: '', work: undefined, scrollTop: 0 };
                 continue;
@@ -402,7 +601,9 @@ export function goalCommands(host: GoalCommandHost): HostCommand[] {
                 if (!confirmed || confirmed === t('goal.back')) continue;
                 if (confirmed !== t('goal.confirmCancel')) throw Error(t('goal.unknownChoice'));
             }
-            const outcome = next === 'work' && host.work ? await host.work(target, context) : await act(next, target, '', context);
+            if (next === 'work' && JSON.stringify(observeRecovery(() => controller.goalRecoveryWorkIds(goal.goalId))) !== JSON.stringify(linkedWorks))
+                throw Error(t('goal.pendingWorkChanged'));
+            const outcome = next === 'work' && host.work ? await host.work(target, context, linkedWorks?.length === 1 ? linkedWorks[0] : undefined) : await act(next, target, '', context);
             if (outcome !== 'cancelled' || !host.isCurrent(target)) return outcome;
         }
     };
@@ -411,8 +612,8 @@ export function goalCommands(host: GoalCommandHost): HostCommand[] {
             descriptionId: 'command.description.goal',
             argumentHint: '[create|start|resume|pause|inspect|revise|extend|cancel]',
             run: async (argument, target, context) => {
-                const [action, ...rest] = argument.trim().split(/\s+/u);
-                return act(action || 'inspect', target, rest.join(' '), context);
+                const match = /^\s*(\S+)(?:\s+([\s\S]*))?$/u.exec(argument);
+                return act(match?.[1] || 'inspect', target, match?.[2] ?? '', context);
             }
         }];
 }

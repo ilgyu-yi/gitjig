@@ -21,7 +21,7 @@ export class AccountDialog implements Component, Focusable {
     private messages: string[] = [];
     private authMessages = new Map<string, string>();
     private secrets = new Set<string>();
-    private status = 'Waiting for account provider…';
+    private status: string;
     private readonly externalAbort = () => this.cancel();
     readonly interaction: AuthInteraction;
     private readonly browser: (event: AuthEvent) => void;
@@ -103,7 +103,7 @@ export class AccountDialog implements Component, Focusable {
                     entry.component = new Text('');
                     if (this.pending === entry)
                         this.pending = undefined;
-                    this.status = this.signal.aborted ? 'Cancellation requested; waiting for account storage…' : 'Completing account operation…';
+                    this.status = uiText(this.options.locale ?? 'en',this.signal.aborted ? 'account.stopping' : 'account.completing');
                     this.changed();
                     if (error !== undefined)
                         reject(error);
@@ -136,7 +136,7 @@ export class AccountDialog implements Component, Focusable {
     cancel(): void {
         if (this.disposed)
             return;
-        this.status = 'Cancellation requested; waiting for account storage…';
+        this.status = uiText(this.options.locale ?? 'en','account.stopping');
         this.stopping.abort();
         this.changed();
     }

@@ -3,7 +3,23 @@ import assert from 'node:assert/strict';
 import { commandInputNotice, HostCommandInputError, HostCommands } from '../../dist/ui/host-commands.js';
 import { initTheme } from '@earendil-works/pi-coding-agent';
 import { TuiAltScreen } from '@earendil-works/pi-tui';
-import { createNativeEditorFactory, prepareHostEditorSubmit } from '../../dist/ui/native-editor.js';
+import { createNativeEditorFactory, handleHostEditorConfirmation } from '../../dist/ui/native-editor.js';
+
+function hostEditor(commands, locale = 'en', bindings = {}) {
+    initTheme('dark', false);
+    const terminal = {columns:80,rows:24,kittyProtocolActive:false,start(){},stop(){},async drainInput(){},write(){},moveBy(){},
+        hideCursor(){},showCursor(){},clearLine(){},clearFromCursor(){},clearScreen(){},setTitle(){},setProgress(){},setProgramStatus(){}};
+    const editor = createNativeEditorFactory(bindings)(new TuiAltScreen(terminal, true));
+    editor.disableSubmit = true;
+    editor.onSubmit = () => assert.fail('Native submission must remain disabled');
+    editor.setAutocompleteProvider(new HostCommands(commands).autocompleteFor(() => locale));
+    return editor;
+}
+async function completionReady(editor) {
+    const deadline = Date.now() + 500;
+    while (!editor.isShowingAutocomplete() && Date.now() < deadline) await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(editor.isShowingAutocomplete(),true);
+}
 
 test('original public slash completion and host dispatch share explicit commands without file discovery', async () => {
     const calls = [], registry = new HostCommands([
@@ -88,18 +104,97 @@ test('command-specific grammar rejects input before dispatch and preserves valid
 });
 
 test('original autocomplete confirmation admits a bare host command without native draft clearing', async () => {
-    initTheme('dark', false);
-    const terminal = { columns: 100, rows: 24, kittyProtocolActive: false, start() {}, stop() {}, async drainInput() {}, write() {}, moveBy() {},
-        hideCursor() {}, showCursor() {}, clearLine() {}, clearFromCursor() {}, clearScreen() {}, setTitle() {}, setProgress() {}, setProgramStatus() {} };
-    const screen = new TuiAltScreen(terminal, true), editor = createNativeEditorFactory()(screen);
-    let originalSubmitted = false;
-    editor.disableSubmit = true; editor.onSubmit = () => { originalSubmitted = true; };
-    editor.setAutocompleteProvider(new HostCommands([{ name: 'model', descriptionId: 'command.description.model', run: async () => {} }]).autocomplete);
+    const editor = hostEditor([{name:'model',descriptionId:'command.description.model',run:async()=>{}}]);
     editor.handleInput('/mod');
-    const deadline = Date.now() + 500;
-    while (!editor.isShowingAutocomplete() && Date.now() < deadline) await new Promise(resolve => setImmediate(resolve));
-    assert.equal(editor.isShowingAutocomplete(), true);
-    assert.equal(prepareHostEditorSubmit(editor, '\r', [{ name: 'model' }]), true);
-    assert.equal(editor.getExpandedText(), '/model '); assert.equal(originalSubmitted, false);
+    await completionReady(editor);
+    assert.equal(handleHostEditorConfirmation(editor, '\r', [{ name: 'model' }]), true);
+    assert.equal(editor.getExpandedText(), '/model ');
     assert.equal(editor.isShowingAutocomplete(), false);
+});
+
+test('localized description discovery inserts a canonical command without executing it on the same Enter', async () => {
+    for (const [locale, query, name] of [['en','/Exit','quit'],['ko','/종료','quit'],['ko','/설정','settings']]) {
+        let dispatches = 0;
+        const commands = [
+            {name:'quit',descriptionId:'command.description.quit',run:async()=>{dispatches++;}},
+            {name:'settings',descriptionId:'command.description.settings',run:async()=>{dispatches++;}},
+        ];
+        const registry = new HostCommands(commands), editor = hostEditor(commands,locale);
+        let changed;
+        editor.onChange = text => { changed = text; };
+        editor.handleInput(query);
+        await completionReady(editor);
+        if (handleHostEditorConfirmation(editor, '\r', commands)) await registry.execute(editor.getExpandedText(), 'A');
+        assert.equal(dispatches, 0, query);
+        assert.equal(editor.getExpandedText(), '/' + name + ' ');
+        assert.equal(changed, '/' + name + ' ');
+        assert.equal(editor.isShowingAutocomplete(), false);
+        assert.equal(handleHostEditorConfirmation(editor, '\r', commands), true);
+        await registry.execute(editor.getExpandedText(), 'A');
+        assert.equal(dispatches, 1);
+    }
+});
+
+test('separate confirmation saves once, preserves suffixes and never acts as a submission', async () => {
+    const commands = [{name:'model',descriptionId:'command.description.model',argumentHint:'[provider/model]',
+        getArgumentCompletions:()=>[{value:'owned/alpha',label:'owned/alpha'}],run:async()=>assert.fail('Unexpected dispatch')}];
+    for (const config of [
+        {bindings:{'tui.input.submit':'super+enter'},confirm:'\r',submit:'\x1b[13;9u'},
+        {bindings:{'tui.select.confirm':'ctrl+shift+enter'},confirm:'\x1b[13;6u',submit:'\r'},
+    ]) {
+        for (const source of ['/mod','/model owned/a','/mod tail']) {
+            const editor = hostEditor(commands,'en',config.bindings);
+            let stored, writes = 0;
+            editor.onChange = text => {stored = text; writes++;};
+            editor.handleInput(source);
+            if (source.endsWith(' tail')) {
+                for (let i=0;i<5;i++) editor.handleInput('\x1b[D');
+                editor.handleInput('\t');
+            }
+            await completionReady(editor);
+            writes = 0;
+            assert.equal(handleHostEditorConfirmation(editor,config.confirm,commands),false);
+            assert.equal(writes,1,source);
+            const expected = source.endsWith(' tail')?'/model  tail':source.includes(' ')?'/model owned/alpha':'/model ';
+            assert.equal(stored,expected);
+            assert.equal(editor.getExpandedText(),expected);
+            assert.equal(editor.isShowingAutocomplete(),false);
+            if (source.endsWith(' tail')) assert.deepEqual(editor.getCursor(),{line:0,col:7});
+            assert.equal(handleHostEditorConfirmation(editor,config.submit,commands),true);
+            assert.equal(writes,1);
+        }
+    }
+});
+
+test('a failed draft notification restores the original callback and cannot become a submission', async () => {
+    const commands=[{name:'model',descriptionId:'command.description.model',argumentHint:'[provider/model]',
+        getArgumentCompletions:()=>[{value:'owned/alpha',label:'owned/alpha'}],run:async()=>assert.fail('Unexpected dispatch')}];
+    for(const source of ['/mod','/model owned/a']) {
+        const editor=hostEditor(commands);
+        editor.handleInput(source);
+        await completionReady(editor);
+        let writes=0;
+        const failure=()=>{writes++;throw Error('Controlled draft write failure');};
+        editor.onChange=failure;
+        assert.throws(()=>handleHostEditorConfirmation(editor,'\r',commands),/Controlled draft write failure/);
+        assert.equal(editor.onChange,failure);
+        assert.equal(writes,1);
+    }
+});
+
+test('description suggestions preserve exact completion source and never complete arguments or other lines', async () => {
+    let locale = 'ko';
+    const registry = new HostCommands([{name:'settings',descriptionId:'command.description.settings',run:async()=>assert.fail('Discovery dispatched')}]);
+    const provider = registry.autocompleteFor(()=>locale), original = ['/설정'];
+    const get = (lines, column = lines[0].length) => provider.getSuggestions(lines,0,column,{signal:new AbortController().signal});
+    const found = await get(original);
+    assert.equal(found.items[0].value,'settings');
+    assert.equal(provider.applyCompletion(original,0,3,found.items[0],found.prefix).lines[0],'/settings ');
+    assert.deepEqual(provider.applyCompletion(['/설정x'],0,4,found.items[0],found.prefix),{lines:['/설정x'],cursorLine:0,cursorCol:4});
+    locale = 'en';
+    assert.deepEqual(provider.applyCompletion(original,0,3,found.items[0],found.prefix),{lines:original,cursorLine:0,cursorCol:3});
+    locale = 'ko';
+    for (const lines of [['/설정 unwanted'],['/설정','literal'],['//설정'],['/settings @/etc/']]) assert.equal(await get(lines),null);
+    assert.equal(await get(['/설정 tail'],3),null);
+    assert.equal((await get(['/se'])).items[0].value,'settings');
 });

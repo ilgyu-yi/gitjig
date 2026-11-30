@@ -15,7 +15,7 @@ import { ownerActivationGuidance } from './startup-guidance.js';
 import { inspectWorkResumeEntry, workOriginLifecycle } from './work-resume-entry.js';
 import { escapeDisplayControls } from './inspection-text.js';
 import { chooseUiItem, type UiChoiceHost } from './choices.js';
-type WorkRecoveryAction = 'back' | 'browse' | 'result' | 'inspect' | 'resume' | 'replan' | 'cancel-change' | 'criteria' | 'details' | 'obligations' | 'findings' | 'open' | 'restore' | 'cancel-work' | 'startup' | 'ordinary' | 'context' | 'execution' | 'resolution' | 'activation';
+type WorkRecoveryAction = 'back' | 'more' | 'overview' | 'browse' | 'result' | 'inspect' | 'resume' | 'replan' | 'cancel-change' | 'criteria' | 'details' | 'obligations' | 'findings' | 'open' | 'restore' | 'cancel-work' | 'startup' | 'ordinary' | 'context' | 'execution' | 'resolution' | 'activation' | 'shared-work' | 'allowance-hold';
 /** Bind the choice to the displayed subject and action routing; detailed evidence has its own guards. */
 const workMenuSource = (work: ReturnType<Controller['inspectWorkRecovery']>) => [
     work.workId, work.epoch, work.generation, work.sourceId, work.projectId, work.lineageRoot,
@@ -82,10 +82,29 @@ export function workCommands(host: WorkHost): HostCommand[] {
                         current();
                     }
                 };
+                const showAllowanceHold = async (review: ReturnType<Controller['inspectWorkAllowanceExtension']>) => {
+                    const id = review.snapshot.workId;
+                    const changed = Error(t('workRecovery.allowanceChanged'));
+                    try {
+                        await showExactInspection(host, t('workRecovery.allowanceHeld'), {
+                            explanation: t(review.holdingWorkId === id ? 'workRecovery.allowanceSelfHold'
+                                : review.holdingWorkId ? 'workRecovery.allowanceHeldBody' : 'workRecovery.allowanceUnattributed',
+                                {id,lineage:review.snapshot.lineageRoot}),
+                            ...review,
+                        }, () => {
+                            current();
+                            if (!isDeepStrictEqual(c.inspectWorkAllowanceExtension(id),review)) throw changed;
+                        }, t('workRecovery.noExecution'), locale);
+                        return true;
+                    } catch (error) {
+                        if (error === changed) return false;
+                        throw error;
+                    }
+                };
                 let savedChange = false;
                 const finish = (outcome: HostCommandOutcome): HostCommandOutcome =>
                     outcome === 'cancelled' && savedChange ? 'completed' : outcome;
-                const inspect = async (id: string, fromRegistry = false): Promise<HostCommandOutcome | 'registry'> => {
+                const inspect = async (id: string, fromRegistry = false, backLabel?: string): Promise<HostCommandOutcome | 'registry'> => {
                     let known = fromRegistry;
                     const read = () => {
                         try {
@@ -104,6 +123,7 @@ export function workCommands(host: WorkHost): HostCommand[] {
                         return 'cancelled' as const;
                     };
                     let refreshMessage: string | undefined;
+                    let moreOptions = false;
                     const showSave = (message: string) => {
                         savedChange = true;
                         refreshMessage = message;
@@ -115,31 +135,36 @@ export function workCommands(host: WorkHost): HostCommand[] {
                             return unavailable();
                         known = true;
                         let { work } = observed;
-                        const {origin, originOpen, originBlocked, originHeld, live, allowanceHold, activationGuide, runtime, resumeAvailable} = observed.entry;
+                        const {origin, originOpen, originBlocked, originHeld, live, settlementHeld, allowanceHold, allowanceUnsettled, allowanceExtension, activationGuide, runtime, resumeAvailable} = observed.entry;
                         const routes = new Map<WorkRecoveryAction, {label:string;command:string}>();
                         if (host.execute && work.governed) {
                             if (work.recoveryHold?.kind !== 'unavailable')
-                                routes.set('inspect', {label:t('workRecovery.inspectRoute', {id}), command:`/change inspect ${id}`});
+                                routes.set('inspect', {label:t('workRecovery.inspectRoute'), command:`/change inspect ${id}`});
                             if (!live && !originHeld && work.replanKind && (!source.role || work.sourceConversationId && work.sourceConversationId !== target))
                                 routes.set('replan', {label:t(work.replanKind === 'verification' ? 'change.verificationReplanAction' : work.replanKind === 'scope' ? 'change.scopeReplanAction' : 'change.checkReplanAction'), command:`/change replan ${id}`});
                             if (resumeAvailable)
-                                routes.set('resume', {label:t('workRecovery.resumeRoute', {id}), command:`/change resume ${id}`});
+                                routes.set('resume', {label:t('workRecovery.resumeRoute'), command:`/change resume ${id}`});
                             if (['ACTIVE', 'BLOCKED', 'INTERRUPTED', 'UNKNOWN', 'QUARANTINED'].includes(work.state))
-                                routes.set('cancel-change', {label:t('workRecovery.cancelRoute', {id}), command:`/change cancel ${id}`});
+                                routes.set('cancel-change', {label:t('workRecovery.cancelRoute'), command:`/change cancel ${id}`});
                         }
                         const viewResult = uiText(locale, 'result.view'), refreshCriteria = uiText(locale, 'criteria.entry');
                         const allowanceOptions: Array<[WorkRecoveryAction,string]> = [['execution',t('workRecovery.execution')]];
                         if (work.governed)
                             allowanceOptions.push(['resolution',t('workRecovery.resolution')]);
+                        const relatedWork = allowanceUnsettled && allowanceExtension?.holdingWorkId !== id ? allowanceExtension?.holdingWorkId : undefined;
                         const options: Array<[WorkRecoveryAction,string]> = [
-                            ['back',t(fromRegistry ? 'workRecovery.back' : 'workRecovery.backToSource')],
+                            ['back',backLabel ?? t(fromRegistry ? 'workRecovery.back' : 'workRecovery.backToSource')],
                             ...(work.kind === 'ordinary-conversation' && isWorkSettlementUnconfirmed(work.state)
                                 ? [['startup',t('workRecovery.startup')] as [WorkRecoveryAction,string]] : []),
                             ...(activationGuide ? [['activation',t('workRecovery.activation')]] as Array<[WorkRecoveryAction,string]> : []),
-                            ...allowanceOptions.filter(([action]) => action === allowanceHold),
+                            ...(allowanceUnsettled ? [
+                                ...(relatedWork ? [['shared-work',t('workRecovery.inspectSharedWork')] as [WorkRecoveryAction,string]] : []),
+                                ['allowance-hold',t('workRecovery.allowanceDetails')] as [WorkRecoveryAction,string],
+                            ] : allowanceOptions.filter(([action]) => action === allowanceHold)),
                             ...(work.governed ? [['result',viewResult] as [WorkRecoveryAction,string]] : []),
                             ...[...routes].map(([action,route]):[WorkRecoveryAction,string]=>[action,route.label]),
-                            ...(work.governed && !source.role ? [['criteria',refreshCriteria] as [WorkRecoveryAction,string]] : []),
+                            ...(work.governed && !source.role ? [['criteria',work.recoveryHold?.kind === 'blocked' && work.recoveryHold.workflowCriteriaHold === 'unavailable'
+                                ? t('workRecovery.inspectCriteria') : refreshCriteria] as [WorkRecoveryAction,string]] : []),
                             ['details',t('workRecovery.details')], ['obligations',t('workRecovery.obligationsCount',{count:work.obligations})], ['findings',t('workRecovery.findingsCount',{count:work.findings})],
                             ...(originOpen ? [['open',t('workRecovery.open')] as [WorkRecoveryAction,string]] : []),
                             ...(origin?.archived && !origin.deleted ? [['restore',t('workRecovery.reviewArchivedOrigin')] as [WorkRecoveryAction,string]] : []),
@@ -149,14 +174,36 @@ export function workCommands(host: WorkHost): HostCommand[] {
                             ...allowanceOptions.filter(([action]) => action !== allowanceHold),
                             ...(!fromRegistry ? [['browse',t('workRecovery.browseRegistry')] as [WorkRecoveryAction,string]] : []),
                         ];
+                        const available = new Map(options);
+                        let primary: WorkRecoveryAction;
+                        if (settlementHeld) primary = available.has('startup') ? 'startup' : available.has('inspect') ? 'inspect' : 'details';
+                        else if (live || work.recoveryHold?.kind === 'unavailable') primary = available.has('inspect') ? 'inspect' : 'details';
+                        else if (originHeld) primary = available.has('restore') ? 'restore' : available.has('inspect') ? 'inspect' : 'details';
+                        else if (activationGuide && !runtime) primary = 'activation';
+                        else if (work.recoveryHold?.workflowCriteriaBlocksResume) primary = available.has('criteria') ? 'criteria' : 'inspect';
+                        else if (allowanceHold) primary = allowanceUnsettled ? relatedWork ? 'shared-work' : 'allowance-hold' : allowanceHold;
+                        else if (work.replanKind === 'verification' && available.has('replan')) primary = 'replan';
+                        else if (resumeAvailable) primary = 'resume';
+                        else if (!work.governed && ['CANCELLED','INTERRUPTED'].includes(work.state) && !originBlocked)
+                            primary = work.contextDerived ? 'context' : 'ordinary';
+                        else primary = work.governed ? 'result' : originOpen ? 'open' : 'details';
+                        if (!available.has(primary)) primary = 'details';
+                        const main = [...new Set<WorkRecoveryAction>(['back',primary,
+                            ...(work.replanKind && primary === 'resume' ? ['replan' as const] : []),
+                            'result','cancel-change','cancel-work'])].filter(action => available.has(action));
+                        const visible: Array<[WorkRecoveryAction,string]> = moreOptions
+                            ? [['overview',t('workRecovery.backToSummary')], [primary,available.get(primary)!], ...options.filter(([action]) => action !== primary)]
+                            : [...main.map(action => [action,available.get(action)!] as [WorkRecoveryAction,string]), ['more',t('workRecovery.more')]];
                         const title = t('workRecovery.title',{id,state:work.state});
-                        const guidance = workRecoveryGuidance(work, locale, allowanceHold, live);
+                        const request = truncateToWidth(plainTerminalText((work.projectId ? work.projectId + ' · ' : '') + work.request).replace(/\s+/gu,' ').trim(),64,'…');
+                        const guidance = workRecoveryGuidance(work, locale, allowanceHold, live, 'work', allowanceUnsettled);
                         const originGuidance = workOriginGuidance(work, origin, originBlocked, locale);
-                        const picked = await choose([title, ...(refreshMessage ? [refreshMessage] : []), ...guidance,
-                            ...(originGuidance ? [originGuidance] : [])].join('\n'), options.map(([,label])=>label));
+                        const picked = await choose([title, moreOptions ? t('workRecovery.more') : request, ...(refreshMessage ? [refreshMessage] : []), ...guidance,
+                            ...(originGuidance ? [originGuidance] : []), t('workRecovery.nextStep',{action:available.get(primary)!})].join('\n'), visible.map(([,label])=>label));
                         refreshMessage = undefined;
-                        const action = options.find(([,label])=>label===picked)?.[0];
+                        const action = visible.find(([,label])=>label===picked)?.[0];
                         current();
+                        if (!action && moreOptions) { moreOptions = false; continue; }
                         if (!action || action === 'back')
                             return 'cancelled';
                         if (action === 'browse')
@@ -164,16 +211,28 @@ export function workCommands(host: WorkHost): HostCommand[] {
                         const refreshed = read();
                         if (!refreshed)
                             return unavailable();
-                        const { work: latest, entry: {origin: latestOrigin, live: latestLive, allowanceHold: latestAllowanceHold, runtime: latestRuntime} } = refreshed;
+                        const { work: latest, entry: {origin: latestOrigin, live: latestLive, allowanceHold: latestAllowanceHold, allowanceUnsettled: latestAllowanceUnsettled, allowanceExtension: latestAllowanceExtension, runtime: latestRuntime} } = refreshed;
                         if (!isDeepStrictEqual(workMenuSource(latest), workMenuSource(work)) ||
                             !isDeepStrictEqual(workOriginLifecycle(latestOrigin), workOriginLifecycle(origin)) ||
                             latestLive !== live || latestAllowanceHold !== allowanceHold ||
+                            latestAllowanceUnsettled !== allowanceUnsettled ||
+                            !isDeepStrictEqual(latestAllowanceExtension,allowanceExtension) ||
                             latestRuntime !== runtime ||
-                            !isDeepStrictEqual(workRecoveryGuidance(latest, locale, latestAllowanceHold, latestLive), guidance)) {
+                            !isDeepStrictEqual(workRecoveryGuidance(latest, locale, latestAllowanceHold, latestLive, 'work', latestAllowanceUnsettled), guidance)) {
                             refreshMessage = t('workRecovery.workChanged');
                             continue;
                         }
                         work = latest;
+                        if (action === 'more' || action === 'overview') { moreOptions = action === 'more'; continue; }
+                        if (action === 'shared-work' && relatedWork) {
+                            const outcome = await inspect(relatedWork,false,t('workRecovery.backToOriginalWork'));
+                            if (outcome !== 'cancelled' || !host.isCurrent(target)) return outcome;
+                            continue;
+                        }
+                        if (action === 'allowance-hold' && allowanceExtension) {
+                            if (!await showAllowanceHold(allowanceExtension)) refreshMessage = t('workRecovery.workChanged');
+                            continue;
+                        }
                         if (action === 'activation') {
                             await host.show(t('workRecovery.activationPending'), ownerActivationGuidance(c.applicationHome(), work, locale));
                             continue;
@@ -389,9 +448,9 @@ export function workCommands(host: WorkHost): HostCommand[] {
                         }
                         if (action !== 'execution' && action !== 'resolution')
                             throw Error(t('workRecovery.actionUnknown'));
-                        const {snapshot: expected, unsettled} = c.inspectWorkAllowanceExtension(id);
-                        if (unsettled) {
-                            await host.show(t('workRecovery.allowanceHeld'), t('workRecovery.allowanceHeldBody', {id, lineage:expected.lineageRoot}));
+                        const extension = c.inspectWorkAllowanceExtension(id), {snapshot: expected} = extension;
+                        if (extension.unsettled) {
+                            if (!await showAllowanceHold(extension)) refreshMessage = t('workRecovery.workChanged');
                             continue;
                         }
                         const kind = action;

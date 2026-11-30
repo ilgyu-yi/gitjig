@@ -39,7 +39,7 @@ function resultSteps(draft,badCandidate){
   ...(badCandidate?[
    state(false,draft,['Task result','Publication, merge and current destination state are not inspected here.'],'\r',{unchanged:true}),
    state(false,draft,['Next step for this result'],'Inspect original work and recovery\r',{unchanged:true}),
-   state(false,draft,['Work recovery · #'],'\x1b',{unchanged:true}),
+   state(false,draft,['Work recovery · '],'\x1b',{unchanged:true}),
   ]:[]),
   state(false,draft,['Task result','Publication, merge and current destination state are not inspected here.'],'\x1b',{unchanged:true}),
  ];
@@ -59,10 +59,11 @@ async function journey(t,badCandidate=false){
  const configure=badCandidate?[]:[
   state(true,'',['Model: original'],'/ready\x1b\r',{baseline:true}),
   state(false,'/ready',['Next step · Prepare the project execution environment','Active runtime · not configured'],'\r',{unchanged:true}),
-  state(false,'/ready',['Runtime setup · staged values'],'Edit runtime fields\r',{unchanged:true}),
+  state(false,'/ready',['Runtime setup · staged values'],'More runtime options\r',{unchanged:true}),
+  state(false,'/ready',['Runtime setup · staged values · More runtime options'],'Edit runtime fields\r',{unchanged:true}),
   ...[['Docker executable',configured.dockerBinary],['Docker context',runtime.dockerContext],['Runtime image',runtime.image],
    ['Docker configuration directory',runtime.dockerConfigDirectory]].map(([label,value])=>state(false,'/ready',[label],'\x15'+value+'\r',{unchanged:true})),
-  state(false,'/ready',['Runtime setup · staged values'],'Review and save runtime\r',{unchanged:true}),
+  state(false,'/ready',['Runtime setup · staged values · More runtime options'],'Review and save runtime\r',{unchanged:true}),
   state(false,'/ready',['Review runtime setup before applying','Open settings confirmation'],'\r',{unchanged:true}),
   state(false,'/ready',['Explicit runtime setup action'],'Save and apply runtime\r',{unchanged:true}),
   state(false,'/ready',['Next step · Choose how to give your request',runtime.dockerContext],'Return to request\r',{unchanged:true}),
@@ -82,10 +83,10 @@ async function journey(t,badCandidate=false){
    state(true,'',['Task in progress','Running project check · value'],'',{selected:f.cid,waitFiles:[{path:check.running}]}),
    state(true,'',['Task in progress','Cleaning up after check · value'],'\x07p',{waitFiles:[{path:check.settling}],absent:['Running project check · value']}),
    state(true,coordinatorDraft,['Related work in progress: 1','Cleaning up after check · value'],'',{selected:f.other,releaseFile:check.settling+'.release'}),
-   state(true,coordinatorDraft,['Review-ready result recorded'],'\x07c',{selected:f.other,absent:['Related work in progress: 1','Cleaning up after check · value']}),
+   state(true,coordinatorDraft,['Recorded checks and review passed'],'\x07c',{selected:f.other,absent:['Related work in progress: 1','Cleaning up after check · value']}),
    state(false,coordinatorDraft,['Conversations'],f.cid+'\r',{selected:f.other}),
   ]:[],
-  state(true,'',[badCandidate?'Change blocked · /result for details and next steps':'Review-ready result recorded'],'/result\x1b\r',{baseline:true}),
+  state(true,'',[badCandidate?'Change blocked · /result for details and next steps':'Recorded checks and review passed'],'/result\x1b\r',{baseline:true}),
   ...resultSteps('',badCandidate),
   state(true,'',['Model: original'],'\x07',{unchanged:true}),
   state(false,'',['Commands · Ctrl+G'],'q',{unchanged:true}),
@@ -131,14 +132,14 @@ async function resumeCompletedWork(f,runtime,receipt){
   state(true,draft,['Model: original'],'\x15'+command+'\x1b\r',{baseline:true}),
   state(false,command,['Open resume confirmation'],'\r',{unchanged:true}),
   state(false,command,['Resume · P · #'],'Recover and resume this original work\r',{unchanged:true}),
-  state(true,command,['Finishing the current task'],'',{waitFiles:[{path:held}],releaseFile:held+'.release',absent:['Review-ready result recorded']}),
-  state(true,'',['Review-ready result recorded'],'/quit\x1b\r'),
+  state(true,command,['Finishing the current task'],'',{waitFiles:[{path:held}],releaseFile:held+'.release',absent:['Recorded checks and review passed']}),
+  state(true,'',['Recorded checks and review passed'],'/quit\x1b\r'),
  ]});
  assertSingleStatus(result.frames,'Finishing the current task');
 }
 test('actual CLI applies runtime and reaches review-ready in one session with real sandbox verification',{timeout:100000},async t=>{
  const {runtime,f,source,receipt,request,result}=await journey(t);
- const settled=assertSingleStatus(result.frames,'Review-ready result recorded · /result to inspect; publication and merge are separate');
+ const settled=assertSingleStatus(result.frames,'Recorded checks and review passed · /result to inspect; publication and merge are separate');
  const related=settled.frame.find(line=>line.startsWith('↓ Children ('));
  assert.ok(related,'Retained role conversations must be visible after work settles');
  assert.doesNotMatch(related,/Review-ready/);
@@ -198,7 +199,7 @@ test('actual source CLI refuses review-ready when the synthetic author repeatedl
   state(true,draft,['Model: original'],'\x15'+command+'\x1b\r',{baseline:true}),
   state(false,command,['Open resume confirmation'],'\r',{unchanged:true}),
   state(false,command,['Resume this original work'],'Resume this original work\r',{unchanged:true}),
-  state(true,'',['Review-ready result recorded'],'/result\x1b\r',{baseline:true}),
+  state(true,'',['Recorded checks and review passed'],'/result\x1b\r',{baseline:true}),
   ...resultSteps('',false),
   state(true,'',['Model: original'],'\x07',{unchanged:true}),
   state(false,'',['Commands · Ctrl+G'],'q',{unchanged:true}),

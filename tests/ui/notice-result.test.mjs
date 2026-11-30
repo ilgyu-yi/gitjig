@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {noticeResultPresentation} from '../../dist/ui/notice-result.js';
+import {uiText} from '../../dist/ui/i18n.js';
 
 const presentation = (result, locale = 'en') => noticeResultPresentation({resultId:'original-result', conversationId:'child', workId:'original-work',result},locale);
 const view = (result, locale) => presentation(result, locale).text;
@@ -55,6 +56,32 @@ test('a recorded usage limit keeps the exact inspection and displays only a boun
     ]) assert.doesNotMatch(summary(view(variant)), /Provider usage limit reported|Provider-reported reset:/);
 });
 
+test('both retained settlement holds take precedence over quota and historical readiness', () => {
+    const blocker = 'Original execution cleanup is unconfirmed';
+    const result = {kind:'governed-work-observation/v1',workId:'original-work',phase:'BLOCKED',reviewReady:false,
+        nextAction:'Retry before settling',recordedResult:{workId:'original-work',recordedPhase:'BLOCKED',
+            providerUsageLimitReset:1794020400,blocked:[blocker]}};
+    for (const locale of ['en','ko']) for (const state of ['UNKNOWN','QUARANTINED']) {
+        const held = uiText(locale,'task.resource.UNKNOWN');
+        const variants = [
+            {...result,state}, {...result,recordedResult:{...result.recordedResult,state}},
+            {...result,state,phase:'REVIEW_READY',reviewReady:true,blocked:[blocker]},
+        ];
+        for (const variant of variants) {
+            const [text, raw] = view(variant,locale).split('\n' + uiText(locale,'notice.rawDetails') + '\n',2);
+            assert.equal(text.split('\n')[0],held);
+            assert.ok(text.includes('/work original-work'));
+            assert.ok(text.includes(blocker));
+            assert.ok(!text.includes(uiText(locale,'delegated.ready')));
+            assert.ok(!text.includes('Retry before settling'));
+            assert.ok(!text.includes(uiText(locale,'planningFailure.quotaTitle')));
+            assert.deepEqual(JSON.parse(raw),variant);
+        }
+        const foreign = {...result,recordedResult:{...result.recordedResult,workId:'other-work',state}};
+        assert.equal(view(foreign,locale).split('\n')[0],uiText(locale,'delegated.blocked'));
+    }
+});
+
 test('an external outcome uses the exact operation and keeps uncertain facts distinct', () => {
     const result = {workId:'original-work',operationId:'original-operation',phase:'UNKNOWN'};
     assert.equal(presentation(result).command,'/repo operation original-operation original-work');
@@ -67,4 +94,24 @@ test('an external outcome uses the exact operation and keeps uncertain facts dis
     assert.doesNotMatch(summary(view({...result,workId:'other'})), /original-operation|\/repo|External/);
     assert.doesNotMatch(summary(view({...result,operationId:'unexpected\n/send'})), /\/repo|\/send|External/);
     assert.match(view({...result,runId:'other-run'}), /^Recorded outcome unavailable/);
+});
+
+test('an exact prepared PR handoff is presented as awaiting a maintainer merge', () => {
+    const result = {workId:'original-work',operationId:'original-operation',phase:'RESERVED',transportOutcome:null,
+        ownerHandoff:{url:'https://github.com/owner/repo/pull/12',baseRef:'main'}};
+    assert.match(view(result), /^Awaiting merge on GitHub/);
+    assert.match(view(result,'ko'), /^GitHub에서 병합 대기 중/);
+    assert.match(view({...result,transportOutcome:'uncertain'}), /^External outcome unconfirmed/);
+});
+
+test('a recorded unsent PR source diagnosis explains the next step in each language',()=>{
+    const result={workId:'original-work',operationId:'original-operation',phase:'REFUSED',transportOutcome:null,
+        sourceAdvanceRequired:{runId:'original-preparation'}};
+    assert.match(view(result),/^Recorded PR source needs an update/);
+    assert.match(summary(view(result)),/Synchronize the PR source/);
+    assert.match(view(result,'ko'),/^기록된 PR 소스 갱신 필요/);
+    assert.equal(presentation(result).command,'/repo operation original-operation original-work');
+    for(const variant of [{...result,transportOutcome:'uncertain'},{...result,phase:'UNKNOWN'},
+        {...result,sourceAdvanceRequired:{runId:''}},{...result,workId:'foreign'}])
+        assert.doesNotMatch(summary(view(variant)),/Recorded PR source needs an update|Synchronize the PR source/);
 });

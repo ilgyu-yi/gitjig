@@ -61,6 +61,7 @@ test('running public UI repairs a vanished runtime executable with ordinary fiel
  const steps=[
   {wait:'Model: not selected',releaseFile:trigger,send:''},
   {wait:'OWNED_RUNTIME_PREREQUISITE_REMOVED',assertDraft:'Keep runtime repair 한국어 draft',send:'\x15/setup runtime\x1b\r'},
+  {wait:'Runtime setup · staged',send:'More runtime options\r'},
   {wait:'Runtime setup · staged',send:'Edit runtime fields\r'},
   {wait:'Docker executable',send:'\x15/usr/bin/false\r'},
   {wait:'Docker context',send:'\x15owned-new-route\r'},
@@ -128,7 +129,7 @@ for(const locale of ['en','ko'])test('public '+locale+' setup repair reaches van
  ]);
  assert.ok(!proof.output.includes(ko?'환경을 저장하고 적용했습니다':'Runtime saved and applied'));
  assert.deepEqual(JSON.parse(await fs.readFile(f.file)),{version:1,runtime:{...f.runtime,dockerBinary:'/usr/bin/false'}});
- await f.run('normal-relaunch',[{wait:ko?'입력 · 대화 대기':'Model: not selected',assertDraft:'Retained setup-only 한국어 draft',queries:f.empty,send:'\x15/quit\x1b\r'}],['conversation','ui']);f.pass();
+ await f.run('normal-relaunch',[{wait:ko?'입력 · 새 대화':'Model: not selected',assertDraft:'Retained setup-only 한국어 draft',queries:f.empty,send:'\x15/quit\x1b\r'}],['conversation','ui']);f.pass();
 });
 for(const phase of ['picker','input'])test('public setup repair joins '+phase+' cancellation without writing saved setup',{timeout:15000},async t=>{
  const f=await settingsRepairWorld(t),steps=[{wait:'Startup settings · repair only',send:'Edit runtime settings\r'}];
@@ -261,7 +262,7 @@ for(const locale of ['en','ko'])test('public '+locale+' combined repair fixes bo
  const f=await settingsRepairWorld(t,locale,true),ko=locale==='ko';
  const refused=await f.run('both-startup-refusal',[],['conversation','ui'],{expectedExit:2,alternate:false});assert.ok(refused.output.includes('gitjig setup edit'));
  await f.run('combined-repair',combinedRepairSteps(f,locale));assert.deepEqual(JSON.parse(await fs.readFile(f.file)),{version:1,runtime:{...f.runtime,dockerBinary:'/usr/bin/false'},bridge:f.newBridge});
- await f.run('combined-normal-relaunch',[{wait:ko?'입력 · 대화 대기':'Model: not selected',assertDraft:'Retained setup-only 한국어 draft',queries:f.empty,send:'\x15/quit\x1b\r'}],['conversation','ui']);f.pass();
+ await f.run('combined-normal-relaunch',[{wait:ko?'입력 · 새 대화':'Model: not selected',assertDraft:'Retained setup-only 한국어 draft',queries:f.empty,send:'\x15/quit\x1b\r'}],['conversation','ui']);f.pass();
 });
 test('public combined repair discard after staging runtime keeps the exact broken original settings',{timeout:15000},async t=>{
  const f=await settingsRepairWorld(t,'en',true);await f.run('combined-discard',[...combinedRepairSteps(f).slice(0,10),
@@ -303,7 +304,7 @@ for(const locale of ['en','ko'])test('submitted '+locale+' combined repair repor
  if(ko)await fs.writeFile(path.join(f.home,'config/keybindings.json'),JSON.stringify({'tui.input.submit':'ctrl+t'}),{mode:0o600});
  const original=[{path:f.file,value:f.before.toString()}];
  const proof=await f.run('submitted-combined-discard',[
-  {wait:ko?'입력 · 대화 대기':'Model: not selected',send:'\x15'+draft+(ko?'':'\x1b')+submit},
+  {wait:ko?'입력 · 새 대화':'Model: not selected',send:'\x15'+draft+(ko?'':'\x1b')+submit},
   ...combinedRepairSteps(f,locale).slice(1,10),
   {wait:title,waitFiles:original,send:leave+'\r'},
   {wait:ko?'함께 편집한 내용을 저장하지 않고 나갈까요?':'Leave without saving combined changes?',send:(ko?'편집한 변경안 버리기':'Discard staged changes')+'\r'},

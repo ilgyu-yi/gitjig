@@ -90,7 +90,7 @@ test('terminal owns keybindings across reload/restart and keeps fixed hierarchy 
         { wait: 'Esc/f9 closes suggestions', assertDraft: '/', send: '\x1b[20~' },
         { wait: '/ready setup', assertDraft: '/', send: 'discarded\u0012/login openai api_key\u001b[27u\u001b[13u' },
         { wait: 'Secret input (hidden)', send: '\u001b' },
-        { wait: 'Account login cancelled; current stored credential: none', assertDraft: '/login openai api_key', send: '\u0012\u0007' },
+        { wait: 'Sign in cancelled · stored credential: none', assertDraft: '/login openai api_key', send: '\u0012\u0007' },
         { wait: 'Commands · Ctrl+G', send: '\u001b\u001b[1;2A' },
         { wait: '#' + parent.conversationId.slice(0, 8), assertDraft: '', expectedSelected: parent.conversationId, send: '/quit\u001b[27u\u001b[13u' },
     ];

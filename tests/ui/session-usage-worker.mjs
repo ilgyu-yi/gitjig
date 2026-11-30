@@ -47,27 +47,26 @@ try {
     const raw = await fs.readFile(seeded.file);
     await controller.close(); controller = await openController({ installationHome: home });
     const beforeView = controller.inspectConversation(cid), beforeChoice = controller.getConversationModelChoice(cid);
-    let labels, chosen;
+    let detail;
     const registry = new HostCommands(conversationCommands({ controller, resume: async () => 'cancelled', fork: async () => 'cancelled',
-        choose: async (_title, values) => { labels = values; return chosen; }, input: async () => undefined, copy: forbidden, notice() {} }));
-    assert.equal(await registry.execute('/session', cid), 'cancelled');
-    assert.match(labels.join('\n'), /476 total · 56 input · 84 output · 140 cache read · 196 cache write/);
-    assert.match(labels.join('\n'), /Recorded cost · 7/); assert.match(labels.join('\n'), /including copied context/);
-    assert.match(labels.join('\n'), /Current context · unavailable/);
-    assert.doesNotMatch(labels.join('\n'), /DUMMY_HISTORY_ONLY|native-forks|fixture-native|\/state\/|NON_AUTHORITY_FIXTURE/);
-    chosen = labels[0]; assert.equal(await registry.execute('/session', cid), 'completed');
+        isCurrent: () => true, locale: () => 'en', show: async (title, text, primary) => { assert.match(title, /Gitjig session/); assert.equal(primary, undefined); detail = text; }, input: async () => undefined, copy: forbidden, notice() {} }));
+    assert.equal(await registry.execute('/session', cid), 'completed');
+    assert.match(detail, /476 total · 56 input · 84 output · 140 cache read · 196 cache write/);
+    assert.match(detail, /Recorded cost · 7/); assert.match(detail, /includes copied context and other branches/);
+    assert.match(detail, /Current context unavailable/);
+    assert.doesNotMatch(detail, /DUMMY_HISTORY_ONLY|native-forks|fixture-native|\/state\/|NON_AUTHORITY_FIXTURE/);
     assert.deepEqual(controller.inspectConversation(cid), beforeView); assert.deepEqual(controller.getConversationModelChoice(cid), beforeChoice);
     assert.equal(controller.store.one('SELECT COUNT(*) AS n FROM conversation_inputs').n, 0);
     assert.equal(controller.store.one('SELECT COUNT(*) AS n FROM works').n, 0);
     assert.equal(controller.store.one('SELECT COUNT(*) AS n FROM runs').n, 0);
     assert.deepEqual(await fs.readFile(seeded.file), raw);
     const empty = controller.createConversation(); await registry.execute('/session', empty.conversationId);
-    assert.match(labels.join('\n'), /Recorded usage · unavailable \(no native history\)/);
+    assert.match(detail, /Recorded tokens unavailable · no native history/);
     // Real source read with a controlled asynchronous choice change must refuse before presentation.
     const read = controller.getConversationHistory.bind(controller); let shown = false;
     controller.getConversationHistory = async id => { const result = await read(id); await controller.setConversationModelChoice({ conversationId: id, expectedGeneration: 0, expectedRevision: 0, choice: { kind: 'unbound', reason: 'controlled drift' } }); return result; };
-    const stale = new HostCommands(conversationCommands({ controller, resume: async () => 'cancelled', fork: async () => 'cancelled', choose: async () => { shown = true; }, input: async () => undefined, copy: forbidden, notice() {} }));
-    await assert.rejects(stale.execute('/session', cid), /history or model changed/); assert.equal(shown, false);
+    const stale = new HostCommands(conversationCommands({ controller, resume: async () => 'cancelled', fork: async () => 'cancelled', isCurrent: () => true, locale: () => 'en', show: async () => { shown = true; }, input: async () => undefined, copy: forbidden, notice() {} }));
+    await assert.rejects(stale.execute('/session', cid), /Conversation changed during session inspection/); assert.equal(shown, false);
     controller.getConversationHistory = read;
     assert.equal(requests, 0);
     await fs.writeFile(path.join(root, 'usage-receipt.json'), JSON.stringify({ outcome: 'passed', requests, originalStats: { tokens: actual.tokens, cost: actual.cost }, cid, file: seeded.file }));

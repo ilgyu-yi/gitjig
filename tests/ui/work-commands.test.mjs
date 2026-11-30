@@ -4,8 +4,26 @@ import {registryWorld,workLedger} from '../controller/change-registry-fixture.mj
 import {uiText,uiCatalogues} from '../../dist/ui/i18n.js';
 import {HostCommands} from '../../dist/ui/host-commands.js';import {workCommands} from '../../dist/ui/work-commands.js';
 import {workAllowanceText} from '../../dist/ui/work-allowance-presentation.js';
+import {inspectWorkResumeEntry} from '../../dist/ui/work-resume-entry.js';
 import {scripted} from '../controller/effect-fixture.mjs';
-function command(f,choices,inputs=[],hooks={}){const notices=[],shown=[];const cid=f.c.createConversation().conversationId;let step=0;const registry=new HostCommands(workCommands({controller:f.c,isCurrent:()=>true,choose:async(title,rows)=>{const v=choices[step++];return typeof v==='function'?v(title,rows):rows.find(r=>r.startsWith(v??'IMPOSSIBLE'));},input:async()=>inputs.shift(),show:async(title,text,primary)=>{shown.push({title,text});await primary?.run();},notice:text=>notices.push(text),activate:async()=>assert.fail('Unexpected navigation'),...hooks}));return{run:argument=>registry.execute('/work '+argument,cid),cid,notices,shown};}
+// Existing mechanism tests explicitly enter optional controls; overview journeys
+// below use their own selectors so primary actions are tested as presented.
+function command(f,choices,inputs=[],hooks={}) {
+ const notices=[],shown=[],cid=f.c.createConversation().conversationId;
+ let step=0,optionalOpened=false;
+ const registry=new HostCommands(workCommands({controller:f.c,isCurrent:()=>true,
+  choose:async(title,rows)=>{
+   const value=choices[step],more=uiText(hooks.locale?.(cid)??'en','workRecovery.more');
+   if(value!==undefined&&!optionalOpened&&rows.includes(more)){optionalOpened=true;return more;}
+   step++;
+   if(typeof value==='function')return value(title,rows);
+   const matches=rows.filter(row=>row.startsWith(value??'IMPOSSIBLE'));
+   return value==='Back'?matches.at(-1):matches[0];
+  },input:async()=>inputs.shift(),show:async(title,text,primary)=>{shown.push({title,text});await primary?.run();},
+  notice:text=>notices.push(text),activate:async()=>assert.fail('Unexpected navigation'),...hooks}));
+ return {run:argument=>{optionalOpened=false;return registry.execute('/work '+argument,cid);},cid,notices,shown};
+}
+
 test('pending owner activation preserves the active-runtime resume and yields to uncertain cleanup', async t => {
     const f = await registryWorld(t), id = f.works[0].workId;
     f.c.store.run("UPDATE works SET data=json_set(data,'$.ownerRootActivation.state','PENDING') WHERE id=?", id);
@@ -28,6 +46,19 @@ test('pending owner activation preserves the active-runtime resume and yields to
         assert.equal(await h.run(id),'cancelled');
     }
     await c.close();
+});
+
+for(const locale of ['en','ko']) test('a cancelled work with an original unknown run offers inspection before continuation · '+locale,async t=>{
+ const f=await registryWorld(t),id=f.works[0].workId;
+ await f.c.cancelWork({workId:id});
+ f.c.store.run("UPDATE runs SET phase='UNKNOWN' WHERE work=?",id);
+ const view=f.c.inspectWorkRecovery(id);assert.equal(view.state,'CANCELLED');assert.equal(view.recoveryHold.kind,'settlement');
+ const entry=inspectWorkResumeEntry(f.c,view,true);assert.equal(entry.resumeAvailable,false);assert.equal(entry.activationGuide,false);
+ const before=workLedger(f.c),shown=[];
+ await command(f,[],[],{locale:()=>locale,choose:async(_title,rows)=>{shown.push(rows);return undefined;},execute:async()=>assert.fail('Inspection dispatched work')}).run(id);
+ assert.equal(shown[0][1],uiText(locale,'workRecovery.inspectRoute'));
+ assert.ok(!shown[0].includes(uiText(locale,'workRecovery.resumeRoute')));
+ assert.deepEqual(workLedger(f.c),before);
 });
 
 test('all-work registry includes actual ordinary work; paging and inspection do not consume or reset records',async t=>{
@@ -94,7 +125,7 @@ test('cancelled and stale forms leave the selected shared allowance intact; unkn
  const reserved=workLedger(f.c);
  const noAmount=command(f,['Extend shared execution allowance'],[],{input:async()=>assert.fail('A known shared reservation must stop before asking for an amount')});
  assert.equal(await noAmount.run(id),'cancelled');assert.deepEqual(workLedger(f.c),reserved);
- assert.equal(noAmount.shown.length,1);assert.equal(noAmount.shown[0].title,uiText('en','workRecovery.allowanceHeld'));
+ assert.equal(noAmount.shown.length,1);assert.ok(noAmount.shown[0].title.startsWith(uiText('en','workRecovery.allowanceHeld')));
  f.c.store.run('UPDATE budgets SET lim=?, reserved=? WHERE lineage=? AND kind=?',initial.limit,initial.reserved,id,'execution');
  const snapshot=f.c.inspectWorkAllowance(id);f.c.extendExecutionAllowance({workId:sibling,additional:1,reason:'Concurrent actual owner extension'});const stale=workLedger(f.c);assert.throws(()=>f.c.extendWorkAllowance({expected:snapshot,kind:'execution',additional:1,reason:'Old confirmation'}),/changed/);assert.deepEqual(workLedger(f.c),stale);
  const form=command(f,['Extend shared execution allowance',(_title,rows)=>rows[0]],[],{input:async(title)=>{if(title.startsWith('Additional')){f.c.extendExecutionAllowance({workId:sibling,additional:1,reason:'Concurrent extension while form open'});return '2';}return 'Owner confirmation from stale form';}});
@@ -112,8 +143,8 @@ test('closing a direct resolution allowance confirmation returns to the same wor
  const f=await registryWorld(t),id=f.works[0].workId,before=workLedger(f.c);
  let returned=false;
  const h=command(f,['Extend shared resolution allowance','Cancel',(title,rows)=>{
-  assert.ok(title.startsWith('Work recovery · #'+id));
-  assert.equal(rows[0],uiText('en','workRecovery.backToSource'));
+  assert.ok(title.includes(id)&&title.startsWith('Work recovery · '));
+  assert.equal(rows[0],uiText('en','workRecovery.backToSummary'));
   returned=true;
   return rows[0];
  }],['2','Review this bounded resolution extension']);
@@ -173,7 +204,8 @@ test('direct work Back and Escape close the exact review; browsing requires its 
   let registry=0;
   const h=command(f,[],[],{choose:async(title,rows)=>{
    if(title.startsWith('Work recovery')){
-    assert.equal(rows[0],uiText('en','workRecovery.backToSource'));
+    if(choice==='workRecovery.browseRegistry'&&rows.includes(uiText('en','workRecovery.more')))return uiText('en','workRecovery.more');
+    assert.equal(rows[0],uiText('en',choice==='workRecovery.browseRegistry'?'workRecovery.backToSummary':'workRecovery.backToSource'));
     return choice&&uiText('en',choice);
    }
    registry++;assert.match(title,/Original work and allowances/);return 'Close work registry';
@@ -227,6 +259,7 @@ for(const drift of ['menu','confirmation'])test('work recovery refuses a changed
  const f=await registryWorld(t),id=f.works[0].workId;let h,inputs=0;
  h=command(f,[],[],{choose:async(title,rows)=>{
   if(title.startsWith('Work recovery')){
+   if(rows.includes(uiText('en','workRecovery.more')))return uiText('en','workRecovery.more');
    if(drift==='menu'){const l=f.c.getConversationLanguage(h.cid);f.c.setConversationLanguage({conversationId:h.cid,expectedGeneration:0,expectedRevision:l.revision,replyLanguage:'ko'});}
    return rows.find(row=>row.startsWith('Extend shared execution'));
   }
@@ -238,10 +271,10 @@ for(const drift of ['menu','confirmation'])test('work recovery refuses a changed
 test('Korean work recovery keeps localized navigation and original command operands',async t=>{
  const f=await registryWorld(t),id=f.works[0].workId;let executed;
  const h=command(f,[],[],{locale:()=> 'ko',choose:async(title,rows)=>{
-  assert.match(title,/작업 복구/);assert.ok(rows.includes('보존된 작업과 한도 보기'));
-  assert.ok(rows.some(row=>row.includes('계속하기 검토')&&row.endsWith('/change resume '+id)));
-  assert.ok(rows.some(row=>row.includes('변경 내역 확인')&&row.endsWith('/change inspect '+id)));
-  return rows.find(row=>row.includes('계속하기 검토')&&row.endsWith('/change resume '+id));
+  assert.match(title,/작업 복구/);
+  assert.equal(rows[1],uiText('ko','workRecovery.resumeRoute'));
+  assert.ok(!rows.some(row=>row.includes('/change ')));
+  return uiText('ko','workRecovery.resumeRoute');
  },execute:async(...args)=>{executed=args;return 'completed';}});
  const before=workLedger(f.c);assert.equal(await h.run(id),'completed');assert.equal(executed[0],'/change resume '+id);assert.equal(executed[1],h.cid);assert.deepEqual(workLedger(f.c),before);
 });
@@ -262,8 +295,10 @@ test('cancelling a managed resume from an explicit work ID returns to that work 
 test('Korean shared allowance confirmation retains counters and changes only the selected limit',async t=>{
  const f=await registryWorld(t),id=f.works[0].workId,before=f.c.inspectWorkAllowance(id);let choices=0;
  const h=command(f,[],['3','Owner 한국어 exact reason'],{locale:()=> 'ko',choose:async(title,rows)=>{
+  if(rows.includes(uiText('ko','workRecovery.more')))return uiText('ko','workRecovery.more');
   if(choices++===0)return uiText('ko','workRecovery.resolution');
-  if(choices===3){assert.ok(title.includes(id));assert.ok(title.includes(uiText('ko','workRecovery.extended',{kind:uiText('ko','workRecovery.resolutionKind')})));return rows[0];}
+  if(choices===3){assert.ok(title.includes(id));assert.ok(title.includes(uiText('ko','workRecovery.extended',{kind:uiText('ko','workRecovery.resolutionKind')})));return uiText('ko','workRecovery.backToSource');}
+  if(choices>3)return undefined;
   assert.match(title,/해결 한도 늘리기/);const review=JSON.parse(h.shown.map(page=>page.text).join(''));assert.deepEqual(review.change.before,before.resolution);assert.equal(review.change.after.limit,before.resolution.limit+3);return rows.find(row=>row.includes('3회 추가'));
  }});
  assert.equal(await h.run(id),'completed');const after=f.c.inspectWorkAllowance(id);assert.deepEqual(after.execution,before.execution);assert.equal(after.resolution.limit,before.resolution.limit+3);assert.equal(after.resolution.consumed,before.resolution.consumed);assert.equal(after.resolution.reserved,before.resolution.reserved);assert.match(h.notices[0],/공유 해결 한도 증가 완료/);
@@ -271,20 +306,22 @@ test('Korean shared allowance confirmation retains counters and changes only the
 test('ambiguous translated work actions refuse before choice or dispatch',async t=>{
  const f=await registryWorld(t),id=f.works[0].workId,key='workRecovery.details',old=uiCatalogues.ko[key],before=workLedger(f.c);
  uiCatalogues.ko[key]=uiCatalogues.ko['workRecovery.execution'];
- try{const h=command(f,[],[],{locale:()=> 'ko',choose:async()=>assert.fail('Ambiguous choice must not open'),execute:async()=>assert.fail('Ambiguous choice must not dispatch')});await assert.rejects(h.run(id),/구분할 수 없습니다/);assert.deepEqual(workLedger(f.c),before);}finally{uiCatalogues.ko[key]=old;}
+ try{const h=command(f,[],[],{locale:()=> 'ko',choose:async(_title,rows)=>{assert.ok(rows.includes(uiText('ko','workRecovery.more')),'Ambiguous optional choices must not open');return uiText('ko','workRecovery.more');},execute:async()=>assert.fail('Ambiguous choice must not dispatch')});await assert.rejects(h.run(id),/구분할 수 없습니다/);assert.deepEqual(workLedger(f.c),before);}finally{uiCatalogues.ko[key]=old;}
 });
 
 for(const locale of ['en','ko'])test(locale+' allowance confirmation follows complete exact review and defaults to no change at 80 columns',async t=>{
  const {HostPicker}=await import('../../dist/ui/host-picker.js'),{initTheme}=await import('@earendil-works/pi-coding-agent'),{stripTerminalSequences}=await import('@earendil-works/pi-tui');initTheme('dark',false);
  const f=await registryWorld(t),id=f.works[0].workId,expected=f.c.inspectWorkAllowance(id),pages=[];let choices=0;
  const h=command(f,[],['100','Exact owner reason 한국어'],{locale:()=>locale,show:async(title,text,primary)=>{pages.push({title,text});await primary?.run();},choose:async(title,rows)=>{
+  if(rows.includes(uiText(locale,'workRecovery.more')))return uiText(locale,'workRecovery.more');
   choices++;
   if(choices===1)return uiText(locale,'workRecovery.execution');
   if(choices===3){
-   assert.ok(title.startsWith(uiText(locale,'workRecovery.title',{id,state:''})));
-   assert.equal(rows[0],uiText(locale,'workRecovery.backToSource'));
-   return rows[0];
+   assert.ok(title.startsWith(uiText(locale,'workRecovery.title',{id,state:f.c.inspectWork(id).state})));
+   assert.equal(rows[0],uiText(locale,'workRecovery.backToSummary'));
+   return uiText(locale,'workRecovery.backToSource');
   }
+  if(choices>3)return undefined;
   assert.ok(pages.length,'Complete proposed operands must be offered before confirmation');
   const review=JSON.parse(pages.map(p=>p.text).join(''));assert.deepEqual(review.original,expected);assert.equal(review.reason,'Exact owner reason 한국어');assert.deepEqual(review.change.before,expected.execution);assert.deepEqual(review.change.after,{...expected.execution,limit:expected.execution.limit+100});assert.equal(review.change.additional,100);assert.equal(review.change.kind,'execution');assert.equal(review.familyPreview.total,expected.family.count);assert.equal(review.familyPreview.shown,expected.family.workIds.length);assert.equal(review.familyPreview.omitted,expected.family.count-expected.family.workIds.length);
   assert.equal(rows[0],uiText(locale,'workRecovery.cancel'));assert.equal(rows.length,2);
@@ -304,9 +341,9 @@ test('held managed work refreshes changed guidance before routing a selection',a
    assert.equal(rows[0],uiText(locale,'workRecovery.backToSource'));
    if(menus===1){
     assert.match(title,/Cannot verify the original check/);
-    assert.equal(title.split('\n').length,3);
+    assert.equal(title.split('\n').length,4);
     assert.ok(!title.includes('\x1b[31m'));
-    assert.ok(title.length<320);
+    assert.ok(title.length<420);
     const picker=new HostPicker(title,rows,()=>{},()=>{},()=>8,locale);
     const lines=picker.render(55);picker.dispose();
     assert.ok(lines.some(line=>line.includes(rows[0])));
@@ -314,7 +351,7 @@ test('held managed work refreshes changed guidance before routing a selection',a
     blocker('Original check record has changed');
     const latest=f.c.inspectWorkRecovery(id);
     assert.equal(latest.epoch,original.epoch);assert.equal(latest.recordedPhase,original.recordedPhase);
-    return uiText(locale,'workRecovery.inspectRoute',{id});
+    return uiText(locale,'workRecovery.more');
    }
    assert.ok(title.includes(uiText(locale,'workRecovery.workChanged')));
    assert.match(title,/Original check record has changed/);
@@ -324,7 +361,7 @@ test('held managed work refreshes changed guidance before routing a selection',a
  const uncertain=command(f,[(title,rows)=>{
   assert.ok(title.includes('Cleanup or settlement is unconfirmed.'));
   assert.ok(!title.includes('Original check record has changed'));
-  assert.equal(rows[0],uiText('en','workRecovery.backToSource'));
+  assert.equal(rows[0],uiText('en','workRecovery.backToSummary'));
  }]);
  assert.equal(await uncertain.run(id),'cancelled');
 });
@@ -367,7 +404,7 @@ for(const change of ['lifecycle-before-choice','source-during-reclaim','navigati
   if(change==='deleted'){
    assert.ok(_title.includes(label('workRecovery.originDeleted',{conversation:cid})));
    assert.ok(!rows.includes(label('workRecovery.reviewArchivedOrigin')));
-   return rows[0];
+   return undefined;
   }
   return label('workRecovery.reviewArchivedOrigin');
  };
@@ -387,7 +424,7 @@ for(const change of ['lifecycle-before-choice','source-during-reclaim','navigati
   };
  }
  let navigation=0;
- const h=command(f,[first,confirm],[],{activate:async target=>{
+ const h=command(f,change==='deleted'?[first]:[first,confirm],[],{activate:async target=>{
   navigation++;
   assert.equal(change,'navigation-after-commit');
   assert.equal(target,cid);
@@ -424,7 +461,7 @@ test('work recovery refreshes an allowance hold and promotes only the required e
    assert.equal(f.c.inspectChangeContinuationPrerequisites(id).allowanceHold,'resolution');
    assert.ok(title.includes(display('workRecovery.workChanged')));
    assert.ok(title.includes('Before resuming, choose '+extend));
-   assert.deepEqual(rows.slice(0,2),[display('workRecovery.backToSource'),extend]);
+   assert.deepEqual(rows.slice(0,2),[display('workRecovery.backToSummary'),extend]);
    assert.equal(rows.filter(row=>row===extend).length,1);
    assert.ok(rows.includes(display('workRecovery.execution')));
    assert.ok(!rows.includes(resume));
@@ -468,7 +505,7 @@ for(const closeOn of [1,2])test('Escape on allowance review page '+closeOn+' ret
  const f=await registryWorld(t),id=f.works[0].workId,before=workLedger(f.c);
  let pages=0,returned=false;
  const h=command(f,['Extend shared execution',(title,rows)=>{
-  assert.ok(title.startsWith('Work recovery · #'+id));
+  assert.ok(title.includes(id)&&title.startsWith('Work recovery · '));
   returned=true;
   return undefined;
  }],['1','x'.repeat(33000)],{show:async(_title,_text,primary)=>{
@@ -491,7 +528,7 @@ for(const drift of ['other-budget','hidden-family'])for(const during of ['page',
   else s.run('UPDATE works SET lineage=? WHERE id=?','controlled-other-lineage','preview-member-0');
   const current=f.c.inspectWorkAllowance(id);assert.equal(current.epoch,expected.epoch);assert.deepEqual(current.family.workIds,expected.family.workIds);assert.equal(current.family.latestPosition,expected.family.latestPosition);afterExternal=workLedger(f.c);
  };
- const h=command(f,[],['1','x'.repeat(33000)],{choose:async(_title,rows)=>{choices++;if(choices===1)return uiText('en','workRecovery.execution');assert.equal(during,'confirmation','Changed page cannot reach confirmation');mutate();return rows[1];},show:async(_title,_text,primary)=>{shown++;if(during==='page')mutate();await primary?.run();}});
+ const h=command(f,[],['1','x'.repeat(33000)],{choose:async(_title,rows)=>{if(rows.includes(uiText('en','workRecovery.more')))return uiText('en','workRecovery.more');choices++;if(choices===1)return uiText('en','workRecovery.execution');assert.equal(during,'confirmation','Changed page cannot reach confirmation');mutate();return rows[1];},show:async(_title,_text,primary)=>{shown++;if(during==='page')mutate();await primary?.run();}});
  await assert.rejects(h.run(id),/changed/);assert.equal(choices,during==='page'?1:2);if(during==='page')assert.equal(shown,1,'Changed source stops before a later exact page');else assert.ok(shown>1);assert.deepEqual(workLedger(f.c),afterExternal);
 });
 test('unsafe proposed allowance refuses before requesting a reason or displaying a rounded limit',async t=>{
@@ -518,9 +555,10 @@ test('unreadable work can be left without losing its older registry page',async 
    }
    if(step===2)return rows.find(row=>row.includes('#'+broken));
    if(step===4)return rows.find(row=>row.includes('#'+healthy));
-   if(step===5)return 'Inspect retained work and limits';
-   if(step===6)return 'Back to work registry';
-   assert.equal(step,7);
+   if(step===5)return uiText('en','workRecovery.more');
+   if(step===6)return 'Inspect retained work and limits';
+   if(step===7)return 'Back to work registry';
+   assert.equal(step,8);
    return 'Close work registry';
   },
   show:async(title,text)=>shown.push({title,text}),

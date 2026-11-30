@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {initTheme} from '@earendil-works/pi-coding-agent';
-import {TuiAltScreen} from '@earendil-works/pi-tui';
+import {Input,TuiAltScreen} from '@earendil-works/pi-tui';
 import {productInput} from '../../dist/ui/product-input.js';
 import {createNativeEditorFactory} from '../../dist/ui/native-editor.js';
 const terminal={columns:100,rows:32,kittyProtocolActive:false,start(){},stop(){},async drainInput(){},write(){},moveBy(){},hideCursor(){},showCursor(){},clearLine(){},clearFromCursor(){},clearScreen(){},setTitle(){},setProgress(){},setProgramStatus(){}};
@@ -20,4 +20,29 @@ test('initialization cannot trigger remapped End/CtrlE controls or reinterpret c
     const input=productInput('Default','value',value=>values.push(value),()=>assert.fail('Initialization cancelled'),screen);
     assert.deepEqual(values,[]);input.handleInput('x');input.handleInput('\r');assert.deepEqual(values,['valuex']);
     for(const value of ['line\nbreak','tab\tvalue','\x1b[201~\r','value\u2028more','\u0085'])assert.throws(()=>productInput('Rejected',value,()=>assert.fail('Submitted'),()=>{},screen),/single-line form/);
+});
+
+for(const rejected of ['first\nsecond','첫 줄\r\n다음 줄','first\tcolumn','unsafe\x1bvalue'])test('literal text forms reject pasted '+JSON.stringify(rejected)+' before normalization or submission',()=>{
+    initTheme('dark',false);createNativeEditorFactory();
+    const screen=new TuiAltScreen(terminal,true),values=[],issue='Use one literal line';
+    const form=productInput('Goal','BEFORE',value=>values.push(value),()=>assert.fail('Paste cancelled'),screen,undefined,issue);
+    const field=form.children.find(component=>component instanceof Input);
+    form.handleInput('\x1b[200~'+rejected+'\x1b[201~');
+    assert.equal(field.getValue(),'BEFORE');assert.ok(form.render(40).join('\n').includes(issue));
+    for(const input of ['\r','\n','\x1b[D','\r'])form.handleInput(input);
+    assert.deepEqual(values,[],'Neither confirmation nor cursor movement can accept the former value');
+    form.handleInput('X');assert.equal(field.getValue(),'BEFORXE');
+    assert.ok(!form.render(40).join('\n').includes(issue));
+    form.handleInput('\r');assert.deepEqual(values,['BEFORXE']);
+});
+
+test('a safe literal paste replaces its warning and cancellation stays available',()=>{
+    initTheme('dark',false);createNativeEditorFactory();
+    const screen=new TuiAltScreen(terminal,true),values=[];let cancelled=0;
+    const create=()=>productInput('Goal','Original',value=>values.push(value),()=>cancelled++,screen,undefined,'One line only');
+    let form=create();form.handleInput('\x1b[200~bad\tvalue\x1b[201~');form.handleInput('\x1b');
+    assert.equal(cancelled,1);assert.deepEqual(values,[]);
+    form=create();form.handleInput('\x1b[200~bad\nvalue\x1b[201~');
+    form.handleInput('\x1b[200~ · 한글\x1b[201~');form.handleInput('\r');
+    assert.deepEqual(values,['Original · 한글']);
 });

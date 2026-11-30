@@ -348,7 +348,7 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
                 const manager = settings.manager();
                 const defaults: Record<string, unknown> = {
                     defaultThinkingLevel: manager.getDefaultThinkingLevel() ?? 'off', modelThinkingLevels: manager.getAllModelThinkingLevels(), enabledModels: manager.getEnabledModels() ?? [],
-                    theme: manager.getTheme() ?? 'dark', hideThinkingBlock: manager.getHideThinkingBlock(), editorPaddingX: manager.getEditorPaddingX(),
+                    theme: manager.getTheme() ?? 'dark', hideThinkingBlock: manager.getSettings().hideThinkingBlock ?? true, editorPaddingX: manager.getEditorPaddingX(),
                     autocompleteMaxVisible: manager.getAutocompleteMaxVisible(), fullscreenCopyOnSelect: manager.getFullscreenCopyOnSelect(),
                     fullscreenScrollbar: manager.getFullscreenScrollbar(), fullscreenWheelScrollLines: manager.getFullscreenWheelScrollLines(),
                     steeringMode: manager.getSteeringMode(), followUpMode: manager.getFollowUpMode(),

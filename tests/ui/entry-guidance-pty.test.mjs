@@ -6,14 +6,36 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 const execute = promisify(execFile);
+
+for (const locale of ['en','ko']) for (const columns of [40,80]) test(`first conversation keeps one setup explanation and the composer visible · ${locale} · ${columns}`,{timeout:14000},async t=>{
+    const root=await temporaryDirectory('first-conversation-screen'),home=path.join(root,'home');
+    const file=path.join(root,'driver.json'),output=file+'.terminal',observation=file+'.current';
+    let passed=false;
+    t.after(async()=>{if(passed)await fs.rm(root,{recursive:true,force:true});else t.diagnostic('Retained first conversation screen '+root);});
+    const ko=locale==='ko',model=ko?'모델: 선택되지 않음':'Model: not selected';
+    const title=ko?'새 대화':'New conversation';
+    const setup=ko?'전송 전 설정 필요':'Setup needed before sending';
+    await fs.writeFile(file,JSON.stringify({
+        command:[process.execPath,'--import',path.resolve('tests/ui/inspection-pty-observer.mjs'),path.resolve('dist/cli/entry.js')],
+        env:{HOME:root,GITJIG_HOME:home,PATH:path.dirname(process.execPath),TERM:'xterm-256color',LANG:ko?'ko_KR.UTF-8':'en_US.UTF-8',NODE_OPTIONS:'',NODE_PATH:'',GITJIG_RESULT_OBSERVATION:observation},
+        columns,rows:18,output,observation,timeoutSeconds:8,database:path.join(home,'state/controller.sqlite'),
+        steps:[{wait:model,frame:{contains:[title,model,setup],excludes:['Control conversation','Blocked: no model selected','진행 불가: 모델 미선택'],editorFocused:true,draft:''},send:'\x07q'}],
+    }));
+    const receipt=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:11000,maxBuffer:2**20})).stdout);
+    assert.equal(receipt.exitCode,0);assert.equal(receipt.stages,1);assert.equal(receipt.terminalRestored,true);
+    const frame=JSON.parse(await fs.readFile(output+'.frame-0.json','utf8')).frame.join('\n');
+    assert.equal(frame.split(setup).length-1,1);
+    passed=true;
+});
+
 function entryMessage(mode) {
     switch (mode) {
-        case 'model': return 'Blocked: no model selected';
-        case 'runtime':
+        case 'model': return 'Model: not selected';
+        case 'runtime': return 'Set up the project runtime';
         case 'managed-runtime': return 'Blocked: project runtime is not active';
-        case 'account':
+        case 'account': return 'Connect account';
         case 'managed-account': return 'Blocked: account missing';
-        case 'broken': return 'Blocked: account configuration unavailable';
+        case 'broken': return 'Inspect account settings';
         default: return 'Model: fixture';
     }
 }
@@ -36,8 +58,8 @@ function entrySteps(mode, wait, secret) {
         case 'account': return [
             { wait, send: '/login openai api_key\r' },
             { wait: 'Secret input (hidden)', send: secret + '\r' },
-            { wait: 'Account login stored', assertStored: true, send: '/logout openai\r' },
-            { wait: 'Blocked: account missing', assertStored: false, send: '/quit\r' },
+            { wait: 'Sign-in saved', assertStored: true, send: '/logout openai\r' },
+            { wait: 'Connect account', assertStored: false, send: '/quit\r' },
         ];
         case 'managed-runtime': return [
             { wait, send: '/ready\r' },
@@ -115,14 +137,14 @@ test('entry explains actual missing settings while an unbound configured convers
             assert.equal(actual.inputs[0].state, 'CONSUMED');
             assert.equal(actual.inputs[0].text, 'Begin working');
             assert.ok(!screen.includes('Blocked:'));
-            assert.ok(!screen.includes('Start with /ready'));
+            assert.ok(!screen.includes('Type a question or describe'));
             assert.ok(!screen.includes('Setup and next actions'));
         }
         else if (mode === 'literal') {
             assert.equal(actual.calls, 0);
             assert.equal(actual.works, 0);
             assert.ok(!screen.includes('Blocked:'));
-            assert.ok(!screen.includes('Start with /ready'));
+            assert.ok(!screen.includes('Type a question or describe'));
         }
         else {
             assert.equal(actual.calls, 0);

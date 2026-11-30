@@ -941,7 +941,7 @@ async function main(args: readonly string[]): Promise<number> {
                     resetRequest = { handoff, locale, conversation, continuation: startup.continuationArguments(restartArguments) };
                 }, controller, ...(model ? { model } : {}), models, conversationId, signal: abort.signal,
                     ...(options.has('command-key') ? { commandKey: options.get('command-key') as CommandKey } : {}),
-                    ...(retained ? { restoreView: true, entryNotice: 'Reopened retained conversation · no work resumed · /resume selects another' } : {}),
+                    ...(retained ? { restoreView: true } : {}),
                     retention: { completedLimit: completedViewLimit, idleGraceMs: viewIdleGraceMs },
                 });
                 if (resetRequest) {

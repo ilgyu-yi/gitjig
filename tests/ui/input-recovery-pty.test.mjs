@@ -71,8 +71,9 @@ for(const locale of ['en','ko'])test('retained input preserves the exact review 
         typed(false,inputCommand,[uiText(locale,'input.recoveryList'),original],'\r'),
         typed(false,inputCommand,[uiText(locale,'input.recoveryOpenActions'),original],'\r'),
         typed(false,inputCommand,[uiText(locale,'input.recoveryRuntimeRequired')],uiText(locale,'requestSetup.openRuntime')+'\r'),
+        typed(false,inputCommand,[runtime('title')],runtime('more')+'\r'),
         typed(false,inputCommand,[runtime('title')],runtime('edit')+'\r'),
-        typed(false,inputCommand,[runtime('dockerField')],'/usr/bin/false\r'),
+        typed(false,inputCommand,[runtime('dockerField')],'\x15/usr/bin/false\r'),
         typed(false,inputCommand,[runtime('contextField')],'RETAINED_INPUT_RUNTIME\r'),
         typed(false,inputCommand,[runtime('imageField')],'sha256:'+'e'.repeat(64)+'\r'),
         typed(false,inputCommand,[runtime('configField')],'\r'),
@@ -85,7 +86,7 @@ for(const locale of ['en','ko'])test('retained input preserves the exact review 
         typed(false,draft,[review,original],'\r'),
         typed(false,draft,[uiText(locale,'input.recoveryOpenActions'),original],'\r'),
         typed(false,draft,[uiText(locale,'input.recoveryModelRequired'),uiText(locale,'input.recoveryChooseModel')],uiText(locale,'input.recoveryWithdraw')+'\r'),
-        {editorFocused:true,draft,contains:[withdrawn,setupBlockers[0]],absent:[hint,keep],send:'\x07q'},
+        {editorFocused:true,draft,contains:[withdrawn,uiText(locale,'model.unselected'),ready],absent:[hint,keep],send:'\x07q'},
     ];
     const entry=process.env.GITJIG_TEST_CLI_ENTRY??path.resolve('dist/cli/entry.js');
     const moduleGuard=process.env.GITJIG_UI_MODULE_GUARD?['--import',process.env.GITJIG_UI_MODULE_GUARD]:[];
@@ -196,7 +197,7 @@ test('Korean original terminal opens the exact work for an unreconciled request 
         assert.equal(controller.inspectConversationInputs(cid)[0].interruptedBoundary,'modelAttempt');
     }finally{await controller.close();}
     const observation=path.join(root,'current'),output=path.join(root,'terminal'),file=path.join(root,'terminal.json');
-    const workTitle='작업 복구 · #'+work;
+    const workTitle=uiText('ko','workRecovery.title',{state:'UNKNOWN',id:work});
     const step=(editorFocused,contains,send,extra={})=>({editorFocused,draft,contains,send,unchanged:true,...extra});
     const steps=[
         step(true,['요청 전달 여부를 확인할 수 없음 · 1개','/inputs'],'\x07/',{
@@ -211,8 +212,10 @@ test('Korean original terminal opens the exact work for an unreconciled request 
         step(false,['전달 상태 확인 필요','기존 작업 확인',original],'\r',{
             absent:['복구 동작 열기','원래 요청 다시 시도','원래 요청 이어서 실행','원래 요청 철회'],
         }),
+        step(false,[workTitle,'작업 추가 옵션'],'작업 추가 옵션\r'),
         step(false,[workTitle,'보존된 작업과 한도 보기'],'보존된 작업과 한도 보기\r'),
         step(false,['원래 작업 · 조회만 수행',work,original],'\x1b'),
+        step(false,[workTitle],'\x1b'),
         step(false,[workTitle],'\x1b'),
         step(false,['전달 상태 확인 필요','기존 작업 확인',original],'\x1b'),
         step(false,['보관된 요청 확인',original],'\x1b'),
@@ -374,7 +377,8 @@ process.on('exit',()=>{if(denied) process.exitCode=1;});
         {wait:uiText('en','input.recoveryBlockedDraft'),assertDraft:draft,queries:original,send:'\r'},
         {wait:'Open recovery actions',assertDraft:draft,queries:original,send:'\r'},
         {wait:'Correct the Docker context',assertDraft:draft,queries:original,send:'Correct the Docker context\r'},
-        {wait:uiText('en','runtime.currentDraft'),assertDraft:draft,send:'Edit runtime fields\r'},
+        {wait:uiText('en','runtime.currentDraft'),assertDraft:draft,send:'More runtime options\r'},
+        {wait:uiText('en','runtime.title'),assertDraft:draft,send:'Edit runtime fields\r'},
         {wait:'Docker executable',send:'\r'},
         {wait:'Docker context',send:'\x15corrected\r'},
         {wait:'Runtime image',send:'\r'},
@@ -672,7 +676,7 @@ ApplicationModels.prototype.resolve = async function (...args) {
     config.steps = [
         { wait: '/ready setup', send: 'Keep my project request\x1b\r' },
         {
-            wait: 'Request not sent · your text is kept',
+            wait: 'Runtime setup · staged values',
             assertDraft: 'Keep my project request',
             expectedInputs: 1,
             queries: [{ sql: 'SELECT COUNT(*) FROM runs', rows: [[3]] }],
@@ -717,8 +721,9 @@ ApplicationModels.prototype.resolve = async function (...args) {
         { wait: retainedEntry, assertDraft: separate, queries: pending(4), send: '\r' },
         { wait: 'Open recovery actions', assertDraft: separate, queries: pending(4), send: '\r' },
         { wait: 'Execution runtime is required before retry', send: 'Configure execution runtime\r' },
+        { wait: 'Runtime setup · staged', send: 'More runtime options\r' },
         { wait: 'Runtime setup · staged', send: 'Edit runtime fields\r' },
-        { wait: 'Docker executable', send: '/usr/bin/false\r' },
+        { wait: 'Docker executable', send: '\x15/usr/bin/false\r' },
         { wait: 'Docker context', send: 'REPAIRED\r' },
         { wait: 'Runtime image', send: image + '\r' },
         { wait: 'Docker configuration directory', send: '\r' },

@@ -68,12 +68,12 @@ for(const {navigate,locale,missingResult,cleanupUnknown,cancelled,nested,unreada
  const quotaNote=locale==='ko'?copy('planningFailure.quotaUnknownReset'):copy('planningFailure.quotaReset',{reset:''}).trim();
  const executionKind=copy('workRecovery.executionKind');
  const quotaConfirmation=copy('workRecovery.confirmAllowance',{kind:executionKind,additional:1});
- const quotaActions=[pick(quotaNote,'\r'),pick(copy('delegated.ownerActions'),'\x1b[B\r'),pick(copy('workRecovery.title',{id:'',state:''}).split('#')[0].trim(),
+ const quotaActions=[pick(quotaNote,'\r'),pick(copy('delegated.ownerActions'),'\x1b[B\r'),pick(copy('workRecovery.title',{id:'',state:''}).split(' · ')[0],
   copy('workRecovery.execution')+'\r'),
   pick(copy('workRecovery.additional',{kind:executionKind,available:0}),'1\r'),
   pick(copy('workRecovery.allowanceReason'),'Nested allowance review\r'),
   pick(copy('review.openConfirmation'),'\r'),pick(quotaConfirmation,'\x1b'),
-  pick(copy('workRecovery.title',{id:'',state:''}).split('#')[0].trim(),'\x1b'),pick(copy('result.openActions'),'\x1b')];
+  pick(copy('workRecovery.title',{id:'',state:''}).split(' · ')[0],'\x1b'),pick(copy('result.openActions'),'\x1b')];
  const delivery=copy('pane.waitResumedFailure');
  const blockedTitle=copy(nested?'delegated.nestedContinuationBlocked':'delegated.continuationBlocked');
  const blockedNext=copy(dependencyBlocked==='profile'?
@@ -109,7 +109,7 @@ for(const {navigate,locale,missingResult,cleanupUnknown,cancelled,nested,unreada
   ...(quota?quotaActions:unreadableLive?unavailableActions
    :missingResult?[pick(copy('result.back'),copy(cancelled?'task.awaitedCancelled':cleanupUnknown?'workRecovery.settlementUnconfirmed':'task.awaitedUnavailable')+'\r'),
    pick(cancelled?copy('delegated.ownerCancellation').split('.')[0]:copy('delegated.waitWithoutResult'),'\r'),
-   pick(copy('workRecovery.title',{id:'',state:''}).split('#')[0].trim(),'\x1b'),pick(copy('result.back'),'\x1b')]:[pick(copy('notice.inspectOriginal'),'\x1b')]),
+   pick(copy('workRecovery.title',{id:'',state:''}).split(' · ')[0],'\x1b'),pick(copy('result.back'),'\x1b')]:[pick(copy('notice.inspectOriginal'),'\x1b')]),
   ]),
   ...(dependencyDelivered || nestedDiagnosis ? [] : [pick(copy('footer.leave',{key:'Ctrl+G'}),'\x07q')]),
  ];
@@ -355,7 +355,7 @@ for (const locale of ['en', 'ko']) test(`cold parent reads the recorded provider
   pick(uiText(locale,'review.openConfirmation'),'\r'),
   pick(uiText(locale,'workRecovery.confirmAllowance',{kind,additional:1}),'\r'),
   pick(work,'\x1b'), pick(uiText(locale,'notice.inspectOriginal'),'\x1b'),
-  pick(uiText(locale,'footer.leave',{key:'Ctrl+G'}),'\x07q')];
+  pick(uiText(locale,'footer.leave',{key:'Ctrl+G'}).split(' ').slice(0,2).join(' '),'\x07q')];
  const file = path.join(root,'provider-result-'+locale+'.json'), output = file+'.terminal';
  await fs.writeFile(file, JSON.stringify({command:[process.execPath,'--import',path.resolve('tests/ui/reopen-no-dispatch.mjs'),
   process.env.GITJIG_TEST_CLI_ENTRY??path.resolve('dist/cli/entry.js'),'conversation','ui','--home',home,'--conversation',parent],
@@ -373,7 +373,7 @@ for (const locale of ['en', 'ko']) test(`cold parent reads the recorded provider
  assert.ok(text.includes('GMT+09:00'));
  f.pass();
 });
-for(const locale of ['en','ko'])for(const [columns,rows] of [[40,18],[40,36],[80,18],[80,36]])test(`recorded delegated result remains distinct from parent prose in ${locale} at ${columns}x${rows}`,{timeout:15000},async t=>{
+for(const locale of ['en','ko'])for(const [columns,rows] of [[40,18],[40,24],[40,36],[80,18],[80,24],[80,36]])test(`recorded delegated result remains distinct from parent prose in ${locale} at ${columns}x${rows}`,{timeout:15000},async t=>{
  const root=await temporaryDirectory('recorded-result-screen');let passed=false;
  t.after(async()=>{if(passed&&process.env.GITJIG_RETAIN_UI_FIXTURE!=='1')await fs.rm(root,{recursive:true,force:true});else t.diagnostic('Retained recorded result screen '+root);});
  const config=path.join(root,'config.json'),ready=path.join(root,'ready.json'),observation=path.join(root,'observation'),output=path.join(root,'terminal'),guard=path.join(root,'guard.json'),resultFile=path.join(root,'result.json');
@@ -382,7 +382,7 @@ for(const locale of ['en','ko'])for(const [columns,rows] of [[40,18],[40,36],[80
  const openNotice=columns===40&&rows===18,noticeHint=locale==='ko'?'F5 알림 1개':'F5 Notices: 1';
  const recovery=uiText(locale,'delegated.recoveryKey',{key:'Ctrl+G',confirm:'enter'});
  const steps=[{wait:candidate,send:openNotice?'\x1b[15~':'\x07q',frame:{contains:['gitjig',candidate,checks,outcome,recovery,'Retained 한글 draft',
-  ...(openNotice?[noticeHint]:[]),...(rows>=24?[uiText(locale,'pane.modelResponse'),'No candidate was produced.']:[])],draft:'Retained 한글 draft',editorFocused:true}}];
+  ...(openNotice?[noticeHint]:[]),...(rows>=24?['No candidate was produced.']:[])],draft:'Retained 한글 draft',editorFocused:true}}];
  if(openNotice)steps.push({wait:locale==='ko'?'대화 알림':'Conversation notices',send:'\r'},
   {wait:locale==='ko'?'알림에 기록된 결과':'Recorded notification result',send:'\x1b'},
   {wait:locale==='ko'?'입력 ·':'INPUT ·',frame:{contains:[],draft:'',editorFocused:true},send:'\x07q'});
@@ -396,6 +396,10 @@ for(const locale of ['en','ko'])for(const [columns,rows] of [[40,18],[40,36],[80
  const frame=JSON.parse(await fs.readFile(output+'.frame-0.json','utf8')),identity=JSON.parse(await fs.readFile(ready,'utf8'));assert.equal(frame.selected,identity.parent);assert.equal(frame.draft,'Retained 한글 draft');
  const rendered=frame.frame.map(stripVTControlCharacters).map(line=>line.trim());
  assert.ok(rendered.includes(recovery),'The parent offers a keyboard route to the exact original work');
+ if(rows<=24){
+  assert.ok(!rendered.some(line=>line.includes(uiText(locale,'delegated.recorded',{id:''}))),'Compact status omits the duplicate record identity');
+  assert.ok(!rendered.some(line=>line.includes(uiText(locale,'delegated.keepDraftCommand',{key:'Ctrl+G'}))),'Compact status omits the duplicate command instruction');
+ }
  assert.deepEqual(JSON.parse(await fs.readFile(guard,'utf8')),{process:0,network:0,model:0,run:0});const verified=JSON.parse(await fs.readFile(resultFile,'utf8'));assert.equal(verified.recordedUnchanged,true);assert.equal(verified.openedNotice,openNotice);passed=true;
 });
 
@@ -445,6 +449,58 @@ for (const locale of ['en','ko']) test('cold parent restores the selected delega
  assert.ok(terminal.includes('Owned original failed-WAIT task'));
  assert.ok(terminal.includes('그룹 집계 추가'));
  assert.ok(terminal.includes(uiText(locale,'delegated.originalRequest',{request:JSON.stringify(instructions)})));
+ f.pass();
+});
+
+for (const [locale,columns] of [['en',40],['ko',80]]) test('command search opens delegated results despite an exact linked managed result · '+locale,
+ {timeout:20000},async t=>{
+ const f=await recordedResultWorld(t,{resultDependency:false}),{c,parent,root,home}=f;
+ const delegated=c.inspectRecordedDelegatedResults(parent).entries;
+ assert.equal(delegated.length,1);
+ const managed=await c.beginChange({projectId:'P',request:'Distinct linked managed work'});
+ // Controlled retained route: normal /result must prefer the latest linked
+ // managed record while the independently published child remains available.
+ c.store.run('UPDATE conversation_state SET work=? WHERE conversation=?',managed.workId,parent);
+ const view=c.inspectConversation(parent);
+ assert.equal(view.workId,managed.workId);
+ assert.notEqual(view.workId,delegated[0].workId);
+ c.setConversationLanguage({conversationId:parent,expectedGeneration:view.generation,expectedRevision:0,replyLanguage:locale});
+ const draft='Preserve original draft 한국어';
+ c.setDraft({conversationId:parent,expectedRevision:view.draft.revision,text:draft});
+ const tables=['works','runs','budgets','conversation_inputs','conversation_results','conversation_assignments'];
+ const queries=tables.map(table=>({sql:'SELECT * FROM '+table+' ORDER BY rowid',rows:c.store.all('SELECT * FROM '+table+' ORDER BY rowid').map(Object.values)}));
+ queries.push({sql:'SELECT work FROM conversation_state WHERE conversation=?',params:[parent],rows:[[managed.workId]]});
+ const expectedInputs=c.store.one('SELECT COUNT(*) AS n FROM conversation_inputs').n;
+ await c.close();
+ const file=path.join(root,'palette-delegated-'+locale+'.json'),output=file+'.terminal',observation=file+'.frame';
+ const msg=(id,args)=>uiText(locale,id,...args?[args]:[]);
+ const keep={assertDraft:draft,queries,expectedSelected:parent};
+ const action='/result --delegated',palette=msg('command.discovery.title').split(' · ')[0],list=msg('delegated.resultsTitle');
+ const pick=(wait,send)=>({wait,send,...keep});
+ const exactRow={contains:['→ '+action],selected:parent,draft};
+ const unknownArguments={contains:[action+' extra',msg('command.discovery.arguments').slice(0,17),'0/'],
+  excludes:['→ '+action],selected:parent,draft};
+ const steps=[
+  pick(draft,'\x07r'),pick(msg('result.title'),'\x1b'),
+  pick(draft,'\x07/'),pick(palette,action+' extra'),
+  {...keep,wait:'',frame:unknownArguments,send:'\r'},
+  {...keep,wait:'',frame:unknownArguments,send:'\x15'+action},
+  {...keep,wait:'',frame:exactRow,send:'\r'},
+  pick(list,'Owned original failed-WAIT\r'),pick(msg('delegated.resultTitle'),'\x1b'),
+  pick(list,'\x1b'),pick(draft,'\x07/'),
+  pick(palette,msg('command.description.resultDelegated')),
+  ...(locale==='ko' ? [{...keep,wait:'',frame:{contains:['→ /result —',action],selected:parent,draft},send:'\x1b[B'}] : []),
+  {...keep,wait:'',frame:exactRow,send:'\r'},
+  pick(list,'\x1b'),pick(draft,'\x07q'),
+ ];
+ await fs.writeFile(file,JSON.stringify({command:[process.execPath,...nodePreloads(),'--import',path.resolve('tests/ui/reopen-no-dispatch.mjs'),
+  '--import',path.resolve('tests/ui/inspection-pty-observer.mjs'),process.env.GITJIG_TEST_CLI_ENTRY??path.resolve('dist/cli/entry.js'),
+  'conversation','ui','--home',home,'--conversation',parent],
+  env:{HOME:root,PATH:path.dirname(process.execPath)+':/usr/bin:/bin',TERM:'xterm-256color',LANG:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:'',
+   GITJIG_RESULT_OBSERVATION:observation},steps,columns,rows:26,timeoutSeconds:12,noForceKill:true,expectedInputs,
+  database:path.join(home,'state/controller.sqlite'),output,observation}));
+ const receipt=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:16000,maxBuffer:2**20})).stdout);
+ assert.deepEqual([receipt.exitCode,receipt.stages,receipt.terminalRestored],[0,steps.length,true]);
  f.pass();
 });
 

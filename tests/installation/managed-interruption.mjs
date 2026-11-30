@@ -72,7 +72,7 @@ export async function installedInterruption({root, home, project, terminal, cli,
         {wait: 'Model: original', send: '\x15/change resume ' + workId + '\x1b\r'},
         {wait: 'Open resume confirmation', send: '\r'},
         {wait: 'Resume · P · #', send: resume + '\r'},
-        {wait: 'Review-ready result recorded', send: '/quit\x1b\r'}
+        {wait: 'Recorded checks and review passed', send: '/quit\x1b\r'}
     ], 70);
     const after = await cli(['change', 'inspect', '--work', workId], 'interrupted-final-procedures');
     assert.equal(after.reviewReady, true); assert.ok(requests.length > count);

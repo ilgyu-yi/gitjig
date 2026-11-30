@@ -169,8 +169,15 @@ export function errorCommands(host: ErrorHost): HostCommand[] {
                     if (epoch !== undefined) works.set(id, epoch);
                     else unavailableWork = true;
                 }
-                if (!detail && pending?.length === 0 && !works.size && !goal && queued?.length === 0) {
-                    host.notice(t(view.state === 'UNKNOWN' ? 'error.unresolvedWithoutRecord' : 'error.empty'));
+                const unresolved = view.state === 'UNKNOWN';
+                if (!detail && pending?.length === 0 && !works.size && !goal && queued?.length === 0 &&
+                    (!unresolved || !unavailableWork)) {
+                    if (unresolved) {
+                        await host.showReview(t('error.unresolvedTitle'), t('error.unresolvedWithoutRecord'));
+                        current();
+                        return 'cancelled';
+                    }
+                    host.notice(t('error.empty'));
                     return;
                 }
                 const lookupRelated = (id: string) => {
@@ -198,7 +205,7 @@ export function errorCommands(host: ErrorHost): HostCommand[] {
                     ? [[t('error.openProjectDependency', { conversation: conversationDisplayIdentity(entry.view) }), entry.view] as const] : []));
                 const relationshipNotice = observed.kind === 'unavailable' ? t('error.projectDependenciesUnavailable') :
                     relatedViews.some(entry => entry.kind === 'unavailable') ? t('error.relatedConversationsUnavailable') : undefined;
-                const workNotice = project && unavailableWork ? t('error.projectWorkUnavailable') : undefined;
+                const workNotice = (project || unresolved) && unavailableWork ? t('error.projectWorkUnavailable') : undefined;
                 const refresh = relationshipNotice || workNotice || unavailable.length ? t('error.refreshProjectRecovery') : undefined;
                 const setupRoute = previous || status?.retrying ? undefined : failure?.recoveryRoute;
                 const projectSourceUnavailable = !previous && !status?.retrying && !!view.projectId && failure?.code === projectSourceUnavailableCode;

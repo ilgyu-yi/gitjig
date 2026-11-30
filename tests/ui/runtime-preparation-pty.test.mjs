@@ -111,7 +111,8 @@ async function launch(f,label,steps,{standalone=false,standaloneEntry,expectedEx
     assert.equal(result.stages,steps.length);assert.equal(result.exitCode,expectedExit);assert.equal(result.terminalRestored,true);
     return fs.readFile(file+'.terminal','utf8');
 }
-const open=[{wait:'Model: not selected',send:'/setup runtime\x1b\r'}];
+const open=[{wait:'Model: not selected',send:'/setup runtime\x1b\r'},
+    {wait:'Runtime setup · staged',send:'More runtime options\r'}];
 const otherRuntimeRoutes={wait:'Review and check the selected image',send:'Other runtime preparation routes\r'};
 const standaloneOtherRoutes={wait:'Choose [4]:',send:'1\r'};
 const startBuild=[{wait:'Runtime setup · staged',send:'Prepare an execution image\r'},{wait:'Continue to confirmation',send:'\r'},{wait:'Build execution image?',send:'Build execution image\r'}];
@@ -168,14 +169,15 @@ for (const locale of ['en','ko']) test('empty image inventory can build from the
     const emptyTitle = locale==='en'?'No images found in Docker context':'Docker 컨텍스트에 이미지가 없습니다';
     const discover = [
         choose('runtime.title','runtime.image'),
-        {wait:label('runtime.dockerField'),send:f.client+'\r'},
+        {wait:label('runtime.dockerField'),send:'\x15'+f.client+'\r'},
         {wait:label('runtime.contextField'),send:'owned\r'},
-        {wait:label('runtime.discoveryConfigField'),send:f.config+'\r'},
+        {wait:label('runtime.discoveryConfigField'),send:'\x15'+f.config+'\r'},
         {wait:label('review.confirm'),send:'\r'},
         choose('runtime.discoverTitle','runtime.discoverConfirm'),
     ];
     await launch(f,'empty-discovery',[
         {wait:label('footer.setup'),send:'/setup runtime\x1b\r'},
+        {wait:label('runtime.title'),send:label('runtime.more')+'\r'},
         ...discover,
         {wait:emptyTitle,...preserve,send:'\r'},
         ...discover,
@@ -398,7 +400,7 @@ for(const standalone of [false,true])test((standalone?'standalone':'in-app')+' w
         ]),
     ];
     const [output]=await Promise.all([launch(f,'wizard-reviewed-route',steps,{standalone,expectedExit:standalone?1:0}),
-        replacePathAfterReview(f.root,arm,changed,f.client,f.alternate)]);
+        replacePathAfterReview(arm,changed,f.client,f.alternate)]);
     assert.match(output,/Reviewed Docker route changed/);
     const review=stripVTControlCharacters(output).replace(/\s/gu,'');
     assert.ok(review.includes(('Executable: '+JSON.stringify(f.client)).replace(/\s/gu,'')));
@@ -415,6 +417,7 @@ for(const locale of ['en','ko'])test(locale+' Colima download failure resumes th
     const approve=locale==='ko'?'예':'y';
     const output=await launch(f,'colima-download-retry',[
         {wait:text('model.unselected'),send:'/setup runtime\x1b\r'},
+        {wait:text('runtime.title'),send:text('runtime.more')+'\r'},
         {wait:text('runtime.title'),send:text('runtime.install')+'\r'},
         {wait:wizard('checkSavedFirst'),send:wizard('otherRoutes')+'\r'},
         {wait:wizard('chooseRoute').split('\n')[0],send:'\x152\r'},
@@ -444,17 +447,20 @@ for(const locale of ['en','ko'])test(locale+' Colima download failure resumes th
     f.pass();
 });
 
-for(const close of [false,true])test('standalone interactive helper '+(close?'handles SIGTERM without a detached build':'uses original captured startup Save') ,{timeout:20000},async t=>{
+for(const outcome of ['save','decline','interrupt'])test('standalone interactive helper '+({save:'uses original captured startup Save',decline:'declines Save without replacing settings',interrupt:'handles SIGTERM without a detached build'}[outcome]),{timeout:20000},async t=>{
+    const close=outcome==='interrupt';
     const f=await fixture(t);
     const steps=[standaloneOtherRoutes,{wait:'Choose [3]:',send:'1\r'},{wait:'Docker executable [',send:'\r'},{wait:'Docker configuration directory [',send:'\r'},
         {wait:'Docker context [',send:'\r'},{wait:'Create this Docker configuration directory',send:'n\r'},
         {wait:'Build the installed execution image now?',send:'y\r'},
         {wait:'OWNED_BUILD_OUTPUT',...close?{terminate:true,send:''}:{send:''}},
     ];
-    if(!close)steps.push({wait:'1s elapsed',releaseFile:f.release,send:''},{wait:'Save runtime settings in',send:'y\r'});
-    await launch(f,close?'standalone-close':'standalone-save',steps,{standalone:true,expectedExit:close?1:0});
+    if(!close)steps.push({wait:'1s elapsed',releaseFile:f.release,send:''},{wait:'Save runtime settings in',send:outcome==='save'?'y\r':'n\r'});
+    const output=await launch(f,'standalone-'+outcome,steps,{standalone:true,expectedExit:close?1:0});
     const current=await fs.readFile(path.join(f.home,'config/startup.json'),'utf8');
-    if(close)assert.equal(current,f.saved);else {assert.equal(JSON.parse(current).runtime.image,image);assert.equal(JSON.parse(current).runtime.memoryMiB,2048);}
+    if(outcome!=='save')assert.equal(current,f.saved);else {assert.equal(JSON.parse(current).runtime.image,image);assert.equal(JSON.parse(current).runtime.memoryMiB,2048);}
+    assert.equal(output.includes(uiText('en','runtime.install.saved')),outcome==='save');
+    assert.equal(output.includes(uiText('en','runtime.install.notSaved')),outcome==='decline');
     const held=JSON.parse(await fs.readFile(f.held));for(const pid of [held.group,held.child])assert.throws(()=>process.kill(pid,0),{code:'ESRCH'});f.pass();
 });
 
@@ -468,6 +474,7 @@ test('standalone refuses a competing startup write after the held build without 
         {wait:'Saved startup changed while editing',send:''},
     ],{standalone:true,expectedExit:1});
     assert.doesNotMatch(output,/Runtime saved/);assert.equal(await fs.readFile(path.join(f.home,'config/startup.json'),'utf8'),f.saved+'\n');
+    assert.ok(!output.includes(uiText('en','runtime.install.notSaved')),'A refused save is not a normal no-save completion');
     const held=JSON.parse(await fs.readFile(f.held));await assert.rejects(fs.access(held.context));f.pass();
 });
 
@@ -512,6 +519,7 @@ test('unconfirmed local cleanup shows its original group, blocks another build a
     const output=await launch(f,'unknown-cleanup',[
         ...open,...startBuild,{wait:'OWNED_BUILD_OUTPUT',send:'\x1b'},
         {wait:'cleanup unconfirmed for process group',queries:f.empty,assertDraft:'/setup runtime',send:'\r'},
+        {wait:'Runtime setup · staged',send:'More runtime options\r'},
         ...startBuild,
         {wait:'cleanup unconfirmed for process group',queries:f.empty,assertDraft:'/setup runtime',terminate:true,send:''},
     ],{expectedExit:2});
@@ -568,6 +576,7 @@ for(const locale of ['en','ko'])test('interactive installer reports the successf
     const preserve={assertDraft:'/setup runtime',queries:f.empty};
     await launch(f,'wizard-keep-image',[
         {wait:text('model.unselected'),send:'/setup runtime\x1b\r'},
+        {wait:text('runtime.title'),send:text('runtime.more')+'\r'},
         {wait:text('runtime.title'),send:text('runtime.install')+'\r'},
         {wait:wizard('checkSavedFirst'),send:'\r'},
         {wait:wizard('checkExisting'),...preserve,send:'\x15'+(locale==='ko'?'예':'y')+'\r'},
@@ -611,6 +620,7 @@ for (const locale of ['en','ko']) test('terminal distinguishes image observation
     const retained=locale==='ko'?'마지막 확인 · Docker 응답 확인 · 이미지 확인 불가':'Last check · Docker responded · image unverified';
     const output=await launch(f,'retry-image-check',[
         {wait:label('footer.setup'),send:'/setup runtime\x1b\r'},
+        {wait:label('runtime.title'),send:label('runtime.more')+'\r'},
         choose('runtime.title','runtime.check'),...review,
         {...recover,send:'\x1b'},
         {wait:retained,...preserve,send:label('runtime.check')+'\r'},...review,
@@ -634,6 +644,7 @@ for (const locale of ['en','ko']) test('runtime check failure stays visible thro
     const preserve = {queries:f.empty,assertDraft:'/setup runtime'};
     const output = await launch(f,'retained-check',[
         {wait:tKey('footer.setup'),send:'/setup runtime\x1b\r'},
+        {wait:tKey('runtime.title'),send:tKey('runtime.more')+'\r'},
         {wait:editor,send:tKey('runtime.check')+'\r'},
         {wait:tKey('review.confirm'),send:'\r'},
         {wait:tKey('runtime.checkTitle'),send:tKey('runtime.checkConfirm')+'\r'},
@@ -688,6 +699,7 @@ for(const locale of ['en','ko'])test(locale+' interactive installer shows the fa
  const no=locale==='ko'?'아니요':'n';
  const output=await launch(f,'installer-correct-route',[
   {wait:text('model.unselected'),send:'/setup runtime\x1b\r'},
+  {wait:text('runtime.title'),send:text('runtime.more')+'\r'},
   {wait:text('runtime.title'),send:text('runtime.install')+'\r'},
   {wait:wizard('checkSavedFirst'),send:wizard('otherRoutes')+'\r'},
   {wait:wizard('chooseRoute').split('\n')[0],send:'\x151\r'},
@@ -731,7 +743,7 @@ for(const kind of ['check','build'])test('runtime '+kind+' refuses a canonical e
   {wait:'Open recovery actions',queries:f.empty,send:'\x1b'},
   {wait:'Runtime setup · staged',assertDraft:'/setup runtime',send:'Cancel\r'},
   {wait:'Command cancelled · draft kept',send:'\x15/quit\x1b\r'},
- ]),replacePathAfterReview(f.root,arm,changed,f.client,f.alternate)]);
+ ]),replacePathAfterReview(arm,changed,f.client,f.alternate)]);
  assert.match(output,/Reviewed Docker route changed/);
  await assert.rejects(fs.access(f.calls));
  assert.equal(await fs.readFile(path.join(f.home,'config/startup.json'),'utf8'),f.saved);
@@ -758,7 +770,7 @@ test('runtime Save refuses an executable alias changed after review and requires
   {wait:'Review runtime setup before applying',send:'\r'},
   {wait:'Explicit runtime setup action',send:'Save and apply runtime\r'},
   {wait:'Runtime saved and applied',queries:f.empty,send:'/quit\x1b\r'},
- ]),replacePathAfterReview(f.root,arm,changed,alias,replacement)]);
+ ]),replacePathAfterReview(arm,changed,alias,replacement)]);
  assert.match(output,/Runtime setup save unavailable/);
  const saved=JSON.parse(await fs.readFile(path.join(f.home,'config/startup.json'),'utf8'));
  assert.equal(saved.runtime.dockerBinary,replacement);
@@ -852,7 +864,7 @@ for (const action of ['Review and save runtime', 'Check runtime connection and i
         {wait:reviewCheck,send:'\x1b'},
         {wait:unchecked,queries:f.empty,send:'Cancel\r'},
         {wait:'Command cancelled · draft kept',send:'\x15/quit\x1b\r'},
-    ]), replacePathAfterReview(f.root, arm, changed, alias, f.alternate)]);
+    ]), replacePathAfterReview(arm, changed, alias, f.alternate)]);
     assert.ok(output.includes(f.alternate), 'Default recheck reviews the replacement client');
     assert.equal(await fs.readFile(path.join(f.home, 'config/startup.json'), 'utf8'), f.saved);
     const calls = (await fs.readFile(f.calls, 'utf8')).trim().split('\n').map(JSON.parse);

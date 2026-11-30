@@ -3,7 +3,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 
-export async function installedAgentEndpoint({root, home, project, terminal, run, cli, setOrdinaryResponder, receiverBase, receiverCandidate, sourceBase, prepareCoordinator}) {
+export async function installedAgentEndpoint({root, home, project, terminal, run, cli, setOrdinaryResponder, receiverBase, receiverCandidate, sourceBase, prepareCoordinator, fresh}) {
+    assert.ok(!fresh || !prepareCoordinator, 'Fresh and restored coordinator fixtures are distinct');
     const git = await fs.realpath(process.env.GITJIG_TEST_GIT_BINARY ?? '/opt/homebrew/bin/git');
     const seed = path.join(root, 'receiver seed'), receiver = path.join(root, 'agent-receiver.git');
     await run(git, ['init', '--bare', receiver], 'agent-receiver-init');
@@ -14,11 +15,15 @@ export async function installedAgentEndpoint({root, home, project, terminal, run
         publicationInventory: ['consumer.cjs', 'check.cjs'], authorizedDeltaPaths: ['consumer.cjs']}), {mode: 0o600});
     const {targetId} = await cli(['effect', 'register-target', '--target-profile', file, '--git-binary', git], 'agent-register-target');
     const original = prepareCoordinator ? await prepareCoordinator({targetId,git}) : null;
+    const done = fresh ? 'The reviewed change reached the configured shared branch.' : 'INSTALLED_AGENT_ENDPOINT_RECEIVED';
     let turn = original?.assignmentAlreadyRestored?2:0, assigned, integrated;
     const coordinatorRequests = [];
     const content = value => typeof value === 'string' ? value : value.filter(part => part.type === 'text').map(part => part.text).join('');
     setOrdinaryResponder(body => {
         assert.ok(turn < (original?.assignmentId?8:5), 'Finite coordinator HTTP turn budget');
+        if (fresh && turn === 0)
+            assert.ok(body.messages.some(message => message.role === 'user' && content(message.content) === fresh.request),
+                'The scoped parent receives the exact natural owner request');
         const names = new Map(body.messages.flatMap(message => (message.tool_calls ?? []).map(call => [call.id, call.function.name])));
         const results = body.messages.filter(message => message.role === 'tool').map(message => ({
             name: names.get(message.tool_call_id), value: JSON.parse(content(message.content))
@@ -48,16 +53,23 @@ export async function installedAgentEndpoint({root, home, project, terminal, run
             case 1: assigned = receipt('conversation_assign'); return {tool: {name: 'conversation_wait', arguments: {resultHandles: [assigned.assignmentId]}}};
             case 2: return {tool: {name: 'conversation_integrate', arguments: {reviewedAssignmentId: assigned.assignmentId, targetId}}};
             case 3: integrated = receipt('conversation_integrate'); return {tool: {name: 'conversation_wait', arguments: {resultHandles: [integrated.assignmentId]}}};
-            case 4: return {text: 'INSTALLED_AGENT_ENDPOINT_RECEIVED'};
+            case 4: return {text: done};
         }
     });
-    const args = ['conversation', 'ui', '--delegate-projects', 'P', '--max-assignments', '2', '--delegate-integrations', 'P:' + targetId + ':1', '--git-binary', git,...(original?['--conversation',original.conversationId]:[])];
+    const coordinator = original?.conversationId ?? fresh?.conversationId;
+    const args = ['conversation', 'ui', '--delegate-projects', 'P', '--max-assignments', '2', '--delegate-integrations', 'P:' + targetId + ':1', '--git-binary', git,
+        ...(coordinator ? ['--conversation',coordinator] : [])];
     await terminal('agent-coordinator', [
-        ...(original?original.steps:[{wait: 'Model: original', send: '\x15/new root\x1b\r'},
+        ...(original?original.steps:fresh?[]:[{wait: 'Model: original', send: '\x15/new root\x1b\r'},
         {wait: 'Independent conversation opened · unbound', send: '/model installed-managed/original\x1b\r'}]),
-        {wait: original?.readyWait??'Model: original',...(original?.readyQueries?{queries:original.readyQueries}:{}),send: 'Create one reviewed export3 child and integrate it to the explicitly delegated local target ' + targetId + '\r'},
-        {wait: 'INSTALLED_AGENT_ENDPOINT_RECEIVED', waitIdle: true, send: '/quit\x1b\r'}
-    ], 70, args);
+        {wait: original?.readyWait??'Model: original',...(original?.readyQueries?{queries:original.readyQueries}:{}),
+            ...(fresh ? {expectedSelected:fresh.conversationId} : {}),
+            send: (fresh ? '\x1b[200~'+fresh.request+'\x1b[201~' : 'Create one reviewed export3 child and integrate it to the explicitly delegated local target ' + targetId) + '\r'},
+        {wait: fresh ? 'The reviewed change reached' : done, waitIdle: true, send: fresh ? '\x1b[200~'+fresh.draft+'\x1b[201~\x07' : '/quit\x1b\r'},
+        ...(fresh ? [{wait:'Commands · Ctrl+G',assertDraft:fresh.draft,expectedSelected:fresh.conversationId,expectedInputs:fresh.expectedInputs,
+            queries:[{sql:'SELECT COUNT(*) FROM conversation_inputs WHERE conversation=?',params:[fresh.conversationId],rows:[[3]]},
+                {sql:"SELECT COUNT(*) FROM conversation_inputs WHERE state!='CONSUMED'",rows:[[0]]}],send:'q'}] : []),
+    ], 70, args, fresh ? {columns:40,rows:24} : undefined);
     assert.equal(turn, original?.assignmentId?8:5); assert.ok(assigned && integrated);
     const db = new DatabaseSync(path.join(home, 'state/controller.sqlite'), {readOnly: true});
     let result;

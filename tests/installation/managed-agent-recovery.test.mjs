@@ -30,6 +30,7 @@ async function recoverAgent({root, home, project, terminal, run, cli, requests, 
     const {targetId} = await cli(['effect', 'register-target', '--target-profile', targetFile, '--git-binary', git], 'recovery-register-target');
     const args = ['conversation', 'ui', '--delegate-projects', 'P', '--max-assignments', '2', '--delegate-integrations', 'P:' + targetId + ':1', '--git-binary', git];
     const instructions = 'Export3 using the existing consumer; publish only agent delta and keep the user local edit local';
+    const ownerRequest = 'Create one reviewed export3 child and integrate it to the delegated local target ' + targetId;
     let phase = 'initial', turn = 0, rootView, assigned, integrated, observed, recovered, closed = false;
     const turns = [], textOf = content => typeof content === 'string' ? content : content.filter(part => part.type === 'text').map(part => part.text).join('');
     setOrdinaryResponder(body => {
@@ -68,7 +69,7 @@ async function recoverAgent({root, home, project, terminal, run, cli, requests, 
         await terminal('agent-recovery-interrupt', [
             {wait: 'Model: original', send: '\x15/new root\x1b\r'},
             {wait: 'Independent conversation opened · unbound', send: '/model installed-managed/original\x1b\r'},
-            {wait: 'Model: original', send: 'Create one reviewed export3 child and integrate it to the delegated local target ' + targetId + '\r'},
+            {wait: 'Model: original', send: ownerRequest + '\r'},
             {wait: 'Waiting for task results', waitFiles: [{path: heldFile, value: 'actual-derived-review-awaiting-response'}],
                 queries: [{sql: 'SELECT resource FROM conversation_state JOIN interaction_view ON conversation=selected', rows: [['WAITING']]}],
                 send: '/quit\x1b\r'}
@@ -98,27 +99,38 @@ async function recoverAgent({root, home, project, terminal, run, cli, requests, 
     assert.equal(child.state, 'CANCELLED'); assert.equal(parent.state, 'CANCELLED');
     const budgets = () => read(db => db.prepare('SELECT * FROM budgets ORDER BY rowid').all());
     const beforeOwner = budgets();
+    const ownerReturn = {
+        wait:'INPUT · ' + ownerRequest.slice(0, 40), assertDraft:'', expectedSelected:rootView.conversationId,
+        expectedInputs:read(db => db.prepare('SELECT COUNT(*) AS n FROM conversation_inputs').get().n),
+        queries:[{sql:`SELECT v.selected, s.resource, c.project FROM interaction_view v
+            JOIN conversation_state s ON s.conversation=v.selected JOIN conversations c ON c.id=v.selected`,
+            rows:[[rootView.conversationId,'IDLE',null]]}],
+    };
     await terminal('recover-original-root-and-ceiling', [
         {wait: 'Model: original', send: '\x15/work ' + rootView.workId + '\x1b\r'},
-        {wait: 'Work recovery · #', send: 'Review original conversation admission\r'},
+        {wait: 'Work recovery · CANCELLED · #' + rootView.workId, send: 'Review original conversation admission recovery\r'},
         {wait: 'Owner reason to recover original conversation admission', send: 'Restore the original coordinator and retain cancelled children\r'},
         {wait: 'Review exact original conversation admission', send: '\r'},
         {wait: 'Confirm original conversation admission recovery', send: 'Recover this original conversation admission\r'},
         {wait: 'admission recovered', send: '\x15/work ' + rootView.workId + '\x1b\r'},
-        {wait: 'Work recovery · #', send: 'Extend shared execution allowance\r'},
+        {wait: 'Work recovery · ACTIVE · #' + rootView.workId, send: 'More work options\r'},
+        {wait: 'Back to this work', send: 'Extend shared execution allowance\r'},
         {wait: 'Additional execution units', send: '\r'},
         {wait: 'Owner reason for this bounded work allowance extension', send: 'Allow the additional recovery turns while retaining prior use\r'},
         {wait: 'Open confirmation', send: '\r'},
-        {wait: 'Extend execution · #', send: 'Add 4 execution\r'},
-        {wait: 'Work recovery · #'+rootView.workId, send: '\x1b'},
-        {wait: 'INPUT · Conversation idle', send: '\x15/work ' + retainedView.workId + '\x1b\r'},
-        {wait: 'Work recovery · #', send: 'Extend shared resolution allowance\r'},
+        {wait: 'Extend execution · #' + rootView.workId, send: 'Add 4 execution units\r'},
+        {wait: 'Back to this work', send: 'Back to this work\r'},
+        {wait: 'More work options', send: '\x1b'},
+        {...ownerReturn, send: '\x15/work ' + retainedView.workId + '\x1b\r'},
+        {wait: 'Work recovery · CANCELLED · #' + retainedView.workId, send: 'More work options\r'},
+        {wait: 'Back to this work', send: 'Extend shared resolution allowance\r'},
         {wait: 'Additional resolution units', send: '\r'},
         {wait: 'Owner reason for this bounded work allowance extension', send: 'Permit mandatory recovered-task planning and review while retaining used resolution\r'},
         {wait: 'Open confirmation', send: '\r'},
-        {wait: 'Extend resolution · #', send: 'Add 4 resolution\r'},
-        {wait: 'Work recovery · #'+retainedView.workId, send: '\x1b'},
-        {wait: 'INPUT · Conversation idle', send: '\x15/repo\x1b\r'},
+        {wait: 'Extend resolution · #' + retainedView.workId, send: 'Add 4 resolution units\r'},
+        {wait: 'Back to this work', send: 'Back to this work\r'},
+        {wait: 'More work options', send: '\x1b'},
+        {...ownerReturn, send: '\x15/repo\x1b\r'},
         {wait: 'Repository management · owner actions', send: 'Integration targets\r'},
         {wait: 'Integration targets · retained observations', send: targetId + '\r'},
         {wait: 'Original integration target · actions', send: 'Delegate ordinary integration to owner work\r'},
@@ -132,7 +144,7 @@ async function recoverAgent({root, home, project, terminal, run, cli, requests, 
         {wait: 'Integration delegation · select original owner work', send: 'Back\r'},
         {wait: 'Integration targets · retained observations', send: 'Back\r'},
         {wait: 'Repository management · owner actions', send: 'Close\r'},
-        {wait: 'INPUT · Conversation idle', send: '\x15/quit\x1b\r'}
+        {...ownerReturn, send: '\x15/quit\x1b\r'}
     ], 30, args);
     assert.equal(requests.length, requestsBeforeOwner);
     const renewedGrant = one('effect_delegations', original.grant_id);

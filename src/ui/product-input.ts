@@ -1,5 +1,5 @@
 import { ExtensionInputComponent } from '@earendil-works/pi-coding-agent';
-import type { TUI } from '@earendil-works/pi-tui';
+import { Input, Text, type TUI } from '@earendil-works/pi-tui';
 export function acceptsSingleLineInput(value: string): boolean {
     return !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/u.test(value);
 }
@@ -24,11 +24,35 @@ export async function readSingleLineInput(
 }
 
 /** Public paste admission sets the cursor after a literal default, regardless of cursor-key remaps. */
-export function productInput(title: string, value: string, submit: (value: string) => void, cancel: () => void, tui: TUI, description?: string): ExtensionInputComponent {
+export function productInput(title: string, value: string, submit: (value: string) => void, cancel: () => void, tui: TUI, description?: string, pasteIssue?: string): ExtensionInputComponent {
     if (!acceptsSingleLineInput(value))
         throw Error('This single-line form cannot edit a default containing control characters or line breaks; use the explicit CLI or advanced configuration path');
-    const component = new ExtensionInputComponent(title, undefined, submit, cancel, { tui, ...(description === undefined ? {} : { description }) });
+    let warning: Text | undefined;
+    const component = new ExtensionInputComponent(title, undefined, entered => { if (!warning) submit(entered); }, cancel, { tui, ...(description === undefined ? {} : { description }) });
     if (value)
         component.handleInput(`\x1b[200~${value}\x1b[201~`);
+    if (pasteIssue) {
+        // ProcessTerminal delivers a complete bracketed paste. Inspect its literal
+        // payload before the SDK's one-line input can normalize tabs or newlines.
+        const fields = component.children.filter((child): child is Input => child instanceof Input);
+        if (fields.length !== 1) throw Error('Expected one public SDK input in the product form');
+        const field = fields[0]!, handleInput = component.handleInput.bind(component);
+        component.handleInput = data => {
+            const pasted = data.startsWith('\x1b[200~') && data.endsWith('\x1b[201~') ? data.slice(6,-6) : undefined;
+            if (pasted !== undefined && !acceptsSingleLineInput(pasted)) {
+                if (!warning) { warning = new Text(pasteIssue,1,0); component.addChild(warning); }
+                tui.requestRender();
+                return;
+            }
+            // The submit callback stays closed until a real edit or valid paste
+            // clears the warning; the SDK still owns confirmation key handling.
+            const before = field.getValue();
+            handleInput(data);
+            if (warning && (pasted !== undefined || field.getValue() !== before)) {
+                component.removeChild(warning);
+                warning = undefined;
+            }
+        };
+    }
     return component;
 }

@@ -64,7 +64,7 @@ test('per-prompt abort is distinct from whole operation and cannot clear a newer
     const selected = dialog.interaction.prompt({ type: 'select', message: 'Select identity', options: [{ id: 'a', label: 'First' }, { id: 'b', label: 'Second' }] });
     dialog.handleInput('\r'); assert.equal(await selected, 'a');
     dialog.handleInput('\x04'); assert.equal(dialog.signal.aborted, true); assert.equal(left, 1);
-    assert.match(frame(dialog), /waiting for account storage/); dialog.dispose(); const before = changed;
+    assert.match(frame(dialog), /Cancelling account setup/); dialog.dispose(); const before = changed;
     dialog.interaction.notify({ type: 'auth_url', url: 'https://unused.invalid/late' });
     await assert.rejects(dialog.interaction.prompt({ type: 'secret', message: 'Late secret' }), { name: 'AbortError' }); assert.equal(changed, before);
 });

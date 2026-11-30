@@ -14,7 +14,58 @@ import {restartCommand} from '../../dist/ui/startup-guidance.js';
 import {writeConversationModelChoice} from '../../dist/controller/model-choice.js';
 import {managedWorld} from './managed-change-fixture.mjs';
 import {workCommands} from '../../dist/ui/work-commands.js';
+import {uiText} from '../../dist/ui/i18n.js';
 async function world(t){const root=await temporaryDirectory('ready-command'),home=path.join(root,'home'),c=await openController({installationHome:home}),models=new ApplicationModels(c),accounts=ApplicationAccounts.open(c),a=await models.newConversation();ApplicationStartup.open(c,{configuration:{version:1},sources:{runtime:'none',bridge:'none'}});t.after(async()=>{await c.close();await fs.rm(root,{recursive:true,force:true});});return{root,home,c,models,accounts,a};}
+
+async function accountHoldWorld(t, bound = true) {
+    const f=await world(t),target=f.a.conversationId;
+    await f.accounts.configure({providers:{'account-hold':{api:'openai-completions',baseUrl:'http://127.0.0.1:9/v1',models:[{id:'original'}]}}});
+    if(bound)await f.models.select({conversationId:target,expectedGeneration:0,expectedRevision:f.c.getConversationModelChoice(target).revision,provider:'account-hold',modelId:'original'});
+    const blocker=f.c.createConversation().conversationId;
+    await f.c.queueConversationInput({conversationId:blocker,expectedGeneration:0,text:'Keep the original request',mode:'idle'});
+    const receipt=f.c.inspectConversationInputs(blocker)[0];
+    return {...f,target,blocker,withdraw:()=>f.c.recoverConversationInput({conversationId:blocker,inputId:receipt.inputId,expectedContext:receipt.fingerprint,action:'withdraw'})};
+}
+
+test('a known blocked account action opens inspection without authorizing login',async t=>{
+    const f=await accountHoldWorld(t),calls=[];let menus=0;
+    const before=f.c.store.all('SELECT * FROM conversation_inputs');
+    await new HostCommands(readinessCommands({controller:f.c,accounts:f.accounts,models:f.models,isCurrent:()=>true,
+        choose:async()=>assert.fail('Expected typed choices'),chooseItems:async(title,rows)=>{
+            assert.equal(rows[0].label,uiText('en','account.reviewHold'));assert.ok(title.includes(f.blocker));
+            return ++menus===1?'next':undefined;
+        },execute:async(command,_target,context)=>{calls.push(command);assert.equal(context.accountSetupReview,true);return 'cancelled';},
+    })).execute('/ready',f.target);
+    assert.deepEqual(calls,['/login account-hold']);assert.deepEqual(f.c.store.all('SELECT * FROM conversation_inputs'),before);
+    assert.equal(f.c.store.one('SELECT COUNT(*) n FROM runs').n,0);
+});
+
+for(const boundary of ['selection','account read'])test('account hold changes require a new setup choice after '+boundary,async t=>{
+    const f=await accountHoldWorld(t);let menus=0,reads=0;
+    const status=f.accounts.status.bind(f.accounts);
+    if(boundary==='account read')f.accounts.status=async()=>{const result=await status();if(++reads===2)await f.withdraw();return result;};
+    await new HostCommands(readinessCommands({controller:f.c,accounts:f.accounts,models:f.models,isCurrent:()=>true,
+        choose:async()=>assert.fail('Expected typed choices'),chooseItems:async(_title,rows)=>{
+            if(++menus===1){assert.equal(rows[0].label,uiText('en','account.reviewHold'));if(boundary==='selection')await f.withdraw();return 'next';}
+            assert.notEqual(rows[0].label,uiText('en','account.reviewHold'));return undefined;
+        },execute:async()=>assert.fail('An old hold inspection must not turn into authentication'),
+    })).execute('/ready',f.target);
+    assert.equal(menus,2);assert.equal(f.c.inspectConversationInputs(f.blocker).length,0);
+    assert.ok((await f.accounts.status()).every(account=>account.stored===null));
+});
+
+test('a blocked direct account leaves the independent native account choice available',async t=>{
+    const f=await accountHoldWorld(t,false),calls=[];let menus=0;
+    await new HostCommands(readinessCommands({controller:f.c,accounts:f.accounts,models:f.models,isCurrent:()=>true,
+        choose:async()=>assert.fail('Expected typed choices'),chooseItems:async(_title,rows)=>{
+            if(++menus===1)return 'next';
+            if(menus===2){assert.ok(rows.some(row=>row.value==='native'));assert.equal(rows.find(row=>row.value==='direct').label,
+                uiText('en','account.directHeld',{account:uiText('en','bridge.directAccount')}));return 'native';}
+            return undefined;
+        },execute:async(command,_target,context)=>{calls.push(command);assert.equal(context?.accountSetupReview,undefined);return 'cancelled';},
+    })).execute('/ready',f.target);
+    assert.deepEqual(calls,['/bridge']);assert.equal(f.c.inspectConversationInputs(f.blocker).length,1);
+});
 test('readiness refreshes through local owner replacement, stopping and retained input', async t => {
     const f = await world(t), cid = f.a.conversationId;
     await f.c.queueConversationInput({conversationId:cid,expectedGeneration:0,text:'Original accepted request',mode:'idle'});
@@ -67,6 +118,32 @@ test('readiness refreshes request method selection if a local send appears', asy
     }));
     assert.equal(await ready.execute('/ready',cid),'cancelled');
     assert.equal(menus,2);
+});
+
+test('draft setup offers its next action and optional settings, and refuses a stale draft before dispatch', async t => {
+    const {c,a,accounts,models}=await world(t), target=a.conversationId;
+    const draft=c.setDraft({conversationId:target,expectedRevision:0,text:'Why is this test failing?'});
+    let menus=0;
+    const ready=new HostCommands(readinessCommands({
+        controller:c, accounts, models, hostLanguage:'en', isCurrent:()=>true,
+        choose:async()=>assert.fail('Expected typed readiness rows'),
+        chooseItems:async(title,rows)=>{
+            if (++menus===2) {
+                assert.ok(rows.some(row=>row.value==='model-default'));
+                return 'back-current';
+            }
+            assert.match(title,/Set up this request/);
+            assert.deepEqual(rows.map(row=>row.value),['next','more-settings','return-request']);
+            if (menus===1) return 'more-settings';
+            c.setDraft({conversationId:target,expectedRevision:draft.revision,text:'A newer draft'});
+            return 'next';
+        },
+        execute:async()=>assert.fail('Changed draft must not enter the setup action'),
+    }));
+    await assert.rejects(ready.execute('/ready',target,{requestSetupCurrent:()=>c.inspectConversation(target).draft.revision===draft.revision}),
+        /Readiness target changed/u);
+    assert.equal(menus,3);
+    assert.equal(c.inspectConversation(target).draft.text,'A newer draft');
 });
 for (const change of ['diagnostic', 'another request', 'startup file']) test(`readiness follows the exact failed request after a changed ${change}`, async t => {
     const f = await world(t), cid = f.a.conversationId, draft = 'A separate unsent draft';
@@ -592,6 +669,50 @@ test('restart guidance uses the actual source/npm entry or bound bundle launcher
  assert.match(restartCommand('/home/line\nbreak','c'),/copyable command is unavailable/);
 });
 
+for(const locale of ['en','ko']) test('paused goal exposes missing model repair while preserving its original continuation · '+locale,async t=>{
+ const f=await world(t),cid=f.a.conversationId;
+ f.c.setConversationLanguage({conversationId:cid,expectedGeneration:0,expectedRevision:0,replyLanguage:locale});
+ const goal=f.c.createGoal({conversationId:cid,objective:'Recover the original goal',criteria:['Retain explicit start'],turnLimit:3});
+ await f.c.pauseGoal({goalId:goal.goalId,expectedRevision:goal.revision,reason:'Owner pause'});
+ const before=f.c.inspectGoal(goal.goalId);let menus=0;const calls=[];
+ const ready=new HostCommands(readinessCommands({controller:f.c,models:f.models,isCurrent:()=>true,
+  choose:async()=>assert.fail('Expected typed rows'),chooseItems:async(_title,rows)=>{
+   assert.ok(rows.find(row=>row.value==='goal-continuation'));
+   assert.match(rows[0].label,locale==='en'?/Choose a model/:/모델/);
+   return ++menus===1?'next':undefined;
+  },execute:async command=>{calls.push(command);return 'cancelled';}}));
+ await ready.execute('/ready',cid);assert.deepEqual(calls,['/model']);
+ assert.deepEqual(f.c.inspectGoal(goal.goalId),before);assert.equal(f.c.store.one('SELECT COUNT(*) n FROM runs').n,0);
+});
+
+for (const state of ['PAUSED','BUDGET_EXHAUSTED']) test('goal turn allowance takes priority over missing-model setup · '+state,async t=>{
+ const f=await world(t),cid=f.a.conversationId;
+ const goal=f.c.createGoal({conversationId:cid,objective:'Continue within the original allowance',criteria:['Decide the original next turn'],turnLimit:2});
+ f.c.store.run("UPDATE goals SET state=?,data=json_set(data,'$.startedAttempts',2) WHERE id=?",state,goal.goalId);
+ let menus=0;const calls=[];
+ await new HostCommands(readinessCommands({controller:f.c,models:f.models,isCurrent:()=>true,
+  choose:async()=>assert.fail('Expected typed choices'),chooseItems:async(_title,rows)=>{
+   assert.match(rows[0].label,/Review the original goal/);return ++menus===1?'next':undefined;
+  },execute:async command=>{calls.push(command);return 'cancelled';}})).execute('/ready',cid);
+ assert.deepEqual(calls,['/goal']);assert.equal(f.c.inspectGoal(goal.goalId).startedAttempts,2);
+ assert.equal(f.c.store.one('SELECT COUNT(*) n FROM runs').n,0);
+});
+
+for(const contextual of [false,true])test('retained goal setup repairs its known model only within the original goal guard · '+contextual,async t=>{
+ const f=await world(t),cid=f.a.conversationId;
+ const goal=f.c.createGoal({conversationId:cid,objective:'Recover the same queued goal',criteria:['Keep original direction']});
+ await f.c.queueConversationInput({conversationId:cid,expectedGeneration:0,text:'Original queued direction',mode:'idle'});
+ const before=f.c.inspectGoal(goal.goalId),calls=[];let menus=0;
+ await new HostCommands(readinessCommands({controller:f.c,models:f.models,isCurrent:()=>true,
+  choose:async()=>assert.fail('Expected typed choices'),chooseItems:async(_title,rows)=>{
+   assert.match(rows[0].label,contextual?/Choose a model/:/Review the original goal/);
+   return ++menus===1?'next':undefined;
+  },execute:async command=>{calls.push(command);return 'cancelled';}})).execute('/ready',cid,
+    contextual?{goalSetupCurrent:()=>true}:undefined);
+ assert.deepEqual(calls,contextual?['/model']:['/goal']);assert.deepEqual(f.c.inspectGoal(goal.goalId),before);
+ assert.equal(f.c.inspectConversationInputs(cid)[0].retryEligible,false);assert.equal(f.c.store.one('SELECT COUNT(*) n FROM runs').n,0);
+});
+
 test('pending goal and strict role inputs route to their original owners instead of ordinary recovery',async t=>{
  const f=await world(t),cid=f.a.conversationId;
  const goal=f.c.createGoal({conversationId:cid,objective:'Retain goal ownership',criteria:['Use its original continuation'],turnLimit:2});
@@ -927,7 +1048,7 @@ test('reply language change during a localized choice refuses stale command disp
  assert.equal(c.store.one('SELECT COUNT(*) AS n FROM works').n,0);
 });
 
-for (const source of ['native', 'direct']) test('Secondary account settings expose the stable ' + source + ' route without rebinding or work', async t => {
+for (const entry of ['next','settings']) for (const source of ['native', 'direct','back']) test(entry + ' account entry exposes the ' + source + ' route without rebinding or work', async t => {
     const f = await world(t), project = path.join(f.root, 'account-choice-project');
     await fs.mkdir(project);
     await f.c.registerProject({id: 'P', sourceRoot: project});
@@ -939,17 +1060,19 @@ for (const source of ['native', 'direct']) test('Secondary account settings expo
         choose: async () => assert.fail('Stable picker required'),
         chooseItems: async (_title, items) => {
             if (items.some(item => item.value === 'native')) {
+                assert.equal(items[0].value,'back');
                 assert.ok(items.some(item => item.value === 'direct'));
                 choseSource = true;
                 return source;
             }
-            return items.some(item => item.value === 'accounts') ? 'accounts' : 'more-settings';
+            if (choseSource && source==='back') return 'return-request';
+            return entry==='next' ? 'next' : items.some(item => item.value === 'accounts') ? 'accounts' : 'more-settings';
         },
         execute: async command => { dispatched = command; current = false; return 'cancelled'; },
     }));
     await registry.execute('/ready', f.a.conversationId);
     assert.equal(choseSource, true);
-    assert.equal(dispatched, source === 'native' ? '/bridge' : '/login');
+    assert.equal(dispatched, source === 'back' ? undefined : source === 'native' ? '/bridge' : '/login');
     assert.deepEqual(f.c.getConversationModelChoice(f.a.conversationId), original);
     assert.equal(f.c.store.one('SELECT COUNT(*) n FROM works').n, 0);
     assert.equal(f.c.store.one('SELECT COUNT(*) n FROM runs').n, 0);
@@ -971,8 +1094,31 @@ test('Accounts exposes both sources with stored direct accounts and an unbound m
         execute: async () => assert.fail('Back from account source cannot dispatch login'),
     })).execute('/ready', cid);
     assert.equal(outcome, 'cancelled');
-    assert.deepEqual(pages[2].map(item => item.value), ['native', 'direct', 'back']);
+    assert.deepEqual(pages[2].map(item => item.value), ['back', 'native', 'direct']);
     assert.deepEqual(pages[3], pages[1]);
+});
+
+test('new input while choosing the first account source returns to its original recovery instead of logging in',async t=>{
+ const f=await world(t),cid=f.a.conversationId;
+ let menus=0;
+ const outcome=await new HostCommands(readinessCommands({
+  controller:f.c,accounts:f.accounts,models:f.models,hostLanguage:'en',isCurrent:()=>true,
+  choose:async()=>assert.fail('Use exact choices'),
+  chooseItems:async(_title,rows)=>{
+   if(++menus===1)return 'next';
+   if(menus===2){
+    assert.deepEqual(rows.map(row=>row.value),['back','native','direct']);
+    await f.c.queueConversationInput({conversationId:cid,expectedGeneration:0,text:'New retained owner request',mode:'idle'});
+    return 'direct';
+   }
+   assert.match(rows[0].label,/Review pending requests/);
+   return 'return-request';
+  },
+  execute:async()=>assert.fail('Stale account choice must not start login'),
+ })).execute('/ready',cid);
+ assert.equal(outcome,'cancelled');assert.equal(menus,3);
+ assert.equal(f.c.inspectConversationInputs(cid).length,1);
+ assert.equal(f.c.store.one('SELECT COUNT(*) n FROM runs').n,0);
 });
 
 test('a request arriving while the account recommendation is open refreshes readiness before login', async t => {

@@ -39,7 +39,7 @@ test('actual fork command awaits cancellation, rejects stale source and reports 
     const before = c.listConversations().length, notices = []; let activates = 0;
     const host = { controller: c, isCurrent: () => true, chooseEntry: async () => undefined, activate: async () => { activates++; }, notice: text => notices.push(text) };
     const registry = new HostCommands(conversationCommands({ controller: c, resume: async () => 'cancelled', fork: (kind, target) => forkCommand(host, kind, target),
-        choose: async () => undefined, input: async () => undefined, copy: async () => {}, notice() {} }));
+        isCurrent: () => true, locale: () => 'en', show: async () => assert.fail('Fork opened session inspection'), input: async () => undefined, copy: async () => {}, notice() {} }));
     assert.ok(registry.help().includes('/fork')); assert.ok(registry.help().includes('/clone'));
     assert.equal(await registry.execute('/fork', cid), 'cancelled'); assert.equal(c.listConversations().length, before); assert.equal(activates, 0);
     await assert.rejects(registry.execute('/clone unexpected', cid), /does not accept arguments/);
@@ -131,8 +131,8 @@ test('actual pending lifecycle restore excludes competing fork and navigation un
         { wait: 'OWNED_RESTORE_BARRIER', queries: [selected(source), count(4)], send: '/fork\u001b\r\u001bOQ\u0007NEWER' },
         { wait: 'Working · Restoring conversation · RESTORED_TARGET · ' + restored.conversationId, assertDraft: draft, queries: [selected(source), sourceDraft(source, draft), count(4)], textFiles: [{ path: control + '.history', value: '0' }, { path: control + '.input', value: 'observed' }], releaseFile: control + '.release', send: '' },
         { wait: 'RESTORED_TARGET', queries: [selected(restored.conversationId), sourceDraft(source, draft)], send: submit('/session') },
-        { wait: 'Gitjig session · inspection only', assertDraft: '/session', queries: [selected(restored.conversationId), count(4)], textFiles: [{ path: control + '.history', value: '0' }], send: '\u001b' },
-        { wait: 'Command cancelled · draft kept', assertDraft: '/session', send: '\u0015' + submit('/quit') },
+        { wait: 'Gitjig session', assertDraft: '', queries: [selected(restored.conversationId), count(4)], textFiles: [{ path: control + '.history', value: '0' }], send: '\u001b' },
+        { wait: 'RESTORED_TARGET', assertDraft: '', send: submit('/quit') },
     ], { restoreControl: control });
     const waiting = await fs.readFile(path.join(f.root, 'lifecycle-held.json.terminal'), 'utf8');
     assert.match(waiting, /Working · Restoring conversation · RESTORED_TARGET/);

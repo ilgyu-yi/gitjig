@@ -43,16 +43,15 @@ try {
 controller = await openController({ installationHome: home });
 try {
     assert.equal(controller.inspectConversation(named.conversationId).userLabel, 'owner');
-    const copied = [], notices = []; let chosen, labels, entered;
-    const registry = new HostCommands(conversationCommands({ controller, resume: async () => 'cancelled', choose: async (_title, values) => { labels = values; return chosen; }, input: async () => entered,
+    const copied = [], notices = []; let details, entered;
+    const registry = new HostCommands(conversationCommands({ controller, resume: async () => 'cancelled', isCurrent: () => true, locale: () => 'en', show: async (title, body, primary) => { assert.match(title, /Gitjig session/); assert.equal(primary, undefined); details = body; }, input: async () => entered,
         copy: async text => { copied.push(text); }, notice: text => notices.push(text) }));
     assert.equal(await registry.execute('/name', named.conversationId), 'cancelled'); assert.equal(controller.inspectConversation(named.conversationId).userLabel, 'owner');
-    assert.equal(await registry.execute('/session', named.conversationId), 'cancelled'); assert.match(labels.join('\n'), /Role · reviewer/); assert.doesNotMatch(labels.join('\n'), /PRIVATE_SESSION_CANARY|metadata-fixture|DUMMY_COMMAND_KEY|Owned source history setup|\/artifacts|auth\.json/);
-    chosen = labels[0]; assert.equal(await registry.execute('/session', named.conversationId), 'completed');
+    assert.equal(await registry.execute('/session', named.conversationId), 'completed'); assert.match(details, /Role · reviewer/); assert.doesNotMatch(details, /PRIVATE_SESSION_CANARY|metadata-fixture|DUMMY_COMMAND_KEY|Owned source history setup|\/artifacts|auth\.json/);
     await registry.execute('/copy', a.conversationId); await registry.execute('/copy', b.conversationId);
     assert.deepEqual(copied, ['GENUINE_COPY_TARGET_1', 'GENUINE_COPY_TARGET_2']);
     await assert.rejects(registry.execute('/copy', named.conversationId), /no native history/);
-    const failing = new HostCommands(conversationCommands({ controller, resume: async () => 'cancelled', choose: async () => undefined, input: async () => undefined,
+    const failing = new HostCommands(conversationCommands({ controller, resume: async () => 'cancelled', isCurrent: () => true, locale: () => 'en', show: async () => assert.fail('Clipboard failure opened inspection'), input: async () => undefined,
         copy: async () => { throw Error('CONTROLLED_CLIPBOARD_FAILURE'); }, notice: () => assert.fail('Writer failure reported success') }));
     await assert.rejects(failing.execute('/copy', a.conversationId), /CONTROLLED_CLIPBOARD_FAILURE/);
     const read = controller.getConversationHistory.bind(controller);

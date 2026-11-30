@@ -142,8 +142,7 @@ export function localCheckCommands(h: Host) {
         }
         const outcome = await chooseRecoveryEntry(h, h.guardSource, [
             { command: '/setup runtime', label: uiText(locale, 'requestSetup.openRuntime') },
-            { command: '/ready', label: uiText(locale, 'localCheck.inspectSetup') },
-        ], { title: `${title}\n${guidance}`, back: uiText(locale, 'localCheck.backToTools') });
+        ], { title: `${title}\n${guidance}`, back: uiText(locale, 'local.back') });
         if (outcome === 'started') return outcome;
         h.guardSource();
         return outcome === 'completed' && !!c.options.runtimeProfile;

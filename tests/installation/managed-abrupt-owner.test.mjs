@@ -56,7 +56,7 @@ test('fresh installed CLI survives actual SIGKILL after durable SDK write, resto
      {wait:'Model: original',queries:unchanged,send:'/change resume '+barrier.workId+'\x1b\r'},
      {wait:'Original cleanup needs recovery',queries:unchanged,send:'\r'},
      {wait:'Cleanup or settlement is unconfirmed.',queries:unchanged,send:'\x1b'},
-     {wait:'INPUT · Conversation idle',queries:unchanged,send:'\x07q'},
+     {wait:'INPUT · Project P · Conversation idle',queries:unchanged,send:'\x07q'},
     ],20);
    } finally {await fs.rename(heldConfig,dockerConfig);}
   } finally {await fs.rename(heldStartup,startup);}

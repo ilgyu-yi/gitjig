@@ -8,9 +8,11 @@ import type { ApplicationModels } from '../app/models.js';
 import type { ApplicationAccounts } from '../app/accounts.js';
 import type { PiModelSelection } from '../pi/session.js';
 import type { ChangeView } from '../controller/change-types.js';
-import { isWorkSettlementUnconfirmed, managedStartExecutionHold } from '../controller/work-recovery.js';
+import { managedStartExecutionHold } from '../controller/work-recovery.js';
 import type { HostCommand, HostCommandContext, HostCommandExecutor, HostCommandOutcome } from './host-commands.js';
 import { captureResultDelivery } from './result-delivery.js';
+import { hasResultFileComparison, inspectResultFiles } from './result-file-comparison.js';
+import { retainedOperationCommand } from './repository-commands.js';
 import { ContextAssignmentUnavailable } from '../controller/context-coordination.js';
 import { inspectDepletedContinuationAllowance, workAllowanceText } from './work-allowance-presentation.js';
 import { workflowCriteriaNextAction } from './criteria-refresh.js';
@@ -95,10 +97,11 @@ export async function reviewChangeResult(host: ResultHost, id: string, target: s
     const fresh = () => {
         sourceGuard();
         captured.assertCurrent();
-        if (!isDeepStrictEqual(inspectContinuation(), continuation))
+        if (!isDeepStrictEqual(inspectContinuation(), continuation) || !!mergeHistory !== hasMergeHistory())
             throw Error(t('result.changed'));
     };
     const comparisonAvailable = showsCaseComparison(captured.result);
+    const fileComparisonAvailable = !delegatedPlanning && hasResultFileComparison(captured.result);
     const replyTarget = captured.result.planningClarification?.reply?.conversationId;
     const item = (value: string, label: string) => ({ value, label });
     const openWork = item('/work ' + id, t('result.recovery'));
@@ -111,34 +114,64 @@ export async function reviewChangeResult(host: ResultHost, id: string, target: s
     const deliveryHistory = execute &&
         host.controller.listIntegrations({workId: id, limit: 1}).operations.length
         ? item('/repo deliver ' + id + ' history', t('result.deliveryHistory')) : undefined;
+    const preparedDelivery = () => {
+        const candidate = captured.result.candidate;
+        if (!execute || delegatedPlanning || !captured.result.reviewReady || !candidate)
+            return;
+        return observeRecovery(() => {
+            const c = host.controller;
+            const {operations, nextCursor} = c.listIntegrations({workId:id,limit:1});
+            const entry = operations[0];
+            if (nextCursor !== null || operations.length !== 1 || entry?.state !== 'RETAINED' ||
+                entry.workId !== id || entry.projectId !== captured.projectId || entry.recordedPhase !== 'RESERVED')
+                return;
+            const original = c.inspectRetainedIntegration(entry.operationId);
+            const view = original.view;
+            if (!isDeepStrictEqual(original.entry, entry) || !view || view.operationId !== entry.operationId ||
+                view.workId !== id || view.targetId !== entry.targetId || view.phase !== 'RESERVED' ||
+                view.transportOutcome !== null || view.observedOutcome !== 'not-observed' ||
+                view.candidateVersion !== candidate.versionId || !view.expectedBase || !view.headCommit || !view.integrationCommit)
+                return;
+            return {entry, view};
+        });
+    };
+    const preparedAction = item('prepared-delivery', t('result.preparedDelivery'));
+    const hasMergeHistory = () => !!execute && host.controller.listMerges({workId:id,limit:1}).operations.length > 0;
+    const mergeHistory = hasMergeHistory() ? item('/repo merge ' + id + ' history',t('result.mergeHistory')) : undefined;
     const reply = item('reply', t('result.planningClarificationReply'));
     const canReply = () => !!controls && !!replyTarget && !host.controller.getNativeHandle(replyTarget);
-    const actions = () => delegatedPlanning && execute ? [...(canReply() ? [reply] : []), openWork] : [
+    const actions = (prepared = false) => delegatedPlanning && execute ? [...(canReply() ? [reply] : []), openWork] : [
         ...(comparisonAvailable
             ? [item('case-values', t('result.check.caseValuesAction'))] : []),
         ...(execute ? [
             ...(canReply() ? [reply] : []),
+            ...(prepared ? [preparedAction] : []),
             ...deliveryActions,
             ...(saveHistory ? [saveHistory] : []),
             ...(deliveryHistory ? [deliveryHistory] : []),
+            ...(mergeHistory ? [mergeHistory] : []),
             ...(controls && !continuation.live && captured.result.replanKind
                 ? [item('/change replan ' + id, t(`change.${captured.result.replanKind}ReplanAction`))] : []),
             ...(controls && (continuation.heldResumeAvailable || acceptedPlan && !continuation.live && !continuation.allowanceHold)
                 ? [item('/change resume ' + id, t('result.reviewResume'))] : []),
             ...(!fromWork ? [openWork] : []),
         ] : []),
+        ...(fileComparisonAvailable ? [item('changed-files', t('result.fileChanges'))] : []),
     ];
     const soleWorkInspection = (available: ReturnType<typeof actions>) =>
         !acceptedPlan && available.length === 1 && available[0] === openWork;
     const position = { scrollTop: 0 };
     while (true) {
         fresh();
-        const offered = actions();
+        const offeredPrepared = preparedDelivery();
+        const offered = actions(!!offeredPrepared);
         const directRecovery = soleWorkInspection(offered);
         const text = changeResultText(captured.result, locale, fromWork, comparisonAvailable, {
             ...continuation,
             directRecovery, deliveryAvailable: deliveryActions.length > 0, saveHistoryAvailable: !!saveHistory,
+            preparedDeliveryAvailable: !!offeredPrepared,
             deliveryHistoryAvailable: !!deliveryHistory,
+            mergeHistoryAvailable: !!mergeHistory,
         });
         let openActions = false;
         await host.show(t('result.title'), text, offered.length ? {
@@ -148,7 +181,8 @@ export async function reviewChangeResult(host: ResultHost, id: string, target: s
         if (!openActions)
             return;
         fresh();
-        const available = actions();
+        const prepared = preparedDelivery();
+        const available = actions(!!prepared);
         if (!available.length || directRecovery && !soleWorkInspection(available))
             continue;
         const action = directRecovery ? openWork.value :
@@ -167,6 +201,10 @@ export async function reviewChangeResult(host: ResultHost, id: string, target: s
             });
             continue;
         }
+        if (action === 'changed-files') {
+            await inspectResultFiles(host, host.controller, captured.result, fresh, locale);
+            continue;
+        }
         if (!execute)
             return;
         if (action === 'reply') {
@@ -181,7 +219,17 @@ export async function reviewChangeResult(host: ResultHost, id: string, target: s
             controls.notice(uiText(replyLocale, 'result.planningClarificationReplyHint', { action: uiText(replyLocale, 'input.keepFeedback') }));
             return 'completed';
         }
-        const outcome = await execute(action, target, context);
+        let command = action;
+        if (action === preparedAction.value) {
+            if (!prepared || !isDeepStrictEqual(preparedDelivery(), prepared))
+                throw Error(t('result.changed'));
+            const {operationId, workId, targetId} = prepared.entry;
+            const pinned = retainedOperationCommand(host.controller, operationId, workId, targetId);
+            if (!pinned)
+                throw Error(t('result.changed'));
+            command = pinned;
+        }
+        const outcome = await execute(command, target, context);
         if (outcome !== 'cancelled' || !host.isCurrent(target))
             return outcome;
     }
@@ -224,10 +272,10 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
         const currentWorkGuidance = (entry: Pick<Entry, 'workId' | 'conversationId'>) => observeRecovery(() => {
             const work = host.controller.inspectWorkRecovery(entry.workId);
             if (work.workId !== entry.workId || work.conversationId !== entry.conversationId) return;
-            const { allowanceHold, live, origin, originBlocked } = inspectWorkResumeEntry(host.controller, work, !!execute);
+            const { allowanceHold, allowanceUnsettled, live, origin, originBlocked } = inspectWorkResumeEntry(host.controller, work, !!execute);
             const originGuidance = workOriginGuidance(work, origin, originBlocked, locale);
             return [t('delegated.currentWork', { state: work.state }), ...(originGuidance ? [originGuidance] : []),
-                ...workRecoveryGuidance(work, locale, allowanceHold, live, 'delegated-result')];
+                ...workRecoveryGuidance(work, locale, allowanceHold, live, 'delegated-result', allowanceUnsettled)];
         });
         const visitAccountBlocker = (setup: ReturnType<typeof inspectSetup>) => {
             const blocker = setup?.accountBlocker;
@@ -503,8 +551,7 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
             const safe = text.split('\n').map(escapeDisplayControls).join('\n');
             return safe.length <= limit ? safe : safe.slice(0, limit).replace(/[\uD800-\uDBFF]$/u, '') + '\n' + t('workRecovery.shortened');
         };
-        const settlementHeld = isWorkSettlementUnconfirmed(work.state);
-        const live = host.controller.hasLiveChangeOperation(id);
+        const {settlementHeld,live} = inspectWorkResumeEntry(host.controller,host.controller.inspectWorkRecovery(id),false);
         const criteria = change.workflowCriteriaHold;
         const allowanceHold = !settlementHeld && !criteria && !live && change.ownerActivation !== 'pending' &&
             ['ACTIVE', 'BLOCKED', 'INTERRUPTED', 'CANCELLED'].includes(work.state)
@@ -595,10 +642,27 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
                 const start = async (request?: string) => {
                     if (!controls)
                         throw Error('Work controls are not available in this host');
-                    if (!before.projectId)
-                        throw Error('Select a project with /project before starting managed work');
                     const draft = controls.draft(target);
                     const draftIsCurrent = () => host.controller.inspectConversation(target).draft.revision === before.draft.revision && controls.draft(target) === draft;
+                    if (!before.projectId) {
+                        if (!host.execute)
+                            throw Error(t('change.startProjectRequired'));
+                        const selected = await chooseUiItem(host, t('change.startProjectRequired'), [
+                            {value:'back',label:t('change.reviewBack')},
+                            {value:'project',label:t('change.startProjectSelect')},
+                        ]);
+                        assertCurrent();
+                        if (!draftIsCurrent()) throw Error(t('change.sourceChanged'));
+                        if (selected === 'project') {
+                            const outcome = await host.execute('/project',target);
+                            if (outcome === 'started') return outcome;
+                            if (outcome === 'completed' && (request?.trim() || draft.trim()) && host.isCurrent(target) && draftIsCurrent() &&
+                                host.controller.inspectConversation(target).projectId &&
+                                host.controller.getConversationLanguage(target).revision === language.revision)
+                                controls.notice(t('change.startSetupKept'));
+                        }
+                        return 'cancelled' as const;
+                    }
                     const assertStartSource = () => {
                         assertCurrent();
                         if (!draftIsCurrent())
@@ -634,8 +698,8 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
                         if (selected === 'model') {
                             assertStartSource();
                             const outcome = await host.execute('/model', target);
-                            if (outcome === 'completed' && sourceIsCurrent() && draftIsCurrent())
-                                controls.notice(t('change.startModelKept'));
+                            if (outcome === 'completed' && (request?.trim() || draft.trim()) && sourceIsCurrent() && draftIsCurrent())
+                                controls.notice(t('change.startSetupKept'));
                         }
                         return 'cancelled' as const;
                     }
@@ -854,7 +918,8 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
                         // The original owner gets a fresh review and final admission checks.
                         return command.run(action + ' ' + id, cid);
                     }
-                    const cleanupHeld = isWorkSettlementUnconfirmed(work.state);
+                    const settlementHeld = () => inspectWorkResumeEntry(host.controller, host.controller.inspectWorkRecovery(id), false).settlementHeld;
+                    const cleanupHeld = settlementHeld();
                     const currentAllowanceHold = () => host.controller.inspectChangeContinuationPrerequisites(id).allowanceHold;
                     const allowanceHold = resuming ? currentAllowanceHold() : undefined;
                     const canConfigureRuntime = resuming && !cleanupHeld && !allowanceHold &&
@@ -862,7 +927,7 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
                     const reviewKey = (current: ChangeView, originalModel: typeof baseline, hold: typeof allowanceHold) =>
                         JSON.stringify([current.state, current.epoch, current.recordedPhase, current.phase, current.nextAction,
                             current.ownerActivation, current.baseVersion, current.candidateVersion, current.planVersion, current.verificationVersion,
-                            current.execution, current.resolution, originalModel, hold, current.workflowCriteriaHold, current.workflowCriteriaBlocksResume]);
+                            current.execution, current.resolution, originalModel, hold, current.workflowCriteriaHold, current.workflowCriteriaBlocksResume, settlementHeld()]);
                     const originalReview = resuming ? reviewKey(change, baseline, allowanceHold) : undefined;
                     const directions = resuming ? host.controller.inspectChangeResumeDirections(id) : undefined;
                     const draft = resuming || replan ? controls.draft(target) : undefined;
@@ -1097,6 +1162,7 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
                 }
             } };
     return [command, { name: 'result', descriptionId: 'command.description.result', argumentHint: '[WORK_ID | --delegated]', opensInspection: () => true,
+        discoveryActions: [{ argument: '--delegated', descriptionId: 'command.description.resultDelegated' }],
         acceptsArgument: argument => !!parseChangeArgument('result ' + argument),
         run: (argument, target, context) => command.run(argument ? 'result ' + argument : 'result', target, context) }];
 }

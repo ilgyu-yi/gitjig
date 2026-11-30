@@ -70,10 +70,10 @@ test('searchable help reuses exact registry outcomes and real submission context
  const discovery=commandDiscovery({controller:f.c,hostLanguage:'en',registry:()=>registry,isCurrent:()=>current,
   choose:async()=>assert.fail('Production selects stable values'),
   chooseItems:async(title,items)=>{
-   assert.equal(title,openedIn==='en'?'Gitjig commands · search, then Enter runs the selected action':'gitjig 명령 검색 · Enter로 선택한 명령 실행');
+   assert.equal(title,openedIn==='en'?'Gitjig commands · search, then Enter runs the selected action\nIn the conversation, Ctrl+Shift+F searches messages':'gitjig 명령 검색 · Enter로 선택한 명령 실행\n대화 화면에서 Ctrl+Shift+F로 메시지 검색');
    assert.deepEqual(items.map(item=>item.value),['close','/action']);
    assert.equal(items[0].label,openedIn==='en'?'Close · no command run':'실행하지 않고 닫기');
-   assert.equal(items[1].label,openedIn==='en'?'/action [request] — Search commands and run the selected action':'/action [request] — 명령을 검색하고 선택한 동작 실행');
+   assert.equal(items[1].label,openedIn==='en'?'/action — Search commands and run the selected action':'/action — 명령을 검색하고 선택한 동작 실행');
    if(changeLanguage){
     const language=f.c.getConversationLanguage(f.cid);
     f.c.setConversationLanguage({conversationId:f.cid,expectedGeneration:0,expectedRevision:language.revision,replyLanguage:'ko'});

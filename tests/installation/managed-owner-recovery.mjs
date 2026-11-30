@@ -28,14 +28,14 @@ export async function recoverOwnerOriginal({workId, targetId, prepared, read, bu
     await terminal('cancelled-pure-reopen', [
         {wait: 'Model: original', send: '/change inspect ' + workId + '\x1b\r'},
         {wait: 'Managed change · inspection only', queries: cancelledRows, send: '\x1b'},
-        {wait: 'INPUT · Conversation idle', queries: cancelledRows, send: '\x15/quit\x1b\r'}
+        {wait: 'INPUT · Project P · Conversation idle', queries: cancelledRows, send: '\x15/quit\x1b\r'}
     ]);
     assert.equal(requests.length, beforeRequests);
     await terminal('resume-original', [
         {wait: 'Model: original', send: '\x15/change resume ' + workId + '\x1b\r'},
         {wait: 'Open resume confirmation', send: '\r'},
         {wait: 'Resume · P · #', send: 'Recover and resume this original work\r'},
-        {wait: 'Review-ready result recorded', assertDraft: '', expectedInputs: retainedInputs, send: '/quit\x1b\r'}
+        {wait: 'Recorded checks and review passed', assertDraft: '', expectedInputs: retainedInputs, send: '/quit\x1b\r'}
     ], 60);
     const resumed = one('works', workId);
     assert.equal(resumed.state, 'DELIVERED'); assert.equal(resumed.epoch, cancelled.epoch + 1);
@@ -77,7 +77,7 @@ export async function recoverOwnerOriginal({workId, targetId, prepared, read, bu
         {wait: 'Review exact original authority reauthorization', send: '\r'},
         {wait: 'Confirm exact original authority reauthorization', send: 'Reauthorize this unsent original\r'},
         {wait: 'Original integration reauthorized', send: '\x1b'},
-        {wait: 'Preparation review required · Original integration · ' + prepared.operationId, send: 'Back\r'},
+        {wait: 'Preparation review required', send: 'Back\r'},
         {wait: 'Retained integrations · recorded facts', send: 'Back\r'},
         {wait: 'Repository management · owner actions', send: 'Close\r'},
         {wait: 'More settings and details · current and saved configuration', send: 'Back to current setup\r'},

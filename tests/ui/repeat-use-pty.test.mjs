@@ -1,13 +1,14 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs/promises';import path from 'node:path';import {execFile} from 'node:child_process';import {promisify} from 'node:util';
 import {managedWorld} from './managed-change-fixture.mjs';import {openController} from '../../dist/controller/index.js';
+import {uiText} from '../../dist/ui/i18n.js';
 const execute=promisify(execFile);
 for(const locale of ['en','ko'])test(locale+' actual source CLI cancels scoped new, opens saved-default project context and searches commands without consuming menu draft',{timeout:14000},async t=>{
  const f=await managedWorld(t),draft='/model managed-fixture/future';f.c.setDraft({conversationId:f.cid,expectedRevision:0,text:draft});await f.c.close();const file=path.join(f.root,'repeat.json'),steps=[
-  {wait:'Model: original',send:'\x07n'},
+  {wait:uiText(locale,'model.footer',{model:'original',provider:'managed-fixture'}),send:'\x07n'},
   {wait: locale==='en'?'New independent conversation':'새 독립 대화',send: (locale==='en'?'Cancel':'취소')+'\r'},
   {wait:draft,assertDraft:draft,queries:[{sql:'SELECT COUNT(*) FROM conversations',rows:[[2]]}],send:'\x07n'},
   {wait: locale==='en'?'New independent conversation':'새 독립 대화',send:(locale==='en'?'Current project':'현재 프로젝트')+'\r'},
-  {wait:'Model: future',assertDraft:'',queries:[{sql:'SELECT COUNT(*) FROM conversations',rows:[[3]]},{sql:'SELECT c.project FROM conversations c JOIN interaction_view v ON c.id=v.selected',rows:[['P']]}],send:'/session\x07/'},
+  {wait:uiText(locale,'model.footer',{model:'future',provider:'managed-fixture'}),assertDraft:'',queries:[{sql:'SELECT COUNT(*) FROM conversations',rows:[[3]]},{sql:'SELECT c.project FROM conversations c JOIN interaction_view v ON c.id=v.selected',rows:[['P']]}],send:'/session\x07/'},
   {wait:locale==='en'?'Gitjig commands · search':'gitjig 명령 검색',assertDraft:'/session',send:(locale==='en'?'/ready':'실행 환경을 확인')+'\r'},
   {wait:locale==='en'?'Setup and next actions':'설정과 다음 동작 · 설정 현황이며',assertDraft:'/session',send:'\x1b'},
   {wait:'/session',assertDraft:'/session',terminate:true,send:''},

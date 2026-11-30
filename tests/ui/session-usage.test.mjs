@@ -37,14 +37,14 @@ test('original native stats equality and actual closed/restarted session command
     const receipt = JSON.parse(await fs.readFile(path.join(root, 'usage-receipt.json'), 'utf8'));
     const config = path.join(root, 'pty.json'), steps = [
         { wait: 'Model: not selected', send: '/session\u001b\r' },
-        { wait: 'Gitjig session · inspection only', assertDraft: '/session', send: 'Recorded tokens' },
-        { wait: '476 total', assertDraft: '/session', send: '\u001b' },
-        { wait: 'Command cancelled · draft kept', assertDraft: '/session', send: '\u0015/quit\u001b\r' },
+        { wait: 'Gitjig session', assertDraft: '', send: '\u001b[6~' },
+        { wait: '476 total', assertDraft: '', send: '\u001b' },
+        { wait: 'Model: not selected', assertDraft: '', send: '/quit\u001b\r' },
     ];
     await fs.writeFile(config, JSON.stringify({ command: [process.execPath, '--import', './tests/cli/account-ui-no-network.mjs', 'dist/cli/main.js', 'conversation', 'ui', '--home', home, '--conversation', receipt.cid],
         env: { HOME: path.join(root, 'user'), TMPDIR: path.join(home, 'artifacts'), PATH: path.dirname(process.execPath), TERM: 'xterm-256color', LANG: 'C.UTF-8', NODE_OPTIONS: '', NODE_PATH: '' },
-        database: path.join(home, 'state/controller.sqlite'), expectedInputs: 0, timeoutSeconds: 2, steps, output: config + '.terminal' }), { mode: 0o600 });
-    const result = JSON.parse((await promisify(execFile)('/usr/bin/python3', ['tests/cli/managed-ui-pty.py', config], { timeout: 3000, maxBuffer: 1024 * 1024 })).stdout);
+        database: path.join(home, 'state/controller.sqlite'), rows: 15, columns: 100, expectedInputs: 0, timeoutSeconds: 2, steps, output: config + '.terminal' }), { mode: 0o600 });
+    const result = JSON.parse((await promisify(execFile)('/usr/bin/python3', ['tests/cli/fork-ui-pty.py', config], { timeout: 3000, maxBuffer: 1024 * 1024 })).stdout);
     assert.equal(result.exitCode, 0); assert.equal(result.stages, steps.length); assert.equal(result.terminalRestored, true);
     passed = true;
 });

@@ -28,6 +28,7 @@ syncBuiltinESMExports();process.on('exit',()=>{if(denied)process.exitCode=1;});
         try{const result=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:13000,maxBuffer:2**20})).stdout);assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);}catch(error){t.diagnostic((await fs.readFile(file+'.terminal','utf8').catch(()=> '')).slice(-6000));throw error;}};
     await run('choose',[
         {wait:'Model: not selected',send:'/setup runtime\x1b\r'},
+        {wait:'Runtime setup · staged',send:'More runtime options\r'},
         {wait:'Runtime setup · staged',send:'Runtime setup help\r'},
         {wait:'Runtime is the isolated Docker environment',queries:empty,send:'\x1b'},
         {wait:'Runtime setup · staged',send:'Edit runtime fields\r'},
@@ -70,6 +71,7 @@ syncBuiltinESMExports();process.on('exit',()=>{if(denied)process.exitCode=1;});
     await fs.writeFile(f.mode,'failed');
     await run('recover',[
         {wait:'Model: not selected',send:'/setup runtime\x1b\r'},
+        {wait:'Runtime setup · staged',send:'More runtime options\r'},
         {wait:'Runtime setup · staged',send:'Choose Docker context\r'},
         {wait:'Continue to confirmation',send:'\r'},
         {wait:'Use this Docker route for discovery?',send:'Discover with this route\r'},
@@ -96,6 +98,7 @@ syncBuiltinESMExports();process.on('exit',()=>{if(denied)process.exitCode=1;});
     await fs.symlink(f.binary,alias);
     await Promise.all([run('redirected-discovery',[
         {wait:'Model: not selected',send:'/setup runtime\x1b\r'},
+        {wait:'Runtime setup · staged',send:'More runtime options\r'},
         {wait:'Runtime setup · staged',send:'Edit runtime fields\r'},
         {wait:'Docker executable',send:'\x15'+alias+'\r'},
         {wait:'Docker context',send:'\r'},
@@ -111,7 +114,7 @@ syncBuiltinESMExports();process.on('exit',()=>{if(denied)process.exitCode=1;});
         {wait:'Observed images',send:'\x1b'},
         {wait:'Runtime setup · staged',queries:empty,assertDraft:'/setup runtime',send:'Cancel\r'},
         {wait:'Command cancelled · draft kept',send:'\x15/quit\x1b\r'},
-    ]),replacePathAfterReview(f.root,arm,changed,f.binary,alternate)]);
+    ]),replacePathAfterReview(arm,changed,f.binary,alternate)]);
     const redirected = await fs.readFile(path.join(f.root,'redirected-discovery.json.terminal'),'utf8');
     assert.ok(redirected.includes(f.binary));
     assert.ok(redirected.includes(alternate));
@@ -144,7 +147,7 @@ syncBuiltinESMExports();process.on('exit',()=>{if(denied)process.exitCode=1;});
     const env={PATH:path.dirname(process.execPath)+':/usr/bin:/bin',HOME:f.root,USER:'gitjig-fixture',LOGNAME:'gitjig-fixture',GITJIG_HOME:home,TMPDIR:f.root,TERM:'xterm-256color',LANG:'C.UTF-8',SHELL:'/bin/sh',NODE_OPTIONS:'',NODE_PATH:''};
     const action=label(images?'runtime.image':'runtime.context'), draft='/setup runtime';
     const preserve={assertDraft:draft,textFiles:[{path:f.file,value:saved}],queries:['conversation_inputs','works','runs'].map(table=>({sql:`SELECT COUNT(*) FROM ${table}`,rows:[[0]]}))};
-    const steps=[{wait:label('footer.setup'),send:draft+'\x1b\r'},{wait:label('runtime.title'),send:action+'\r'},
+    const steps=[{wait:label('footer.setup'),send:draft+'\x1b\r'},{wait:label('runtime.title'),send:label('runtime.more')+'\r'},{wait:label('runtime.title'),send:action+'\r'},
         {wait:label('review.confirm'),send:'\r'},{wait:label('runtime.discoverTitle'),send:label('runtime.discoverConfirm')+'\r'},
         cancel?{wait:'OWNED_DISCOVERY_STARTED',...preserve,send:'\x1b'}:{wait:'OWNED_DISCOVERY_STARTED',terminate:true,send:''}];
     if(cancel) steps.push(

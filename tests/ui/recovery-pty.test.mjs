@@ -86,7 +86,6 @@ test('blocked project draft opens setup directly without submission or forced fo
  const {openController}=await import(pathToFileURL(path.join(dist,'controller/index.js')).href);const root=await temporaryDirectory('error-preflight'),home=path.join(root,'home'),project=path.join(root,'project');await fs.mkdir(project);const c=await openController({installationHome:home});await c.registerProject({id:'P',sourceRoot:project});const view=c.createConversation({projectId:'P'});c.setConversationView({selectedId:view.conversationId});await c.close();let passed=false;t.after(async()=>{if(passed)await fs.rm(root,{recursive:true,force:true});else t.diagnostic('Retained first-input recovery '+root);});
  const file=path.join(root,'preflight.json'),empty=['works','runs','conversation_inputs'].map(table=>({sql:'SELECT COUNT(*) FROM '+table,rows:[[0]]}));
  const steps=[{wait:'/ready setup',send:'Keep this exact blocked request\x1b\r'},
-  {wait:'Request not sent · your text is kept',assertDraft:'Keep this exact blocked request',queries:empty,send:'Open setup\r'},
   {wait:'Next step · Connect your model account',assertDraft:'Keep this exact blocked request',queries:empty,send:'Return to request\r'},
   {wait:'Setup needed · Enter for options',assertDraft:'Keep this exact blocked request',queries:empty,terminate:true,send:''}];
  await fs.writeFile(file,JSON.stringify({command:[process.execPath,...moduleGuard,'--import','./tests/ui/readiness-no-execution.mjs',entry??'dist/cli/entry.js'],env:{...process.env,HOME:root,GITJIG_HOME:home,TERM:'xterm-256color',NODE_OPTIONS:'',NODE_PATH:''},steps,timeoutSeconds:10,database:path.join(home,'state/controller.sqlite'),expectedInputs:0,output:file+'.terminal',gracefulShutdownSeconds:3}));
@@ -107,7 +106,7 @@ for(const locale of ['en','ko'])test('original '+locale+' error terminal returns
  t.after(async()=>{if(passed)await fs.rm(root,{recursive:true,force:true});else t.diagnostic('Retained localized error terminal '+root);});
  await fs.writeFile(cfg,JSON.stringify({home,language:locale}));
  const steps=[
-  {wait:locale==='ko'?'입력 · 대화 대기':'Model: not selected',send:'\x07n'},
+  {wait:'Retained 한국어 draft',send:'\x07n'},
   {wait:'RECOVERY_REQUIRED',assertDraft:'Retained 한국어 draft',send:'\x07e'},
   {wait:locale==='ko'?'오류 복구 · 다음 동작 선택':'Error recovery · choose a next step',send:'\r'},
   {wait:uiText(locale,'error.returnToChoices'),send:'\x1b[6~'.repeat(20)},
@@ -115,10 +114,10 @@ for(const locale of ['en','ko'])test('original '+locale+' error terminal returns
   {wait:uiText(locale,'error.title'),assertDraft:'Retained 한국어 draft',send:uiText(locale,'error.ready')+'\r'},
   {wait:uiText(locale,'ready.title').split(' · ')[0],assertDraft:'Retained 한국어 draft',send:'\x1b'},
   {wait:uiText(locale,'error.title'),assertDraft:'Retained 한국어 draft',send:'\x1b'},
-  {wait:locale==='ko'?'입력 · 대화 대기':'INPUT',assertDraft:'Retained 한국어 draft',queries:[{sql:'SELECT COUNT(*) FROM works',rows:[[0]]},{sql:'SELECT COUNT(*) FROM runs',rows:[[0]]},{sql:'SELECT COUNT(*) FROM conversation_inputs',rows:[[0]]}],send:'\x15A separate draft 한국어'},
+  {wait:uiText(locale,'pane.input')+' · ',assertDraft:'Retained 한국어 draft',queries:[{sql:'SELECT COUNT(*) FROM works',rows:[[0]]},{sql:'SELECT COUNT(*) FROM runs',rows:[[0]]},{sql:'SELECT COUNT(*) FROM conversation_inputs',rows:[[0]]}],send:'\x15A separate draft 한국어'},
   {wait:'A separate draft 한국어',assertDraft:'A separate draft 한국어',send:'\x07e'},
   {wait:uiText(locale,'error.previousTitle'),assertDraft:'A separate draft 한국어',send:'\x1b'},
-  {wait:locale==='ko'?'입력 · 대화 대기':'INPUT',send:'\x15/quit\x1b\r'},
+  {wait:uiText(locale,'pane.input')+' · ',send:'\x15/quit\x1b\r'},
  ];
  await fs.writeFile(file,JSON.stringify({command:[process.execPath,...moduleGuard,'--import','./tests/ui/readiness-no-execution.mjs','tests/ui/recovery-pty-child.mjs',cfg],env:{...process.env,HOME:root,GITJIG_HOME:home,TMPDIR:path.join(home,'artifacts'),LANG:'en_US.UTF-8',LC_ALL:'en_US.UTF-8',TERM:'xterm-256color',NODE_OPTIONS:'',NODE_PATH:''},steps,timeoutSeconds:10,expectedInputs:0,database:path.join(home,'state/controller.sqlite'),output:file+'.terminal',gracefulShutdownSeconds:3,noForceKill:true}));
  const result=JSON.parse((await promisify(execFile)('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:13000,maxBuffer:2**20})).stdout);

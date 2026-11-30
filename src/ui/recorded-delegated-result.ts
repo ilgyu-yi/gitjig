@@ -92,7 +92,9 @@ export function recordedDelegatedResultText(view: RecordedDelegatedResults | und
         const evidence = recordedDelegatedEvidence(entry, locale);
         const stage = recordedGovernedOutcome(entry.phase, entry.reviewReady, entry.uncertain, locale);
         const joinedTitle = title + ' · ' + stage, joinedFacts = evidence.join(' · ');
-        const heading = !compact && visibleWidth(joinedTitle) <= width ? joinedTitle : 'gitjig · ' + stage;
+        const shortTitle = 'gitjig · ' + stage;
+        const heading = !compact && visibleWidth(joinedTitle) <= width ? joinedTitle
+            : visibleWidth(shortTitle) <= width ? shortTitle : stage;
         lines.push(heading);
         if (!compact && heading !== joinedTitle) lines.push(title);
         lines.push(...(visibleWidth(joinedFacts) <= width ? [joinedFacts] : evidence));

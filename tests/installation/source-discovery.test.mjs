@@ -106,7 +106,7 @@ test('public offline installed terminal starts EN and KO large-project work and 
    assert.equal(receipt.exitCode,0);assert.equal(receipt.stages,steps.length);assert.equal(receipt.terminalRestored,true);assert.equal(receipt.alternateEntered,true);assert.equal(receipt.alternateExited,true);
    const progress=JSON.parse(await fs.readFile(output+'.progress.json','utf8'));assert.equal(progress.forceKilled,false);assert.equal(progress.outputTruncated,false);return{file,output,receipt,progress};
   };
-  const strings=locale==='ko'?{selected:'현재 대화의 모델이 선택되었습니다',start:'관리형 작업 시작',ready:'리뷰 준비 완료 결과가 기록됨',actions:'결과의 다음 동작 열기',next:'이 결과의 다음 단계',palette:'명령 · Ctrl+G',footer:'Ctrl+G 명령'}:{selected:'Model selected for this conversation',start:'Start managed work',ready:'Review-ready result recorded',actions:'Open result actions',next:'Next step for this result',palette:'Commands · Ctrl+G',footer:'Ctrl+G commands'};
+  const strings=locale==='ko'?{selected:'현재 대화의 모델이 선택되었습니다',start:'관리형 작업 시작',ready:'기록된 검사와 리뷰 통과',actions:'결과의 다음 동작 열기',next:'이 결과의 다음 단계',palette:'명령 · Ctrl+G',footer:'Ctrl+G 명령'}:{selected:'Model selected for this conversation',start:'Start managed work',ready:'Recorded checks and review passed',actions:'Open result actions',next:'Next step for this result',palette:'Commands · Ctrl+G',footer:'Ctrl+G commands'};
   const request=locale==='ko'?'consumer.cjs가3을 내보내도록 수정하고 check.cjs로 검증하라. 무관한 파일은 보존하라.':'Make consumer.cjs export3, verify with check.cjs and preserve unrelated files.';
   const first=await terminal('start',['--project','P'],[
    {wait:locale==='ko'?'모델: future':'Model: future',send:'/model installed-discovery/original\x1b\r'},
@@ -120,7 +120,7 @@ test('public offline installed terminal starts EN and KO large-project work and 
    {wait:strings.footer,send:'/quit\x1b\r',waitIdle:true},
   ],90);
   const changes=await cli(['change','list'],'changes');assert.equal(changes.changes.length,1);const workId=changes.changes[0].workId;
-  const view=await cli(['change','inspect','--work',workId],'inspect');assert.equal(view.reviewReady,true,JSON.stringify(view.blocked));assert.equal(view.phase,'REVIEW_READY');assert.deepEqual(view.execution,{limit:32,consumed:8,reserved:0});assert.equal(current.discoveries.length,3);assert.deepEqual(current.errors,[]);
+  const view=await cli(['change','inspect','--work',workId],'inspect');assert.equal(view.reviewReady,true,JSON.stringify(view.blocked));assert.equal(view.phase,'REVIEW_READY');assert.deepEqual(view.execution,{limit:1000,consumed:8,reserved:0});assert.equal(current.discoveries.length,3);assert.deepEqual(current.errors,[]);
   const db=new DatabaseSync(path.join(home,'state/controller.sqlite'),{readOnly:true});let cid,base,candidate,launches,proof;
   try{
    const work=db.prepare('SELECT * FROM works WHERE id=?').get(workId),workData=JSON.parse(work.data);assert.equal(workData.applicationModelBaseline.choice.modelId,'original');assert.equal(workData.applicationModelBaseline.source.kind,'conversation');cid=workData.applicationModelBaseline.source.conversationId;

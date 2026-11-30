@@ -21,7 +21,7 @@ test('actual terminal separately renews and reauthorizes original with default B
  const cancelReturn={wait:heldAction,queries:authorityUnchanged,assertDraft:draft,send:heldAction+'\r'};
  const recoveryReturn={...cancelReturn,send:'Review original merge grant renewal\r'};
  const directWorkReturn={...cancelReturn,send:heldAction+'\r'};
- const workMenu={wait:'Work recovery · #'+f.workId,queries:authorityUnchanged,assertDraft:draft,send:'\x1b'};
+ const workMenu={wait:'Work recovery · ',queries:authorityUnchanged,assertDraft:draft,send:'\x1b'};
  const openWork={wait:'Choose a recovery entry',send:'Open original work recovery and allowances\r'};
  steps.push({wait:heldAction,send:heldAction+'\r'},held,cancelReturn,
   {...held,wait:'Open recovery options',send:'\r'},
