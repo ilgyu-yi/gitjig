@@ -93,18 +93,18 @@ test('post-admission terminal failure preserves original work, run, code and rec
 
 test('local runtime blocker opens original setup control with no command admission and preserves started result',async t=>{
  const f=await setup(t,{runtime:false}),before=ledger(f.c),context={submission:{conversationId:f.source,text:'/local',revision:1}};
- const h=command(f,['Run new isolated check','Configure execution runtime'],[],{execute:async(command,target,ctx)=>{assert.equal(command,'/setup runtime');assert.equal(target,f.source);assert.equal(ctx,context);return 'started';}});
+ const h=command(f,['Run new isolated check','Configure execution runtime'],[],{execute:async(command,target,ctx)=>{assert.equal(command,'/setup runtime');assert.equal(target,f.source);assert.equal(ctx,undefined);return 'started';}});
  assert.equal(await h.ui.commands[0].run('',f.source,context),'started');assert.equal(ledger(f.c),before);await h.ui.close();
 });
 for(const setupOutcome of ['cancelled','completed','completed-runtime'])test('local runtime recovery returns to the original tools after '+setupOutcome+' setup',async t=>{
  const f=await setup(t,{runtime:false}),before=ledger(f.c),generation=f.c.inspectConversation(f.source).generation;
- const choices=['Run new isolated check','Inspect setup and next steps',(title,rows)=>{
+ const choices=['Run new isolated check','Configure execution runtime',(title,rows)=>{
   assert.match(title,/Local development/);
   return rows.find(row=>row==='Close');
  }];
  let commandFields=0;
  const h=command(f,choices,[()=>{commandFields++;return undefined;}],{execute:async(command,target)=>{
-  assert.equal(command,'/ready');assert.equal(target,f.source);
+  assert.equal(command,'/setup runtime');assert.equal(target,f.source);
   if(setupOutcome!=='cancelled')await f.c.setConversationModelChoice({conversationId:target,expectedGeneration:generation,
    expectedRevision:f.c.getConversationModelChoice(target).revision,choice:{kind:'unbound',reason:'Changed unrelated model setting'}});
   if(setupOutcome==='completed-runtime')await f.c.applyRuntimeProfile({dockerBinary:'/usr/bin/false',dockerContext:'OWNED_LOCAL',image:'sha256:'+'0'.repeat(64)});

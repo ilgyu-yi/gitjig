@@ -69,17 +69,21 @@ Controller.prototype.recordModelDispatch = function (id, cp) {
     const before=receipt(1), after=receipt(5), review=tr('ready.interruptedRequestNext');
     const allowance=tr('input.recoveryReviewAllowance'), execution=tr('workRecovery.execution');
     const kind=tr('workRecovery.executionKind'), confirm=tr('workRecovery.confirmAllowance',{kind,additional:4});
+    const more=tr('workRecovery.more'), overview=tr('workRecovery.backToSummary');
     const output=await launch(f,'abrupt-resumed',[
         {wait:'/ready',send:draft+'\x07t'},
         {wait:tr('ready.title'),frame:{contains:[review]},send:review+'\r'},
         {wait:tr('input.recoveryOpenActions'),...before,frame:{contains:[original,tr('input.recoveryAllowanceNext')]},send:'\r'},
         {wait:tr('input.recoveryAllowanceRequired'),...before,frame:{contains:[allowance],excludes:[tr('input.recoveryPreDispatchRetry')]},send:allowance+'\r'},
-        {wait:execution,...before,send:execution+'\r'},
+        {wait:more,...before,frame:{contains:[original,more],excludes:[overview]},send:more+'\r'},
+        {wait:overview,...before,frame:{contains:[overview]},send:execution},
+        {wait:execution,...before,frame:{contains:['→ '+execution]},send:'\r'},
         {wait:tr('workRecovery.additional',{kind,available:0}),...before,send:'\r'},
         {wait:tr('workRecovery.allowanceReason'),...before,send:'Continue this original request\r'},
         {wait:tr('review.openConfirmation'),...before,send:'\r'},
         {wait:confirm,...before,send:confirm+'\r'},
         {wait:tr('workRecovery.extended',{kind}),...after,send:'\x1b'},
+        {wait:more,...after,frame:{contains:[original,more],excludes:[overview]},send:'\x1b'},
         {wait:tr('input.recoveryOpenActions'),...after,frame:{contains:[original,tr('input.recoveryPreDispatchNext').split('. ')[0]]},send:'\r'},
         {wait:tr('input.recoveryPreDispatchRetry'),...after,send:tr('input.recoveryPreDispatchRetry')+'\r'},
         {wait:tr('response.delivered'),waitIdle:true,assertDraft:draft,expectedInputs:1,
@@ -134,6 +138,7 @@ for (const locale of ['en','ko']) test('readiness reopens the exact cleanly inte
     const original='Send the same original request', draft='New separate draft · 한국어';
     const review=tr('ready.interruptedRequestNext'), title=tr('ready.title');
     const waiting=tr('activity.stage.model'), completed=tr('response.delivered');
+    const more=tr('workRecovery.more'), overview=tr('workRecovery.backToSummary'), details=tr('workRecovery.details');
     const retained=[
         {sql:'SELECT state,text FROM conversation_inputs',rows:[['QUEUED',original]]},
         {sql:'SELECT phase,json_extract(data,\'$.outcome\') FROM runs',rows:[['SETTLED','interrupted']]},
@@ -149,9 +154,11 @@ for (const locale of ['en','ko']) test('readiness reopens the exact cleanly inte
         {wait:title,frame:{contains:[review],editorFocused:false},...receipt,send:'\r'},
         {wait:tr('input.recoveryOpenActions'),...receipt,send:'\r'},
         {wait:tr('input.recoveryChoose'),...receipt,send:tr('input.recoveryInspectOriginal')+'\r'},
-        {wait:tr('workRecovery.details'),...receipt,send:tr('workRecovery.details')+'\r'},
+        {wait:more,...receipt,frame:{contains:[original,more],excludes:[overview]},send:more+'\r'},
+        {wait:details,...receipt,frame:{contains:[overview,details]},send:details+'\r'},
         {wait:tr('workRecovery.detailsTitle'),frame:{contains:[original],editorFocused:false},...receipt,send:'\x1b'},
-        {wait:tr('workRecovery.details'),...receipt,send:'\x1b'},
+        {wait:overview,...receipt,frame:{contains:[overview,details]},send:'\x1b'},
+        {wait:more,...receipt,frame:{contains:[original,more],excludes:[overview]},send:'\x1b'},
         {wait:tr('input.recoveryOpenActions'),...receipt,send:'\r'},
         {wait:tr('input.recoveryChoose'),...receipt,send:tr('input.recoveryRetry')+'\r'},
         {wait:waiting,waitFiles:[{path:received,value:'2'}],assertDraft:draft,expectedInputs:1,releaseFile:release,send:''},
@@ -348,7 +355,8 @@ for (const locale of ['en','ko']) test(`cold reopen separates its last delivered
     await launch(f,'first-response',[
         {wait:tr('footer.setup'),send:original+'\x1b\r'},
         {wait:tr('activity.stage.model'),send:followUp?additional+'\x1b\r':draft,...followUp?{}:{releaseFile:release}},
-        ...followUp?[{wait:tr('pane.outgoing',{preview:additional}),send:draft,releaseFile:release}]:[],
+        ...followUp?[{wait:additional,frame:{contains:[additional],draft:'',editorFocused:true},
+            assertDraft:'',expectedInputs,send:draft,releaseFile:release}]:[],
         {wait:tr('response.delivered'),queries:[inputs,settled],waitIdle:true,assertDraft:draft,expectedInputs,send:'\x07q'},
     ],[],locale);
     const last=locale==='ko'?'지난 응답 완료':'Last response completed';
@@ -442,8 +450,8 @@ Controller.prototype.interruptConversation = async function(...args) {
     return stop.apply(this,args);
 };`);
     const copy = locale === 'ko'
-        ? {ready:'/ready 설정', cleanup:'응답 마무리 · 자원 정리 중', idle:'입력 · 대화 대기', complete:'응답 완료', interrupt:'Esc 응답 중단', closing:'Gitjig 종료 중'}
-        : {ready:'/ready setup', cleanup:'Finishing response · cleaning up', idle:'INPUT · Conversation idle', complete:'Response complete', interrupt:'Esc interrupt', closing:'Closing Gitjig'};
+        ? {ready:'/ready 설정', cleanup:'응답 마무리 · 자원 정리 중', idle:'입력 · Keep the already returned answer', complete:'응답 완료', interrupt:'Esc 응답 중단', closing:'Gitjig 종료 중'}
+        : {ready:'/ready setup', cleanup:'Finishing response · cleaning up', idle:'INPUT · Keep the already returned answer', complete:'Response complete', interrupt:'Esc interrupt', closing:'Closing Gitjig'};
     const original = 'Keep the already returned answer', draft = 'Next unsent 한글 draft';
     const settling = [
         {sql:'SELECT resource FROM conversation_state',rows:[['SETTLING']]},
@@ -871,12 +879,12 @@ for (const locale of ['en', 'ko']) test(`${locale} additional send cancellation 
     const {requests, marker} = await startResponseProvider(t, f.home);
     const dist = path.resolve(path.dirname(await fs.realpath(cli)), '..');
     const guard = path.join(f.root, 'hold-overlapping-input.mjs');
-    const holdModel = path.join(f.root, 'hold-model'), enteredModel = path.join(f.root, 'entered-model');
-    const releaseModel = path.join(f.root, 'release-model'), enterCapacity = path.join(f.root, 'enter-capacity');
+    const holdInput = path.join(f.root, 'hold-model'), enteredInput = path.join(f.root, 'entered-model');
+    const releaseInput = path.join(f.root, 'release-model'), enterCapacity = path.join(f.root, 'enter-capacity');
     const releaseCapacity = path.join(f.root, 'release-capacity'), releaseStartup = path.join(f.root, 'release-startup');
     await fs.writeFile(guard, `import fs from 'node:fs/promises';
 import {Capacity} from ${JSON.stringify(pathToFileURL(path.join(dist,'controller/capacity.js')).href)};
-import {ApplicationModels} from ${JSON.stringify(pathToFileURL(path.join(dist,'app/models.js')).href)};
+import {Controller} from ${JSON.stringify(pathToFileURL(path.join(dist,'controller/controller.js')).href)};
 let clock = performance.now();
 Object.defineProperty(performance, 'now', {value: () => clock});
 const acquire = Capacity.prototype.acquire;
@@ -894,23 +902,23 @@ Capacity.prototype.acquire = async function(options) {
     while (!options.signal.aborted && !await present(${JSON.stringify(releaseStartup)})) await pause();
     return lease;
 };
-const resolve = ApplicationModels.prototype.resolve;
+const enqueue = Controller.prototype.queueConversationInputWithContext;
 let held = false;
-ApplicationModels.prototype.resolve = async function(...args) {
-    if (!held && await present(${JSON.stringify(holdModel)})) {
+Controller.prototype.queueConversationInputWithContext = async function(...args) {
+    if (!held && await present(${JSON.stringify(holdInput)})) {
         held = true;
         clock += 10000;
-        await fs.writeFile(${JSON.stringify(enteredModel)}, 'checking');
-        while (!await present(${JSON.stringify(releaseModel)})) await pause();
+        await fs.writeFile(${JSON.stringify(enteredInput)}, 'checking');
+        while (!await present(${JSON.stringify(releaseInput)})) await pause();
     }
-    return resolve.apply(this, args);
+    return enqueue.apply(this, args);
 };
 const present = file => fs.access(file).then(() => true, () => false);
 const pause = () => new Promise(resolve => setTimeout(resolve, 10));
 `);
     const copy = locale === 'ko'
-        ? {ready:'/ready 설정', received:'요청 접수됨 · 실행 시작 대기', capacity:'실행 차례 기다리는 중', starting:'요청 실행 시작 중', extra:'추가 입력 · ', checking:'선택한 모델 확인 중', cancelling:'준비 취소 중', cancelled:'요청 준비 취소됨', complete:'응답 완료', seconds:'초'}
-        : {ready:'/ready setup', received:'Request received · waiting to start', capacity:'Waiting for execution capacity', starting:'Starting request', extra:'Additional input · ', checking:'Checking selected model', cancelling:'Cancelling preparation', cancelled:'Request preparation cancelled', complete:'Response complete', seconds:'s'};
+        ? {ready:'/ready 설정', received:'요청 접수됨 · 실행 시작 대기', capacity:'실행 차례 기다리는 중', starting:'요청 실행 시작 중', extra:'추가 입력 · ', checking:'요청과 파일 참조 확인 중', cancelling:'준비 취소 중', cancelled:'요청 준비 취소됨', complete:'응답 완료', seconds:'초'}
+        : {ready:'/ready setup', received:'Request received · waiting to start', capacity:'Waiting for execution capacity', starting:'Starting request', extra:'Additional input · ', checking:'Checking request and file references', cancelling:'Cancelling preparation', cancelled:'Request preparation cancelled', complete:'Response complete', seconds:'s'};
     const first = 'First accepted request 한글', second = 'Second unsent request';
     const originalOnly = [
         {sql:'SELECT COUNT(*) FROM runs', rows:[[1]]},
@@ -918,19 +926,21 @@ const pause = () => new Promise(resolve => setTimeout(resolve, 10));
     ];
     const output = await launch(f, 'overlapping', [
         {wait:copy.ready, send:first+'\x1b\r'},
-        {wait:copy.received+' · 20'+copy.seconds, queries:[...originalOnly, {sql:'SELECT COUNT(*) FROM capacity_leases',rows:[[0]]}], releaseFile:enterCapacity, send:''},
-        {wait:copy.capacity, queries:[...originalOnly, {sql:'SELECT state FROM capacity_leases',rows:[['QUEUED']]}], releaseFile:holdModel, send:second+'\x1b\r'},
-        {wait:copy.extra+copy.checking, waitFiles:[{path:enteredModel,value:'checking'}], queries:originalOnly, assertDraft:second, expectedInputs:1, send:''},
+        {wait:copy.received+' · 20'+copy.seconds, frame:{contains:[first],draft:'',editorFocused:true},
+            queries:[...originalOnly, {sql:'SELECT COUNT(*) FROM capacity_leases',rows:[[0]]}], releaseFile:enterCapacity, send:''},
+        {wait:copy.capacity, queries:[...originalOnly, {sql:'SELECT state FROM capacity_leases',rows:[['QUEUED']]}], releaseFile:holdInput, send:second+'\x1b\r'},
+        {wait:copy.extra+copy.checking, waitFiles:[{path:enteredInput,value:'checking'}], queries:originalOnly, assertDraft:second, expectedInputs:1, send:''},
         {wait:copy.capacity+' · 30'+copy.seconds, queries:originalOnly, send:'\x1b'},
-        {wait:copy.extra+copy.cancelling, queries:originalOnly, releaseFile:releaseModel, send:''},
+        {wait:copy.extra+copy.cancelling, queries:originalOnly, releaseFile:releaseInput, send:''},
         {wait:copy.cancelled, queries:originalOnly, releaseFile:releaseCapacity, send:''},
         {wait:copy.starting+' · 30'+copy.seconds, queries:[...originalOnly, {sql:'SELECT state FROM capacity_leases',rows:[['ADMITTED']]}], releaseFile:releaseStartup, send:''},
         {wait:copy.complete, waitIdle:true, assertDraft:second, expectedInputs:1, terminate:true, send:''},
     ], ['--import',guard], locale);
     const {actionOutputOffsets} = JSON.parse(await fs.readFile(path.join(f.root,'overlapping.terminal.progress.json'),'utf8'));
     const beforeResponse = Buffer.from(output).subarray(0, actionOutputOffsets[6]).toString();
-    assert.ok(beforeResponse.includes(translator(locale)('pane.outgoing', {preview:first})),
+    assert.ok(beforeResponse.includes(first),
         'Durably accepted original text is visible before native model entry');
+    assert.doesNotMatch(beforeResponse, /You · |내가 보낸 메시지 · /u);
     const overlapping = Buffer.from(output).subarray(actionOutputOffsets[2], actionOutputOffsets[5]).toString();
     assert.doesNotMatch(overlapping.replaceAll(copy.extra + copy.cancelling, ''), new RegExp(copy.cancelling + '.*· \\d+' + copy.seconds));
     const ages = [...overlapping.matchAll(new RegExp(copy.capacity + ' · (\\d+)'+copy.seconds, 'g'))].map(match => Number(match[1]));
@@ -1247,8 +1257,8 @@ fs.mkdir=async function(directory,...options){
     const admitted=[{sql:'SELECT phase FROM runs',rows:[['CAPTURING']]}];
     await launch(f,'capture-heading',[
         {wait:'/ready setup',send:'Original capture request\x1b\r'},
-        {wait:'INPUT · Reading project snapshot',queries:admitted,waitFiles:[{path:entered,value:'capture'}],assertDraft:'',expectedInputs:1,send:'\x1b'},
-        {wait:'INPUT · Stopping request · waiting for cleanup',queries:admitted,releaseFile:release,send:''},
+        {wait:'INPUT · Project P · Reading project snapshot',queries:admitted,waitFiles:[{path:entered,value:'capture'}],assertDraft:'',expectedInputs:1,send:'\x1b'},
+        {wait:'INPUT · Project P · Stopping request · waiting for cleanup',queries:admitted,releaseFile:release,send:''},
         {wait:'Retained request · 1 pending',waitIdle:true,queries:[{sql:'SELECT phase FROM runs',rows:[['SETTLED']]},{sql:'SELECT text,state FROM conversation_inputs',rows:[['Original capture request','QUEUED']]}],send:'\x07q'},
     ],['--import',guard]);
     f.pass();
@@ -1345,19 +1355,18 @@ Interactions.prototype.route = async function(id) {
 });
 
 test('overlapping input preparation keeps its own clock across an earlier response settlement',{timeout:25000},async t=>{
- const f=await fixture(t),hold=path.join(f.root,'hold'),entered=path.join(f.root,'entered'),elapsed=path.join(f.root,'elapsed'),release=path.join(f.root,'release'),finishFirst=path.join(f.root,'finish-first'),finishSecond=path.join(f.root,'finish-second'),trace=path.join(f.root,'clock.jsonl'),requests=[],sockets=new Set();
+ const f=await fixture(t),hold=path.join(f.root,'hold'),entered=path.join(f.root,'entered'),elapsed=path.join(f.root,'elapsed'),release=path.join(f.root,'release'),finishFirst=path.join(f.root,'finish-first'),trace=path.join(f.root,'clock.jsonl'),requests=[],sockets=new Set();
  const server=http.createServer(async(req,res)=>{try{
-  let body='';for await(const bytes of req)body+=bytes;const index=requests.length;requests.push(JSON.parse(body));res.writeHead(200,{'content-type':'text/event-stream'});
-  const chunk=(delta,finish_reason=null)=>({id:'clock-'+index,object:'chat.completion.chunk',created:1,model:'fixture',choices:[{index:0,delta,finish_reason}]});
-  if(index===0)res.write('data: '+JSON.stringify(chunk({role:'assistant',content:'FIRST_CLOCK_TOKEN'}))+'\n\n');
-  while(!res.destroyed&&!await fs.access(index===0?finishFirst:finishSecond).then(()=>true,()=>false))await new Promise(r=>setTimeout(r,10));
-  if(res.destroyed)return;if(index!==0)res.write('data: '+JSON.stringify(chunk({role:'assistant',content:'SECOND_CLOCK_TOKEN'}))+'\n\n');
+  let body='';for await(const bytes of req)body+=bytes;requests.push(JSON.parse(body));assert.equal(requests.length,1);res.writeHead(200,{'content-type':'text/event-stream'});
+  const chunk=(delta,finish_reason=null)=>({id:'owned-clock',object:'chat.completion.chunk',created:1,model:'fixture',choices:[{index:0,delta,finish_reason}]});
+  res.write('data: '+JSON.stringify(chunk({role:'assistant',content:'FIRST_CLOCK_TOKEN'}))+'\n\n');
+  while(!res.destroyed&&!await fs.access(finishFirst).then(()=>true,()=>false))await new Promise(r=>setTimeout(r,10));
+  if(res.destroyed)return;
   res.write('data: '+JSON.stringify(chunk({},'stop'))+'\n\n');res.end('data: [DONE]\n\n');
  }catch(error){res.destroy(error);}});
  server.on('connection',socket=>{sockets.add(socket);socket.on('close',()=>sockets.delete(socket));});await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(async()=>{for(const s of sockets)s.destroy();await new Promise(r=>server.close(r));});
  const c=await openController({installationHome:f.home}),accounts=ApplicationAccounts.open(c);await accounts.configure({providers:{'clock-owned':{api:'openai-completions',apiKey:'DUMMY_ACTIVITY_CLOCK',baseUrl:`http://127.0.0.1:${server.address().port}/v1`,models:[{id:'fixture'}]}}});await accounts.setDefault('clock-owned','fixture');const view=await new ApplicationModels(c).newConversation();c.setConversationView({selectedId:view.conversationId});await c.close();
  const guard=path.join(f.root,'clock-guard.mjs');await fs.writeFile(guard,`import fs from 'node:fs';
-import {ApplicationModels} from ${JSON.stringify(cliModule('app/models.js'))};
 import {Controller} from ${JSON.stringify(cliModule('controller/controller.js'))};
 import {ConversationActivity} from ${JSON.stringify(cliModule('ui/conversation-activity.js'))};
 const write=row=>fs.appendFileSync(${JSON.stringify(trace)},JSON.stringify(row)+'\\n',{mode:0o600});let progress;
@@ -1366,22 +1375,25 @@ const begin=ConversationActivity.prototype.beginPreparation;ConversationActivity
 const update=ConversationActivity.prototype.update;ConversationActivity.prototype.update=function(...args){const value=Reflect.apply(update,this,args);write({kind:'update',runId:progress?.runId??null,active:this.active,started:this.started});return value;};
 const render=ConversationActivity.prototype.render;ConversationActivity.prototype.render=function(width){
  const lines=Reflect.apply(render,this,[width]);
- if(this.preparation&&lines.some(line=>/Checking selected model · (?:[3-9]|[1-9]\\d+)s/u.test(line)))fs.writeFileSync(${JSON.stringify(elapsed)},'1');
+ if(this.preparation&&lines.some(line=>/Checking request and file references · (?:[3-9]|[1-9]\\d+)s/u.test(line)))fs.writeFileSync(${JSON.stringify(elapsed)},'1');
  return lines;
 };
-const resolve=ApplicationModels.prototype.resolve;ApplicationModels.prototype.resolve=async function(...args){if(fs.existsSync(${JSON.stringify(hold)})&&!fs.existsSync(${JSON.stringify(release)})){fs.writeFileSync(${JSON.stringify(entered)},'1');while(!fs.existsSync(${JSON.stringify(release)}))await new Promise(r=>setTimeout(r,10));}return Reflect.apply(resolve,this,args);};
+const enqueue=Controller.prototype.queueConversationInputWithContext;Controller.prototype.queueConversationInputWithContext=async function(...args){if(fs.existsSync(${JSON.stringify(hold)})&&!fs.existsSync(${JSON.stringify(release)})){fs.writeFileSync(${JSON.stringify(entered)},'1');while(!fs.existsSync(${JSON.stringify(release)}))await new Promise(r=>setTimeout(r,10));}return Reflect.apply(enqueue,this,args);};
  `);
  const output=await launch(f,'clock',[
   {wait:'/ready setup',send:'First owned request\x1b\r'},
   {wait:'FIRST_CLOCK_TOKEN',send:''},
   {wait:'· 2s',releaseFile:hold,send:'Second owned request\x1b\r'},
-  {wait:'Additional input · Checking selected model',waitFiles:[{path:entered,value:'1'}],releaseFile:finishFirst,send:''},
-  {wait:'Checking selected model',queries:[{sql:"SELECT COUNT(*) FROM runs WHERE phase='SETTLED'",rows:[[1]]}],send:''},
+  {wait:'Additional input · Checking request and file references',waitFiles:[{path:entered,value:'1'}],releaseFile:finishFirst,send:''},
+  {wait:'Checking request and file references',queries:[{sql:"SELECT COUNT(*) FROM runs WHERE phase='SETTLED'",rows:[[1]]}],send:''},
   {wait:'',waitFiles:[{path:elapsed,value:'1'}],releaseFile:release,send:''},
-  {wait:'Waiting for model response',queries:[{sql:'SELECT COUNT(*) FROM runs',rows:[[2]]}],expectedInputs:2,releaseFile:finishSecond,send:''},
-  {wait:'Response complete',waitIdle:true,send:'\x07q'},
+  {wait:translator('en')('input.receivedReview'),queries:[
+   {sql:'SELECT COUNT(*) FROM runs',rows:[[1]]},
+   {sql:'SELECT text,state,mode FROM conversation_inputs ORDER BY rowid',rows:[['First owned request','CONSUMED','idle'],['Second owned request','QUEUED','follow-up']]},
+   {sql:"SELECT consumed,reserved FROM budgets WHERE kind='execution'",rows:[[1,0]]},
+  ],expectedInputs:2,send:'\x07q'},
  ],['--import',guard]);
- assert.match(output,/SECOND_CLOCK_TOKEN/);
- const rows=(await fs.readFile(trace,'utf8')).trim().split('\n').map(JSON.parse),preparations=rows.filter(r=>r.kind==='prepare'),ids=[...new Set(rows.filter(r=>r.runId).map(r=>r.runId))];assert.equal(requests.length,2);assert.equal(preparations.length,2);assert.equal(ids.length,2);
- const first=rows.find(r=>r.runId===ids[0]&&r.active),second=rows.find(r=>r.runId===ids[1]&&r.active);assert.equal(rows.slice(rows.indexOf(first),rows.indexOf(second)).some(r=>r.kind==='update'&&!r.active),false,'Actual updates overlap without an inactive reset');assert.equal(first.started,preparations[0].started);assert.equal(second.started,preparations[1].started);assert.notEqual(second.started,first.started);f.pass();
+ assert.doesNotMatch(output,/SECOND_CLOCK_TOKEN/);
+ const rows=(await fs.readFile(trace,'utf8')).trim().split('\n').map(JSON.parse),preparations=rows.filter(r=>r.kind==='prepare'),ids=[...new Set(rows.filter(r=>r.runId).map(r=>r.runId))];assert.equal(requests.length,1);assert.equal(preparations.length,2);assert.equal(ids.length,1);
+ const first=rows.find(r=>r.runId===ids[0]&&r.active),second=rows.find((r,index)=>index>rows.indexOf(first)&&r.kind==='update'&&r.active&&r.started===preparations[1].started);assert.equal(rows.slice(rows.indexOf(first),rows.indexOf(second)).some(r=>r.kind==='update'&&!r.active),false,'Actual updates overlap without an inactive reset');assert.equal(first.started,preparations[0].started);assert.equal(second.started,preparations[1].started);assert.notEqual(second.started,first.started);f.pass();
 });

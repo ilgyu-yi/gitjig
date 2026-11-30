@@ -117,7 +117,7 @@ export function modelCommands(h: Host) {
                     conversationId: target, expectedGeneration: view.generation, expectedRevision: choice.revision, ...selected
                 }, guard);
                 if (isSourceCurrent() && h.controller.getConversationModelChoice(target).revision === receipt.revision)
-                    h.notice(translator(locale)(context?.modelSelectionGuard ? 'input.recoveryModelSelected' : 'model.selected'));
+                    h.notice(translator(locale)(context?.modelSelectionNotice === 'retained-input' ? 'input.recoveryModelSelected' : 'model.selected'));
                 return 'completed';
             }
         }, {

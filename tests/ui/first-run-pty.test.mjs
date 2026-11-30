@@ -88,7 +88,7 @@ cp.spawn=(file,args,options)=>file===${JSON.stringify(binary)}?spawn(file,args,o
     void preparation.catch(() => { });
     t.after(() => { preparing = false; });
     const setup = await run('setup', [
-        { wait: 'Start with /ready', send: '/ready\x1b\r' },
+        { wait: 'Type a question or describe', send: '/ready\x1b\r' },
         { wait: 'Next step · Connect your model account', queries: empty, send: 'Getting started\r' },
         { wait: 'Defaults you can keep', queries: empty, send: '\x1b' },
         { wait: 'Next step · Connect your model account', send: 'Project · none · select/register\r' },
@@ -96,12 +96,14 @@ cp.spawn=(file,args,options)=>file===${JSON.stringify(binary)}?spawn(file,args,o
         { wait: 'Choose the existing project', send: '\x15' + source + '\r' },
         { wait: 'Press Enter to accept the suggested name', send: '\r' },
         { wait: 'Next step · Connect your model account', queries: empty, send: '\r' },
-        { wait: 'Pi account login', send: 'openai\r' },
-        { wait: 'Login method', send: 'api_key\r' },
+        { wait: 'Choose model account source', queries: empty, send: 'Connect another model provider\r' },
+        { wait: 'Model account · Sign in', send: 'openai\r' },
+        { wait: 'Login method', send: 'OpenAI API key\r' },
         { wait: 'Secret input (hidden)', send: secret + '\r' },
         { wait: 'Next step · Choose a model for this conversation', assertStored: true, send: '\r' },
         { wait: 'Model for this conversation', send: 'openai/' + model.id + '\r' },
         { wait: 'Next step · Prepare the project execution environment', queries: empty, send: '\r' },
+        { wait: 'Runtime setup · staged', send: 'More runtime options\r' },
         { wait: 'Runtime setup · staged', send: 'Runtime setup help\r' },
         { wait: 'mkdir -p -m 700', queries: empty, releaseFile: requested, send: '\x1b' },
         { wait: 'Runtime setup · staged', waitFiles: [{ path: prepared, value: 'ready' }], send: 'Suggest local Docker paths\r' },

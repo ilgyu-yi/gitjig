@@ -1,5 +1,6 @@
 import type { Controller } from '../controller/controller.js';
 import { inspectDepletedContinuationAllowance } from './work-allowance-presentation.js';
+import { availableWorkAllowance, isWorkSettlementUnconfirmed } from '../controller/work-recovery.js';
 
 export function workOriginLifecycle(origin: ReturnType<Controller['inspectConversation']> | undefined) {
     return origin && [origin.conversationId, origin.generation, origin.projectId, origin.archived, origin.deleted, origin.lifecycle?.lastAction?.actionId];
@@ -16,13 +17,20 @@ export function inspectWorkResumeEntry(controller: Controller, work: ReturnType<
     const originBlocked = !!work.conversationId && !originOpen;
     const originHeld = !!work.sourceConversationId && originBlocked;
     const live = work.governed && controller.hasLiveChangeOperation(work.workId);
-    const eligible = canExecute && work.governed && work.recoveryHold?.kind !== 'unavailable' &&
+    const settlementHeld = isWorkSettlementUnconfirmed(work.state) || work.recoveryHold?.kind === 'settlement';
+    const eligible = canExecute && work.governed && !settlementHeld && work.recoveryHold?.kind !== 'unavailable' &&
         !work.recoveryHold?.workflowCriteriaBlocksResume &&
         (['ACTIVE', 'BLOCKED', 'INTERRUPTED', 'CANCELLED'].includes(work.state) ||
             work.state === 'DELIVERED' && work.heldDirectionCount > 0);
-    const allowanceHold = eligible && !live ? inspectDepletedContinuationAllowance(controller, work.workId, work) : undefined;
-    const activationGuide = !live && work.activationPending && ['ACTIVE', 'INTERRUPTED', 'CANCELLED'].includes(work.state);
+    // Fresh managed work shares its active ordinary source's execution balance.
+    const ordinaryStartHeld = !work.governed && work.kind === 'ordinary-conversation' && work.state === 'ACTIVE' &&
+        !settlementHeld && availableWorkAllowance(work.execution) === 0;
+    const allowanceHold = eligible && !live ? inspectDepletedContinuationAllowance(controller, work.workId, work)
+        : ordinaryStartHeld ? 'execution' as const : undefined;
+    const allowanceExtension = allowanceHold ? controller.inspectWorkAllowanceExtension(work.workId) : undefined;
+    const allowanceUnsettled = !!allowanceExtension?.unsettled;
+    const activationGuide = !live && !settlementHeld && work.activationPending && ['ACTIVE', 'INTERRUPTED', 'CANCELLED'].includes(work.state);
     const runtime = activationGuide ? controller.options.runtimeProfile : undefined;
     const resumeAvailable = eligible && !live && !originHeld && !allowanceHold && (!activationGuide || !!runtime);
-    return { origin, originOpen, originBlocked, originHeld, live, allowanceHold, activationGuide, runtime, resumeAvailable };
+    return { origin, originOpen, originBlocked, originHeld, live, settlementHeld, allowanceHold, allowanceUnsettled, allowanceExtension, activationGuide, runtime, resumeAvailable };
 }

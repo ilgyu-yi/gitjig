@@ -32,7 +32,7 @@ for(const locale of ['en','ko'])test(locale+' actual no-execution terminal shows
  const preserved={queries:checks,assertDraft:draft,expectedSelected:conversation};
  const workLabel=tr('integration.field.work')+': ';
  const operationLabel=tr('integration.field.operation')+': ';
- const menu=tr('integration.menu',{status:tr('integration.phase.prepared'),id:op.operationId});
+ const menu=tr('integration.menu',{id:op.operationId});
  const menuContext=[
   tr('integration.field.work')+' · '+op.workId,
   tr('integration.field.ref')+' · refs/heads/main',
@@ -102,7 +102,7 @@ for (const locale of ['en','ko']) for (const becomesUnavailable of [true,false])
  f.c.store.run(update,value,original.operationId);
  await f.c.close();
  const file=path.join(f.root,'held-result.json'),output=file+'.terminal';
- const history=locale==='ko'?'이 작업의 이전 브랜치 반영 확인':'Review prior branch delivery for this work';
+ const history=locale==='ko'?'전달 기록 보기':'Browse delivery records';
  const list=locale==='ko'?'이 작업의 브랜치 반영 기록':'Retained branch delivery for this work';
  const direct='/repo deliver '+original.workId+' history';
  const step=(wait,send,expected=queries)=>({wait,send,queries:expected,assertDraft:'',expectedSelected:cid});

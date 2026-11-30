@@ -139,7 +139,7 @@ test('fresh CLI with an unavailable saved default opens model-free recovery inst
     const file = path.join(home, 'config/models.json'), raw = '{BROKEN_FRESH_MODEL';
     await fs.writeFile(file, raw, { mode: 0o600 });
     const config = path.join(f.root, 'fresh-terminal.json'), steps = [
-        { wait: 'Start with /ready', send: '/model-repair\x1b\r' },
+        { wait: 'Type a question or describe', send: '/model-repair\x1b\r' },
         { wait: 'Model/account recovery · exact files', send: '\x1b' },
         { wait: 'Select the unavailable file to repair', send: '\x1b' },
         { wait: 'INPUT', send: '\x07q' },

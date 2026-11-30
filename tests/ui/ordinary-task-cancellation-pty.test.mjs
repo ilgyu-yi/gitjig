@@ -12,13 +12,14 @@ for(const locale of ['en','ko'])test(`ordinary delegated child cancellation is r
     const f=await world(t);const draft='Preserved parent draft';
     f.c.setDraft({conversationId:f.parent,expectedRevision:f.c.inspectConversation(f.parent).draft.revision,text:draft});
     f.c.setConversationName({conversationId:f.child.conversationId,expectedGeneration:f.c.inspectConversation(f.child.conversationId).generation,name:'Ordinary delegated task'});
+    const workState=f.c.inspectWork(f.child.workId).state;
     await f.c.close();const observation=path.join(f.root,'current'),output=path.join(f.root,'terminal'),config=path.join(f.root,'pty.json');
     const step=(editorFocused,contains,send,extra={})=>({editorFocused,draft,contains,send,...extra});
     const steps=[
         step(true,[],'\x07j',{baseline:true}),
         step(false,[locale==='ko'?'이 대화의 프로젝트':'Project for this conversation'],'\r',{unchanged:true}),
         step(false,[uiText(locale,'error.title'),locale==='ko'?'프로젝트 변경 보류':'Project unchanged','Ordinary delegated task'],f.child.workId+'\r',{unchanged:true}),
-        step(false,[uiText(locale,'workRecovery.title',{id:f.child.workId,state:''})],uiText(locale,'workRecovery.cancelWork')+'\r',{unchanged:true}),
+        step(false,[uiText(locale,'workRecovery.title',{id:f.child.workId,state:workState})],uiText(locale,'workRecovery.cancelWork')+'\r',{unchanged:true}),
         step(false,[uiText(locale,'workRecovery.reviewCancel'),...(locale==='ko'?['상위·형제 작업은 유지','입력·기록·','사용한 한도·남은 정리 의무']:['Parent and sibling work','kept. Preserve input'])],'\r',{unchanged:true}),
         step(false,[uiText(locale,'workRecovery.cancelTitle',{id:f.child.workId}),uiText(locale,'workRecovery.backCancel')],uiText(locale,'workRecovery.confirmCancel')+'\r',{unchanged:true}),
         step(true,[uiText(locale,'workRecovery.cancelled')],'\x07j'),

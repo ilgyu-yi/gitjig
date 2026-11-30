@@ -14,20 +14,21 @@ for(const locale of ['en','ko'])test(locale+' 80-column allowance review keeps C
  const step=(editorFocused,contains,send,extra={})=>({editorFocused,draft,contains,send,...extra});
  const openReady=[step(true,[],'\x07t',{unchanged:true}),step(false,[text('ready.title')],text('ready.more')+'\r',{unchanged:true}),step(false,[text('ready.detailsTitle')],text('ready.work')+'\r',{unchanged:true})];
  const selectWork=step(false,[text('workRecovery.registryTitle')],id+'\r',{unchanged:true});
+ const more=step(false,[text('workRecovery.title',{id,state:'ACTIVE'})],text('workRecovery.more')+'\r',{unchanged:true});
  const form=[
-  step(false,[text('workRecovery.title',{id,state:''})],text('workRecovery.execution')+'\r',{unchanged:true}),
+  step(false,[text('workRecovery.more')],text('workRecovery.execution')+'\r',{unchanged:true}),
   step(false,[text('workRecovery.additional',{kind,available:4}),locale==='ko'?'비워 두면 4':'Leave empty to use 4'],'100\r',{unchanged:true}),
   step(false,[text('workRecovery.allowanceReason')],'Exact owner decision 한국어\r',{unchanged:true}),
   step(false,['"scope"',locale==='ko'?'goal':'Goal'],'\r',{scrollUntil:true,scrollTitle:text('workRecovery.reviewAllowance'),unchanged:true}),
  ];
  const confirmation=[text('workRecovery.extendTitle',{kind,id,lineage:expected.lineageRoot}).split(' · ')[0],text('workRecovery.cancel'),text('workRecovery.confirmAllowance',{kind,additional:100})];
  // Cancellation and completion both return to the original work before Back.
- const steps=[step(true,[],'',{baseline:true}),...openReady,selectWork,
+ const steps=[step(true,[],'',{baseline:true}),...openReady,selectWork,more,
   form[0],{...form[1],send:'\x1b'},form[0],form[1],{...form[2],send:'\x1b'},...form.slice(0,-1),
   step(false,[text('review.openConfirmation')],'\x1b',{unchanged:true}),...form,
   step(false,confirmation,'\r',{unchanged:true}),...form,
   step(false,confirmation,text('workRecovery.confirmAllowance',{kind,additional:100})+'\r',{unchanged:true}),
-  step(false,[text('workRecovery.title',{id,state:''}),text('workRecovery.extended',{kind})],'\x1b'),
+  step(false,[text('workRecovery.title',{id,state:'ACTIVE'}),text('workRecovery.extended',{kind})],text('workRecovery.back')+'\r'),
   step(false,[text('workRecovery.registryTitle')],'\x1b'),
   step(false,[text('ready.detailsTitle')],'\x1b'),step(false,[text('ready.title')],'\x1b'),step(true,[],'\x07q'),
  ];
@@ -48,10 +49,11 @@ for(const locale of ['en','ko'])test(locale+' shared allowance hold opens before
  const steps=[step(true,[],'',{baseline:true,unchanged:false}),step(true,[],'\x07t'),
   step(false,[text('ready.title')],text('ready.more')+'\r'),
   step(false,[text('ready.detailsTitle')],text('ready.work')+'\r'),step(false,[text('workRecovery.registryTitle')],id+'\r'),
-  step(false,[text('workRecovery.title',{id,state:''})],text('workRecovery.resolution')+'\r'),
-  step(false,[text('workRecovery.allowanceHeld'),locale==='ko'?'정리 상태가 확인되지 않았습니다':'its cleanup is unconfirmed'],'\x1b',
+  step(false,[text('workRecovery.title',{id,state:'ACTIVE'})],text('workRecovery.more')+'\r'),
+  step(false,[text('workRecovery.more')],text('workRecovery.resolution')+'\r'),
+  step(false,[text('workRecovery.allowanceHeld')],'\x1b',
    {absent:[text('workRecovery.additional',{kind,available:8}),text('workRecovery.allowanceReason')]}),
-  step(false,[text('workRecovery.title',{id,state:''})],'\x1b'),step(false,[text('workRecovery.registryTitle')],'\x1b'),step(false,[text('ready.detailsTitle')],'\x1b'),
+  step(false,[text('workRecovery.more')],text('workRecovery.back')+'\r'),step(false,[text('workRecovery.registryTitle')],'\x1b'),step(false,[text('ready.detailsTitle')],'\x1b'),
   step(false,[text('ready.title')],'\x1b'),step(true,[],'\x07q')];
  const command=[process.execPath,...(process.env.GITJIG_UI_MODULE_GUARD?['--import',process.env.GITJIG_UI_MODULE_GUARD]:[]),'--import',path.resolve('tests/ui/reopen-no-dispatch.mjs'),'--import',path.resolve('tests/ui/inspection-pty-observer.mjs'),
   process.env.GITJIG_TEST_CLI_ENTRY??path.resolve('dist/cli/entry.js'),'conversation','ui','--home',f.home,'--conversation',cid];

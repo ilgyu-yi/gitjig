@@ -17,6 +17,11 @@ export function parseModelReference(reference: string): ExternalModelReference |
 }
 type T = ReturnType<typeof translator>;
 
+export function conversationModelReference(choice: ConversationModelChoice, external?: ExternalModelReference): string | undefined {
+    const current = choice.kind === 'unbound' ? external : choice;
+    return current ? `${current.provider}/${current.modelId}` : undefined;
+}
+
 export function providerLoginCommand(provider: string): string {
     return /\s/u.test(provider) ? '/login' : `/login ${provider}`;
 }
@@ -36,8 +41,7 @@ export function bridgeCatalogueLabel(state: BridgeCatalogueState, t: T): string 
 export function modelRouteDetails(catalogue: ModelCatalogue, choice: ConversationModelChoice, accounts: readonly AccountView[] | undefined,
     startup: StartupView, locale: UiLocale, external?: ExternalModelReference): string {
     const t = translator(locale);
-    const current = choice.kind === 'unbound' ? external : choice;
-    const reference = current ? `${current.provider}/${current.modelId}` : t('value.unselected');
+    const reference = conversationModelReference(choice, external) ?? t('value.unselected');
     const externalRoute = choice.kind === 'legacy-external' || choice.kind === 'unbound' && external;
     const direct = choice.kind === 'managed' && choice.provider !== 'claude-bridge' ? directModelAccount(choice.provider, accounts, t) : undefined;
     const route = externalRoute ? t('model.route.external') : choice.kind === 'unbound' ? t('model.route.choose') :

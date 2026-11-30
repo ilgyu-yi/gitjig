@@ -23,7 +23,9 @@ A prepared original with no recorded attempt has a separate explicit first-send 
 
 ## Register or inspect receiver targets
 
-From a review-ready result, choose **Review branch delivery for this result** and open its receiver list to see registrations for that result’s project. If the list is empty, choose **Register a local bare repository** or **Register a GitHub branch** to register an existing receiver. Registration stays on the result’s project. Press Enter on the default **Back** option to leave the empty list.
+If the result has exactly one current prepared branch delivery, choose **Review prepared branch delivery** in its result actions to open that original directly. The operation shows its receiver and branch. Review and confirm sending separately; Back or Escape sends nothing. Multiple, unavailable or older-candidate originals keep the receiver and history paths.
+
+From a review-ready result, choose **Choose a delivery receiver** and open its receiver list to see registrations for that result’s project. If the list is empty, choose **Register a local bare repository** or **Register a GitHub branch** to register an existing receiver. Registration stays on the result’s project. Press Enter on the default **Back** option to leave the empty list.
 
 Open `/repo`, then **Integration targets**. This lists retained observations across projects without a model, runtime, credential or Git executable. Select a target, then **Inspect observed identity** to inspect its original project, endpoint, branch, pinned basis and literal path inventories. Historical observation is neither current permission nor a delegation. Unavailable records remain listed by original ID. Use **Older targets**, **Newer targets** and **Refresh target list** for navigation.
 
@@ -200,12 +202,12 @@ Register the target with **Register existing PR merge target**. Select its sourc
 
 1. Publish the reviewed candidate to its registered PR source branch under the existing branch publication authority. Other maintainers can create and update branches under the repository's ordinary rules.
 2. Open the registered PR target and choose **Prepare first PR merge**. Select the original work and confirmed source publication. Review the exact candidate and provide the requested private credential. Preparation checks the visible base rules, PR identity, reviewed head/tree, CI and approvals. It retains one original under the work's separate bounded handoff grant.
-3. On the preparation outcome, choose **Review retained PR handoff**, then **Review exact GitHub PR handoff**. To return later, use `/repo merge WORK_ID history`. The global **Retained PR merges** list remains available. Compare both refs and commits to the current PR. If the base has advanced, use the continuation below. An authorized maintainer completes the merge in GitHub under the repository’s usual rules. Use a merge commit to preserve the expected tree and ordered parents.
+3. On the preparation outcome, choose **Review retained PR handoff**, then **Review exact GitHub PR handoff**. To return later, open `/result WORK_ID` and choose **Review PR handoff history for this work**. The global **Retained PR merges** list remains available. Compare both refs and commits to the current PR. If the base has advanced, use the continuation below. An authorized maintainer completes the merge in GitHub under the repository’s usual rules. Use a merge commit to preserve the expected tree and ordered parents.
 4. Choose **Review original merge reconciliation** and confirm the read with a current credential. Gitjig observes the external merge only when the exact PR, tree and ordered parents correspond. A squash, rebase, stale head or different base may leave the result unconfirmed. This read cannot send a merge.
 
 Handoff preparation and result observation each use one original execution unit when admitted. Closing a review preserves the original. An earlier installation's possible send is still read-only. A matching candidate after a lost response retains the historical transport uncertainty. Previously prepared but definitely-unsent originals can use the same ID to prepare a fresh handoff after current evidence and their existing grant are verified.
 
-A recorded preparation that needs a source update is labeled **Recorded PR source needs an update** in the retained PR list. Its guidance leads to source synchronization and another reviewed handoff for the same PR.
+A recorded preparation that needs a source update is labeled **Recorded PR source needs an update** in the retained PR list and result notice. Its guidance leads to source synchronization and another reviewed handoff for the same PR.
 
 If CI recovers, prepare the retained handoff again. A proven preparation completes its original assignment and releases the coordinator's wait. If a settled preparation instead observes that the PR source changed or lacks a required ancestor, the waiting coordinator receives that diagnosis and can continue with the synchronized source. The original diagnostic remains in the assignment history.
 

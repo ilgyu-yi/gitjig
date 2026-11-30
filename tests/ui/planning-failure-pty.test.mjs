@@ -36,17 +36,18 @@ for(const locale of ['en','ko'])for(const [mode,seedFailure] of Object.entries(f
  const draft='KEEP exact 한국어 draft';f.c.setDraft({conversationId:f.cid,expectedRevision:f.c.inspectConversation(f.cid).draft.revision,text:draft});
  const before=ledger(f.c);await f.c.close();
  const physical=[];
- const workGuidance=uiText(locale,'workRecovery.readResult',{action:uiText(locale,'result.view')});
+ const workGuidance=uiText(locale,'workRecovery.title',{id:seed.workId,state:before.works.find(row=>row.id===seed.workId).state});
  for(const boot of [0,1]){
   const file=path.join(f.root,'planning-'+locale+'-'+boot+'.json'),output=file+'.terminal';
   const steps=[
    {wait:expected.summary,assertDraft:draft,send:'\x07r'},
    {wait:uiText(locale,'result.recovery'),send:'\r'},
-   {wait:workGuidance,assertDraft:draft,send:uiText(locale,'workRecovery.inspectRoute',{id:seed.workId})+'\r'},
+   {wait:workGuidance,assertDraft:draft,send:uiText(locale,'workRecovery.more')+'\r'},
+   {wait:uiText(locale,'workRecovery.more'),assertDraft:draft,send:uiText(locale,'workRecovery.inspectRoute')+'\r'},
    {wait:expected.title,send:'\x1b'},
-   {wait:uiText(locale,'workRecovery.title',{id:seed.workId,state:''}),send:uiText(locale,'result.view')+'\r'},
+   {wait:workGuidance,send:uiText(locale,'result.view')+'\r'},
    {wait:expected.title,send:'\x1b'},
-   {wait:uiText(locale,'workRecovery.title',{id:seed.workId,state:''}),send:boot===0?'\x1b':'\r'},
+   {wait:workGuidance,send:uiText(locale,'workRecovery.backToSource')+'\r'},
    {wait:uiText(locale,'result.recovery'),assertDraft:draft,send:'\x1b'},
    {wait:draft,assertDraft:draft,send:'\x07q'},
   ];

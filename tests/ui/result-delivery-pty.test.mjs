@@ -22,7 +22,7 @@ async function seed(root,locale,uncertain=false,emptyReceivers=false,caseMismatc
     const working = path.join(f.root, 'candidate-source'), artifact = path.join(f.home, 'inputs', 'result-candidate');
     await fs.cp(base.artifact, working, {recursive:true});
     await fs.writeFile(path.join(working, 'file.txt'), 'Changed candidate\n');
-    await fs.writeFile(path.join(working, 'added.txt'), 'New output\n');
+    await fs.writeFile(path.join(working, 'added.txt'), 'New output\n\\u202e\n\\\u202e\n⟨U+202E⟩\n');
     const frozen = await freeze(working, artifact, {}), candidate = 'result-candidate';
     const candidateData = {manifest:frozen.manifest, delta:delta(parse(base.data).manifest, frozen.manifest), producer:'synthetic-fixture-author'};
     f.c.store.run('INSERT INTO change_versions VALUES(?,?,?,?,?,?,?)', candidate, workId, 'candidate', base.id, artifact, frozen.digest, JSON.stringify(candidateData));
@@ -189,6 +189,128 @@ async function seedArchivedOrigin(root,locale) {
   return {...f,originalId:conversationId,generation,originalDraft,before:ledger(c.store)};
  }finally{await c.close();}
 }
+
+for (const [locale, columns] of [['en', 40], ['ko', 80]]) test(
+ 'result opens its exact prepared branch delivery without receiver navigation · '+locale,{timeout:15000},async t=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-result-prepared-delivery-')));
+ let passed=false;
+ t.after(async()=>{
+  if(passed&&process.env.GITJIG_RETAIN_UI_FIXTURE!=='1')await fs.rm(root,{recursive:true,force:true});
+  else t.diagnostic('Retained prepared-result terminal '+root);
+ });
+ const f=await seed(root,locale,false,true),c=await openController({installationHome:f.home});
+ const operation='prepared-op',grant='prepared-grant',receiver=localReceiver,ref='refs/heads/main',basis='a'.repeat(40);
+ try{
+  const result=c.inspectChangeResult(f.workId),ownerUid=process.getuid();
+  assert.ok(result.reviewReady&&result.candidate);
+  c.store.run('INSERT INTO effect_targets VALUES(?,?,?)',receiver.id,result.projectId,JSON.stringify({
+   kind:'local-git',basisCommit:basis,ownerUid,target:{targetId:receiver.id,canonicalPath:receiver.name,
+    device:'1',inode:'1',ownerUid,objectFormat:'sha1',ref},
+  }));
+  c.store.run('INSERT INTO effect_delegations VALUES(?,?,?,?,?)',grant,f.workId,receiver.id,1,JSON.stringify({
+   kind:'local-git',projectId:result.projectId,scope:'work',mode:'ordinary',operationLimit:1,
+  }));
+  c.store.run('INSERT INTO effect_operations VALUES(?,?,?,?,?,?)',operation,f.workId,receiver.id,grant,'RESERVED',JSON.stringify({
+   kind:'local-git',expectedBase:basis,headCommit:'b'.repeat(40),integrationCommit:'c'.repeat(40),
+   evidence:{workId:f.workId,versions:{candidate:result.candidate.versionId}},
+  }));
+  assert.equal(c.inspectRetainedIntegration(operation).entry.state,'RETAINED');
+  f.before=ledger(c.store);
+  f.before.effect_receipts=c.store.all('SELECT * FROM effect_receipts ORDER BY rowid');
+ }finally{await c.close();}
+ const tr=(key,args)=>uiText(locale,key,args),file=path.join(root,'pty.json'),output=file+'.terminal',observation=file+'.frame';
+ const title=tr('result.title'),registry=title+' · '+tr('change.registry.allScope'),shortcut=tr('result.preparedDelivery');
+ const menu=tr('integration.pinnedMenu',{id:operation}),back=tr('integration.choice.back');
+ const keep={assertDraft:f.draft,expectedSelected:f.cid};
+ const inspect=(contains,send)=>({wait:'',...keep,frame:{contains,draft:f.draft,selected:f.cid},send});
+ const steps=[
+  {wait:f.draft,...keep,send:'\x07r'},
+  {wait:title+' · '+f.resultProject,...keep,send:tr('change.registry.all')+'\r'},
+  {wait:registry,...keep,send:'SYNTHETIC_RECORDED_RESULT\r'},
+  inspect([tr('result.openActions')],'\r'),
+  inspect([shortcut],shortcut+'\r'),
+  inspect([menu,ref,'→ '+back],'\x1b'),
+  inspect([tr('result.openActions')],'\r'),
+  inspect([shortcut],shortcut+'\r'),
+  inspect([menu,ref,'→ '+back],'\r'),
+  inspect([tr('result.openActions')],'\x1b'),
+  {wait:registry,...keep,send:'\x1b'},
+  {wait:f.draft,...keep,send:'\x07q'},
+ ];
+ const database=path.join(f.home,'state/controller.sqlite');
+ const preloads=[...moduleGuard,...['./readiness-no-execution.mjs','./inspection-pty-observer.mjs'].flatMap(module=>['--import',fileURLToPath(new URL(module,import.meta.url))])];
+ await fs.writeFile(file,JSON.stringify({command:[process.execPath,...preloads,entry,'conversation','ui','--home',f.home,'--conversation',f.cid],
+  cwd:root,env:{PATH:path.dirname(process.execPath)+':/usr/bin:/bin',HOME:root,TERM:'xterm-256color',LANG:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:'',GITJIG_RESULT_OBSERVATION:observation},
+  steps,timeoutSeconds:9,gracefulShutdownSeconds:2,expectedInputs:0,database,columns,rows:26,observation,output}));
+ const terminal=JSON.parse((await execute('/usr/bin/python3',[fileURLToPath(new URL('../cli/fork-ui-pty.py',import.meta.url)),file],{timeout:12000,maxBuffer:2**20})).stdout);
+ assert.deepEqual([terminal.exitCode,terminal.stages,terminal.terminalRestored],[0,steps.length,true]);
+ const rendered=await fs.readFile(output,'utf8');
+ for(const unwanted of ['result.receiverTitle','integration.receiverList','integration.sendReviewTitle','integration.sendConfirmTitle']){
+  const heading=unwanted==='integration.receiverList'?tr(unwanted,{project:'A',work:f.workId}).split(' · ')[0]:tr(unwanted);
+  assert.ok(!rendered.includes(heading),heading+' was not opened by read-only shortcut and Back');
+ }
+ const db=new DatabaseSync(database,{readOnly:true});
+ try{
+  for(const [table,rows] of Object.entries(f.before))
+   assert.deepEqual(db.prepare('SELECT * FROM '+table+' ORDER BY rowid').all().map(row=>({...row})),rows,table);
+  assert.equal(db.prepare('SELECT draft FROM conversation_views WHERE conversation=?').get(f.cid).draft,f.draft);
+ }finally{db.close();}
+ passed=true;
+});
+
+for (const [locale, columns] of [['en',40],['ko',80]]) test('result inspects one exact retained file and returns with the draft · '+locale,
+ {timeout:15000},async t=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-result-file-diff-')));
+ let passed=false;
+ t.after(async()=>{
+  if(passed&&process.env.GITJIG_RETAIN_UI_FIXTURE!=='1')await fs.rm(root,{recursive:true,force:true});
+  else t.diagnostic('Retained file comparison terminal '+root);
+ });
+ const f=await seed(root,locale,true,true),tr=(key,args)=>uiText(locale,key,args);
+ await fs.writeFile(path.join(root,'A','file.txt'),'Live directory must never be consulted');
+ const file=path.join(root,'pty.json'),output=file+'.terminal',observation=file+'.frame';
+ const registry=tr('result.title')+' · '+tr('change.registry.allScope');
+ const keep={assertDraft:f.draft,expectedSelected:f.cid};
+ const inspect=(contains,send)=>({wait:'',...keep,frame:{contains,draft:f.draft,selected:f.cid},send});
+ const action=tr('result.fileChanges'),fileName='"file.txt"',addedName='"added.txt"';
+ const comparison=tr('result.fileComparison');
+ const steps=[
+  {wait:f.draft,...keep,send:'\x07r'},
+  {wait:tr('result.title')+' · '+f.resultProject,...keep,send:tr('change.registry.all')+'\r'},
+  {wait:registry,...keep,send:'SYNTHETIC_RECORDED_RESULT\r'},
+  inspect([tr('result.openActions')],'\r'),
+  inspect([tr('result.nextTitle'),action],action+'\r'),
+  inspect([action,fileName,addedName],fileName+'\r'),
+  inspect([comparison,fileName,'-Original A','+Changed candidate','\\ No newline at end of file'],'\x1b'),
+  inspect([action,fileName,addedName],addedName+'\r'),
+  inspect([comparison,addedName,tr('result.fileAbsent'),'+New output','+\\u202e','+\\⟨U+202E⟩','+⟨⟨U+202E⟩',
+   tr('result.fileEscapes').slice(0,24)],'\x1b'),
+  inspect([action,fileName,addedName],'\x1b'),
+  inspect([tr('result.title'),tr('result.openActions')],'\x1b'),
+  {wait:registry,...keep,send:'\x1b'},
+  {wait:f.draft,...keep,send:'\x07q'},
+ ];
+ const database=path.join(f.home,'state/controller.sqlite');
+ const preloads=[...moduleGuard,...['./readiness-no-execution.mjs','./inspection-pty-observer.mjs'].flatMap(module=>['--import',fileURLToPath(new URL(module,import.meta.url))])];
+ await fs.writeFile(file,JSON.stringify({command:[process.execPath,...preloads,entry,'conversation','ui','--home',f.home,'--conversation',f.cid],
+  cwd:root,env:{PATH:path.dirname(process.execPath)+':/usr/bin:/bin',HOME:root,TERM:'xterm-256color',LANG:'C.UTF-8',
+   NODE_OPTIONS:'',NODE_PATH:'',GITJIG_RESULT_OBSERVATION:observation},steps,timeoutSeconds:11,gracefulShutdownSeconds:2,
+  expectedInputs:2,database,columns,rows:26,observation,output}));
+ const terminal=JSON.parse((await execute('/usr/bin/python3',[fileURLToPath(new URL('../cli/fork-ui-pty.py',import.meta.url)),file],
+  {timeout:14000,maxBuffer:2**20})).stdout);
+ assert.deepEqual([terminal.exitCode,terminal.stages,terminal.terminalRestored],[0,steps.length,true]);
+ const rendered=await fs.readFile(output,'utf8');
+ assert.ok(!rendered.includes('Live directory must never be consulted'));
+ assert.ok(!rendered.includes('\u202e'), 'Invisible direction-changing content never reached the terminal');
+ const db=new DatabaseSync(database,{readOnly:true});
+ try{
+  for(const [table,rows] of Object.entries(f.before))
+   assert.deepEqual(db.prepare('SELECT * FROM '+table+' ORDER BY rowid').all().map(row=>({...row})),rows,table);
+  assert.equal(db.prepare('SELECT draft FROM conversation_views WHERE conversation=?').get(f.cid).draft,f.draft);
+ }finally{db.close();}
+ passed=true;
+});
+
 function archivedOriginSteps(f,locale) {
  const t=(key,args)=>uiText(locale,key,args), title=t('result.title');
  const archived=t('workRecovery.originArchived',{conversation:f.originalId});
@@ -503,7 +625,8 @@ for(const locale of ['en','ko'])for(const workState of ['UNKNOWN','QUARANTINED']
  const owner=uiText(locale,'result.direction.owner',{revision:1}),agent=uiText(locale,'result.direction.agent',{revision:2});
  const steps=[{wait:f.draft,send:'\x07r'},{wait:title+' · B',send:uiText(locale,'change.registry.all')+'\r'},
   {wait:title+' · '+uiText(locale,'change.registry.allScope'),send:'SYNTHETIC_RECORDED_RESULT\r'},
-  {wait:action,frame:{contains:[uiText(locale,'result.recovery'),blocker,recorded,'Retained supporting blocker 0'],selected:f.cid,draft:f.draft},send:'\r',assertDraft:f.draft,expectedSelected:f.cid},
+  {wait:action,frame:{contains:[uiText(locale,'result.openActions'),blocker,recorded,'Retained supporting blocker 0'],selected:f.cid,draft:f.draft},send:'\r',assertDraft:f.draft,expectedSelected:f.cid},
+  {wait:uiText(locale,'result.nextTitle'),frame:{contains:[uiText(locale,'result.recovery'),uiText(locale,'result.fileChanges')],selected:f.cid,draft:f.draft},send:uiText(locale,'result.recovery')+'\r',assertDraft:f.draft,expectedSelected:f.cid},
   {wait:uiText(locale,'workRecovery.settlementUnconfirmed'),assertDraft:f.draft,send:'\x1b'},
   {wait:action,assertDraft:f.draft,send:'\x1b[6~'.repeat(4)},
   {wait:agent,frame:{contains:[owner,agent],selected:f.cid,draft:f.draft},send:'\x1b',assertDraft:f.draft,expectedSelected:f.cid},

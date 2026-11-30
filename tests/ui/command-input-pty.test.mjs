@@ -8,8 +8,49 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {openController} from '../../dist/controller/index.js';
 import {seedForkUI} from './fork-fixture.mjs';
+import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
 
 const execute=promisify(execFile);
+
+const completionKeys = [
+    {name:'default',config:{},confirm:'\x1b[13u',submit:'\x1b[13u'},
+    {name:'separate submit',config:{'tui.input.submit':['super+enter']},confirm:'\x1b[13u',submit:'\x1b[13;9u'},
+    {name:'separate confirmation',config:{'tui.select.confirm':['ctrl+shift+enter']},confirm:'\x1b[13;6u',submit:'\x1b[13u'},
+];
+for (const keys of completionKeys) for (const locale of ['en','ko']) for (const columns of [40,80])
+test(`description-only completion requires a separate submit · ${keys.name} · ${locale} · ${columns}`, {timeout:25000}, async t=>{
+    const root=await temporaryDirectory('description-completion'), home=path.join(root,'home'), file=path.join(root,'terminal.json');
+    let passed=false;
+    t.after(async()=>{if(passed&&!process.env.GITJIG_RETAIN_UI_FIXTURE)await fs.rm(root,{recursive:true,force:true});else t.diagnostic('Retained description completion '+root);});
+    const controller=await openController({installationHome:home});
+    const cid=controller.createConversation().conversationId;
+    controller.setConversationLanguage({conversationId:cid,expectedGeneration:0,expectedRevision:0,replyLanguage:locale});
+    await controller.close();
+    await fs.mkdir(path.join(home,'config'),{recursive:true,mode:0o700});
+    await fs.writeFile(path.join(home,'config/keybindings.json'),JSON.stringify(keys.config),{mode:0o600});
+    const query=locale==='ko'?'/종료':'/Exit', observation=file+'.current',output=file+'.terminal';
+    const confirmationEvent=event=>keys.confirm.replace(/(?:;(\d+))?u$/,(_match,modifiers='1')=>`;${modifiers}:${event}u`);
+    const suggestions={editorFocused:true,draft:query,autocomplete:true,unchanged:true,contains:['quit']};
+    const steps=[
+        {editorFocused:true,draft:'',baseline:true,send:query},
+        {...suggestions,send:confirmationEvent(3)},
+        {...suggestions,send:confirmationEvent(2)},
+        {...suggestions,send:keys.confirm},
+        {editorFocused:true,draft:'/quit ',autocomplete:false,unchanged:true,contains:['/quit'],absent:['→ quit'],send:keys.submit},
+    ];
+    await fs.writeFile(file,JSON.stringify({cid,observation,output,steps,columns,rows:24,timeoutSeconds:8,
+        command:[process.execPath,'--import',path.resolve('tests/ui/readiness-no-execution.mjs'),
+            '--import',path.resolve('tests/ui/inspection-pty-observer.mjs'),path.resolve('dist/cli/entry.js'),
+            'conversation','ui','--home',home,'--conversation',cid],
+        env:{HOME:root,GITJIG_HOME:home,TMPDIR:root,PATH:path.dirname(process.execPath)+':/usr/bin:/bin',TERM:'xterm-256color',
+            LANG:locale==='ko'?'ko_KR.UTF-8':'en_US.UTF-8',NODE_OPTIONS:'',NODE_PATH:'',GITJIG_RESULT_OBSERVATION:observation}}));
+    const receipt=JSON.parse((await execute('/usr/bin/python3',['tests/ui/inspection-pty.py',file],{timeout:24000,maxBuffer:2**20})).stdout);
+    assert.deepEqual([receipt.exitCode,receipt.stages,receipt.terminalRestored],[0,steps.length,true]);
+    const reopened=await openController({installationHome:home});
+    try {for(const table of ['works','runs','conversation_inputs'])assert.equal(reopened.store.one('SELECT COUNT(*) AS n FROM '+table).n,0);}
+    finally {await reopened.close();}
+    passed=true;
+});
 
 test('Escape dismisses a pending slash completion before it is drawn', {timeout:15000}, async t => {
     const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-pending-completion-')));
@@ -81,7 +122,7 @@ for (const locale of ['en', 'ko']) test(`transcript search accepts Dubeolsik con
     const chord = (key, modifiers, event = '') => `\x1b[${key.codePointAt(0)};${modifiers}${event}u`;
     const editor = {editorFocused:true, draft, unchanged:true, absent:[searchTitle]};
     const search = {editorFocused:false, draft, unchanged:true,
-        absent:[menuTitle,ko?'요청을 보내지 않았습니다':'Request not sent']};
+        absent:[menuTitle,ko?'이 요청에 필요한 설정':'Set up this request']};
     const steps = [
         {editorFocused:true, draft:'', baseline:true, send:draft},
         {...editor, send:chord('f', 6)},
@@ -192,7 +233,7 @@ for(const locale of ['en','ko'])test(`invalid slash input in ${locale} keeps its
         ['/model-default PRIVATE_ARGUMENT', '/model-default [provider/model]'],
         ['/thinking turbo', '/thinking [off|minimal|low|medium|high|xhigh|max]'],
         ['/change replan', '/change [start [REQUEST]'],
-        ['/result first second', '/result [WORK_ID]'],
+        ['/result first second', '/result [WORK_ID | --delegated]'],
         ['/login synthetic unknown-method', '/login [provider [api_key|oauth]]'],
         ['/logout synthetic extra', '/logout [provider]'],
     ];

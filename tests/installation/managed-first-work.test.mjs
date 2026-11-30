@@ -11,6 +11,7 @@ import {installedInterruption} from './managed-interruption.mjs';
 import {installedAgentEndpoint} from './managed-agent-endpoint.mjs';
 import {recoverOwnerOriginal} from './managed-owner-recovery.mjs';
 import {inspectInstalledManagedResult} from './managed-result-inspection.mjs';
+import {failAndRecoverInstalledSend} from './managed-no-launch.mjs';
 
 // Only model HTTP answers are scripted; application state is produced by installed commands and SDK tools.
 for (const badCandidate of [false,true]) test(badCandidate
@@ -48,7 +49,7 @@ test('installed owner extends a depleted allowance and resumes the same checked 
         await terminal('held-resume-extension', [
             {wait:'Model: original', send:resume+'\x1b\r'},
             {wait:'Original work execution allowance exhausted', queries:heldRows, send:'\x1b'},
-            {wait:'INPUT · Conversation idle', queries:heldRows, send:'\x15'+resume+'\x1b\r'},
+            {wait:'INPUT · Project P · Conversation idle', queries:heldRows, send:'\x15'+resume+'\x1b\r'},
             {wait:'Inspect original work and recovery', queries:heldRows, send:'\r'},
             {wait:'Before resuming, choose Extend shared execution allowance', queries:heldRows, send:'Extend shared execution allowance\r'},
             {wait:'Additional execution units', queries:heldRows, send:'8\r'},
@@ -56,7 +57,7 @@ test('installed owner extends a depleted allowance and resumes the same checked 
             {wait:'Review shared allowance change', queries:heldRows, send:'\r'},
             {wait:'Extend execution', queries:heldRows, send:'Add 8 execution\r'},
             {wait:'Work recovery · #'+id, send:'\x1b'},
-            {wait:'INPUT · Conversation idle', send:'\x07q'},
+            {wait:'INPUT · Project P · Conversation idle', send:'\x07q'},
         ], 25);
         const extended = await cli(['work', 'inspect', '--work', id], 'extended-original');
         assert.equal(requests.length, originalRequests);
@@ -87,7 +88,7 @@ test('installed owner extends a depleted allowance and resumes the same checked 
         const selectedOwner={sql:'SELECT selected FROM interaction_view',rows:[[owner]]};
         const selectedOther={sql:'SELECT COUNT(*) FROM interaction_view WHERE selected<>?',params:[owner],rows:[[1]]};
         const reviewReady={sql:'SELECT phase FROM change_state WHERE work=?',params:[id],rows:[['REVIEW_READY']]};
-        const returnToOwner={wait:'INPUT · Conversation idle',queries:[selectedOther,reviewReady],send:'/resume '+owner+'\x1b\r'};
+        const returnToOwner={wait:'INPUT · ',waitIdle:true,queries:[selectedOther,reviewReady],send:'/resume '+owner+'\x1b\r'};
         const steps=[
             {wait:'Model: original', send:resume+'\x1b\r'},
             {wait:'Open resume confirmation', send:'\r'},
@@ -102,7 +103,7 @@ test('installed owner extends a depleted allowance and resumes the same checked 
             returnToOwner,
             {wait:'Inspect this work with /result '+id, ...resumedOwner, queries:[...resumedOwner.queries,selectedOwner], send:'/result '+id+'\x1b\r'},
             {wait:'Open result actions', ...resumedOwner, send:'\x1b'},
-            {wait:'INPUT · Conversation idle', ...resumedOwner, send:'\x07q'},
+            {wait:'INPUT · Project P · Conversation idle', ...resumedOwner, send:'\x07q'},
         ];
         try {await terminal('explicit-original-resume', steps, 100);}
         finally {setRoleResponseGate(null);}
@@ -112,7 +113,7 @@ test('installed owner extends a depleted allowance and resumes the same checked 
         const offsets = JSON.parse(await fs.readFile(recordedTerminal+'.progress.json','utf8')).actionOutputOffsets;
         assert.ok(!terminalBytes.subarray(0,offsets[steps.indexOf(returnToOwner)]).includes('Inspect this work with /result '+id), 'Background completion must stay off the independent pane');
         assert.match(activity,/Working on this change: Implementing/u);
-        assert.match(activity,/Review-ready result recorded/u);
+        assert.match(activity,/Recorded checks and review passed/u);
         assert.ok(!activity.includes('Review resume · /change resume '+id), 'A second Resume must be absent while the original runs');
         const finished = await cli(['change', 'inspect', '--work', id], 'finished-original');
         const settled = await cli(['work', 'inspect', '--work', id], 'settled-original');
@@ -178,7 +179,7 @@ test('installed operator cancels an active original work and reopens its retaine
                 openCancel,
                 {wait:cancelAction,queries:active,send:cancelAction+'\r'},
                 {wait:'Cancellation recorded',queries:cancelled,send:'\x1b'},
-                {wait:'INPUT · Conversation idle',queries:cancelled,send:'\x07q'},
+                {wait:'INPUT · Project P · Conversation idle',queries:cancelled,send:'\x07q'},
             ],75);
         } finally {setRoleResponseGate(null);}
         assert.ok(observed&&closed);
@@ -211,7 +212,7 @@ test('installed operator cancels an active original work and reopens its retaine
             {wait:'Cancellation is recorded for this work.',queries:unchanged,send:'\r'},
             {wait:'Work recovery · #'+id,queries:unchanged,send:'\x1b'},
             {wait:'Cancellation is recorded for this work.',queries:unchanged,send:'\x1b'},
-            {wait:'INPUT · Conversation idle',queries:unchanged,send:'\x07q'},
+            {wait:'INPUT · Project P · Conversation idle',queries:unchanged,send:'\x07q'},
         ]);
         assert.equal(requests.length,requestCount);
         assert.equal(await fs.readFile(implementer.data.historyRef,'utf8'),implementationHistory);
@@ -254,13 +255,13 @@ test('returning installed project conversation repairs runtime before explicitly
         const kept = {assertDraft: next, expectedInputs: 1, expectedSelected: selected, queries: original};
         await terminal('returning-runtime-repair', [
             {wait: 'Setup needed', send: '\x1b[200~' + next + '\x1b[201~\r'},
-            {wait: 'Request not sent · your text is kept', ...kept, send: 'Configure execution runtime\r'},
-            {wait: 'Runtime setup · staged values', send: 'Edit runtime fields\r'},
-            {wait: 'Docker executable', send: route.dockerBinary + '\r'},
-            {wait: 'Docker context', send: route.dockerContext + '\r'},
-            {wait: 'Runtime image', send: route.image + '\r'},
-            {wait: 'Docker configuration directory', send: route.dockerConfigDirectory + '\r'},
-            {wait: 'Runtime setup · staged values', send: 'Review and save runtime\r'},
+            {wait: 'Runtime setup · staged values', ...kept, send: 'More runtime options\r'},
+            {wait: 'Runtime setup · staged values · More runtime options', ...kept, send: 'Edit runtime fields\r'},
+            {wait: 'Docker executable', send: '\x15' + route.dockerBinary + '\r'},
+            {wait: 'Docker context', send: '\x15' + route.dockerContext + '\r'},
+            {wait: 'Runtime image', send: '\x15' + route.image + '\r'},
+            {wait: 'Docker configuration directory', send: '\x15' + route.dockerConfigDirectory + '\r'},
+            {wait: 'Runtime setup · staged values · More runtime options', ...kept, send: 'Review and save runtime\r'},
             {wait: 'Open settings confirmation', ...kept, send: '\r'},
             {wait: 'Explicit runtime setup action', ...kept, send: 'Save and apply runtime\r'},
             {wait: 'Request still in the editor · press Enter to send', ...kept, send: '\r'},
@@ -316,12 +317,13 @@ test('installed retained project request offers runtime repair before a separate
             {wait:'Runtime setup · staged values', ...kept, send:'\x1b'},
             {wait:review, ...kept, send:'\r'},
             {wait:blocked, ...kept, send:'Configure execution runtime\r'},
-            {wait:'Runtime setup · staged values', send:'Edit runtime fields\r'},
-            {wait:'Docker executable', send:route.dockerBinary+'\r'},
-            {wait:'Docker context', send:route.dockerContext+'\r'},
-            {wait:'Runtime image', send:route.image+'\r'},
-            {wait:'Docker configuration directory', send:route.dockerConfigDirectory+'\r'},
-            {wait:'Runtime setup · staged values', send:'Review and save runtime\r'},
+            {wait:'Runtime setup · staged values', ...kept, send:'More runtime options\r'},
+            {wait:'Runtime setup · staged values · More runtime options', ...kept, send:'Edit runtime fields\r'},
+            {wait:'Docker executable', send:'\x15'+route.dockerBinary+'\r'},
+            {wait:'Docker context', send:'\x15'+route.dockerContext+'\r'},
+            {wait:'Runtime image', send:'\x15'+route.image+'\r'},
+            {wait:'Docker configuration directory', send:'\x15'+route.dockerConfigDirectory+'\r'},
+            {wait:'Runtime setup · staged values · More runtime options', ...kept, send:'Review and save runtime\r'},
             {wait:'Open settings confirmation', ...kept, send:'\r'},
             {wait:'Explicit runtime setup action', ...kept, send:'Save and apply runtime\r'},
             {wait:review, ...kept, send:'\r'},
@@ -346,7 +348,7 @@ async function journey({root, home, project, launcher, run, cli, terminal, badCa
         {wait: 'Model: original', send: '/change start ' + request + '\x1b\r'},
         {wait: 'Open start confirmation', send: '\r'},
         {wait: 'Start managed work', send: '\x1b[B\r'},
-        {wait: badCandidate ? blocked : 'Review-ready result recorded', send:'\x07'},
+        {wait: badCandidate ? blocked : 'Recorded checks and review passed', send:'\x07'},
         {wait:'Commands · Ctrl+G, then a letter',send:'q'},
     ], 80);
     const listed = await cli(['change', 'list'], 'changes'); assert.equal(listed.changes.length, 1);
@@ -397,7 +399,7 @@ async function journey({root, home, project, launcher, run, cli, terminal, badCa
             assert.ok(overview.includes(marker), 'First result view must show '+marker);
         assert.doesNotMatch(overview,/Expected · returned|Observed · rejected/);
         assert.match(actions,/Inspect original work and recovery/);
-        assert.doesNotMatch(actions,/Save changes to a new branch|Review branch delivery for this result/);
+        assert.doesNotMatch(actions,/Save changes to a new branch|Choose a delivery receiver/);
         assert.ok(comparison.includes('Expected · returned "3"'));
         assert.ok(comparison.includes('Observed · rejected with "2"'));
         assert.ok(!inspection.toString('utf8').includes('Working · /result'), 'Immediate navigation must not paint a generic wait');
@@ -441,7 +443,10 @@ async function journey({root, home, project, launcher, run, cli, terminal, badCa
 }
 
 async function landLocalBranch({root, home, project, launcher, workId, view, run, cli, invocations, terminal, requests, reviews}) {
-    const git = await fs.realpath(process.env.GITJIG_TEST_GIT_BINARY ?? '/opt/homebrew/bin/git');
+    const qualifiedGit = await fs.realpath(process.env.GITJIG_TEST_GIT_BINARY ?? '/opt/homebrew/bin/git');
+    const git = path.join(root, 'owned-delivery-git');
+    const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+    await fs.writeFile(git, '#!/bin/sh\nexec ' + quote(qualifiedGit) + ' "$@"\n', {mode: 0o700});
     const seed = path.join(root, 'receiver seed'), receiver = path.join(root, 'receiver.git');
     await fs.mkdir(seed, {mode: 0o700});
     for (const name of ['consumer.cjs', 'check.cjs']) await fs.copyFile(path.join(project, name), path.join(seed, name));
@@ -512,7 +517,11 @@ async function landLocalBranch({root, home, project, launcher, workId, view, run
     assert.ok(reviews.some(review => review.candidateVersion === final.candidateVersion && review.consumer === receiverCandidate));
     assert.equal(JSON.parse(operations()[0].data).clientRoot, recovery.clientRoot);
     assert.equal(await head('receiver-before-dispatch'), basis);
-    const sent = await cli(['effect', 'dispatch', '--operation', prepared.operationId, '--git-binary', git], 'dispatch-local');
+    const noLaunchRecovery = await failAndRecoverInstalledSend({root, home, workId, operationId: prepared.operationId,
+        targetId: target.targetId, read, terminal, cli, head, basis, git, budgets, requests, reviews});
+    const sendReview = await sendInstalledManagedBranch({workId, operationId: prepared.operationId, targetId: target.targetId,
+        read, terminal, head, basis, git, budgets, requests, reviews});
+    const sent = await cli(['effect', 'inspect', '--operation', prepared.operationId], 'inspect-local-send');
     assert.equal(sent.phase, 'CONFIRMED', JSON.stringify(sent)); assert.equal(sent.operationId, prepared.operationId);
     const committed = await head('receiver-after-dispatch'); assert.notEqual(committed, basis);
     assert.equal(await native(['--git-dir=' + receiver, 'show', 'refs/heads/main:consumer.cjs'], 'receiver-result'), receiverCandidate);
@@ -537,5 +546,84 @@ async function landLocalBranch({root, home, project, launcher, workId, view, run
     const resultInspection = await inspectInstalledManagedResult({root, project, workId, view: final,
         operationId: prepared.operationId, read, terminal, requests, reviews, sourceBase});
     return {endpoint: 'CONFIRMED', operationId: prepared.operationId, targetId: target.targetId, grantId: grant.delegationId,
-        basis, committed, clientRoot, recovery, resultInspection, candidateVersion: final.candidateVersion, scope: 'Explicitly delegated private local bare branch; one send, actual current procedures, no hosted PR claim'};
+        basis, committed, clientRoot, recovery, noLaunchRecovery, sendReview, resultInspection, candidateVersion: final.candidateVersion, scope: 'Explicitly delegated private local bare branch; one installed terminal send, verified no-launch and same-original recovery, actual current procedures, no hosted PR claim'};
+}
+
+async function sendInstalledManagedBranch({workId, operationId, targetId, read, terminal, head, basis, git, budgets, requests, reviews}) {
+    const selected = read(db => db.prepare('SELECT selected FROM interaction_view').get().selected);
+    assert.equal(read(db => db.prepare('SELECT work FROM conversation_state WHERE conversation=?').get(selected).work), workId);
+    const procedureTables = ['sources', 'requirements', 'change_state', 'change_versions', 'check_runs', 'role_launches', 'role_outputs'];
+    const tables = [...procedureTables, 'works', 'budgets', 'runs', 'capacity_leases', 'effect_operations',
+        'effect_delegations', 'effect_receipts', 'conversation_inputs'];
+    const snapshot = () => read(db => Object.fromEntries(tables.map(table => [table, db.prepare('SELECT * FROM ' + table + ' ORDER BY rowid').all()])));
+    const before = snapshot(), allowance = budgets(), modelCalls = requests.length, reviewCalls = reviews.length;
+    const operation = before.effect_operations.find(row => row.id === operationId);
+    assert.equal(operation?.phase, 'RESERVED');
+    assert.equal(operation.work, workId); assert.equal(operation.target, targetId);
+    assert.ok(!before.effect_receipts.some(receipt => receipt.operation === operationId && receipt.kind === 'send'));
+    const queries = [
+        ...tables.map(table => ({sql: 'SELECT COUNT(*) FROM ' + table, rows: [[before[table].length]]})),
+        {sql: 'SELECT * FROM budgets ORDER BY rowid', rows: before.budgets.map(Object.values)},
+        {sql: 'SELECT id,work,target,grant_id,phase FROM effect_operations WHERE id=?', params: [operationId],
+            rows: [[operationId, workId, targetId, operation.grant_id, 'RESERVED']]},
+    ];
+    const draft = '  Keep this unrelated branch review question 한국어  ';
+    const preserved = {assertDraft: draft, expectedSelected: selected, expectedInputs: before.conversation_inputs.length};
+    const pure = {...preserved, queries};
+    const menu = 'Original integration · #' + operationId;
+    const action = 'Review and send original prepared integration';
+    const confirm = 'Confirm exact original integration write';
+    const reviewedGit = 'Git recorded for this delivery · ' + JSON.stringify(git);
+    const open = (enterDraft = false) => [
+        {wait: 'Model: original', ...(enterDraft ? {queries} : pure),
+            send: enterDraft ? '\x15\x1b[200~' + draft + '\x1b[201~\x07' : '\x07'},
+        {wait: 'Commands · Ctrl+G', ...pure, send: 'r'},
+        {wait: 'Open result actions', ...pure, send: '\r'},
+        {wait: 'Next step for this result', ...pure, send: 'Review prepared branch delivery\r'},
+    ];
+    await terminal('original-send-review-cancellations', [
+        ...open(true),
+        {wait: menu, ...pure, send: action + '\r'},
+        {wait: reviewedGit, ...pure, send: '\x1b'},
+        {wait: menu, ...pure, send: action + '\r'},
+        {wait: reviewedGit, ...pure, send: '\r'},
+        {wait: confirm, ...pure, send: '\r'},
+        {wait: menu, ...pure, send: 'Back without action\r'},
+        {wait: 'Open result actions', ...pure, send: '\x1b'},
+        {wait: 'INPUT · Project P · Conversation idle', ...pure, send: '\x07'},
+        {wait: 'Commands · Ctrl+G', ...pure, send: 'q'},
+    ], 25);
+    assert.deepEqual(snapshot(), before);
+    assert.equal(await head('receiver-after-send-cancellations'), basis);
+    assert.equal(requests.length, modelCalls); assert.equal(reviews.length, reviewCalls);
+
+    const confirmed = [
+        {sql: 'SELECT id,work,target,grant_id,phase FROM effect_operations WHERE id=?', params: [operationId],
+            rows: [[operationId, workId, targetId, operation.grant_id, 'CONFIRMED']]},
+        {sql: "SELECT COUNT(*) FROM effect_receipts WHERE operation=? AND kind='send'", params: [operationId], rows: [[1]]},
+    ];
+    await terminal('original-send-from-result', [
+        ...open(),
+        {wait: menu, ...pure, send: action + '\r'},
+        {wait: reviewedGit, ...pure, send: '\r'},
+        {wait: 'Git executable · ' + JSON.stringify(git), ...pure, send: 'Send this original prepared integration\r'},
+        {wait: 'Original integration send outcome retained', ...preserved, queries: confirmed, send: '\x1b'},
+        {wait: menu, ...preserved, queries: confirmed, send: 'Back without action\r'},
+        {wait: 'Receiver confirmed · refs/heads/main', ...preserved, queries: confirmed, send: '\x07'},
+        {wait: 'Commands · Ctrl+G', ...preserved, queries: confirmed, send: 'q'},
+    ], 30);
+    const after = snapshot();
+    for (const table of [...procedureTables, 'effect_delegations', 'conversation_inputs']) assert.deepEqual(after[table], before[table], table);
+    assert.equal(after.effect_operations.length, before.effect_operations.length);
+    assert.deepEqual(after.effect_receipts.slice(0, before.effect_receipts.length), before.effect_receipts);
+    assert.deepEqual(after.runs.slice(0, before.runs.length), before.runs);
+    const newRuns = after.runs.slice(before.runs.length);
+    assert.equal(newRuns.length, 1);
+    assert.equal(newRuns[0].work, workId); assert.equal(newRuns[0].phase, 'SETTLED'); assert.equal(newRuns[0].reservation, 'consumed');
+    const native = JSON.parse(newRuns[0].data);
+    assert.equal(native.kind, 'native-effect'); assert.equal(native.operationId, operationId); assert.equal(native.cleanup, 'removed');
+    assert.deepEqual(budgets().map(row => ({...row})),
+        allowance.map(row => ({...row, consumed: row.consumed + (row.kind === 'execution' ? 1 : 0)})));
+    assert.equal(requests.length, modelCalls); assert.equal(reviews.length, reviewCalls);
+    return {operationId, workId, targetId, cancelledReview: true, defaultBack: true, exactDraftRetained: true, nativeSendRun: newRuns[0].id};
 }

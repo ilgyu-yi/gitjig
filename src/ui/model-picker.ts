@@ -4,7 +4,7 @@ import type { AccountView } from '../app/accounts.js';
 import { ApplicationStartup } from '../app/startup.js';
 import type { Controller } from '../controller/controller.js';
 import type { ConversationModelChoice } from '../controller/model-choice.js';
-import { directModelAccount, modelRouteDetails, type ExternalModelReference, type ModelCatalogue } from './model-route-presentation.js';
+import { conversationModelReference, directModelAccount, modelRouteDetails, type ExternalModelReference, type ModelCatalogue } from './model-route-presentation.js';
 /** Diagnostic actions never enter the model-reference channel. No authentication probe. */
 export async function pickApplicationModel(host: UiChoiceHost & {
     controller: Controller;
@@ -24,28 +24,40 @@ export async function pickApplicationModel(host: UiChoiceHost & {
     const priority = (provider: string) => preferred.has(provider) ? 0 : provider === 'claude-bridge' && catalogue.bridgeCatalogue === 'listed' ? 1 : 2;
     const isDefault = (model: ModelCatalogue['models'][number]) => model.provider === catalogue.default.provider && model.id === catalogue.default.model;
     const ranked = [...catalogue.models].sort((a, b) => priority(a.provider) - priority(b.provider) || Number(isDefault(b)) - Number(isDefault(a)));
-    const references = new Set(ranked.map(model => model.provider + '/' + model.id));
-    const models = ranked.map(model => {
-        const reference = model.provider + '/' + model.id;
-        const account = model.provider === 'claude-bridge' ? t('model.route.bridgeListedUnchecked') : directModelAccount(model.provider, accounts, t).status;
-        return { value: 'model:' + reference, label: host.chooseItems ? reference + ' · ' + account : reference };
-    });
-    if (host.show)
-        models.splice(1, 0, { value: 'diagnostic', label: diagnostic });
     const selectableRoute = ranked.some(model => priority(model.provider) < 2);
-    const opening = !selectableRoute && host.show ? 'diagnostic' : undefined;
+    const scoped = ranked.filter(model => priority(model.provider) < 2 || isDefault(model) ||
+        choice.kind === 'managed' && model.provider === choice.provider && model.id === choice.modelId);
+    const canScope = selectableRoute && scoped.length < ranked.length;
+    let allProviders = false;
     const caption = t('model.catalogue', { title });
-    const heading = !selectableRoute && host.chooseItems ? caption + '\n' + t('model.route.noConnectedAccounts') : caption;
+    const current = t('model.route.current', {model: conversationModelReference(choice, host.externalModel) ?? t('value.unselected')});
     while (true) {
         guard();
+        const fullView = canScope && allProviders;
+        const shown = canScope && !allProviders ? scoped : ranked;
+        const models = shown.map(model => {
+            const reference = model.provider + '/' + model.id;
+            const account = model.provider === 'claude-bridge' ? t('model.route.bridgeListedUnchecked') : directModelAccount(model.provider, accounts, t).status;
+            return { value: 'model:' + reference, label: host.chooseItems ? reference + ' · ' + account : reference };
+        });
+        models.splice(1, 0,
+            ...canScope && !allProviders ? [{value:'all',label:t('model.allProviders')}] : [],
+            ...host.show ? [{value:'diagnostic',label:diagnostic}] : []);
+        const context = canScope ? t(fullView ? 'model.allProvidersHint' : 'model.configuredHint') :
+            !selectableRoute && host.chooseItems ? t(preferred.size ? 'model.route.noListedModels' : 'model.route.noConnectedAccounts') : '';
+        const heading = [caption, current, context].filter(Boolean).join('\n');
         const items = [
+            ...fullView ? [{value:'back',label:t('model.backToConfigured')}] : [],
             ...models,
             { value: 'cancel', label: t('runtime.cancel') },
         ];
+        const opening = fullView ? 'back' : !selectableRoute && host.show ? 'diagnostic' : undefined;
         const selected = await chooseUiItem(host, heading, items, opening);
         guard();
+        if ((!selected && fullView) || selected === 'back') { allProviders = false; continue; }
         if (!selected || selected === 'cancel')
             return undefined;
+        if (selected === 'all') { allProviders = true; continue; }
         if (selected === 'diagnostic' && host.show) {
             const startup = await ApplicationStartup.open(host.controller).inspect();
             guard();
@@ -54,7 +66,7 @@ export async function pickApplicationModel(host: UiChoiceHost & {
             continue;
         }
         const reference = selected.startsWith('model:') ? selected.slice('model:'.length) : '';
-        if (!references.has(reference))
+        if (!shown.some(model => model.provider + '/' + model.id === reference))
             throw Error('Unknown model selection; reopen /model');
         return reference;
     }

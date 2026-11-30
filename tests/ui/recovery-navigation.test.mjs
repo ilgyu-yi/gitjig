@@ -34,7 +34,11 @@ for(const action of ['Cancel goal coordination','Start this goal'])test('goal in
 });
 test('unchanged goal inspection can cancel the original goal',async t=>{
  const f=await fixture(t),cid=f.c.createConversation().conversationId,goal=f.c.createGoal({conversationId:cid,objective:'Original goal',criteria:['Explicit owner cancellation'],turnLimit:2});
- let choices=0;const result=await goalCommands({controller:f.c,isCurrent:()=>true,input:async()=>assert.fail('Cancellation opened a form'),notice(){},resolve:async()=>assert.fail('Cancellation resolved a model'),choose:async()=> ++choices===1?'Cancel goal coordination':'End this goal coordination permanently'})[0].run('inspect',cid);
+ const choices=['More goal options','Cancel goal coordination','End this goal coordination permanently'];
+ const result=await goalCommands({controller:f.c,isCurrent:()=>true,input:async()=>assert.fail('Cancellation opened a form'),notice(){},resolve:async()=>assert.fail('Cancellation resolved a model'),choose:async(_title,rows)=>{
+  const choice=choices.shift();assert.ok(rows.includes(choice),'Choose only an action actually offered by this screen');return choice;
+ }})[0].run('inspect',cid);
+ assert.equal(choices.length,0);
  assert.equal(result,'completed');assert.equal(f.c.inspectGoal(goal.goalId).state,'CANCELLED');assert.equal(f.c.inspectGoal(goal.goalId).startedAttempts,0);f.pass();
 });
 for(const saved of [false,true])test('readiness nested cancellation returns to overview and preserves prior completion: '+saved,async t=>{
@@ -69,9 +73,9 @@ for(const kind of ['repository','source-branch'])test('nested empty '+kind+' pre
  const ui=repositoryCommands({controller:f.c,isCurrent:()=>true,choose:async(title,rows)=>{seen.push(title);const prefix=choices.shift();assert.ok(prefix,'Unexpected extra menu '+title);return rows.find(row=>row.startsWith(prefix));},show:async()=>{},input:async()=>assert.fail('Navigation entered a native credential prompt'),notice(){},execute:async(command,target,ctx)=>{assert.equal(command,kind==='repository'?'/repo register':'/repo integration-targets');assert.equal(target,cid);assert.equal(ctx,context);return 'started';}});
  assert.equal(await ui.commands[0].run('',cid,context),'started');await ui.close();assert.equal(choices.length,0);assert.deepEqual(counts(),before);assert.ok(seen.some(title=>title.includes(kind==='repository'?'recovery entry':'source branches')));f.pass();
 });
-test('local missing-project prerequisite offers original selection entry without admitting a check',async t=>{
+test('local missing-project prerequisite does not complete without an attached project or admit a check',async t=>{
  const f=await fixture(t),cid=f.c.createConversation().conversationId,routes=[];const ui=localCommands({controller:f.c,isCurrent:()=>true,choose:async(_title,rows)=>rows.find(row=>row.includes('/project')),input:async()=>assert.fail('No command input'),show:async()=>{},notice(){},execute:async(command)=>{routes.push(command);return 'completed';}});
- assert.equal(await ui.commands[0].run('',cid),'completed');assert.deepEqual(routes,['/project']);await ui.close();assert.equal(f.c.store.one('SELECT COUNT(*) n FROM works').n,0);f.pass();
+ assert.equal(await ui.commands[0].run('',cid),'cancelled');assert.deepEqual(routes,['/project']);await ui.close();assert.equal(f.c.store.one('SELECT COUNT(*) n FROM works').n,0);f.pass();
 });
 test('empty goal inspection offers the original definition form; Back creates nothing and never starts',async t=>{
  const f=await fixture(t),cid=f.c.createConversation().conversationId;let inputs=0;

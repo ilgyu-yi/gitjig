@@ -16,6 +16,7 @@ export interface TaskPresentationInput {
     roster: readonly ConversationView[];
     changeActivity?: ReturnType<Controller['inspectChangeActivity']>;
     goal?: GoalSummary | null;
+    pendingGoalInput?: ReturnType<Controller['inspectConversationInputStatus']>;
     locale: UiLocale;
     wait?: ConversationWait | undefined;
     waitActivities?: readonly NonNullable<ReturnType<Controller['inspectChangeActivity']>>[];
@@ -39,6 +40,7 @@ export interface TaskPresentation {
     attention: boolean;
     waitingStatus?: string;
     waitAttention?: boolean;
+    savedGoalRequest?: true;
 }
 export const isActiveTaskConversation = (view: ConversationView) => ['QUEUED', 'RUNNING', 'SETTLING'].includes(view.state);
 const plain = (value: string) => stripTerminalSequences(value).replace(/[\x00-\x1f\x7f-\x9f]/gu, ' ');
@@ -88,7 +90,7 @@ function goalLabel(goal: GoalSummary, locale: UiLocale): string {
 
 /** Pure display over supplied observations. Relationships are not dependencies,
  * recorded phases are not current standing, and no label grants admission. */
-export function taskPresentation({ view, roster, changeActivity, goal, locale, wait, waitActivities, activeChildWorks,
+export function taskPresentation({ view, roster, changeActivity, goal, pendingGoalInput, locale, wait, waitActivities, activeChildWorks,
     managedPending = false, standaloneManagedWork, managedPreparation, showResultShortcut = false, navigatorRequestLabel, roleNative }: TaskPresentationInput): TaskPresentation {
     const lines: string[] = [];
     const displayedWork = view.workId ?? standaloneManagedWork;
@@ -133,7 +135,11 @@ export function taskPresentation({ view, roster, changeActivity, goal, locale, w
             showResultShortcut: showResultShortcut && view.state === 'IDLE' && !view.role && !view.inputNeeded && !managedPending,
         }) : undefined;
     const resourceLabel = uiText(locale, checkSummary ? 'task.resource.managed' : `task.resource.${view.state}`);
-    const goalSummary = ownGoal ? goalLabel(ownGoal, locale) : undefined;
+    const savedGoalRequest = ownGoal?.state === 'WAITING_INPUT' && view.state === 'IDLE' && !view.role &&
+        !view.inputNeeded && !view.archived && !view.deleted && pendingGoalInput?.count === 1 &&
+        pendingGoalInput.waiting === 1 && pendingGoalInput.reserved === 0 && !!pendingGoalInput.firstQueuedInputId &&
+        pendingGoalInput.reconciliationCount === 0 && !pendingGoalInput.deliveryIssue;
+    const goalSummary = ownGoal ? savedGoalRequest ? uiText(locale,'pane.goalRequestSaved') : goalLabel(ownGoal, locale) : undefined;
     const relatedAttention = unknownRelated.length ? uiText(locale, 'task.relatedAttention', { count: unknownRelated.length }) : undefined;
     if (relatedAttention) lines.push(relatedAttention);
     if (roleSummary) lines.push(roleSummary);
@@ -141,10 +147,16 @@ export function taskPresentation({ view, roster, changeActivity, goal, locale, w
     if (changeSummary) lines.push(changeSummary);
     if (goalSummary) {
         lines.push(goalSummary);
-        const {state, startedAttempts: used, turnLimit: limit, nextAction} = ownGoal!;
-        lines.push(state === 'BLOCKED' || state === 'BUDGET_EXHAUSTED'
+        const {state, startedAttempts: used, turnLimit: limit, nextAction, reason} = ownGoal!;
+        lines.push(savedGoalRequest ? uiText(locale, 'task.goal.turns', {used, limit}) : state === 'BLOCKED' || state === 'BUDGET_EXHAUSTED'
             ? uiText(locale, 'task.goal.inspect', {used, limit})
-            : uiText(locale, 'task.goal.next', {used, limit, next: plain(nextAction)}));
+            : state === 'WAITING_INPUT' || state === 'WAITING_DEPENDENCY'
+                ? uiText(locale, 'task.goal.next', {used, limit, next: plain(nextAction)})
+                : uiText(locale, 'task.goal.turns', {used, limit}));
+        const blockedReason = state === 'BLOCKED' && typeof reason === 'string'
+            ? truncateToWidth(plain(reason).trim(), 160, '…') : '';
+        if (blockedReason)
+            lines.push(uiText(locale, 'task.goal.blockedReason', {reason: blockedReason}));
     }
     if (relatedSummary) lines.push(relatedSummary);
 
@@ -203,6 +215,7 @@ export function taskPresentation({ view, roster, changeActivity, goal, locale, w
         lines,
         navigatorSummary: [navigatorResource, ...(view.inputNeeded ? [uiText(locale, 'pane.inputNeeded')] : []), ...(context && context !== navigatorResource ? [context] : [])].join(' · '),
         attention,
+        ...(savedGoalRequest ? {savedGoalRequest: true as const} : {}),
         ...(waitingStatus === undefined ? {} : {waitAttention, waitingStatus}),
     };
 }

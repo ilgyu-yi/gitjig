@@ -14,7 +14,7 @@ function hostFor(f, locale, decisions = ['adopt', 'adopt'], hooks = {}) {
         async choose(title, labels) {
             workMenus.push(title);
             const entry = translator(locale)('criteria.entry');
-            assert.ok(labels.includes(entry));
+            if (workMenus.length === 1) assert.equal(labels[1],entry);
             return workMenus.length === 1 ? entry : labels[0];
         },
         async chooseItems(title, items) { choices.push({ title, items }); return decisions.shift(); },

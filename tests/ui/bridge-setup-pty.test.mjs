@@ -110,7 +110,8 @@ for (const [scope,locale] of [['saved','en'],['current','ko']]) test(`actual /br
         {wait:seeded,...unchanged,send:'\x1b'},
         {wait:title,...unchanged,send:scope==='saved'?action+'\r':'\x1b'},
         ...(scope==='saved'?[
-            {wait:seeded,...unchanged,send:tr('runtime.edit')+'\r'},
+            {wait:seeded,...unchanged,send:tr('runtime.more')+'\r'},
+            {wait:tr('runtime.title'),...unchanged,send:tr('runtime.edit')+'\r'},
             {wait:tr('runtime.dockerField'),...unchanged,send:'\r'},
             {wait:tr('runtime.contextField'),...unchanged,send:'\r'},
             {wait:tr('runtime.imageField'),...unchanged,send:'\r'},
@@ -208,9 +209,11 @@ for (const locale of ['en','ko']) test('owned Claude profile refusal restores it
     }
     await launch('live',[
         {wait:tr('footer.setup'),send:'\x07t'},
-        {wait:tr('ready.title'),send:unboundAccounts+'\r'},
+        {wait:tr('ready.title'),send:tr('ready.more')+'\r'},
+        {wait:tr('ready.detailsTitle'),send:unboundAccounts+'\r'},
         {wait:tr('bridge.accountChoice'),send:tr('bridge.nativeAccount')+'\r'},
         {wait:tr('bridge.discover'),send:'\x1b'},
+        {wait:tr('ready.detailsTitle'),send:tr('ready.backCurrent')+'\r'},
         {wait:tr('ready.title'),send:'\x1b'},
         {wait:tr('footer.setup'),send:'/model claude-bridge/claude-opus-5-5\x1b\r'},
         {wait:tr('model.selected'),send:original+'\x1b\r'},

@@ -25,8 +25,11 @@ def send(data):
  global offset
  offset=len(out);os.write(master,data)
 def at(key):
- heading='입력 · 대화 대기 · #' if ko else 'INPUT · Conversation idle · #'
- return c.get('selected')==c.get(key) and (heading+c.get(key,'missing')[:8]).encode() in out[offset:]
+ heading='입력 · ' if ko else 'INPUT · '
+ identity='#'+c.get(key,'missing')[:8]
+ frame=c.get('frame',[])
+ # All fixture names are identical; the focused pane must expose its exact ID.
+ return c.get('selected')==c.get(key) and bool(frame) and heading in frame[0] and identity in frame[0]
 def paste(text):return b'\x1b[200~'+text.encode()+b'\x1b[201~'
 def step(name,data,key):
  global stage

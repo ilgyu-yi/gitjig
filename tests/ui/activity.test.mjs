@@ -5,6 +5,20 @@ import {ConversationActivity, responseOutcome, shellOutcome} from '../../dist/ui
 
 const text = (activity, width = 140) => activity.render(width).map(stripTerminalSequences).join('\n');
 
+test('saved goal context owns clean idle retention while stronger recovery states keep priority',()=>{
+    const activity=new ConversationActivity(()=>{});
+    const saved={pending:true,savedGoalRequest:true,context:'Goal request saved · /goal'};
+    try{
+        activity.update('IDLE',saved);assert.equal(activity.statusLabel(),saved.context);
+        activity.update('IDLE',{...saved,error:'Original delivery failed'});assert.equal(activity.statusLabel(),'Original delivery failed');
+        activity.update('IDLE',{...saved,inputNeeded:true});assert.notEqual(activity.statusLabel(),saved.context);
+        activity.update('UNKNOWN',saved);assert.notEqual(activity.statusLabel(),saved.context);
+        activity.update('IDLE',{...saved,outcome:{status:'interrupted',cleanup:'removed'}});
+        assert.match(activity.statusLabel(),/interrupted.*\/inputs/iu);
+        activity.update('IDLE',{pending:true,context:saved.context});assert.match(activity.statusLabel(),/Request retained.*\/inputs/u);
+    }finally{activity.dispose();}
+});
+
 test('activity distinguishes admission, silence, recovery and settlement and stops redraw timers', t => {
     let now = 1000, redraws = 0;
     t.mock.method(performance, 'now', () => now);
@@ -144,7 +158,7 @@ test('known missing setup never advertises sending and does not hide running or 
         assert.match(text(activity), /Setup needed.*Enter for options.*request kept/);
         assert.doesNotMatch(text(activity), /Ready|Enter send/);
         activity.update('IDLE', {setupNeeded:true});
-        assert.match(text(activity), /Setup needed.*command menu/);
+        assert.match(text(activity), /Setup needed before sending/);
         assert.doesNotMatch(text(activity), /Enter for options/);
         activity.update('IDLE', {setupNeeded:true, pending:true});
         assert.match(text(activity), /Request retained/);

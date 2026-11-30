@@ -3,34 +3,37 @@ import type { inspectLocalGit } from '../controller/local-git.js';
 import type { prepareLocalChange } from '../controller/local-preparation.js';
 
 import { appendObservation, quoteIdentity, summarizeRows } from './inspection-text.js';
+import { translator, type UiLocale } from './i18n.js';
 
 type GitObservation = Awaited<ReturnType<typeof inspectLocalGit>>;
-const changeName = (status: string) => ({ M: 'modified', A: 'added', D: 'deleted', R: 'renamed', C: 'copied', T: 'type changed', U: 'unmerged' })[status] ?? status;
-function changes(rows: GitObservation['changes']): string {
-    if (!rows.length) return 'No staged, unstaged, untracked or conflicting paths observed.';
+function changes(rows: GitObservation['changes'], locale: UiLocale = 'en'): string {
+    const t = translator(locale);
+    const changeName = (status: string) => ({ M: t('localGit.modified'), A: t('localGit.added'), D: t('localGit.deleted'), R: t('localGit.renamed'), C: t('localGit.copied'), T: t('localGit.typeChanged'), U: t('localGit.unmerged') })[status] ?? status;
+    if (!rows.length) return t('localGit.noChanges');
     return summarizeRows(rows.map(row => {
-        const states = row.kind === 'untracked' ? ['Untracked'] : row.kind === 'unmerged' ? ['Conflict'] : [
-            ...(row.index !== '.' ? ['Staged ' + changeName(row.index)] : []),
-            ...(row.worktree !== '.' ? ['Unstaged ' + changeName(row.worktree)] : []),
+        const states = row.kind === 'untracked' ? [t('localGit.untracked')] : row.kind === 'unmerged' ? [t('localGit.conflict')] : [
+            ...(row.index !== '.' ? [t('localGit.staged', {change: changeName(row.index)})] : []),
+            ...(row.worktree !== '.' ? [t('localGit.unstaged', {change: changeName(row.worktree)})] : []),
         ];
         return `${states.join(' · ')}: ${quoteIdentity(row.path)}${row.originalPath === undefined ? '' : ' ← ' + quoteIdentity(row.originalPath)}`;
     }));
 }
 
-export function localGitSummary(value: GitObservation): string {
-    const branch = value.branch === '(detached)' ? 'Detached HEAD · select a named branch before preparation' : quoteIdentity(value.branch);
+export function localGitSummary(value: GitObservation, locale: UiLocale = 'en'): string {
+    const t = translator(locale);
+    const branch = value.branch === '(detached)' ? t('localGit.detached') : quoteIdentity(value.branch);
     return appendObservation([
-        'Local Git changes',
-        'Project: ' + quoteIdentity(value.projectId),
-        'Branch: ' + branch + (value.head === '(initial)' ? ' · no commits yet' : ''),
-        'Upstream: ' + (value.upstream === null ? 'none recorded' : quoteIdentity(value.upstream) + ' · local information only'),
-        '', changes(value.changes), '',
-        value.changes.length ? 'Next: review the actual diff with trusted Git; stage the intended files, prepare the message, then run applicable local checks.' : 'Next: no staged, unstaged, untracked or conflicting paths need preparation in this observation. Inspect again after your next edit.',
-        'This observation does not run tests, change files or approve a commit. Ignored files and submodule contents are outside this view. Keep repository configuration stable during native reads.',
-        '', 'Recent commits · author identity is unverified',
-        value.commits.length ? summarizeRows(value.commits.map(commit => `${commit.commit} · ${quoteIdentity(commit.subject, 1024)} · ${quoteIdentity(commit.author, 512)}`), 4000) : 'No commits recorded.',
-        '', 'Source: ' + quoteIdentity(value.sourceRoot),
-        'Observed: ' + value.observedAt,
+        t('localGit.title'),
+        t('localGit.project', {project: quoteIdentity(value.projectId)}),
+        t('localGit.branch', {branch}) + (value.head === '(initial)' ? t('localGit.initial') : ''),
+        t('localGit.upstream', {upstream: value.upstream === null ? t('localGit.none') : quoteIdentity(value.upstream) + t('localGit.localOnly')}),
+        '', changes(value.changes, locale), '',
+        t(value.changes.length ? 'localGit.nextChanges' : 'localGit.nextClean'),
+        t('localGit.scope'),
+        '', t('localGit.recent'),
+        value.commits.length ? summarizeRows(value.commits.map(commit => `${commit.commit} · ${quoteIdentity(commit.subject, 1024)} · ${quoteIdentity(commit.author, 512)}`), 4000) : t('localGit.noCommits'),
+        '', t('localGit.source', {source: quoteIdentity(value.sourceRoot)}),
+        t('localGit.observed', {at: value.observedAt}),
     ].join('\n'), value);
 }
 

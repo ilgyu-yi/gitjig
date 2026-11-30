@@ -7,7 +7,7 @@ import { translator, type UiLocale } from './i18n.js';
 import { escapeDisplayControls } from './inspection-text.js';
 import { modelContextPresentation } from './model-context-presentation.js';
 import { producerFailurePresentation, roleRequestLimitPresentation } from './planning-failure-presentation.js';
-import { limitedSharedAllowanceText, type ContinuationAllowanceHold } from './work-allowance-presentation.js';
+import { limitedSharedAllowanceText, workAllowanceText, type ContinuationAllowanceHold } from './work-allowance-presentation.js';
 import { managedModelGuidance, managedModelRepairDirections } from './managed-model-guidance.js';
 import type { inspectWorkResumeEntry } from './work-resume-entry.js';
 
@@ -47,15 +47,17 @@ export function workOriginGuidance(work: ReturnType<Controller['inspectWorkRecov
 }
 
 export function workRecoveryGuidance(work: ReturnType<Controller['inspectWorkRecovery']>, locale: UiLocale, allowanceHold: ContinuationAllowanceHold, live: boolean,
-    surface: 'work' | 'delegated-result' = 'work') {
+    surface: 'work' | 'delegated-result' = 'work', allowanceUnsettled = false) {
     const hold = work.recoveryHold, t = translator(locale);
     const settlementUnconfirmed = isWorkSettlementUnconfirmed(work.state);
     if (!hold && !allowanceHold && !live && !settlementUnconfirmed && !work.heldDirectionCount) return [];
     const continuationGuidance = [
         ...(live ? [t('workRecovery.live')] : []),
         ...(work.heldDirectionCount ? [t('workRecovery.heldDirections', {count:work.heldDirectionCount})] : []),
-        ...(allowanceHold ? [t('workRecovery.allowanceNeeded', { action: t(`workRecovery.${allowanceHold}`) })] : []),
-        ...(work.governed ? limitedSharedAllowanceText(locale, work) : []),
+        ...(allowanceHold && allowanceUnsettled ? [t('workRecovery.allowanceWaiting')]
+            : allowanceHold && work.governed ? [t('workRecovery.allowanceNeeded', { action: t(`workRecovery.${allowanceHold}`) })] : []),
+        ...(work.governed ? limitedSharedAllowanceText(locale, work)
+            : allowanceHold ? [workAllowanceText(locale,'execution',work.execution)] : []),
     ];
     if (!hold) return settlementUnconfirmed
         ? [t('workRecovery.settlementUnconfirmed'), ...continuationGuidance] : continuationGuidance;
@@ -73,5 +75,5 @@ export function workRecoveryGuidance(work: ReturnType<Controller['inspectWorkRec
         reason = t(hold.kind === 'settlement' ? 'workRecovery.settlementUnconfirmed' : 'workRecovery.guidanceUnavailable');
     }
     return [reason, ...(criteriaHold === 'unavailable' ? [t('criteria.recovery.unavailableAction')] : []),
-        ...continuationGuidance, ...(surface === 'work' ? [t('workRecovery.readResult', {action:t('result.view')})] : [])];
+        ...continuationGuidance];
 }

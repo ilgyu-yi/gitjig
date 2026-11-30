@@ -24,9 +24,78 @@ async function world(t, state = 'READY', used = 0, projectId) {
     return {c,cid,goal};
 }
 function command(f, overrides = {}) {
-    return goalCommands({controller:f.c,isCurrent:()=>true,choose:async()=>undefined,input:async()=>assert.fail('Inspection opened a form'),resolve:async()=>assert.fail('Inspection resolved a model'),notice(){},...overrides})[0];
+    // Mechanism checks opt into the existing optional controls. Overview checks
+    // use the actual main menu; dedicated journeys exercise More and Escape.
+    const {optional=false,...host}=overrides;let opened=false;
+    return goalCommands({controller:f.c,isCurrent:()=>true,input:async()=>assert.fail('Inspection opened a form'),resolve:async()=>assert.fail('Inspection resolved a model'),notice(){},...host,
+        choose:async(title,rows)=>{
+            const locale=host.locale?.(f.cid)??'en';
+            if(optional&&!opened&&rows.includes(uiText(locale,'goal.more'))){opened=true;return uiText(locale,'goal.more');}
+            const selected=await host.choose?.(title,rows);
+            return optional&&selected===undefined&&rows.includes(uiText(locale,'goal.backToOverview'))?uiText(locale,'goal.close'):selected;
+        }})[0];
 }
 const ledger = c => Object.fromEntries(['goals','goal_attempts','goal_events','conversation_inputs','works','runs'].map(table=>[table,c.store.all('SELECT * FROM '+table)]));
+
+for (const locale of ['en','ko']) test('goal setup returns to the retained goal without resolving or starting · '+locale,async t=>{
+    const f=await world(t,'PAUSED',1),before=ledger(f.c),draft=f.c.inspectConversation(f.cid).draft;
+    let menus=0,repairs=0;
+    await command(f,{optional:true,locale:()=>locale,choose:async(_title,rows)=>{
+        const label=uiText(locale,'goal.setup');if(!menus)assert.ok(rows.includes(label));
+        return ++menus===1?label:undefined;
+    },readiness:async (target,context)=>{
+        assert.equal(target,f.cid);repairs++;assert.equal(context.goalSetupCurrent(),true);
+        const choice=f.c.getConversationModelChoice(target);
+        await f.c.setConversationModelChoice({conversationId:target,expectedGeneration:0,expectedRevision:choice.revision,
+            choice:{kind:'legacy-external',provider:'repaired',modelId:'original'}});
+        assert.equal(context.goalSetupCurrent(),true);return 'completed';
+    }}).run('',f.cid);
+    assert.equal(menus,2);assert.equal(repairs,1);assert.deepEqual(ledger(f.c),before);assert.deepEqual(f.c.inspectConversation(f.cid).draft,draft);
+});
+
+for (const change of ['draft','goal','pending input']) test('goal setup refuses a changed original '+change,async t=>{
+    const f=await world(t,'PAUSED',1);let menus=0;
+    await assert.rejects(command(f,{optional:true,choose:async()=>{menus++;return uiText('en','goal.setup');},readiness:async(_target,context)=>{
+        if(change==='draft') f.c.setDraft({conversationId:f.cid,expectedRevision:1,text:'Newer owner draft'});
+        else if(change==='goal') f.c.reviseGoal({goalId:f.goal.goalId,expectedRevision:f.goal.revision,
+            objective:'New owner objective',criteria:['Preserve current decision'],reason:'Changed during setup'});
+        else await f.c.queueConversationInput({conversationId:f.cid,expectedGeneration:0,text:'New pending direction',mode:'idle'});
+        assert.equal(context.goalSetupCurrent(),false);return 'completed';
+    }}).run('',f.cid),/Goal source changed/);
+    assert.equal(menus,1);assert.equal(f.c.inspectGoal(f.goal.goalId).startedAttempts,1);
+    assert.equal(f.c.store.one('SELECT COUNT(*) n FROM runs').n,0);
+});
+
+for(const locale of ['en','ko'])for(const pending of [false,true])
+test(`typed goal continuation repairs known setup without accepting its command or original input · ${locale} · ${pending}`,async t=>{
+    const f=await world(t,pending?'PAUSED':'READY');
+    if(pending)await f.c.queueConversationInput({conversationId:f.cid,expectedGeneration:0,text:'Original queued goal direction',mode:'idle'});
+    const before=ledger(f.c),draft=f.c.inspectConversation(f.cid).draft,notices=[];let repairs=0;
+    const outcome=await command(f,{locale:()=>locale,setupRequired:()=>true,
+        show:async()=>assert.fail('Setup must precede original execution review'),
+        choose:async()=>assert.fail('Known setup should open its existing readiness directly'),
+        notice:text=>notices.push(text),readiness:async(target,context)=>{
+            repairs++;assert.equal(target,f.cid);assert.equal(context.goalSetupCurrent(),true);
+            assert.equal(context.acknowledgeSubmission,undefined);assert.equal(context.submission,undefined);
+            context.modelSelectionGuard();return 'completed';
+        }}).run(pending?'resume':'start',f.cid,{submission:{conversationId:f.cid,text:'/goal start',revision:draft.revision},
+            acknowledgeSubmission:()=>assert.fail('Repair acknowledged a different action')});
+    assert.equal(outcome,'cancelled');assert.equal(repairs,1);assert.deepEqual(notices,[uiText(locale,'goal.setupKept')]);
+    assert.deepEqual(ledger(f.c),before);assert.deepEqual(f.c.inspectConversation(f.cid).draft,draft);
+});
+
+for(const change of ['original text','original state'])test('goal setup notices changed exact retained '+change,async t=>{
+    const f=await world(t),text='Original direction '.repeat(10),queued=await f.c.queueConversationInput({conversationId:f.cid,expectedGeneration:0,text,mode:'idle'});
+    await assert.rejects(command(f,{setupRequired:()=>true,show:async()=>assert.fail('No review before setup'),
+        readiness:async(_target,context)=>{
+            assert.equal(context.goalSetupCurrent(),true);
+            if(change==='original text')f.c.store.run('UPDATE sources SET raw=? WHERE id=(SELECT source FROM conversation_inputs WHERE id=?)',text+' changed beyond preview',queued.inputId);
+            else f.c.store.run("UPDATE conversation_inputs SET state='NATIVE_PENDING' WHERE id=?",queued.inputId);
+            assert.equal(context.goalSetupCurrent(),false);assert.throws(context.modelSelectionGuard,/Goal source changed/);
+            return 'completed';
+        }}).run('start',f.cid),/Goal source changed/);
+    assert.equal(f.c.inspectGoal(f.goal.goalId).startedAttempts,0);assert.equal(f.c.store.one('SELECT COUNT(*) n FROM runs').n,0);
+});
 
 for (const [locale, state, action] of [['en','READY',''],['ko','PAUSED','resume']]) {
     test('goal runtime application returns to the same goal before an explicit '+state.toLowerCase()+' action',async t=>{
@@ -59,7 +128,8 @@ for(const state of ['ACTIVE','BUDGET_EXHAUSTED','CANCELLED','UNKNOWN'])test('blo
         assert.doesNotMatch(title,/Execution runtime required/);assert.ok(!rows.includes('Configure execution runtime'));return undefined;
     }};
     await command(f,options).run('',f.cid);
-    await assert.rejects(command(f,{...options,choose:async()=>assert.fail('Typed start opened setup')}).run('start',f.cid),/cannot start or resume/);
+    if(state==='BUDGET_EXHAUSTED')assert.equal(await command(f,options).run('start',f.cid),'cancelled');
+    else await assert.rejects(command(f,{...options,choose:async()=>assert.fail('Typed start opened setup')}).run('start',f.cid),/cannot start or resume/);
     assert.deepEqual(ledger(f.c),before);
 });
 
@@ -95,8 +165,8 @@ test('goal facts are readable inspection rather than selectable menu rows; retur
 
 for (const state of ['ACTIVE','REVIEWING','WAITING_DEPENDENCY']) test(state+' offers pause/cancel and keeps runner-sensitive edits out of the menu', async t => {
     const f = await world(t,state,1);
-    await command(f,{choose:async(_title,rows)=>{
-        assert.ok(rows.includes('Pause continuation and the current goal turn'));
+    await command(f,{optional:true,choose:async(_title,rows)=>{
+        assert.ok(rows.includes('Pause this goal'));
         assert.ok(rows.includes('Cancel goal coordination'));
         assert.ok(!rows.some(row=>/^(Start |Resume |Revise |Add goal)/.test(row)));
         return undefined;
@@ -105,10 +175,52 @@ for (const state of ['ACTIVE','REVIEWING','WAITING_DEPENDENCY']) test(state+' of
 for (const state of ['COMPLETED','CANCELLED']) test(state+' retains inspection and a new-goal entry without ineligible owner controls',async t=>{
     const f=await world(t,state,2), before=ledger(f.c);
     await command(f,{work:async()=>assert.fail('Terminal menu opened work'),choose:async(_title,rows)=>{
-        assert.deepEqual(rows,['Inspect goal and completion evidence','Create a new goal','Return without action']);
+        assert.deepEqual(rows,['Return without action','Create a new goal','Inspect goal and completion evidence']);
         return undefined;
     }}).run('',f.cid);
     assert.deepEqual(ledger(f.c),before);
+});
+
+for(const state of ['COMPLETED','CANCELLED'])for(const links of [1,2,'unavailable'])test(`terminal goal retains exact or diagnostic linked work · ${state} · ${links}`,async t=>{
+    const f=await world(t,state,2,'P'),works=[];
+    for(let n=0;n<(links==='unavailable'?1:links);n++)works.push((await f.c.beginChange({projectId:'P',request:'Original retained work '+n})).workId);
+    // Controlled linkage observation tests UI routing; actual goal provenance is
+    // exercised by the SDK goal and independent completion integration lanes.
+    f.c.goalRecoveryWorkIds=()=>{if(links==='unavailable')throw Error('Unavailable original linkage');return works;};
+    const before=ledger(f.c);let menus=0,opened=0;
+    await command(f,{choose:async(title,rows)=>{
+        assert.equal(rows[0],uiText('en','goal.close'));assert.equal(rows[1],uiText('en','goal.work'));
+        if(links==='unavailable')assert.ok(title.includes(uiText('en','goal.workLinksUnavailable')));
+        return ++menus===1?rows[1]:undefined;
+    },work:async(target,_context,id)=>{opened++;assert.equal(target,f.cid);assert.equal(id,links===1?works[0]:undefined);return 'cancelled';}}).run('',f.cid);
+    assert.equal(opened,1);assert.equal(menus,2);assert.deepEqual(ledger(f.c),before);
+});
+
+test('a terminal linked-work selection refuses changed membership before handoff',async t=>{
+    const f=await world(t,'COMPLETED',2);let links=['original'];f.c.goalRecoveryWorkIds=()=>links;
+    await assert.rejects(command(f,{choose:async(_title,rows)=>{links=['replacement'];return rows[1];},
+        work:async()=>assert.fail('Stale linked work opened')}).run('',f.cid),/pending request changed/);
+});
+
+test('a known setup prerequisite leads an idle goal without resolving or starting a model',async t=>{
+    const f=await world(t,'PAUSED',1),before=ledger(f.c);let menus=0,setup=0;
+    await command(f,{setupRequired:()=>true,choose:async(_title,rows)=>{
+        assert.equal(rows[0],uiText('en','goal.close'));assert.equal(rows[1],uiText('en','goal.setup'));
+        return ++menus===1?rows[1]:undefined;
+    },readiness:async()=>{setup++;return 'cancelled';}}).run('',f.cid);
+    assert.equal(menus,2);assert.equal(setup,1);assert.deepEqual(ledger(f.c),before);
+});
+
+for(const locale of ['en','ko'])for(const state of ['READY','PAUSED'])for(const initial of [true,false])
+test(`goal selection refreshes a changed setup prerequisite · ${locale} · ${state} · ${initial}`,async t=>{
+    const f=await world(t,state,state==='READY'?0:1),before=ledger(f.c);
+    let needsSetup=initial,menus=0;
+    const continuation=uiText(locale,state==='READY'?'goal.start':'goal.resume'),setup=uiText(locale,'goal.setup');
+    await command(f,{locale:()=>locale,setupRequired:()=>needsSetup,choose:async(_title,rows)=>{
+        if(++menus===1){assert.equal(rows[1],initial?setup:continuation);needsSetup=!initial;return rows[1];}
+        assert.equal(rows[1],initial?continuation:setup);return undefined;
+    },readiness:async()=>assert.fail('A stale setup choice opened readiness')}).run('',f.cid);
+    assert.equal(menus,2);assert.deepEqual(ledger(f.c),before);
 });
 
 test('exhausted goal adds its own turns without resetting consumed turns or starting execution',async t=>{
@@ -194,6 +306,35 @@ test('goal details show only the last unavailable attempt’s matching recorded 
     assert.deepEqual(ledger(f.c), before);
 });
 
+test('typed goal resume opens exhausted original work recovery before resolving a model', async t => {
+    const f = await world(t, 'BLOCKED', 2);
+    const queued = f.c.interactions.enqueueGenerated({conversationId:f.cid,expectedGeneration:0,text:'Retained continuation',mode:'idle'},
+        {goalId:f.goal.goalId,revision:f.goal.revision});
+    const original = f.c.inspectConversationInputs(f.cid)[0];
+    f.c.inspectConversationInputs = () => [{...original,exhaustedGoalWorkId:'original-work'}];
+    const before = ledger(f.c), draft = f.c.inspectConversation(f.cid).draft;
+    let opened = false;
+    const outcome = await command(f,{
+        show:async()=>assert.fail('Resume review opened before allowance recovery'),
+        choose:async(title,rows)=>{
+            assert.match(title,/original work has no execution allowance left/);
+            assert.equal(rows[1],'Review original execution allowance');
+            assert.ok(!rows.includes('Resume this goal explicitly'));
+            return opened ? undefined : rows[1];
+        },
+        work:async(target,_context,workId)=>{
+            assert.deepEqual([target,workId],[f.cid,'original-work']);
+            opened = true;
+            return 'cancelled';
+        },
+    }).run('resume',f.cid);
+    assert.equal(queued.inputId,original.inputId);
+    assert.equal(outcome,'cancelled');
+    assert.ok(opened);
+    assert.deepEqual(ledger(f.c),before);
+    assert.deepEqual(f.c.inspectConversation(f.cid).draft,draft);
+});
+
 for (const mode of ['open', 'close', 'changed', 'ambiguous', 'refreshed', 'revised', 'other owner']) test(`blocked goal work navigation · ${mode}`, async t => {
     const f = await world(t, 'BLOCKED', 4);
     const before = ledger(f.c), draft = f.c.inspectConversation(f.cid).draft;
@@ -204,9 +345,10 @@ for (const mode of ['open', 'close', 'changed', 'ambiguous', 'refreshed', 'revis
         return workId;
     };
     const run = command(f, {
+        optional: true,
         isCurrent: () => current,
         choose: async (_title, rows) => {
-            assert.ok(rows.includes('Inspect linked work and its separate budgets'));
+            assert.ok(rows.includes('Inspect linked work'));
             return inspections ? undefined : 'Inspect goal and completion evidence';
         },
         show: async (_title, details, primary, position) => {
@@ -258,13 +400,37 @@ for (const mode of ['open', 'close', 'changed', 'ambiguous', 'refreshed', 'revis
     assert.deepEqual(f.c.inspectConversation(f.cid).draft, draft);
 });
 
+for (const locale of ['en','ko']) for (const changed of [false,true]) test(`blocked goal offers its exact pending work directly · ${locale} · changed=${changed}`,async t=>{
+    const f=await world(t,'BLOCKED',4),before=ledger(f.c),draft=f.c.inspectConversation(f.cid).draft;
+    let source='original-pending-work',opened=0,menus=0;
+    f.c.goalPendingSourceWork=()=>source;
+    const label=uiText(locale,'goal.openPendingWork');
+    const run=command(f,{
+        locale:()=>locale,
+        choose:async(_title,rows)=>{
+            assert.equal(rows[1],label);
+            if(menus++)return undefined;
+            if(changed)source='changed-pending-work';
+            return label;
+        },
+        show:async()=>assert.fail('Direct recovery should open the work'),
+        work:async(target,_context,id)=>{
+            assert.equal(target,f.cid);assert.equal(id,'original-pending-work');opened++;return 'cancelled';
+        },
+    }).run('',f.cid);
+    if(changed)await assert.rejects(run,{message:uiText(locale,'goal.pendingWorkChanged')});
+    else {assert.equal(await run,'cancelled');assert.equal(opened,1);}
+    assert.deepEqual(ledger(f.c),before);
+    assert.deepEqual(f.c.inspectConversation(f.cid).draft,draft);
+});
+
 for(const dismiss of ['Back','Escape'])test(dismiss+' from scoped cancellation returns to the original goal without writing',async t=>{
     const f=await world(t,'ACTIVE',1), before=ledger(f.c), draft=f.c.inspectConversation(f.cid).draft;
     let calls=0;
-    const outcome=await command(f,{choose:async(title,rows)=>{
+    const outcome=await command(f,{optional:true,choose:async(title,rows)=>{
         if(++calls===1)return 'Cancel goal coordination';
         if(calls===3){assert.match(title,/Goal · Running/);return 'Return without action';}
-        assert.match(title,/Delegated work remains separately managed/);
+        assert.match(title,/Any linked work remains separately managed/);
         assert.equal(rows[0],'Back without cancellation');
         return dismiss==='Back'?rows[0]:undefined;
     }}).run('',f.cid);
@@ -284,7 +450,7 @@ for(const mode of ['typed','new goal'])test('cancelled creation respects its cal
         return undefined;
     }}).run(mode==='typed'?'create':'',cid);
     if(mode==='new goal') {
-        await assert.rejects(run,/Goal source changed/);
+        await assert.rejects(run,error=>error.message===uiText('en','goal.definitionChanged'));
         assert.equal(f.c.conversationGoal(cid).objective,'A separately created goal');
     } else {
         assert.equal(await run,'cancelled');
@@ -296,7 +462,7 @@ for(const mode of ['typed','new goal'])test('cancelled creation respects its cal
 test('explicit cancellation ends coordination without admitting any turn or changing the draft',async t=>{
     const f=await world(t,'ACTIVE',1), draft=f.c.inspectConversation(f.cid).draft;
     let calls=0;
-    assert.equal(await command(f,{choose:async()=>++calls===1?'Cancel goal coordination':'End this goal coordination permanently'}).run('',f.cid),'completed');
+    assert.equal(await command(f,{optional:true,choose:async()=>++calls===1?'Cancel goal coordination':'End this goal coordination permanently'}).run('',f.cid),'completed');
     assert.equal(f.c.inspectGoal(f.goal.goalId).state,'CANCELLED');
     assert.equal(f.c.inspectGoal(f.goal.goalId).startedAttempts,1);
     assert.deepEqual(f.c.inspectConversation(f.cid).draft,draft);
@@ -349,6 +515,40 @@ test('Korean goal actions and details use conversation locale without translatin
     },show:async(_title,body)=>text.push(body)}).run('',f.cid),'cancelled');
     assert.match(text[0],/Preserve the owner objective 한국어/);
     assert.match(text[0],/독립적인 완료 검토/);
+});
+
+for (const locale of ['en','ko']) for (const scenario of ['saved','exhausted','changed reason','delivery issue'])
+test(`goal overview distinguishes a saved request from a current unanswered hold · ${locale} · ${scenario}`, async t => {
+    const f=await world(t,'WAITING_INPUT',scenario==='exhausted'?4:1);
+    await f.c.queueConversationInput({conversationId:f.cid,expectedGeneration:0,text:'Exact retained owner request',mode:'idle'});
+    const inspect=f.c.inspectGoal.bind(f.c),inputs=f.c.inspectConversationInputs.bind(f.c);
+    const question='Which fixture should I explain?',nextAction='Wait for the owner choice',plan='Explain the selected fixture';
+    f.c.inspectGoal=id=>{
+        const view=inspect(id);
+        return {...view,reason:scenario==='changed reason'?'Project direction needs reconciliation':question,nextAction,plan,
+            attempts:[{attemptId:'recorded-author',ordinal:view.startedAttempts,kind:'author',conversationId:f.cid,
+                state:'SETTLED',data:{report:{disposition:'need-owner',reason:question,nextAction,plan}}}]};
+    };
+    if(scenario==='delivery issue') f.c.inspectConversationInputs=(...args)=>inputs(...args).map(row=>({...row,queuedDeliveryIssue:'Retained delivery failure'}));
+    const before=ledger(f.c),text=(key,args)=>uiText(locale,key,args);
+    let details=false;
+    const saved=['saved','exhausted'].includes(scenario);
+    await command(f,{locale:()=>locale,choose:async(title,rows)=>{
+        assert.ok(title.includes(text('goal.overviewTitle',{state:text(saved?'goal.requestSaved':'goal.state.WAITING_INPUT')})));
+        assert.equal(title.includes(text('goal.reason',{value:f.c.inspectGoal(f.goal.goalId).reason})),!saved);
+        if(saved)assert.ok(!title.includes(nextAction));
+        if(scenario==='exhausted'){
+            assert.ok(title.includes(text('goal.exhaustedExtend')));
+            assert.equal(rows[1],text('goal.extend'));
+        }
+        return details?undefined:text('goal.details');
+    },show:async(_title,body)=>{
+        details=true;
+        assert.ok(body.includes(text('goal.state.WAITING_INPUT')));
+        assert.ok(body.includes(text('goal.recordedNext',{value:nextAction})));
+        assert.ok(body.includes(text('goal.reason',{value:f.c.inspectGoal(f.goal.goalId).reason})));
+    }}).run('',f.cid);
+    assert.equal(details,true);assert.deepEqual(ledger(f.c),before);
 });
 
 for(const action of ['escape','back','continue','request changed while resolving']) {
@@ -452,7 +652,7 @@ for(const cancel of [false,true])test('invalid goal allowance preserves the stag
  const f=await world(t);f.cid=f.c.createConversation().conversationId;
  const before=ledger(f.c),values=['Keep the exact owner objective','Observe the unchanged acceptance outcome','1.5',cancel?undefined:'6'];
  const defaults=[],notices=[];
- const outcome=await command(f,{input:async(title,value)=>{defaults.push([title,value]);return values.shift();},choose:async()=> 'Use these criteria',notice:text=>notices.push(text)}).run('create',f.cid);
+ const outcome=await command(f,{input:async(title,value)=>{defaults.push([title,value]);return values.shift();},choose:async()=> 'Set a custom turn allowance',notice:text=>notices.push(text)}).run('create',f.cid);
  assert.equal(outcome,cancel?'cancelled':'completed');
  assert.equal(defaults.at(-1)[1],'1.5');
  assert.ok(notices.some(text=>text.includes('whole number')));
@@ -485,7 +685,7 @@ test('goal change during invalid allowance correction refuses before another for
 for(const value of ['12',''])test('numeric goal input starts empty and interprets '+JSON.stringify(value)+' independently of its default',async t=>{
  const f=await world(t);f.cid=f.c.createConversation().conversationId;
  const values=['Keep numeric owner intent','Keep the original completion criterion',value];let numeric=false;
- const result=await command(f,{choose:async()=> 'Use these criteria',input:async(title,initial,description)=>{
+ const result=await command(f,{choose:async()=> 'Set a custom turn allowance',input:async(title,initial,description)=>{
   if(title.startsWith('Goal turn allowance')){numeric=true;assert.equal(initial,'');assert.match(description,/empty to use 8/);}
   return values.shift();
  }}).run('create',f.cid);
@@ -493,10 +693,30 @@ for(const value of ['12',''])test('numeric goal input starts empty and interpret
  assert.equal(f.c.conversationGoal(f.cid).turnLimit,value?12:8);
 });
 
+for(const changed of [false,true])test(`default goal save accepts its visible finite allowance without a numeric form · changed=${changed}`,async t=>{
+ const f=await world(t);f.cid=f.c.createConversation().conversationId;
+ const values=['Owner objective','Observable criterion'];let inputs=0;
+ const run=command(f,{input:async()=>{inputs++;assert.ok(values.length,'Default save must not open a numeric input');return values.shift();},
+  choose:async(_title,rows)=>{
+   assert.equal(rows[0],'Save goal · 8 turns');
+   assert.ok(rows.includes('Set a custom turn allowance'));
+   if(changed)f.c.createGoal({conversationId:f.cid,objective:'Concurrent objective',criteria:['Keep concurrent intent']});
+   return rows[0];
+  },
+ }).run('create',f.cid);
+ if(changed)await assert.rejects(run,/Goal changed/);
+ else assert.equal(await run,'completed');
+ assert.equal(inputs,2);
+ const result=f.c.conversationGoal(f.cid);
+ assert.equal(result.turnLimit,8);assert.equal(result.startedAttempts,0);assert.equal(result.state,'READY');
+ assert.equal(result.objective,changed?'Concurrent objective':'Owner objective');
+ assert.equal(f.c.store.one('SELECT COUNT(*) n FROM runs').n,0);
+});
+
 for(const invalid of ['1e2','0x10','+12','12.0'])test('goal numeric field preserves unsupported numeric notation '+invalid,async t=>{
  const f=await world(t);f.cid=f.c.createConversation().conversationId;
  const before=ledger(f.c),values=['Owner','Observable criterion',invalid,undefined];let numericCalls=0;
- assert.equal(await command(f,{choose:async()=> 'Use these criteria',input:async(title,value)=>{
+ assert.equal(await command(f,{choose:async()=> 'Set a custom turn allowance',input:async(title,value)=>{
   if(title.startsWith('Goal turn allowance')&&++numericCalls===2)assert.equal(value,invalid);
   return values.shift();
  }}).run('create',f.cid),'cancelled');assert.deepEqual(ledger(f.c),before);

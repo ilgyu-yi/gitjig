@@ -1,6 +1,53 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {inputCommands,reviewConversationInputs} from '../../dist/ui/input-commands.js';
+import {inspectPendingInputs} from '../../dist/controller/input-recovery.js';
+import {Store} from '../../dist/controller/store.js';
+
+test('a queued goal continuation opens its original exhausted work without retry or withdrawal', async t=>{
+    const store=new Store(':memory:');
+    t.after(()=>store.close());
+    store.run("INSERT INTO conversations VALUES ('C',NULL,NULL,0,'IDLE')");
+    store.run('INSERT INTO sources VALUES (?,?,?,?)','S','C',JSON.stringify({kind:'goal-continuation',goalId:'G'}),'Original goal continuation');
+    store.run("INSERT INTO works VALUES ('W',NULL,'S',NULL,'W','ACTIVE',0,0,NULL,?)",JSON.stringify({kind:'ordinary-conversation',conversation:'C'}));
+    store.run("INSERT INTO conversation_state (conversation,work,data) VALUES ('C','W','{}')");
+    store.run("INSERT INTO conversation_inputs VALUES ('I','C',0,'W','S','QUEUED','idle',NULL,'{}')");
+    store.run("INSERT INTO goals VALUES ('G','C',1,'BLOCKED',?)",JSON.stringify({pendingInputId:'I'}));
+    store.run("INSERT INTO budgets VALUES ('W','execution',32,32,0)");
+    const inspect=()=>inspectPendingInputs(store,'unused','C',()=>false);
+    const [input]=inspect();
+    assert.equal(input.exhaustedGoalWorkId,'W');
+    assert.equal(input.retryEligible,false);
+    assert.equal(input.withdrawEligible,false);
+    let reviews=0, workReviews=0;
+    const outcome=await reviewConversationInputs({
+        controller:{inspectConversationInputs:inspect,inspectInterruptedConversationInputRetry:async()=>undefined},
+        isCurrent:()=>true,
+        show:async(_title,text,primary)=>{
+            if(++reviews===1){
+                assert.match(text,/execution allowance is exhausted/);
+                assert.match(text,/\/goal to check/);
+                await primary.run();
+            } else {
+                assert.match(text,/belongs to the current goal/);
+            }
+        },
+        choose:async(_title,rows)=>{
+            assert.deepEqual(rows,['Back without changes','Review original execution allowance']);
+            return rows[1];
+        },
+        inspectWork:async(_target,id)=>{
+            assert.equal(id,'W');
+            workReviews++;
+            store.run("UPDATE budgets SET lim=132 WHERE lineage='W' AND kind='execution'");
+            return 'completed';
+        },
+        retry:async()=>assert.fail('Goal continuation retried from input review'),
+        notice(){},
+    },'C',{originalInput:input});
+    assert.deepEqual([outcome,reviews,workReviews],['completed',2,1]);
+    assert.equal(store.one("SELECT state FROM conversation_inputs WHERE id='I'").state,'QUEUED');
+});
 
 for (const match of [true,false]) test(`exact interrupted review ${match?'uses only its own continuation':'refuses a different input’s continuation'}`, async()=>{
     const input={inputId:'original',fingerprint:'current',state:'RECONCILIATION_REQUIRED',eligible:false,
@@ -55,12 +102,12 @@ for (const applied of [false,true]) test('exact interrupted runtime returns to t
         },
         choose:async(_title,rows)=>{
             if(configurations===0){
-                assert.deepEqual(rows,['Back without changes','Configure execution runtime']);
-                return rows[1];
+                assert.deepEqual(rows,['Back without changes','Inspect original work','Configure execution runtime']);
+                return rows[2];
             }
             assert.equal(applied,true);
-            assert.deepEqual(rows,['Back without changes','Continue original request']);
-            return rows[1];
+            assert.deepEqual(rows,['Back without changes','Inspect original work','Continue original request']);
+            return rows[2];
         },
         configureRuntime:async()=>{
             configurations++;

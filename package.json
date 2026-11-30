@@ -93,6 +93,7 @@
     "verify:changed": "node tools/verify-changed.mjs",
     "test:goals": "npm run build && node --test --test-concurrency=1 tests/controller/goal-owner-continuation-context.test.mjs tests/controller/goal-native.test.mjs tests/controller/goal-owner-entry.test.mjs tests/controller/goal-crash.test.mjs tests/controller/goal-migration.test.mjs tests/controller/goal-provenance.test.mjs tests/cli/goal.test.mjs tests/ui/goal-pty.test.mjs",
     "test:install:integration-status": "node --test --test-concurrency=1 tests/installation/integration-status.test.mjs",
+    "test:install:conversation": "node tools/verify-changed.mjs --group conversationStartInstalled",
     "test:install:npm": "node --test --test-concurrency=1 tests/installation/npm-global.test.mjs",
     "test:install:publications": "node --test --test-concurrency=1 tests/installation/publication-journey.test.mjs",
     "test:install:contributions": "node --test --test-concurrency=1 tests/installation/contribution-journey.test.mjs",

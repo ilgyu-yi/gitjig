@@ -7,7 +7,8 @@ test('actual source terminal stages scope edits, cancels without writes and save
   {wait:'Application model scope',send:'Add catalogue model\r'},
   {wait:'Add a model to the cycling pool',send:'managed-fixture/future\r'},
   {wait:'2 ordered patterns',send:'Cancel\r'},
-  {wait:'Command cancelled · draft kept',assertDraft:'/scoped-models',textFiles:[{path:pref,value:before}],send:'\x15/scoped-models\x1b\r'},
+  {wait:'Command cancelled · draft kept',assertDraft:'/scoped-models',textFiles:[{path:pref,value:before}],send:'\x1b'},
+  {wait:'',frame:{editorFocused:true,autocomplete:false,draft:'/scoped-models'},send:'\r'},
   {wait:'Application model scope',send:'Add Pi pattern\r'},
   {wait:'Pi model pattern',send:'managed-fixture/future:off\r'},
   {wait:'2 ordered patterns',send:'Save application cycling pool\r'},
@@ -18,7 +19,7 @@ test('actual source terminal stages scope edits, cancels without writes and save
   {wait:'Application per-model thinking',send:'Save application thinking preferences\r'},
   {wait:'Saved application preference: modelThinkingLevels',queries:[{sql:'SELECT draft FROM conversation_views WHERE conversation=?',params:[f.cid],rows:[['']]},{sql:'SELECT COUNT(*) FROM runs',rows:[[0]]}],expectedChoice:{kind:'managed',modelId:'original'},assertDraft:'',terminate:true,send:''},
  ];
- await fs.writeFile(file,JSON.stringify({command:[process.execPath,'--import','./tests/ui/reopen-no-dispatch.mjs','dist/cli/entry.js','conversation','ui','--home',f.home,'--conversation',f.cid],env:{...process.env,HOME:f.root,GITJIG_HOME:f.home,PATH:path.dirname(process.execPath),TERM:'xterm-256color',NODE_OPTIONS:'',NODE_PATH:''},steps,timeoutSeconds:9,expectedInputs:0,database:path.join(f.home,'state/controller.sqlite'),output:file+'.terminal'}));
+ await fs.writeFile(file,JSON.stringify({command:[process.execPath,'--import','./tests/ui/reopen-no-dispatch.mjs','--import','./tests/ui/inspection-pty-observer.mjs','dist/cli/entry.js','conversation','ui','--home',f.home,'--conversation',f.cid],env:{...process.env,HOME:f.root,GITJIG_HOME:f.home,PATH:path.dirname(process.execPath),TERM:'xterm-256color',NODE_OPTIONS:'',NODE_PATH:'',GITJIG_RESULT_OBSERVATION:file+'.frame'},steps,timeoutSeconds:9,expectedInputs:0,database:path.join(f.home,'state/controller.sqlite'),observation:file+'.frame',output:file+'.terminal'}));
  const result=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:11000,maxBuffer:2**20})).stdout);assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);
  const c=await openController({installationHome:f.home});try{const app=ApplicationSettings.open(c).inspect().global;assert.deepEqual(app.enabledModels,['managed-fixture/original:high','managed-fixture/future:off']);assert.deepEqual(app.modelThinkingLevels,{'managed-fixture/future':'high'});assert.equal(app.defaultModel,'future');assert.equal(c.getConversationModelChoice(f.cid).modelId,'original');assert.equal(c.store.one('SELECT COUNT(*) AS n FROM runs').n,0);}finally{await c.close();}f.pass();
 });

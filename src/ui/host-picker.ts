@@ -1,5 +1,6 @@
 import type { UiChoice } from './choices.js';
 import { plainTerminalText } from './chrome.js';
+import { commandNameKeys } from './command-input.js';
 import { uiText, type UiLocale } from './i18n.js';
 import { getSelectListTheme } from '@earendil-works/pi-coding-agent';
 import { Input, SelectList, fuzzyFilter, getKeybindings, stripTerminalSequences, truncateToWidth, wrapTextWithAnsi, type Component, type Focusable } from '@earendil-works/pi-tui';
@@ -11,7 +12,7 @@ export class HostPicker implements Component, Focusable {
     private filtered: UiChoice[];
     private maximum: number;
     private done = false;
-    constructor(private readonly title: string, private readonly labels: readonly (string | UiChoice)[], private readonly select: (value: string) => void, private readonly cancel: () => void, private readonly visibleRows: () => number, private readonly locale: UiLocale = 'en', initialValue?: string) {
+    constructor(private readonly title: string, private readonly labels: readonly (string | UiChoice)[], private readonly select: (value: string) => void, private readonly cancel: () => void, private readonly visibleRows: () => number, private readonly locale: UiLocale = 'en', initialValue?: string, private readonly search: 'labels' | 'commands' = 'labels') {
         this.input = new Input({ prompt: uiText(locale, 'common.search') });
         this.options = labels.map(item => typeof item === 'string' ? { value: item, label: item } : item);
         if (labels.some(item => typeof item !== 'string') && new Set(this.options.map(item => item.value)).size !== labels.length)
@@ -64,7 +65,18 @@ export class HostPicker implements Component, Focusable {
         if (before !== this.input.getValue()) {
             if (this.input.getValue().length > 4096)
                 this.input.setValue(this.input.getValue().slice(0, 4096));
-            this.filtered = fuzzyFilter(this.options, this.input.getValue(), item => item.label);
+            const query = this.input.getValue().trimStart();
+            if (this.search === 'commands' && query.startsWith('/')) {
+                const command = query.trimEnd(), separator = command.search(/\s/u);
+                if (separator < 0) {
+                    const name = commandNameKeys(command);
+                    this.filtered = this.options.filter(item => item.value.startsWith(name));
+                } else {
+                    const name = commandNameKeys(command.slice(0, separator));
+                    const exact = name + ' ' + command.slice(separator).trimStart();
+                    this.filtered = this.options.filter(item => item.value === exact);
+                }
+            } else this.filtered = fuzzyFilter(this.options, this.input.getValue(), item => item.label);
             this.list = this.makeList();
         }
     }
@@ -97,7 +109,10 @@ export class HostPicker implements Component, Focusable {
         }
         const bindings = getKeybindings();
         const hint = `${uiText(this.locale, 'common.items', { shown: this.filtered.length, total: this.labels.length })} · ${bindings.getKeys('tui.select.cancel').join('/')} ${uiText(this.locale, 'common.cancel')} · ${uiText(this.locale, 'common.filter')} · ${bindings.getKeys('tui.select.up').join('/')} / ${bindings.getKeys('tui.select.down').join('/')} ${uiText(this.locale, 'common.select')} · ${bindings.getKeys('tui.select.confirm').join('/')} ${uiText(this.locale, 'common.confirm')}`;
-        const items = this.filtered.length ? this.list.render(width) : [truncateToWidth(uiText(this.locale, this.labels.length ? 'common.noMatches' : 'common.noItems'), width, '…')];
+        const commandArguments = this.search === 'commands' && /^\/\S+\s+\S/u.test(this.input.getValue().trimStart());
+        const items = this.filtered.length ? this.list.render(width) : commandArguments
+            ? wrapTextWithAnsi(uiText(this.locale,'command.discovery.arguments'),width)
+            : [truncateToWidth(uiText(this.locale, this.labels.length ? 'common.noMatches' : 'common.noItems'), width, '…')];
         return [...header.map(line => truncateToWidth(line, width, '…')), ...this.input.render(width), ...items, truncateToWidth(hint, width, '…')];
     }
     dispose(): void { this.done = true; }

@@ -17,8 +17,8 @@ try:
   if stage=='start' and ready in out:offset=len(out);os.write(master,prefix+b's');stage='picker'
   elif stage=='picker' and b'Conversations' in out[offset:]:os.write(master,c['right'].encode()+b'\r');stage='split'
   elif stage=='split' and c.get('visibleSecond')==c.get('right'):offset=len(out);os.write(master,prefix+b'w');stage='keyboard-right'
-  elif stage=='keyboard-right' and c.get('selected')==c.get('right') and 'INPUT · Conversation idle'.encode() in out[offset:]:offset=len(out);os.write(master,prefix+b'w');stage='keyboard-left'
-  elif stage=='keyboard-left' and c.get('selected')==c.get('left') and 'INPUT · Conversation idle'.encode() in out[offset:]:
+  elif stage=='keyboard-right' and c.get('selected')==c.get('right') and ('INPUT · #'+c['right'][:8]).encode() in out[offset:]:offset=len(out);os.write(master,prefix+b'w');stage='keyboard-left'
+  elif stage=='keyboard-left' and c.get('selected')==c.get('left') and ('INPUT · #'+c['left'][:8]).encode() in out[offset:]:
    keyboard=True
    if cfg.get('persistenceRefusal'):os.write(master,b'\x1b[200~UNSAVED\x1b[201~');stage='unsaved'
    else:os.write(master,b'\x1b[<0;76;29M\x1b[<0;76;29m\x1b[200~POINTER_TARGET\x1b[201~');stage='pointer'

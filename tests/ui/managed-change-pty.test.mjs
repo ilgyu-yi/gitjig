@@ -6,6 +6,35 @@ import {nodePreloads} from '../helpers/node-preloads.mjs';
 import {uiText} from '../../dist/ui/i18n.js';
 const execute=promisify(execFile);
 
+for(const locale of ['en','ko'])test('ordinary send with no local Docker suggestions returns to the retained draft · '+locale,{timeout:12000},async t=>{
+    const f=await managedWorld(t,null),draft='Keep this unsent request · 한글';
+    f.c.setDraft({conversationId:f.cid,expectedRevision:0,text:draft});
+    f.c.setConversationLanguage({conversationId:f.cid,expectedGeneration:0,expectedRevision:0,replyLanguage:locale});
+    await f.c.close();
+    const guard=path.join(f.root,'no-local-paths.mjs');
+    await fs.writeFile(guard,`
+import ${JSON.stringify(new URL('./readiness-no-execution.mjs',import.meta.url).href)};
+import {ApplicationStartup} from ${JSON.stringify(new URL('../../dist/app/startup.js',import.meta.url).href)};
+const prepare=ApplicationStartup.prototype.prepareRuntimeEdit;
+ApplicationStartup.prototype.prepareRuntimeEdit=async function(...args){
+ const edit=await prepare.apply(this,args);
+ return {...edit,suggestPaths:async guard=>{guard();return {};}};
+};
+`);
+    const text=key=>uiText(locale,key),queries=['works','runs','budgets','conversation_inputs'].map(table=>({sql:'SELECT COUNT(*) FROM '+table,rows:[[0]]}));
+    const step=(wait,send)=>({wait,send,queries,assertDraft:draft});
+    const steps=[step(draft,'\r'),step(text('runtime.title'),text('runtime.more')+'\r'),step(text('runtime.title'),text('runtime.suggest')+'\r'),
+        step(text('runtime.noPathsTitle'),'\x1b'),step(text('runtime.install'),text('runtime.cancel')+'\r'),
+        step(text('requestSetup.kept'),'\x07q')];
+    const file=path.join(f.root,'empty-paths.json');
+    await fs.writeFile(file,JSON.stringify({command:[process.execPath,...nodePreloads(),'--import',guard,
+        process.env.GITJIG_TEST_CLI_ENTRY??path.resolve('dist/cli/entry.js'),'conversation','ui','--home',f.home,'--conversation',f.cid],
+        env:{PATH:path.dirname(process.execPath),HOME:f.root,GITJIG_HOME:f.home,TERM:'xterm-256color',LANG:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:''},
+        columns:80,rows:24,steps,database:path.join(f.home,'state/controller.sqlite'),output:file+'.terminal',timeoutSeconds:8,expectedInputs:0}));
+    const result=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:10000,maxBuffer:2**20})).stdout);
+    assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);f.pass();
+});
+
 test('Korean terminal describes a held original account repair and preserves the existing work on Back', {timeout:20000}, async t=>{
     const f=await managedWorld(t);
     const draft='기존 작업을 이어갈 때 참고할 메모', provider='managed-fixture';
@@ -86,7 +115,7 @@ test('retained managed work points to a separate new project conversation and ca
         {wait:'For new work, open /new project',queries:originalWork,expectedSelected:f.cid,assertDraft:draft,send:'\x15/new project\x1b\r'},
         {wait:'Model: future',queries:newProject,assertDraft:'',send:draft+'\x1b\r'},
         {wait:sourceSummary,queries:newProject,send:'\x1b'},
-        {wait:'INPUT · Conversation idle',queries:newProject,send:'\x07q'},
+        {wait:'INPUT · ',queries:[...newProject,{sql:'SELECT resource FROM conversation_state JOIN interaction_view ON conversation=selected',rows:[['IDLE']]}],send:'\x07q'},
     ];
     const command=[process.execPath,...nodePreloads(),'--import',path.resolve('tests/ui/readiness-no-execution.mjs'),
         process.env.GITJIG_TEST_CLI_ENTRY??path.resolve('dist/cli/entry.js'),'conversation','ui','--home',f.home,'--conversation',f.cid];
@@ -128,8 +157,9 @@ test('missing managed source recovers to a moved project and reviews the preserv
         {wait:'Project ID',send:'\x15moved\r'},
         {wait:'Project selected: moved',expectedSelected:f.cid,assertDraft:draft,queries:selected,send:'\r'},
         {wait:'Managed work needs an active runtime',assertDraft:draft,queries:selected,send:'Configure execution runtime\r'},
+        {wait:'Runtime setup · staged',send:'More runtime options\r'},
         {wait:'Runtime setup · staged',send:'Edit runtime fields\r'},
-        {wait:'Docker executable',send:'/usr/bin/false\r'},
+        {wait:'Docker executable',send:'\x15/usr/bin/false\r'},
         {wait:'Docker context',send:'MOVED_PROJECT\r'},
         {wait:'Runtime image',send:'sha256:'+'a'.repeat(64)+'\r'},
         {wait:'Docker configuration directory',send:'\r'},
@@ -137,7 +167,7 @@ test('missing managed source recovers to a moved project and reviews the preserv
         {wait:'Review runtime setup before applying',queries:selected,send:'\r'},
         {wait:'Explicit runtime setup action',queries:selected,send:'Save and apply runtime\r'},
         {wait:sourceSummary,expectedSelected:f.cid,assertDraft:draft,queries:selected,send:'\x1b'},
-        {wait:'INPUT · Conversation idle',assertDraft:draft,queries:selected,send:'\x07'},
+        {wait:'INPUT · ',assertDraft:draft,queries:[...selected,{sql:'SELECT resource FROM conversation_state JOIN interaction_view ON conversation=selected',rows:[['IDLE']]}],send:'\x07'},
         {wait:'Commands · Ctrl+G, then a letter',send:'q'},
     ];
     const command=[process.execPath,...nodePreloads(),'--import',path.resolve('tests/ui/readiness-no-execution.mjs'),
@@ -174,7 +204,7 @@ test('ordinary request to a missing project explains the source before runtime s
         {wait:'이 대화의 프로젝트',assertDraft:draft,queries:empty,send:'\x1b'},
         {wait:'작업할 프로젝트 선택 또는 등록',assertDraft:draft,queries:empty,releaseFile:restoreRequest,send:'\x1b'},
         {wait:'Ctrl+G e · 오류 상세와 복구',waitFiles:[{path:restored,value:'restored'}],assertDraft:draft,queries:empty,send:'\r'},
-        {wait:'요청을 보내지 않았습니다',assertDraft:draft,queries:empty,send:'\x1b'},
+        {wait:'실행 환경 설정 · 편집 중인 값',assertDraft:draft,queries:empty,send:'\x1b'},
         {wait:'요청을 보존했습니다',assertDraft:draft,queries:empty,send:'\x07e'},
         {wait:'이전 오류 · 다음 동작 선택',assertDraft:draft,queries:empty,send:'\x1b'},
         {wait:draft,assertDraft:draft,queries:empty,send:'\x07q'},
@@ -353,8 +383,9 @@ test('source terminal applies a missing runtime and returns to the exact managed
  const steps=[
   {wait:'Model: original',send:command+'\x1b\r'},
   {wait:'Managed work needs an active runtime',queries:empty,assertDraft:command,send:'Configure execution runtime\r'},
+  {wait:'Runtime setup · staged',send:'More runtime options\r'},
   {wait:'Runtime setup · staged',send:'Edit runtime fields\r'},
-  {wait:'Docker executable',send:'/usr/bin/false\r'},
+  {wait:'Docker executable',send:'\x15/usr/bin/false\r'},
   {wait:'Docker context',send:'MANAGED_HANDOFF\r'},
   {wait:'Runtime image',send:'sha256:'+'a'.repeat(64)+'\r'},
   {wait:'Docker configuration directory',send:'\r'},
@@ -385,8 +416,9 @@ test('source terminal repairs runtime, preserves its ledger on Back and explicit
  const steps=[
   {wait:'Model: original',send:command+'\x1b\r'},
   {wait:'Managed work needs an active runtime',queries:frozen,assertDraft:command,send:'Configure execution runtime\r'},
+  {wait:'Runtime setup · staged',send:'More runtime options\r'},
   {wait:'Runtime setup · staged',send:'Edit runtime fields\r'},
-  {wait:'Docker executable',send:'/usr/bin/false\r'},
+  {wait:'Docker executable',send:'\x15/usr/bin/false\r'},
   {wait:'Docker context',send:'RESUME_HANDOFF\r'},
   {wait:'Runtime image',send:'sha256:'+'a'.repeat(64)+'\r'},
   {wait:'Docker configuration directory',send:'\r'},
@@ -507,7 +539,7 @@ test('closing managed start review and confirmation returns to the separately wr
   step('Back to task intent','\x1b'),
   intent(edited,'\x1b'),
   step('More settings and details · current and saved configuration','Return to request\r'),
-  step('INPUT · Conversation idle','\x07q',{frame:{editorFocused:true,draft,selected:f.cid}}),
+  step('INPUT · ','\x07q',{frame:{editorFocused:true,draft,selected:f.cid},queries:[...empty,{sql:'SELECT resource FROM conversation_state WHERE conversation=?',params:[f.cid],rows:[['IDLE']]}]}),
  ];
  const actual = await terminal(f,'managed-request-back',steps);
  assert.equal(actual.receipt.calls,0);
@@ -620,10 +652,10 @@ test('original terminal keeps elapsed preparation visible before a managed captu
 for (const {locale, model, review, confirmation, rules, capture, seconds, captured, allowance} of [
     {locale:'en',model:'Model: original',review:'Open start confirmation',confirmation:'Start managed work',
         rules:'Reading workflow rules',capture:'Capturing project snapshot',seconds:'s',captured:'Recorded task stage: source captured',
-        allowance:['New work allowance','Execution: 0 consumed + 0 reserved / 32','Resolution: 0 consumed + 0 reserved / 8']},
+        allowance:['New work allowance','Execution: 0 consumed + 0 reserved / 1000','Resolution: 0 consumed + 0 reserved / 8']},
     {locale:'ko',model:'모델: original',review:'시작 확인 열기',confirmation:'관리형 작업 시작',
         rules:'작업 규칙 읽는 중',capture:'프로젝트 스냅샷 만드는 중',seconds:'초',captured:'기록된 작업 단계: 소스 캡처됨',
-        allowance:['새 작업 한도','실행: 0회 사용 + 0회 예약 / 32회','해결: 0회 사용 + 0회 예약 / 8회']},
+        allowance:['새 작업 한도','실행: 0회 사용 + 0회 예약 / 1000회','해결: 0회 사용 + 0회 예약 / 8회']},
 ]) test(`original terminal in ${locale} shows one clock across actual rules and snapshot reads`,{timeout:12000},async t=>{
     const f=await managedWorld(t);
     f.c.setConversationLanguage({conversationId:f.cid,expectedGeneration:0,expectedRevision:0,replyLanguage:locale});

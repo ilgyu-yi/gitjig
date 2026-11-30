@@ -18,16 +18,18 @@ test('original terminal switches Korean chrome and project/model/account/runtime
   {wait:'프로젝트 폴더 · 절대 경로',send:'\x15'+source+'\r'},
   {wait:'프로젝트 ID',send:'\r'},
   {wait:'다음 단계 · 모델 계정 연결',queries:empty,assertDraft:'KEEP 한국어 literal',send:'\r'},
-  {wait:'모델 계정 연결 경로 선택',queries:empty,assertDraft:'KEEP 한국어 literal',send:'Pi에서 관리하는 공급자 계정\r'},
-  {wait:'Pi 계정 로그인',queries:empty,send:'\x1b'},
+  {wait:'모델 계정 연결 경로 선택',queries:empty,assertDraft:'KEEP 한국어 literal',send:'다른 모델 제공자 연결\r'},
+  {wait:'모델 계정 · 로그인',queries:empty,send:'\x1b'},
   {wait:'설정과 다음 동작',queries:empty,assertDraft:'KEEP 한국어 literal',send:'\x1b'},
-  {wait:'입력 · 대화 대기',send:'\x15/model\x1b\r'},
+  {wait:'입력 · 새 대화',send:'\x15/model\x1b\r'},
   {wait:'현재 대화 모델',queries:empty,send:'\x1b'},
-  {wait:'입력 · 대화 대기',send:'\x15\x1b[200~/setup runtime\x1b[201~\r'},
-  {wait:'실행 환경 설정 · 편집 중인 값',queries:empty,send:'실행 환경 항목 편집\r'},
+  {wait:'입력 · 새 대화',send:'\x15\x1b[200~/setup runtime\x1b[201~\r'},
+  {wait:'실행 환경 설정 · 편집 중인 값',queries:empty,send:'실행 환경 추가 옵션\r'},
+  {wait:'실행 환경 항목 편집',queries:empty,send:'실행 환경 항목 편집\r'},
   {wait:'Docker 실행 파일 · 실제 절대 경로',queries:empty,send:'\x1b'},
+  {wait:'권장 설정 단계로 돌아가기',send:'\x1b'},
   {wait:'실행 환경 설정 · 편집 중인 값',send:'\x1b'},
-  {wait:'입력 · 대화 대기',queries:empty,send:'\x15/language en\x1b\r'},
+  {wait:'입력 · 새 대화',queries:empty,send:'\x15/language en\x1b\r'},
   {wait:'Reply language · en',queries:empty,send:'/quit\x1b\r'},
  ];
  await fs.writeFile(file,JSON.stringify({command:[process.execPath,'--import','./tests/ui/readiness-no-execution.mjs','dist/cli/entry.js'],env:{...process.env,HOME:root,GITJIG_HOME:home,TMPDIR:root,LANG:'en_US.UTF-8',LC_ALL:'en_US.UTF-8',TERM:'xterm-256color',NODE_OPTIONS:'',NODE_PATH:''},steps,timeoutSeconds:12,database:path.join(home,'state/controller.sqlite'),output:file+'.terminal',gracefulShutdownSeconds:3}));
@@ -48,7 +50,7 @@ test('account status awaited in one language cannot open a dialog after its sour
   // The held host command owns input. Inject an independent owner-language change
   // through the real controller API when its read is released, rather than typing behind it.
   {wait:'처리 중 · /login',waitFiles:[{path:entered,value:'entered'}],releaseFile:release,assertDraft:'/login openai api_key',send:''},
-  {wait:'Account dialog source changed',queries:[{sql:'SELECT COUNT(*) FROM runs',rows:[[0]]}],send:'\x15/quit\x1b\r'},
+  {wait:'계정 화면의 대화가 변경됐습니다',queries:[{sql:'SELECT COUNT(*) FROM runs',rows:[[0]]}],send:'\x15/quit\x1b\r'},
  ];
  const file=path.join(root,'stale-account.json');await fs.writeFile(file,JSON.stringify({command:[process.execPath,'--import',guard,'dist/cli/entry.js'],env:{...process.env,HOME:root,GITJIG_HOME:home,TMPDIR:root,LANG:'en_US.UTF-8',LC_ALL:'en_US.UTF-8',TERM:'xterm-256color',NODE_OPTIONS:'',NODE_PATH:''},steps,timeoutSeconds:12,database:path.join(home,'state/controller.sqlite'),output:file+'.terminal',gracefulShutdownSeconds:3}));
  const result=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:16000,maxBuffer:2**20})).stdout);

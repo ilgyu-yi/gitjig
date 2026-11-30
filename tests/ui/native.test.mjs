@@ -13,6 +13,7 @@ const {initializePiHost,createPiSession}=await import('../../dist/pi/index.js');
 const {createNativeEditorFactory}=await import('../../dist/ui/native-editor.js');
 const {NativePane}=await import('../../dist/ui/native-pane.js');
 const {nativeMessageGroups}=await import('../../dist/ui/native-messages.js');
+const {uiText}=await import('../../dist/ui/i18n.js');
 const {NativeDialogs}=await import('../../dist/ui/native-dialogs.js');
 const {openController}=await import('../../dist/controller/index.js');
 const {coordinationNoticeContent,coordinationNoticeType,writeNotice}=await import('../../dist/controller/conversation-results.js');
@@ -44,6 +45,8 @@ test('actual native tool events reach only their pane activity without replacing
   pane.status.setText('TOOL_STATUS_VISIBLE');screen.setLayoutRoot(pane.layout);
   for(const width of [40,100]){const frame=screen.render(width).join('\n');assert.match(frame,/Running tool: read/);assert.match(frame,/Editable during actual tool/);}
   release.resolve();await prompt;
+  assert.doesNotMatch(pane.body.render(100).join('\n'),/Owned tool output/);
+  pane.editor.handleInput('\x0f');
   assert.match(pane.body.render(100).join('\n'),/Owned tool output/);assert.equal(pane.editor.getText(),'Editable during actual tool');
  }finally{release.resolve();await prompt?.catch(()=>{});pane.dispose();other.dispose();await pi.closeOwned();}
 });
@@ -66,7 +69,7 @@ test('native runtime language sections remain in model context without unsupport
   pane.refresh();
   const rendered=pane.body.render(100).join('\n');
   assert.match(rendered,/처음 입력한 요청/);assert.match(rendered,/Actual native response/);
-  assert.doesNotMatch(rendered,/Native message type unavailable|Working records use English/);
+  assert.doesNotMatch(rendered,/Native message type unavailable|Working records use English|Model response/);
   assert.equal(JSON.stringify(pi.session.messages),retained);
  }finally{pane.dispose();await pi.closeOwned();}
 });
@@ -167,6 +170,206 @@ test('native assignment schema reaches finite governed operation and refuses uns
  assigned=[];const bad=await native({coordination,model:model([{name:'conversation_assign',args:{projectId:'P-owned',instructions:'Unauthorized enum',operation:'bypass-review'}}])});
  try{await bad.session.prompt('Try unsupported operation');assert.equal(assigned.length,0);assert.ok(bad.session.messages.some(m=>m.role==='toolResult'&&m.isError));}finally{await bad.session.abort();bad.session.dispose();}
 });
+
+test('coordination actions use readable localized titles and expand to original arguments after replay',async()=>{
+ const instructions='Exact original assignment instructions · 한글';
+ const callbacks={status:()=>({}),address:()=>({}),assign:()=>({assignmentId:'native-assignment',conversationId:'native-target',directionRevision:0,accepted:true,wait:{resultHandles:['native-assignment']}}),acknowledgeInput:()=>({})};
+ const pi=await native({coordination:callbacks,model:model([{name:'conversation_assign',args:{projectId:'P',instructions,operation:'change'}}])});
+ const pane=new NativePane('readable-tools',screen,editors);
+ const text=()=>tui.stripTerminalSequences(pane.body.render(80).join('\n'));
+ try{
+  pane.attach(pi.session,pi.sessionManager);await pi.session.prompt('Delegate this bounded task');
+  const retained=JSON.stringify(pi.session.messages);
+  assert.match(text(),/Delegate work/);assert.doesNotMatch(text(),/native-assignment/);
+  assert.ok(!text().includes(instructions));
+  pane.editor.handleInput('\x0f');
+  assert.match(text(),/conversation_assign/);assert.ok(text().includes(instructions));assert.match(text(),/native-assignment/);
+  pane.editor.handleInput('\x0f');pane.setLocale('ko');
+  assert.match(text(),/작업 맡기기/);assert.ok(!text().includes(instructions));
+  pane.setHistory(pi.sessionManager);
+  assert.match(text(),/작업 맡기기/);assert.doesNotMatch(text(),/native-assignment/);
+  assert.equal(JSON.stringify(pi.session.messages),retained);
+  const failed=[{role:'assistant',content:[{type:'toolCall',id:'failed-call',name:'conversation_wait',arguments:{resultHandles:['original']}}]},
+   {role:'toolResult',toolCallId:'failed-call',toolName:'conversation_wait',isError:true,content:[{type:'text',text:'Original failure\n'+Array.from({length:14},(_,i)=>'Error evidence '+i).join('\n')}]}];
+  const expansion=new Map();
+  const rendered=nativeMessageGroups(failed,screen,workRoot,false,false,undefined,undefined,'ko',expansion);
+  const error=tui.stripTerminalSequences(rendered.content.render(80).join('\n'));
+  assert.equal(rendered.hasToolDetails,true);
+  assert.match(error,/작업 결과 기다리기/);assert.match(error,/Original failure/);assert.doesNotMatch(error,/Error evidence 13/);
+  const tool=rendered.groups[0].children.find(child=>child instanceof sdk.ToolExecutionComponent);
+  assert.equal(tool.handleMouse({type:'click',button:'left',x:1,y:1,width:80,height:20})?.handled,true);
+  const expandedError=tui.stripTerminalSequences(rendered.content.render(80).join('\n'));
+  assert.match(expandedError,/conversation_wait/);assert.match(expandedError,/resultHandles/);assert.match(expandedError,/Error evidence 13/);
+  const refreshed=tui.stripTerminalSequences(nativeMessageGroups(failed,screen,workRoot,false,false,undefined,undefined,'ko',expansion).content.render(80).join('\n'));
+  assert.match(refreshed,/resultHandles/);assert.match(refreshed,/Error evidence 13/);
+  const unknown=[{role:'assistant',content:[{type:'toolCall',id:'unknown-call',name:'external_fixture_tool',arguments:{path:'original-path'}}]}];
+  const other=nativeMessageGroups(unknown,screen,workRoot);
+  assert.equal(other.hasToolDetails,true);
+  const fallback=tui.stripTerminalSequences(other.content.render(80).join('\n'));
+  assert.match(fallback,/external_fixture_tool/);assert.doesNotMatch(fallback,/original-path/);
+  const unknownTool=other.groups[0].children.find(child=>child instanceof sdk.ToolExecutionComponent);
+  unknownTool.setExpanded(true);
+  assert.match(tui.stripTerminalSequences(other.content.render(80).join('\n')),/original-path/);
+ }finally{pane.dispose();await pi.closeOwned();}
+});
+test('only exact native goal receipts are compact and expansion keeps original tool evidence',()=>{
+ const raw=JSON.stringify({recorded:true,provisional:true,completed:false});
+ const toolCall=(id,name,marker)=>({type:'toolCall',id,name,arguments:{marker}});
+ const result=(id,name,text,error=false)=>({role:'toolResult',toolCallId:id,toolName:name,isError:error,content:[{type:'text',text}]});
+ const messages=[
+  {role:'assistant',content:[toolCall('repeated','goal_progress','Original author question'),toolCall('repeated','goal_review','Original verifier decision')]},
+  result('repeated','goal_progress',raw),result('repeated','goal_review',raw),
+ ];
+ const retained=structuredClone(messages);
+ const stripped=component=>tui.stripTerminalSequences(component.render(80).join('\n'));
+ for(const locale of ['en','ko']){
+  const rendered=nativeMessageGroups(messages,screen,workRoot,false,false,undefined,undefined,locale);
+  const [author,review]=rendered.groups[0].children.filter(child=>child instanceof sdk.ToolExecutionComponent);
+  const compact=uiText(locale,'tool.goalReportRecorded');
+  assert.equal(rendered.hasToolDetails,true);
+  assert.ok(stripped(author).includes(uiText(locale,'tool.goalProgress')+' · '+compact));
+  assert.ok(stripped(review).includes(uiText(locale,'tool.goalReview')+' · '+compact));
+  assert.doesNotMatch(stripped(rendered.content),/"completed":false|Original author question|Original verifier decision/);
+  author.setExpanded(true);
+  assert.ok(stripped(author).includes(raw));
+  assert.match(stripped(author),/goal_progress/);
+  assert.match(stripped(author),/Original author question/);
+  assert.doesNotMatch(stripped(review),/Original verifier decision/);
+  author.setExpanded(false);
+  author.updateResult({content:[{type:'text',text:raw}],isError:false},true);
+  assert.ok(stripped(author).includes(raw));
+  assert.ok(!stripped(author).includes(compact));
+  review.updateResult({content:[{type:'text',text:raw}],isError:true});
+  assert.ok(stripped(review).includes(raw));
+  assert.ok(!stripped(review).includes(compact));
+ }
+ assert.deepEqual(messages,retained);
+});
+
+test('unmatched and other goal tool results keep the existing native SDK presentation',()=>{
+ const raw=JSON.stringify({recorded:true,provisional:true,completed:false});
+ const toolCall=(id,name)=>({type:'toolCall',id,name,arguments:{}});
+ const result=(id,name,content,isError=false)=>({role:'toolResult',toolCallId:id,toolName:name,isError,content});
+ const text=value=>({type:'text',text:value});
+ const messages=[
+  result('earlier','goal_progress',[text(raw)]),
+  {role:'assistant',content:[
+   toolCall('earlier','goal_progress'),toolCall('error','goal_progress'),toolCall('mismatch','goal_progress'),
+   toolCall('legacy','goal_review'),toolCall('multiple','goal_progress'),toolCall('status','goal_status'),
+  ]},
+  result('error','goal_progress',[text(raw)],true),
+  result('mismatch','goal_review',[text(raw)]),
+  result('legacy','goal_review',[text('{"recorded":true,"provisional":true,"completed":false,"legacy":true}')]),
+  result('multiple','goal_progress',[text(raw),text('Original question remains visible')]),
+  result('status','goal_status',[text(raw)]),
+ ];
+ const rendered=nativeMessageGroups(messages,screen,workRoot);
+ const display=tui.stripTerminalSequences(rendered.content.render(80).join('\n'));
+ assert.match(display,/Unmatched native tool result earlier/);
+ assert.equal(display.split(raw).length-1,4);
+ assert.match(display,/"legacy":true/);
+ assert.match(display,/Original question remains visible/);
+ assert.ok(!display.includes(uiText('en','tool.goalReportRecorded')));
+});
+
+test('native tool previews escape visible control characters and expanded arguments preserve their values', () => {
+ const arguments_ = {path: '\ufeffowned\u009b\u202e\u2028\u2029.txt\r\nSECOND_LINE', note: 'first\nsecond\tline\u001b'};
+ const original = structuredClone(arguments_);
+ const message = {role: 'assistant', content: [{type: 'toolCall', name: 'read', id: 'escaped-args', arguments: arguments_}]};
+ const collapsed = tui.stripTerminalSequences(nativeMessageGroups([message], screen, workRoot).content.render(140).join('\n'));
+ assert.doesNotMatch(collapsed, /[\u007f-\u009f\p{Bidi_Control}\u2028\u2029\ufeff]|SECOND_LINE/u);
+ assert.match(collapsed, /\\ufeffowned\\u009b\\u202e\\u2028\\u2029\.txt …/u);
+ const rendered = tui.stripTerminalSequences(nativeMessageGroups([message], screen, workRoot, true).content.render(140).join('\n'));
+ assert.doesNotMatch(rendered, /[\u007f-\u009f\p{Bidi_Control}\u2028\u2029\ufeff]/u);
+ assert.match(rendered, /\\ufeffowned\\u009b\\u202e\\u2028\\u2029\.txt\\r\\nSECOND_LINE/);
+ assert.match(rendered, /first\\nsecond\\tline\\u001b/);
+ assert.deepEqual(JSON.parse(rendered.slice(rendered.indexOf('{'), rendered.lastIndexOf('}') + 1)), original);
+ assert.deepEqual(arguments_, original);
+});
+
+test('mouse tool details survive cold native history reload without sharing repeated call IDs', async()=>{
+ const history=sdk.SessionManager.create(workRoot,path.join(root,'tool-reopen'));
+ const message=instructions=>({role:'assistant',content:[{type:'toolCall',id:'repeated',name:'conversation_assign',arguments:{instructions}}],
+  api:'fixture-api',provider:'fixture',model:'fixture',usage,stopReason:'toolUse',timestamp:Date.now()});
+ history.appendMessage(message('FIRST_EXACT_ARGUMENT'));
+ history.appendMessage({role:'toolResult',toolCallId:'repeated',toolName:'conversation_assign',content:[{type:'text',text:'First result'}],isError:false,timestamp:Date.now()});
+ history.appendMessage(message('SECOND_EXACT_ARGUMENT'));
+ history.appendMessage({role:'toolResult',toolCallId:'repeated',toolName:'conversation_assign',content:[{type:'text',text:'Second result'}],isError:false,timestamp:Date.now()});
+ const pane=new NativePane('cold-tools',screen,editors);
+ const text=()=>tui.stripTerminalSequences(pane.body.render(80).join('\n'));
+ const tools=component=>component instanceof sdk.ToolExecutionComponent?[component]:(component.children??[]).flatMap(tools);
+ try{
+  pane.setHistory(history);assert.doesNotMatch(text(),/FIRST_EXACT_ARGUMENT|SECOND_EXACT_ARGUMENT/);
+  assert.equal(tools(pane.body)[0].handleMouse({type:'click',button:'left',x:1,y:1,width:80,height:20})?.handled,true);
+  assert.match(text(),/FIRST_EXACT_ARGUMENT/);assert.doesNotMatch(text(),/SECOND_EXACT_ARGUMENT/);
+  const cold=sdk.SessionManager.open(history.getSessionFile());
+  assert.notEqual(cold.getBranch()[0],history.getBranch()[0]);
+  pane.setHistory(cold);
+  assert.match(text(),/FIRST_EXACT_ARGUMENT/);assert.doesNotMatch(text(),/SECOND_EXACT_ARGUMENT/);
+  pane.editor.handleInput('\x0f');assert.match(text(),/SECOND_EXACT_ARGUMENT/);
+  pane.editor.handleInput('\x0f');assert.doesNotMatch(text(),/FIRST_EXACT_ARGUMENT|SECOND_EXACT_ARGUMENT/);
+ }finally{pane.dispose();}
+});
+test('ordinary file and command cards stay small and expand only retained arguments and output',async()=>{
+ const payload='\tTABBED_INDENT\r\n'+Array.from({length:90},(_,i)=>'RETAINED_OUTPUT_'+i+' '+('value '.repeat(20))).join('\n');
+ const calls=['read','write','edit','bash'];
+ const messages=[{role:'assistant',content:calls.map((name,i)=>({type:'toolCall',id:'compact-'+i,name,
+  arguments:name==='bash'?{command:'echo first\n'+payload}:{path:'owned-file.txt',content:'EXACT_FILE_CONTENT\n'+payload}}))},
+  ...calls.map((name,i)=>({role:'toolResult',toolCallId:'compact-'+i,toolName:name,isError:false,content:[{type:'text',text:payload}]}))];
+ const original=JSON.stringify(messages);
+ for(const locale of ['en','ko'])for(const width of [40,80]){
+  const folded=nativeMessageGroups(messages,screen,workRoot,false,false,undefined,undefined,locale);
+  assert.equal(folded.hasToolDetails,true);
+  const lines=folded.content.render(width),text=tui.stripTerminalSequences(lines.join('\n'));
+  assert.ok(lines.length<=calls.length*2,'Each folded tool occupies just its title and separator');
+  assert.doesNotMatch(text,/RETAINED_OUTPUT_|EXACT_FILE_CONTENT/);
+  assert.ok(text.includes(uiText(locale,'tool.read'))&&text.includes(uiText(locale,'tool.shell')));
+  const full=nativeMessageGroups(messages,screen,workRoot,true,false,undefined,undefined,locale);
+  const expanded=tui.stripTerminalSequences(full.content.render(width).join('\n'));
+  assert.match(expanded,/RETAINED_OUTPUT_89/);assert.match(expanded,/EXACT_FILE_CONTENT/);
+  assert.match(expanded,/\bedit\b/);assert.ok(expanded.includes(new tui.Text('\tTABBED_INDENT',0,0).render(width)[0].trimEnd()));assert.ok(!expanded.includes('\r'));
+ }
+ assert.equal(JSON.stringify(messages),original);
+});
+
+test('thinking folds by default while the answer, draft and explicit preference remain usable',()=>{
+ const history=sdk.SessionManager.inMemory(workRoot);
+ history.appendMessage({role:'assistant',api:'fixture-api',provider:'fixture',model:'fixture',usage,stopReason:'stop',timestamp:Date.now(),
+  content:[{type:'thinking',thinking:'RETAINED_THINKING '+('reasoning detail\n'.repeat(60))},{type:'text',text:'VISIBLE_FINAL_ANSWER'}]});
+ const retained=JSON.stringify(history.getBranch());
+ const pane=new NativePane('thinking-default',screen,editors),text=()=>tui.stripTerminalSequences(pane.body.render(40).join('\n'));
+ try{
+  pane.setHistory(history);pane.editor.setText('Keep my draft');
+  for(const locale of ['en','ko']){
+   pane.setLocale(locale);
+   assert.equal(pane.hasToolDetails,true);assert.match(text(),/VISIBLE_FINAL_ANSWER/);
+   assert.doesNotMatch(text(),/RETAINED_THINKING/);assert.ok(text().includes(uiText(locale,'tool.thinkingFolded')));
+   pane.editor.handleInput('\x0f');assert.match(text(),/RETAINED_THINKING/);
+   pane.refresh();assert.match(text(),/RETAINED_THINKING/);
+   pane.editor.handleInput('\x0f');assert.doesNotMatch(text(),/RETAINED_THINKING/);
+  }
+  pane.setPresentation({hideThinking:false,padding:0,autocomplete:5,scrollbar:'hidden'});
+  assert.match(text(),/RETAINED_THINKING/);assert.equal(pane.editor.getText(),'Keep my draft');
+  assert.equal(JSON.stringify(history.getBranch()),retained);
+ }finally{pane.dispose();}
+});
+
+test('bounded recorded detail pages stay folded at narrow widths and keep original text on expansion',()=>{
+ const text='BULK_DETAIL_START '+('recorded detail '.repeat(230))+' BULK_DETAIL_END';
+ const arguments_={resultId:'R',detail:'governed-work-detail/v1',fingerprint:'f'.repeat(64),cursor:0};
+ const page={kind:'governed-work-detail-page/v1',resultId:'R',fingerprint:arguments_.fingerprint,
+  bytes:Buffer.byteLength(text)+1,cursor:0,nextCursor:Buffer.byteLength(text),encoding:'utf8',text};
+ const messages=[{role:'assistant',content:[{type:'toolCall',id:'detail',name:'conversation_result',arguments:arguments_}]},
+  {role:'toolResult',toolCallId:'detail',toolName:'conversation_result',isError:false,content:[{type:'text',text:JSON.stringify(page)}]}];
+ for(const locale of ['en','ko'])for(const width of [40,80]){
+  const folded=nativeMessageGroups(messages,screen,workRoot,false,false,undefined,undefined,locale).content.render(width);
+  assert.ok(folded.length<=3);assert.ok(tui.stripTerminalSequences(folded.join('\n')).includes(uiText(locale,'tool.detailPage')));
+  assert.doesNotMatch(folded.join('\n'),/BULK_DETAIL_START/);
+  const expanded=nativeMessageGroups(messages,screen,workRoot,true,false,undefined,undefined,locale).content.render(width);
+  assert.match(tui.stripTerminalSequences(expanded.join('')),/BULK_DETAIL_END/);
+ }
+});
+
 test('optional native cancellation uses only captured assignment closure and rejects source injection',async()=>{
  const cancelled=[];const callbacks={status:()=>({}),address:()=>({}),assign:()=>({}),acknowledgeInput:()=>({}),cancel:args=>{cancelled.push(args);return {state:'CANCELLED',assignmentId:args.assignmentId};}};
  const pi=await native({coordination:callbacks,model:model([{name:'conversation_cancel',args:{assignmentId:'A-owned-child',reason:'Owner stops this delegation'}}])});

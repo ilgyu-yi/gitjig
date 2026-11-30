@@ -9,7 +9,30 @@ function conversation(extra = {}) {
         inputNeeded: false, archived: false, deleted: false, ...extra};
 }
 const present = (view, extra = {}) => taskPresentation({view, roster: [view], locale: 'en', ...extra});
-const goal = (view, state) => ({conversationId: view.conversationId, state, startedAttempts: 2, turnLimit: 8, nextAction: 'Wait for the owner to provide the deployment result'});
+const goal = (view, state) => ({conversationId: view.conversationId, state, startedAttempts: 2, turnLimit: 8,
+    nextAction: 'Wait for the owner to provide the deployment result', reason: '\x1b[31mOriginal work execution allowance exhausted\x1b[0m'});
+
+test('one clean queued goal request replaces the unanswered question with its existing goal controls',()=>{
+    const view=conversation(),g=goal(view,'WAITING_INPUT');
+    const pending={count:1,waiting:1,reserved:0,reconciliationCount:0,firstQueuedInputId:'original-answer'};
+    const before=structuredClone({view,g,pending});
+    const result=present(view,{goal:g,pendingGoalInput:pending});
+    assert.equal(result.savedGoalRequest,true);
+    assert.equal(result.idleStatus,'Goal request saved · /goal');
+    assert.deepEqual(result.lines,['Goal request saved · /goal','Goal turns 2/8']);
+    assert.doesNotMatch(result.navigatorSummary,/needs owner input|Wait for the owner|\/inputs/u);
+    assert.deepEqual({view,g,pending},before);
+    for(const changed of [undefined,{...pending,count:2,waiting:2},{...pending,reserved:1},
+        {...pending,firstQueuedInputId:null},{...pending,reconciliationCount:1},
+        {...pending,deliveryIssue:{count:1,reason:'Original delivery is unresolved'}}]){
+        const held=present(view,{goal:g,pendingGoalInput:changed});
+        assert.equal(held.savedGoalRequest,undefined);
+        assert.match(held.lines.join('\n'),/Goal needs owner input/u);
+        assert.ok(held.lines.some(line=>line.includes(g.nextAction)));
+    }
+    for(const changed of [{...view,state:'UNKNOWN'},{...view,inputNeeded:true},{...view,archived:true},{...view,deleted:true}])
+        assert.equal(present(changed,{goal:g,pendingGoalInput:pending}).savedGoalRequest,undefined);
+});
 
 test('managed start reports its live phase once in the navigator and preserves higher-priority holds', () => {
     const owner = conversation({workId: 'W'});
@@ -141,11 +164,11 @@ test('owned check activity replaces an old stage while preserving response, role
 test('recorded readiness remains attributed history and foreign work or goal cannot supply context', () => {
     const owner = conversation({workId: 'W'}), activity = {workId: 'W', state: 'ACTIVE', recordedPhase: 'REVIEW_READY', activationPending: false};
     const result = present(owner, {changeActivity: activity});
-    assert.match(result.idleStatus, /Review-ready result recorded.*publication and merge are separate/);
+    assert.match(result.idleStatus, /Recorded checks and review passed.*publication and merge are separate/);
     assert.match(result.navigatorSummary, /^Conversation idle/);
     const finishing = present(owner, {changeActivity: activity, managedPending: true});
     assert.equal(finishing.idleStatus, 'Finishing the current task');
-    assert.doesNotMatch(finishing.navigatorSummary, /review-ready/i);
+    assert.doesNotMatch(finishing.navigatorSummary, /Recorded checks and review passed/i);
     assert.equal(present(owner, {changeActivity: activity, managedPending: true, locale: 'ko'}).idleStatus, '현재 작업 마무리 중');
     const foreign = present(owner, {changeActivity: {...activity, workId: 'OTHER'}, goal: {conversationId: 'OTHER', state: 'COMPLETED'}});
     assert.deepEqual(foreign.lines, []);
@@ -181,7 +204,7 @@ test('standalone operations project only their original progress and settled res
     assert.equal(present({...owner,workId:'linked'},preferences).idleStatus,undefined);
     const done = {workId:'W',epoch:1,phase:'REVIEW_READY',reviewReady:true};
     const activity = {...running,recordedPhase:done.phase};
-    assert.match(managedChangeCompletionNotice(done,done,activity,owner,'en','W'),/Review-ready result recorded/);
+    assert.match(managedChangeCompletionNotice(done,done,activity,owner,'en','W'),/Recorded checks and review passed/);
     assert.equal(managedChangeCompletionNotice(done,done,activity,owner,'en','foreign'),undefined);
     assert.equal(managedChangeCompletionNotice(done,done,activity,{...owner,workId:'linked'},'en','W'),undefined);
 });
@@ -224,7 +247,24 @@ test('goal waits and exhaustion remain distinct from conversation activity and w
     for (const state of ['BLOCKED', 'BUDGET_EXHAUSTED']) {
         const held = present(view, {goal: goal(view, state)});
         assert.ok(held.lines.includes('Goal turns 2/8 · /goal for recovery options'));
+        assert.equal(held.lines.includes('Recorded blocker · Original work execution allowance exhausted'), state === 'BLOCKED');
         assert.ok(!held.lines.some(line => line.includes('Next:')));
+    }
+});
+
+for(const locale of ['en','ko'])test('goal chrome uses current lifecycle while preserving recorded owner questions · '+locale,()=>{
+    const view=conversation(),raw='INTERNAL_RECORDED_NEXT_ACTION';
+    for(const state of ['READY','ACTIVE','REVIEWING','PAUSED','INTERRUPTED','COMPLETED','CANCELLED']){
+        const original={...goal(view,state),nextAction:raw},before=structuredClone(original);
+        const rendered=present(view,{goal:original,locale});
+        assert.ok(!rendered.lines.some(line=>line.includes(raw)));
+        assert.ok(rendered.lines.includes(locale==='en'?'Goal turns 2/8':'목표 턴 2/8'));
+        assert.deepEqual(original,before);
+    }
+    for(const state of ['WAITING_INPUT','WAITING_DEPENDENCY']){
+        const question='Choose dark or light · 어느 쪽으로 할까요?',original={...goal(view,state),nextAction:question};
+        const rendered=present(view,{goal:original,locale});
+        assert.ok(rendered.lines.some(line=>line.includes(question)),'A tool-only owner question remains visible');
     }
 });
 

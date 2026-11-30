@@ -2,7 +2,7 @@ import { DynamicBorder } from '@earendil-works/pi-coding-agent';
 import type { CustomEditor, AgentSession, SessionManager } from '@earendil-works/pi-coding-agent';
 import { Container, VStack, Text, type TUI } from '@earendil-works/pi-tui';
 import { LayoutScrollView } from './layout-scroll-view.js';
-import { nativeMessageGroups } from './native-messages.js';
+import { nativeMessageGroups, type ToolExpansion } from './native-messages.js';
 import { ConversationActivity } from './conversation-activity.js';
 import type { NativeInputPresentation } from '../controller/captured-input-presentation.js';
 import { coordinationNoticeType, type inspectCoordinationNoticePresentation } from '../controller/conversation-results.js';
@@ -27,12 +27,24 @@ export class NativePane {
     readonly status = new Text('', 0, 0);
     readonly recordedResultStatus = new Text('', 0, 0);
     readonly outgoing = new Text('', 0, 0);
+    readonly entrySetup = new Text('', 0, 0);
     readonly activity: ConversationActivity;
     readonly layout: VStack;
     private session: AgentSession | undefined;
     private unsubscribe: (() => void) | undefined;
     private expanded = false;
-    private hideThinking = false;
+    private savedToolExpansion = new Map<string, boolean>();
+    private transientToolExpansion = new WeakMap<object, boolean>();
+    private toolExpansion: ToolExpansion = {
+        get: identity => typeof identity === 'string' ? this.savedToolExpansion.get(identity) : this.transientToolExpansion.get(identity),
+        set: (identity, expanded) => {
+            if (typeof identity === 'string') this.savedToolExpansion.set(identity, expanded);
+            else this.transientToolExpansion.set(identity, expanded);
+        },
+    };
+    private hideThinking = true;
+    private toolDetails = false;
+    get hasToolDetails(): boolean { return this.toolDetails; }
     private pendingScroll: ScrollAnchor | undefined;
     private renderedGroups: Container[] = [];
     private entryIds: (string | null)[] = [];
@@ -51,8 +63,13 @@ export class NativePane {
             if (!this.pendingScroll)
                 this.restoreScroll(this.scrollAnchor());
         };
-        this.layout = new VStack([{ component: this.status, basis: 'auto', shrink: 0 }, { component: this.recordedResultStatus, basis: 'auto', shrink: 0 }, { component: new DynamicBorder(), basis: 'auto', shrink: 0 }, { component: this.scroll, basis: 0, grow: 1, minSize: 1 }, { component: this.outgoing, basis: 'auto', shrink: 0 }, { component: this.activity, basis: 'auto', shrink: 0 }, { component: this.editor, basis: 'auto', shrink: 0 }]);
-        this.editor.onAction('app.tools.expand', () => { this.expanded = !this.expanded; this.refresh(); });
+        this.layout = new VStack([{ component: this.status, basis: 'auto', shrink: 0 }, { component: this.recordedResultStatus, basis: 'auto', shrink: 0 }, { component: new DynamicBorder(), basis: 'auto', shrink: 0 }, { component: this.scroll, basis: 0, grow: 1, minSize: 1 }, { component: this.outgoing, basis: 'auto', shrink: 0 }, { component: this.entrySetup, basis: 'auto', shrink: 0 }, { component: this.activity, basis: 'auto', shrink: 0 }, { component: this.editor, basis: 'auto', shrink: 0 }]);
+        this.editor.onAction('app.tools.expand', () => {
+            this.expanded = !this.expanded;
+            this.savedToolExpansion.clear();
+            this.transientToolExpansion = new WeakMap();
+            this.refresh();
+        });
     }
     setActive(active: boolean): void { this.scroll.primary = active; }
     setLocale(locale: UiLocale): void {
@@ -110,6 +127,13 @@ export class NativePane {
         const streaming = this.session?.agent.state.streamingMessage;
         if (streaming)
             messages.push(streaming);
+        const toolEntries = new Map<AgentSession['messages'][number], string>();
+        if (this.history && projection) {
+            for (const {sourceEntry, messages: projected} of projection.entries) {
+                if (sourceEntry.type === 'message' && sourceEntry.message.role === 'assistant' && projected[0] === sourceEntry.message)
+                    toolEntries.set(sourceEntry.message, JSON.stringify([this.history.getSessionId(), sourceEntry.id]));
+            }
+        }
         const inputs = new Map<UserMessage, string | {hostText: string}>();
         if (this.nativeInput && this.history && projection) {
             const sessionId = this.history.getSessionId(), seen = new Set<UserMessage>();
@@ -150,8 +174,12 @@ export class NativePane {
                 }
                 const notice = cached.summary;
                 return notice ? uiText(this.locale, timelineNotice[notice.kind], {id: notice.id.slice(-6)}) : undefined;
-            }, uiText(this.locale, 'pane.modelResponse'));
+            }, this.locale, this.toolExpansion, (message, ordinal) => {
+                const entry = toolEntries.get(message);
+                return entry === undefined ? undefined : `${entry}:${ordinal}`;
+            });
         this.renderedGroups = rendered.groups;
+        this.toolDetails = rendered.hasToolDetails;
         this.entryIds = projection?.entries.flatMap(entry => entry.messages.map(() => entry.sourceEntry.id)) ?? [];
         this.body.clear();
         this.body.addChild(rendered.content);
@@ -203,5 +231,5 @@ export class NativePane {
         return { entryId: lastId, offset: 0, followEnd: this.scroll.isFollowingEnd };
     }
     detach(): void { this.unsubscribe?.(); this.unsubscribe = undefined; this.session = undefined; }
-    dispose(): void { this.activity.dispose(); this.detach(); this.history = undefined; this.renderedGroups = []; this.entryIds = []; this.body.clear(); }
+    dispose(): void { this.activity.dispose(); this.detach(); this.history = undefined; this.renderedGroups = []; this.entryIds = []; this.savedToolExpansion.clear(); this.transientToolExpansion = new WeakMap(); this.body.clear(); }
 }

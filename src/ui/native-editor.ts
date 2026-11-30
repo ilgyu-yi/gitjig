@@ -1,6 +1,7 @@
 import { CustomEditor, getSelectListTheme } from '@earendil-works/pi-coding-agent';
-import { KeybindingsManager, TUI_KEYBINDINGS, setKeybindings, getKeybindings, type KeybindingDefinitions, type KeybindingsConfig, type TUI, type SlashCommand } from '@earendil-works/pi-tui';
+import { KeybindingsManager, TUI_KEYBINDINGS, setKeybindings, getKeybindings, fuzzyFilter, type KeybindingDefinitions, type KeybindingsConfig, type TUI, type SlashCommand } from '@earendil-works/pi-tui';
 import { reachableCompletionCancelKeys } from '../app/keybindings.js';
+import { commandNameKeys } from './command-input.js';
 export const nativeHostDefinitions: KeybindingDefinitions = { ...TUI_KEYBINDINGS,
     'app.interrupt': { defaultKeys: 'escape', description: 'Interrupt this response (fixed)' },
     'app.exit': { defaultKeys: 'ctrl+d', description: 'Leave with an empty editor (fixed)' },
@@ -19,18 +20,31 @@ export function createNativeEditorFactory(config: KeybindingsConfig = {}) {
     const bindings = publicBindings as unknown as ConstructorParameters<typeof CustomEditor>[2];
     return Object.assign((tui: TUI): CustomEditor => new CustomEditor(tui, { borderColor: text => text, selectList: getSelectListTheme() }, bindings), { bindings });
 }
-/** Let original completion choose a bare slash command, then let the host admit it.
- * Native submit stays disabled: it trims/clears before our draft/admission boundary. */
-export function prepareHostEditorSubmit(editor: CustomEditor, data: string, commands: readonly Pick<SlashCommand, 'name'>[]): boolean {
+/** Confirm through Pi once, preserve its insertion, and report whether the host should submit.
+ * Native submit stays disabled: draft ownership and execution admission belong to the host. */
+export function handleHostEditorConfirmation(editor: CustomEditor, data: string, commands: readonly Pick<SlashCommand, 'name'>[]): boolean {
+    const keys = getKeybindings(), submit = keys.matches(data, 'tui.input.submit');
     if (!editor.isShowingAutocomplete())
-        return true;
+        return submit;
+    if (!keys.matches(data, 'tui.select.confirm'))
+        return false;
     const text = editor.getExpandedText(), cursor = editor.getCursor();
     const command = !text.includes('\n') && /^\/[^\s/]*$/u.test(text.trimStart()) && cursor.line === 0 && cursor.col === text.length;
     if (!editor.disableSubmit)
         throw new Error('Host editor submission requires preserved native draft');
-    editor.handleInput(data);
+    const onChange = editor.onChange;
+    let notified = false;
+    if (onChange) editor.onChange = value => { notified = true; onChange(value); };
+    try { editor.handleInput(data); }
+    finally { if (onChange) editor.onChange = onChange; }
     const completed = editor.getExpandedText();
-    return command && !editor.isShowingAutocomplete() && completed !== text && commands.some(entry => '/' + entry.name === completed.trim());
+    // Pi's slash-name confirmation falls through to disabled submit without onChange.
+    // Other completions already notify. Persist each changed insertion exactly once.
+    if (!notified && completed !== text) onChange?.(completed);
+    if (!submit || !command || editor.isShowingAutocomplete() || completed === text)
+        return false;
+    const nameQuery = commandNameKeys(text.trimStart().slice(1));
+    return fuzzyFilter([...commands], nameQuery, entry => entry.name).some(entry => '/' + entry.name === completed.trim());
 }
 
 /** Reflect the live public binding, including application reloads. */

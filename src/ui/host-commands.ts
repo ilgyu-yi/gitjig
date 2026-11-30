@@ -1,5 +1,5 @@
 import { commandNameKeys } from './command-input.js';
-import { CombinedAutocompleteProvider, type AutocompleteItem, type AutocompleteProvider, type SlashCommand } from '@earendil-works/pi-tui';
+import { CombinedAutocompleteProvider, fuzzyFilter, type AutocompleteItem, type AutocompleteProvider, type SlashCommand } from '@earendil-works/pi-tui';
 import { uiText, type MessageId, type UiLocale } from './i18n.js';
 import type { DelegatedRecovery } from './recorded-delegated-result.js';
 export type HostCommandOutcome = 'completed' | 'cancelled' | 'started';
@@ -8,7 +8,19 @@ export interface HostCommandContext {
     delegatedSetupGuard?: () => void;
     acknowledgeSubmission?: () => void;
     runtimeSetupFocus?: 'context' | 'image';
+    requestSetupCurrent?: () => boolean;
+    goalSetupCurrent?: () => boolean;
+    /** One focused answer submission, never retained-request or setup consent. */
+    submittedGoalAnswer?: Readonly<{
+        goalId: string;
+        revision: number;
+        inputId: string;
+        fingerprint: string;
+        isCurrent(): boolean;
+    }>;
     modelSelectionGuard?: () => void;
+    modelSelectionNotice?: 'retained-input';
+    accountSetupReview?: true;
     submission?: Readonly<{
         conversationId: string;
         text: string;
@@ -18,6 +30,8 @@ export interface HostCommandContext {
 export type HostCommandExecutor = (command: string, target: string, context?: HostCommandContext) => Promise<HostCommandOutcome>;
 export interface HostCommand extends Omit<SlashCommand, 'description'> {
     descriptionId: Extract<MessageId, `command.description.${string}`>;
+    /** Fixed, registered routes that can be selected without replacing a draft. */
+    discoveryActions?: readonly { argument: string; descriptionId: Extract<MessageId, `command.description.${string}`> }[];
     /** Pure grammar check. Availability and authority belong to the handler. */
     acceptsArgument?(argument: string): boolean;
     /** The first successfully opened inspection fulfills this typed invocation. */
@@ -72,6 +86,7 @@ export class HostCommands {
         this.autocomplete = this.autocompleteFor(() => 'en');
     }
     autocompleteFor(locale: () => UiLocale): AutocompleteProvider {
+        const commands = this.commands;
         const provider = (current: UiLocale) => {
             const existing = this.nativeAutocomplete.get(current);
             if (existing)
@@ -104,7 +119,15 @@ export class HostCommands {
                     queryLines[line] = (lines[line] ?? '').slice(0, offset) + '/' + normalized + (lines[line] ?? '').slice(column);
                     queryColumn = offset + 1 + normalized.length;
                 }
-                const found = await original.getSuggestions(queryLines, line, queryColumn, { ...options, force: false });
+                let found = await original.getSuggestions(queryLines, line, queryColumn, { ...options, force: false });
+                // Descriptions aid discovery without creating command aliases or argument completion.
+                if (!found && lines.length === 1 && column === (lines[line]?.length ?? 0) && match && match[1]) {
+                    const described = fuzzyFilter([...commands], match[1], command => uiText(language, command.descriptionId));
+                    if (described.length) found = {prefix: text, items: described.map(command => ({
+                        value: command.name, label: command.name,
+                        description: uiText(language, command.descriptionId),
+                    }))};
+                }
                 if (!found || options.signal.aborted || locale() !== language)
                     return null;
                 const prefix = translate ? text : found.prefix;

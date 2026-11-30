@@ -10,6 +10,7 @@ import {registryWorld, workLedger} from '../controller/change-registry-fixture.m
 import {managedWorld} from './managed-change-fixture.mjs';
 
 // Controlled presentation input; this is not evidence of actual checks or review.
+const noRetainedChanges = {availability:'recorded',entries:[],total:0,omitted:0};
 const result = overrides => ({
     workId:'original-work', projectId:'P', request:'Keep the requested behavior', requestTruncated:false,
     registeredSourceRoot:'/project', state:'BLOCKED', recordedPhase:'CHECKED', reviewReady:false,
@@ -113,12 +114,13 @@ function deliveryReads(view) {
     return {
         inspectDeliveryWork: () => ({workId:view.workId,projectId:view.projectId,sourceRoot:view.registeredSourceRoot,fingerprint:'original-work'}),
         listIntegrations: () => ({operations:[]}),
+        listMerges: () => ({operations:[]}),
     };
 }
 
 test('a read-only result host can compare earlier checks without offering execution actions', async () => {
     const locale = 'en', action = uiText(locale,'result.check.caseValuesAction');
-    const original = result({replanKind:'check', checks:{availability:'not-planned',entries:[],total:null,omitted:0}});
+    const original = result({changes:noRetainedChanges, replanKind:'check', checks:{availability:'not-planned',entries:[],total:null,omitted:0}});
     const failure = {checkId:'earlier-check',receiptId:'earlier-receipt',failures:{assertionIds:[],caseIds:['exact-case'],omitted:0}};
     const comparisons = [{id:'exact-case',expected:{kind:'return',value:'expected answer'},observed:{kind:'return',value:'prior answer'}}];
     let count = 0, canCompare = true;
@@ -162,7 +164,7 @@ test('a read-only result host can compare earlier checks without offering execut
 
 for(const [locale,scenario] of [['en','resume'],['ko','resume'],['en','live'],['en','allowance'],['en','archived'],['en','drift']])
 test(locale+' retained delivered result offers the same feedback resume route · '+scenario,async()=>{
-    const held=result({state:'DELIVERED',recordedPhase:'REVIEW_READY',heldDirections:{entries:[],omitted:1}});
+    const held=result({changes:noRetainedChanges,state:'DELIVERED',recordedPhase:'REVIEW_READY',heldDirections:{entries:[],omitted:1}});
     const budget={execution:{limit:4,consumed:scenario==='allowance'?4:1,reserved:0},resolution:{limit:4,consumed:1,reserved:0}};
     const heading=locale==='ko' ? '이전 검토 준비 결과가 보존되어 있습니다. 후속 요청은 독립 평가를 기다리고 있습니다.'
         : 'Earlier review-ready result retained. Follow-up directions await independent assessment.';
@@ -176,6 +178,7 @@ test(locale+' retained delivered result offers the same feedback resume route ·
                 conversationId:'original-owner',sourceConversationId:'original-owner',...budget}),
             inspectConversation:()=>({archived,deleted:false}),
             hasLiveChangeOperation:()=>scenario==='live',
+            inspectWorkAllowanceExtension:()=>({snapshot:{workId:held.workId,...budget},unsettled:false}),
             inspectChangeContinuationPrerequisites:()=>({allowanceHold:'execution'})},
         controls:{},locale:()=>locale,isCurrent:()=>true,
         show:async(_title,text,primary)=>{
@@ -204,7 +207,7 @@ test(locale+' retained delivered result offers the same feedback resume route ·
 });
 
 for (const locale of ['en','ko']) test(locale+' accepted plan result opens only the current original resume review', async () => {
-    const plan = result({state:'ACTIVE',recordedPhase:'PLAN_READY'});
+    const plan = result({changes:noRetainedChanges,state:'ACTIVE',recordedPhase:'PLAN_READY'});
     let current=plan, selection='resume', views=0, live=false;
     const actions=[];
     const label=uiText(locale,'result.reviewResume');
@@ -325,7 +328,7 @@ for (const kind of ['scope','check']) test(`live result keeps recorded ${kind} e
 });
 
 test('sole original work inspection refuses changed result evidence before navigation', async () => {
-    const original=result({state:'ACTIVE',recordedPhase:'BLOCKED',blocked:['Original failure']});
+    const original=result({changes:noRetainedChanges,state:'ACTIVE',recordedPhase:'BLOCKED',blocked:['Original failure']});
     let current=original;
     const host={
         controller:{
@@ -351,7 +354,7 @@ test('sole original work inspection refuses changed result evidence before navig
 
 test('accepted plan with exhausted required allowance routes to its original work and fences drift', async () => {
     const execution = {limit:3, consumed:3, reserved:0}, resolution = {limit:8, consumed:2, reserved:0};
-    const recorded = result({state:'ACTIVE',recordedPhase:'PLAN_READY',sharedAllowance:{execution,resolution}});
+    const recorded = result({changes:noRetainedChanges,state:'ACTIVE',recordedPhase:'PLAN_READY',sharedAllowance:{execution,resolution}});
     const recovery = uiText('en','result.recovery'), resume = uiText('en','result.reviewResume');
     const holdLabel = 'Before resuming, choose ' + uiText('en','workRecovery.execution');
     const calls = [], selections = [];
@@ -435,7 +438,8 @@ test('delegated result choices distinguish separate assignments to the same conv
         },
         async show(_title, text, action) {
             assert.match(text, /Original result result-2/);
-            assert.match(text, /continue assignment sameprefix-2/);
+            // Assignment identity remains readable when current recovery is unavailable.
+            assert.match(text, /Original assignment sameprefix-2/);
             await action.run();
         },
         async execute(command, target) { opened.push([command, target]); return 'completed'; },

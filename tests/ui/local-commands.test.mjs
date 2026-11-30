@@ -105,6 +105,12 @@ test('Git summary distinguishes staged and unstaged changes, conflicts and renam
  assert.ok(summary.includes('Staged renamed: "new\\nname" ← "old\\u009b31m"'));
  assert.match(summary,/Conflict: "conflict.txt"/);assert.match(summary,/Untracked: "untracked.txt"/);
  assert.doesNotMatch(summary,/[\x1b\x9b]/);assert.match(summary,/Ignored files and submodule contents are outside/);
+ const korean=localGitSummary(view,'ko').split('\n\nOriginal observation')[0];
+ assert.match(korean,/로컬 Git 변경 내역/);assert.match(korean,/스테이징 수정 · 미스테이징 수정: "both.txt"/);
+ assert.ok(korean.includes('스테이징 이름 변경: "new\\nname" ← "old\\u009b31m"'));
+ assert.match(korean,/충돌: "conflict.txt"/);assert.match(korean,/미추적: "untracked.txt"/);
+ assert.doesNotMatch(korean,/Local Git changes|Next:|[\x1b\x9b]/);
+ assert.equal(localGitSummary(view,'ko').split('\n\nOriginal observation')[1],localGitSummary(view).split('\n\nOriginal observation')[1]);
  const oversized=localGitSummary({...view,changes:[{kind:'tracked',index:'M',worktree:'.',path:'x'.repeat(30000)},...Array.from({length:105},(_,i)=>({kind:'tracked',index:'M',worktree:'.',path:'file'+i}))]});
  assert.match(oversized,/Value too long for summary/);assert.match(oversized,/more entries/);assert.match(oversized,/Details exceed the display limit/);assert.ok(oversized.length<65536);assert.doesNotMatch(oversized,/No staged/);
 });

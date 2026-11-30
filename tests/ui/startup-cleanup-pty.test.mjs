@@ -89,9 +89,9 @@ test('terminal routes legacy held startup through exact work recovery and explic
     const steps = [
         {wait: 'Blocked: execution or input cleanup is unresolved', send: '/ready\x1b\r'},
         {wait: 'Next step · Inspect original work and cleanup before retrying or withdrawing requests', send: '\r'},
-        {wait: 'Work recovery · #W · QUARANTINED', send: 'Review failed startup cleanup\r'},
+        {wait: 'Work recovery · QUARANTINED · #W', send: 'Review failed startup cleanup\r'},
         {wait: 'Open confirmation', send: '\x1b'},
-        {wait: 'Work recovery · #W · QUARANTINED', send: 'Review failed startup cleanup\r'},
+        {wait: 'Work recovery · QUARANTINED · #W', send: 'Review failed startup cleanup\r'},
         {wait: 'Open confirmation', mutations: [{sql: "UPDATE budgets SET lim=lim+1 WHERE lineage='W' AND kind='execution'"}], send: '\r'},
         {wait: 'Cleanup evidence changed. Review the current evidence', queries: [
             {sql: "SELECT phase FROM runs WHERE id='R'", rows: [['UNKNOWN']]},

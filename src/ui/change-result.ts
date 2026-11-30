@@ -86,9 +86,10 @@ export function showsPendingResultFollowup(result: ChangeResultView): boolean {
 
 /** Readable recorded output. This view neither probes files nor delivers a candidate. */
 export function changeResultText(result: ChangeResultView, locale: UiLocale, fromWork = false, comparisonAvailable = false,
-    { live, allowanceHold, directRecovery, deliveryAvailable, saveHistoryAvailable, deliveryHistoryAvailable, heldResumeAvailable }: {
+    { live, allowanceHold, directRecovery, deliveryAvailable, preparedDeliveryAvailable, saveHistoryAvailable, deliveryHistoryAvailable, mergeHistoryAvailable, heldResumeAvailable }: {
         live?: boolean; allowanceHold?: ContinuationAllowanceHold; directRecovery?: boolean; deliveryAvailable?: boolean; saveHistoryAvailable?: boolean;
-        deliveryHistoryAvailable?: boolean; heldResumeAvailable?: boolean;
+        preparedDeliveryAvailable?: boolean;
+        deliveryHistoryAvailable?: boolean; mergeHistoryAvailable?: boolean; heldResumeAvailable?: boolean;
     } = {}): string {
     // Leave space for every section within InspectionDetails' 65,536-character bound.
     // Omit whole entries rather than corrupting a path or evidence identity.
@@ -170,13 +171,15 @@ export function changeResultText(result: ChangeResultView, locale: UiLocale, fro
         '', uiText(locale, 'result.next'),
         historicalCriteriaHold ? workflowCriteriaNextAction(locale, historicalCriteriaHold, result.workId)
             : cancelled ? recoveryRoute : result.reviewReady
-            ? deliveryAvailable ? uiText(locale, 'result.nextReadyActions')
+            ? preparedDeliveryAvailable ? uiText(locale, 'result.nextPreparedDelivery', {action: uiText(locale, 'result.preparedDelivery')})
+                : deliveryAvailable ? uiText(locale, 'result.nextReadyActions')
                 : fromWork ? uiText(locale, 'result.nextReadyFromWork') : uiText(locale, 'result.nextReady', { id: result.workId })
             : live ? uiText(locale, 'workRecovery.live') + '\n' + recoveryRoute
                 : heldResumeAvailable ? uiText(locale, 'result.nextHeldResume', {action: uiText(locale, 'result.reviewResume')})
                 : acceptedPlan && !allowanceHint ? uiText(locale, result.verificationReplanAccepted ? 'result.nextAcceptedVerificationPlan' : 'result.nextAcceptedPlan') : recoveryRoute,
         ...(saveHistoryAvailable ? [uiText(locale, 'result.nextSaveHistory', {action: uiText(locale, 'save.workHistory')})] : []),
         ...(deliveryHistoryAvailable ? [uiText(locale, 'result.nextDeliveryHistory', {action: uiText(locale, 'result.deliveryHistory')})] : []),
+        ...(mergeHistoryAvailable ? [uiText(locale,'result.nextMergeHistory',{action:uiText(locale,'result.mergeHistory')})] : []),
     ];
     const entries = (items: string[], alreadyOmitted = 0, budget = 6000) => {
         let length = 0, omitted = alreadyOmitted;

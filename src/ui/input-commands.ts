@@ -45,6 +45,7 @@ export function isClosedRoleFeedback(input: RetainedInput | undefined): boolean 
 function inputStatus(input: RetainedInput, continuation?: InterruptedContinuation) {
     if (continuation?.inputId === input.inputId)
         return continuation.state === 'exhausted' ? 'input.recoveryAllowanceRequired' : 'input.recoveryUnsent';
+    if (input.exhaustedGoalWorkId) return 'input.recoveryAllowanceRequired';
     if (input.waitDelivery) return 'input.recoveryWaitDelivery';
     if (isClosedRoleFeedback(input)) return 'input.recoveryFeedback';
     if (input.interruptedBoundary === 'captureChanged') return 'input.recoveryCaptureChanged';
@@ -173,7 +174,7 @@ export async function reviewConversationInputs(host: RetainedInputHost, target: 
         const canContinue = continuation?.state === 'ready' ? continuation : undefined;
         const runtimeChanged = continuation?.state === 'runtime-changed' ? continuation : undefined;
         const feedback = isClosedRoleFeedback(input);
-        const exhaustedWork = interruptedAllowance?.workId ?? input.exhaustedRetryWorkId;
+        const exhaustedWork = interruptedAllowance?.workId ?? input.exhaustedRetryWorkId ?? input.exhaustedGoalWorkId;
         const canRetry = !exhaustedWork && (!!canContinue || input.eligible && input.retryEligible !== false);
         const configureRuntime = host.configureRuntime;
         const needsRuntime = () => !!configureRuntime && (!!runtimeChanged || canRetry &&
@@ -190,13 +191,14 @@ export async function reviewConversationInputs(host: RetainedInputHost, target: 
         const focusedRepair = runtimeRepair();
         const scopeChanged = input.interruptedBoundary === 'captureChanged' || input.interruptedBoundary === 'protectionChanged';
         const verifiesProjectCapture = !!canContinue && !!host.controller.inspectConversation(target).projectId;
-        const openActions = input.eligible || !!canContinue || !!interruptedAllowance || !!runtimeChanged && !!configureRuntime;
+        const openActions = input.eligible || !!canContinue || !!exhaustedWork || !!runtimeChanged && !!configureRuntime;
         const originalWork = !openActions &&
             (input.state === 'RECONCILIATION_REQUIRED' || input.legacyHistory === 'held') ? input.workId : undefined;
         const attemptedWork = exhaustedWork ?? ((input.interrupted || input.interruptedBoundary) ? input.workId : undefined);
         const directWork = input.blockingWorkIds.length === 0 ? originalWork : undefined;
         const workRoutes = input.blockingWorkIds.map(id => '/work ' + id);
-        const next = exhaustedWork ? t('input.recoveryAllowanceNext') :
+        const next = input.queuedGoalContinuation ? t(input.exhaustedGoalWorkId ? 'input.goalAllowanceNext' : 'input.goalResumeNext') :
+            exhaustedWork ? t('input.recoveryAllowanceNext') :
             runtimeChanged ? t('input.recoveryBinding.runtimeNext') : needsRuntime() ? t('input.recoveryRuntimeNext') :
             needsModel() ? t('input.recoveryModelNext') :
             focusedRepair ? t('input.recoveryRuntimeRepairNext', { action: t(focusedRepair.action.label) }) :
@@ -221,7 +223,7 @@ export async function reviewConversationInputs(host: RetainedInputHost, target: 
             `${t('input.recoveryDiagnostic')}\n${diagnostic ? quoteText(inputDeliveryDiagnostic(diagnostic, locale)) : t('input.recoveryNoFailure')}`,
             `${t('input.recoveryRequest')}\n${input.text === null ? '—' : quoteText(input.text)}`,
             ...(previousFailure ? [`${t('input.recoveryPreviousFailure')}\n${quoteText(previousFailure)}`] : []),
-            `${t('input.recoveryDetails')}\n${canContinue || scopeChanged ? '' : quoteText(input.explanation) + '\n'}${t('input.recoveryReference', {
+            `${t('input.recoveryDetails')}\n${canContinue || scopeChanged || input.queuedGoalContinuation ? '' : quoteText(input.explanation) + '\n'}${t('input.recoveryReference', {
                 input: quoteText(input.inputId), work: input.workId ? quoteText(input.workId) : '—',
                 run: input.runId ? quoteText(input.runId) : '—',
             })}`,
@@ -282,6 +284,7 @@ export async function reviewConversationInputs(host: RetainedInputHost, target: 
         const observed = continuation && action && action !== noChanges
             ? await refreshReview() : { input: fresh(), continuation };
         if (observed.input.exhaustedRetryWorkId !== input.exhaustedRetryWorkId ||
+            observed.input.exhaustedGoalWorkId !== input.exhaustedGoalWorkId ||
             !isDeepStrictEqual(observed.continuation, continuation)) {
             returnToReview = observed;
             continue;

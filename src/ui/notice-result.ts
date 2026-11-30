@@ -27,6 +27,34 @@ export function recordedGovernedOutcome(phase: string, reviewReady: boolean, unc
         phase === 'REVIEW_READY' && reviewReady ? 'delegated.ready' : 'delegated.partial');
 }
 
+export function isGovernedSettlementUnconfirmed(state: unknown): boolean {
+    return state === 'UNKNOWN' || state === 'QUARANTINED';
+}
+
+/** Interpret the saved observation without consulting current work or formatting its raw details. */
+export function recordedGovernedObservation(body: Record<string, unknown>, locale: UiLocale) {
+    if (body.kind !== 'governed-work-observation/v1' || !identity(body.workId) ||
+        typeof body.phase !== 'string' || typeof body.reviewReady !== 'boolean') return;
+    const summary = record(body.recordedResult);
+    const matchingSummary = summary?.workId === body.workId && summary.recordedPhase === body.phase ? summary : undefined;
+    const settlementUnconfirmed = isGovernedSettlementUnconfirmed(body.state) || isGovernedSettlementUnconfirmed(matchingSummary?.state);
+    return { matchingSummary, settlementUnconfirmed,
+        outcome: recordedGovernedOutcome(body.phase, body.reviewReady, settlementUnconfirmed, locale) };
+}
+
+export function recordedOrdinaryOutcome(body: Record<string, unknown>, locale: UiLocale): string | undefined {
+    if (body.kind !== undefined || body.operationId !== undefined || !identity(body.runId) ||
+        !ordinaryStatuses.has(body.status) || !identity(body.cleanup)) return;
+    const status = body.status as ConversationTurnResult['status'];
+    const clean = hasCleanCleanup(body.cleanup);
+    const contradictsDelivery = status === 'delivered' && (
+        (typeof body.failure === 'string' && !!body.failure.trim()) ||
+        record(body.answer)?.state === 'unavailable' || record(body.coordinatorReport)?.state === 'unavailable');
+    if (clean && contradictsDelivery) return uiText(locale, 'notice.outcomeUnavailable');
+    return status === 'unavailable' && clean
+        ? uiText(locale, 'notice.responseUnavailable') : responseOutcome({status, cleanup: body.cleanup}, locale);
+}
+
 /** The summary describes the captured publication and links to existing inspection only. */
 export function noticeResultPresentation(publication: PublishedNoticeResult, locale: UiLocale, continuation?: string) {
     const body = record(publication.result);
@@ -37,14 +65,14 @@ export function noticeResultPresentation(publication: PublishedNoticeResult, loc
     const notes: string[] = [];
     let reason: unknown;
     if (body && work && body.workId === work && (body.conversationId === undefined || body.conversationId === publication.conversationId)) {
-        if (body.kind === 'governed-work-observation/v1' && typeof body.phase === 'string' && typeof body.reviewReady === 'boolean') {
-            const summary = record(body.recordedResult);
-            const matchingSummary = summary?.workId === work && summary.recordedPhase === body.phase ? summary : undefined;
-            const unknown = body.state === 'UNKNOWN' || matchingSummary?.state === 'UNKNOWN';
-            outcome = recordedGovernedOutcome(body.phase, body.reviewReady, unknown, locale);
+        const governed = recordedGovernedObservation(body, locale);
+        const ordinary = body.conversationId === publication.conversationId ? recordedOrdinaryOutcome(body, locale) : undefined;
+        if (governed) {
+            const {matchingSummary, settlementUnconfirmed} = governed;
+            outcome = governed.outcome;
             const reset = matchingSummary?.providerUsageLimitReset;
             const affectedRole = providerUsageLimitRole(matchingSummary?.providerUsageLimitRole);
-            const quota = !unknown && body.phase === 'BLOCKED' && !body.reviewReady && (reset === null || validProviderReset(reset))
+            const quota = !settlementUnconfirmed && body.phase === 'BLOCKED' && !body.reviewReady && (reset === null || validProviderReset(reset))
                 ? recordedQuotaPresentation(reset, work, locale, affectedRole) : undefined;
             const blockers = matchingSummary?.blocked ?? body.blocked;
             if (quota)
@@ -58,24 +86,21 @@ export function noticeResultPresentation(publication: PublishedNoticeResult, loc
             if (identity(clarification?.outputId) && typeof count === 'number' && Number.isSafeInteger(count) && count > 0)
                 notes.push(uiText(locale, 'result.planningClarification', {count}),
                     uiText(locale, 'result.planningClarificationSource', {id:clarification.outputId}));
-            const guidance = unknown || quota ? '' : summaryLine(matchingSummary?.nextAction ?? body.nextAction);
+            const guidance = settlementUnconfirmed || quota ? '' : summaryLine(matchingSummary?.nextAction ?? body.nextAction);
             if (guidance)
                 notes.push(uiText(locale, 'result.recordedNextAction', {action: guidance}));
-        } else if (body.kind === undefined && body.operationId === undefined && body.conversationId === publication.conversationId && identity(body.runId) &&
-            ordinaryStatuses.has(body.status) && identity(body.cleanup)) {
-            const status = body.status as ConversationTurnResult['status'];
-            const clean = hasCleanCleanup(body.cleanup);
-            const contradictsDelivery = status === 'delivered' && (
-                (typeof body.failure === 'string' && !!body.failure.trim()) ||
-                record(body.answer)?.state === 'unavailable' || record(body.coordinatorReport)?.state === 'unavailable');
-            if (!clean || !contradictsDelivery)
-                outcome = status === 'unavailable' && clean
-                    ? uiText(locale, 'notice.responseUnavailable') : responseOutcome({status, cleanup: body.cleanup}, locale);
+        } else if (ordinary) {
+            outcome = ordinary;
             reason = body.failure;
         } else if (body.kind === undefined && body.runId === undefined && identity(body.operationId) && effectPhases.has(body.phase)) {
             command = `/repo operation ${body.operationId} ${work}`;
             if (body.phase === 'CONFIRMED' && body.observedOutcome !== 'unknown') {
                 outcome = uiText(locale, 'notice.operationConfirmed');
+            } else if (body.phase === 'RESERVED' && body.transportOutcome === null && record(body.ownerHandoff)) {
+                outcome = uiText(locale, 'merge.record.awaitOwner');
+            } else if (body.phase === 'REFUSED' && body.transportOutcome === null && identity(record(body.sourceAdvanceRequired)?.runId)) {
+                outcome = uiText(locale, 'merge.record.sourceAdvance');
+                notes.push(uiText(locale, 'merge.record.sourceAdvanceGuide'));
             } else {
                 outcome = uiText(locale, body.phase === 'REFUSED' ? 'notice.operationRefused' : 'notice.operationUnconfirmed');
             }

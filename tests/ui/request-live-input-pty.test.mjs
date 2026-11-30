@@ -56,35 +56,27 @@ for(const {locale,postReceipt=false,retainAtSettlement=false} of [
     const hold=path.join(root,'hold-next'),entered=path.join(root,'next-entered'),release=path.join(root,'next-release'),released=path.join(root,'next-released'),guard=path.join(root,'hold.mjs');
     const originalJoined=path.join(root,'original-joined'),retainedText='Request sent while the original response is finalizing';
     await fs.writeFile(guard,`import fs from 'node:fs/promises';
-import {ApplicationModels} from ${JSON.stringify(pathToFileURL(path.resolve(path.dirname(cli),'../app/models.js')).href)};
 import {Interactions} from ${JSON.stringify(pathToFileURL(path.resolve(path.dirname(cli),'../controller/interaction.js')).href)};
-const original=ApplicationModels.prototype.resolve;
-ApplicationModels.prototype.resolve=async function(...args){
- if(${postReceipt}||!await fs.access(${JSON.stringify(hold)}).then(()=>true,()=>false))return original.apply(this,args);
- await fs.writeFile(${JSON.stringify(entered)},'entered');
- while(!await fs.access(${JSON.stringify(release)}).then(()=>true,()=>false))await new Promise(r=>setTimeout(r,10));
- const result=await original.apply(this,args);await fs.writeFile(${JSON.stringify(released)},'released');return result;
-};
-${postReceipt?`const {Controller}=await import(${JSON.stringify(pathToFileURL(path.resolve(path.dirname(cli),'../controller/controller.js')).href)});
+import {Controller} from ${JSON.stringify(pathToFileURL(path.resolve(path.dirname(cli),'../controller/controller.js')).href)};
 const enqueue = Controller.prototype.queueConversationInputWithContext;
 Controller.prototype.queueConversationInputWithContext = async function (...args) {
- const receipt = await enqueue.apply(this,args);
- if(args[0].mode==='steer'){
-  await fs.writeFile(${JSON.stringify(entered)},this.store.one('SELECT state FROM conversation_inputs WHERE id=?',receipt.inputId).state);
+ const additional=args[0].mode==='steer';
+ const held=!${postReceipt}&&(${retainAtSettlement}?args[0].text===${JSON.stringify(retainedText)}:
+  additional&&await fs.access(${JSON.stringify(hold)}).then(()=>true,()=>false));
+ if(held){
+  await fs.writeFile(${JSON.stringify(entered)},'before durable admission');
   while(!await fs.access(${JSON.stringify(release)}).then(()=>true,()=>false))await new Promise(r=>setTimeout(r,10));
   await fs.writeFile(${JSON.stringify(released)},'released');
  }
- return receipt;
-};`:''}
-${retainAtSettlement?`const {Controller}=await import(${JSON.stringify(pathToFileURL(path.resolve(path.dirname(cli),'../controller/controller.js')).href)});
-const enqueue=Controller.prototype.queueConversationInputWithContext;
-Controller.prototype.queueConversationInputWithContext=async function(...args){
- if(args[0].text===${JSON.stringify(retainedText)}){
-  await fs.writeFile(${JSON.stringify(entered)},'before durable admission');
+ const receipt = await enqueue.apply(this,args);
+ if(${postReceipt}&&additional){
+  await fs.writeFile(${JSON.stringify(entered)},this.store.one('SELECT state FROM conversation_inputs WHERE id=?',receipt.inputId).state);
   while(!await fs.access(${JSON.stringify(release)}).then(()=>true,()=>false))await new Promise(r=>setTimeout(r,10));
  }
- return enqueue.apply(this,args);
+ if(${postReceipt}&&additional)await fs.writeFile(${JSON.stringify(released)},'released');
+ return receipt;
 };
+${retainAtSettlement?`
 const run=Controller.prototype.runConversation;
 let calls=0;
 Controller.prototype.runConversation=async function(...args){
@@ -107,7 +99,7 @@ Interactions.prototype.deliverNotices = async function(conversationId) {
     const observation=path.join(root,'current'),output=path.join(root,'terminal'),config=path.join(root,'config.json');
     const copy=locale==='ko'?{waiting:'모델 응답 기다리는 중',writing:'응답 작성 중',cancelled:'요청 준비 취소됨',stopping:'요청 중단 중',finishing:'응답 결과 정리 중',complete:'응답 완료',hint:'Enter 현재 응답에 추가'}:
         {waiting:'Waiting for model response',writing:'Writing response',cancelled:'Request preparation cancelled',stopping:'Stopping request',finishing:'Finalizing response',complete:'Response complete',hint:'ctrl+t add to current response'};
-    const prepare=uiText(locale,'input.concurrentStage',{stage:uiText(locale,postReceipt?'input.stage.routing':'input.stage.model')});
+    const prepare=uiText(locale,'input.concurrentStage',{stage:uiText(locale,postReceipt?'input.stage.routing':'input.stage.context')});
     const cancelling=uiText(locale,'input.concurrentStage',{stage:uiText(locale,postReceipt?'input.stoppingReceived':'input.cancelling')});
     const responseInterrupt=uiText(locale,'activity.interrupt').replace(/^ · /u,'');
     const sendInterrupt=uiText(locale,postReceipt?'footer.stopReceivedSend':'footer.cancelSend');

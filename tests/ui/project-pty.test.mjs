@@ -104,7 +104,7 @@ for (const locale of ['en', 'ko']) test(`goal-held project switch can open the e
         step(tr('project.title',{project:'P'}),'\x1b[B\r'),
         step(held,retry+'\r'),
         step(tr('error.projectRetryHeld'),tr('error.goal')+'\r'),
-        step(tr('goal.menu',{state:tr('goal.state.READY'),objective}),'\x1b'),
+        step(tr('goal.overviewTitle',{state:tr('goal.state.READY')}),'\x1b'),
         step(destination,tr('error.independentSelectedProject',{project:'Q'})+'\r'),
         {...step(tr('newConversation.opened',{project:'Q'}),'\x07q'),assertDraft:'',queries:[
             ...unchanged,

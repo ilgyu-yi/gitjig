@@ -131,9 +131,13 @@ export async function withInstalledManagedFixture(t, {runtime, shared, built, ma
         await fs.writeFile(modelFile, JSON.stringify({providers: {'installed-managed': {api: 'openai-completions', baseUrl: 'http://127.0.0.1:' + server.address().port + '/v1', apiKey: 'OWNED_SCRIPTED_ONLY', models: [{id: 'original'}, {id: 'future'}]}}}), {mode: 0o600});
         await cli(['models', 'configure', '--file', modelFile], 'models');
         await cli(['models', 'default', '--provider', 'installed-managed', '--model', 'future'], 'future-default');
-        const terminal = async (label, steps, timeoutSeconds = 12, args = []) => {
+        const terminal = async (label, steps, timeoutSeconds = 12, args = [], {preload, columns, rows, locale} = {}) => {
             const file = path.join(root, label + '.json');
-            await fs.writeFile(file, JSON.stringify({command: [launcher, ...args], env, steps, timeoutSeconds,
+            // Fault injection uses the installed pinned Node and payload directly;
+            // ordinary qualification still traverses the unmodified launcher.
+            const command = preload ? [path.join(home, 'bootstrap/node'), '--import', preload, path.join(payload, 'dist/installation/entry.js'), ...args] : [launcher, ...args];
+            const terminalEnv = {...env, ...(preload ? {TMPDIR: path.join(home, 'artifacts')} : {}), ...(locale ? {LANG: locale, LC_ALL: locale} : {})};
+            await fs.writeFile(file, JSON.stringify({command, env: terminalEnv, steps, timeoutSeconds, columns, rows,
                 expectedInputs: 0, database: path.join(home, 'state/controller.sqlite'), output: file + '.terminal', gracefulShutdownSeconds: 8}), {mode: 0o600});
             const receipt = JSON.parse(await run('/usr/bin/python3', [terminalDriver, file], label, (timeoutSeconds + 12) * 1000));
             assert.equal(receipt.exitCode, 0); assert.equal(receipt.stages, steps.length); assert.equal(receipt.terminalRestored, true);
@@ -145,12 +149,13 @@ export async function withInstalledManagedFixture(t, {runtime, shared, built, ma
             {wait: 'Model: future', send: '/model installed-managed/original\x1b\r'},
             {wait: 'Model: original', send: '/project P\x1b\r'},
             {wait: 'Project selected: P', send: '/setup runtime\x1b\r'},
-            {wait: 'Runtime setup · staged values', send: 'Edit runtime fields\r'},
-            {wait: 'Docker executable', send: runtime.dockerBinary + '\r'},
-            {wait: 'Docker context', send: runtime.dockerContext + '\r'},
-            {wait: 'Runtime image', send: runtime.image + '\r'},
-            {wait: 'Docker configuration directory', send: runtime.dockerConfigDirectory + '\r'},
-            {wait: 'Runtime setup · staged values', send: 'Review and save runtime\r'},
+            {wait: 'Runtime setup · staged values', send: 'More runtime options\r'},
+            {wait: 'Runtime setup · staged values · More runtime options', send: 'Edit runtime fields\r'},
+            {wait: 'Docker executable', send: '\x15' + runtime.dockerBinary + '\r'},
+            {wait: 'Docker context', send: '\x15' + runtime.dockerContext + '\r'},
+            {wait: 'Runtime image', send: '\x15' + runtime.image + '\r'},
+            {wait: 'Docker configuration directory', send: '\x15' + runtime.dockerConfigDirectory + '\r'},
+            {wait: 'Runtime setup · staged values · More runtime options', send: 'Review and save runtime\r'},
             {wait: 'Review runtime setup before applying', send: '\r'},
             {wait: 'Explicit runtime setup action', send: 'Save and apply runtime\r'},
             {wait: 'Runtime saved and applied for subsequent operations', queries: empty, send: '\x15/quit\x1b\r'}
@@ -173,6 +178,7 @@ export async function withInstalledManagedFixture(t, {runtime, shared, built, ma
         for (const name of await fs.readdir(path.join(home, 'state/runtime'))) if (name.endsWith('.json'))
             assert.equal(JSON.parse(await fs.readFile(path.join(home, 'state/runtime', name), 'utf8')).state, 'removed');
         assert.deepEqual(await inventoryTree(payload), manifest.assets);
+        await assert.rejects(fs.access(path.join(user, '.gitjig')), {code: 'ENOENT'}, 'Installed journeys must keep the explicitly selected application home');
         passed = true;
         t.diagnostic(JSON.stringify({root, home, badCandidate, requests: requests.length, ...result}));
     } finally {

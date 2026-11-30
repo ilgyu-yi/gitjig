@@ -12,6 +12,7 @@ import {modelCommands} from '../../dist/ui/model-commands.js';
 import {modelRouteDetails} from '../../dist/ui/model-route-presentation.js';
 import {ApplicationStartup} from '../../dist/app/startup.js';
 import {configurationCommands} from '../../dist/ui/configuration-commands.js';
+import {uiText} from '../../dist/ui/i18n.js';
 async function world(t){const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-model-commands-'))),c=await openController({installationHome:path.join(root,'home')}),accounts=ApplicationAccounts.open(c),models=new ApplicationModels(c),settings=ApplicationSettings.open(c);t.after(async()=>{await c.close();await fs.rm(root,{recursive:true,force:true});});await accounts.configure({providers:{'picker-fixture':{api:'openai-completions',baseUrl:'http://127.0.0.1:9/v1',models:[{id:'alpha',reasoning:true},{id:'beta',reasoning:true}]}}});const a=await models.newConversation(),b=await models.newConversation();c.setDraft({conversationId:a.conversationId,expectedRevision:0,text:'Retain 한국어 draft'});return {root,c,accounts,models,settings,a,b};}
 function host(f,choices=[],extra={}){const shown=[],notices=[],h={controller:f.c,accounts:f.accounts,models:f.models,isCurrent:()=>true,choose:async(_title,rows)=>{const next=choices.shift();if(typeof next==='function')return next(rows);if(next===undefined)return;assert.ok(rows.includes(next),'Missing '+next);return next;},show:async(title,text)=>shown.push({title,text}),notice:text=>notices.push(text),...extra},ui=modelCommands(h),registry=new HostCommands([...ui.commands,...configurationCommands({...h,settings:f.settings,input:async()=>undefined,apply(){},assertPresentationChange(){},commandKey:'ctrl+g'}).map(command=>({...command,run:(...args)=>ui.track(command.run(...args))}))]);return {h,ui,registry,shown,notices,run:(command='/model')=>registry.execute(command,f.a.conversationId)};}
 const choice=(f,id=f.a.conversationId)=>f.c.getConversationModelChoice(id);
@@ -47,6 +48,18 @@ test('navigation during picker or catalogue wait refuses without touching either
  const f=await world(t),before=choice(f);let current=true;const h=host(f,[()=>{current=false;return 'picker-fixture/alpha';}],{isCurrent:()=>current});await assert.rejects(h.run(),/source changed/);assert.deepEqual(choice(f),before);await h.ui.close();
  current=true;const list=f.accounts.models.bind(f.accounts);let enter,release;const began=new Promise(r=>enter=r),gate=new Promise(r=>release=r);f.accounts.models=async(...args)=>{const result=await list(...args);enter();await gate;return result;};const delayed=host(f,[],{isCurrent:()=>current}),pending=delayed.run();await began;current=false;release();await assert.rejects(pending,/source changed/);assert.equal(delayed.shown.length,0);assert.deepEqual(choice(f),before);await delayed.ui.close();
 });
+for(const locale of ['en','ko'])for(const purpose of ['goal','retained-input'])
+test(`model selection names only its actual continuation route · ${locale} · ${purpose}`,async t=>{
+    const f=await world(t),cid=f.a.conversationId;
+    f.c.setConversationLanguage({conversationId:cid,expectedGeneration:0,expectedRevision:0,replyLanguage:locale});
+    const h=host(f);let checks=0;
+    try{
+        assert.equal(await h.registry.execute('/model picker-fixture/alpha',cid,{modelSelectionGuard(){checks++;},
+            ...(purpose==='goal'?{goalSetupCurrent:()=>true}:{modelSelectionNotice:'retained-input'})}),'completed');
+        assert.ok(checks>0);assert.deepEqual(h.notices,[uiText(locale,purpose==='goal'?'model.selected':'input.recoveryModelSelected')]);
+        assert.equal(f.c.store.one('SELECT COUNT(*) n FROM runs').n,0);
+    }finally{await h.ui.close();}
+});
 test('a completed retained-request model choice never posts feedback in a changed language', async t => {
     const f = await world(t), cid = f.a.conversationId;
     const h = host(f);
@@ -57,7 +70,7 @@ test('a completed retained-request model choice never posts feedback in a change
         return receipt;
     };
     try {
-        assert.equal(await h.registry.execute('/model picker-fixture/alpha',cid,{modelSelectionGuard() {}}),'completed');
+        assert.equal(await h.registry.execute('/model picker-fixture/alpha',cid,{modelSelectionGuard() {},modelSelectionNotice:'retained-input'}),'completed');
         assert.equal(choice(f).modelId,'alpha');
         assert.deepEqual(h.notices,[]);
     } finally {

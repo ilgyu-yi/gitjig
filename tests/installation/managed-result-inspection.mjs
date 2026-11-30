@@ -33,7 +33,7 @@ export async function inspectInstalledManagedResult({root, project, workId, view
         {wait:'Saved output · candidate snapshot',...preserved,send:'\r'},
         {wait:'Next step for this result',...preserved,send:'Back to task result\r'},
         {wait:'Open result actions',...preserved,send:'\x1b'},
-        {wait:'INPUT · Conversation idle',...preserved,send:'\x07'},
+        {wait:'INPUT · Project P · Conversation idle',...preserved,send:'\x07'},
         {wait:'Commands · Ctrl+G',...preserved,send:'q'},
     ]);
     const inspectOutput=async(name)=>{
@@ -63,7 +63,7 @@ export async function inspectInstalledManagedResult({root, project, workId, view
         {wait:'Saved output · candidate snapshot',...preserved,send:'\r'},
         {wait:'Next step for this result',...preserved,send:'Back to task result\r'},
         {wait:'Open result actions',...preserved,send:'\x1b'},
-        {wait:'INPUT · Conversation idle',...preserved,send:'\x07'},
+        {wait:'INPUT · Project P · Conversation idle',...preserved,send:'\x07'},
         {wait:'Commands · Ctrl+G',...preserved,send:'q'},
     ]);
     await inspectOutput(reopen);
