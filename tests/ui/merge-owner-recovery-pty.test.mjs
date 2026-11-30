@@ -35,7 +35,7 @@ test('actual terminal separately renews and reauthorizes original with default B
   if(!renewal&&!accept)returned.push(picker);
   if(!renewal||accept)steps.push(picker);
   steps.push({wait:'Owner reason for original PR merge '+mode,send:'Explicit owner '+mode+'\r'},{wait:'Continue to confirmation',send:'\r'},{wait:'Confirm original PR merge '+mode,queries:[unchanged],send:accept?(renewal?'Renew this original PR merge grant':'Reauthorize this unsent original PR merge')+'\r':'\r'});
-  if(accept)steps.push({wait:'Original PR merge '+mode+' retained · prepare and send separately',queries:[unchanged,renewal?renewed:reauthorized],send:'\x1b'});
+  if(accept)steps.push({wait:'Original PR merge '+mode+' retained · prepare the handoff separately',queries:[unchanged,renewal?renewed:reauthorized],send:'\x1b'});
  }
  const back={wait:'Review original merge preparation',queries:[unchanged,renewed,reauthorized],assertDraft:draft,send:'Back\r'};
  returned.push(back);

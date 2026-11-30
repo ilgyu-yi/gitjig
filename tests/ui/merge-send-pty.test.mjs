@@ -7,12 +7,12 @@ import {DatabaseSync} from 'node:sqlite';
 import {subject} from '../controller/merge-controller-fixture.mjs';
 import {execute} from './integration-read-fixture.mjs';
 
-test('actual terminal prepares then separately sends from the refreshed original merge record without losing draft',{timeout:25000},async t=>{
+test('actual terminal prepares and displays the exact read-only GitHub handoff without losing draft',{timeout:25000},async t=>{
  let admission;
  const prematureRequests=[];
  const released=async file=>await fs.readFile(file,'utf8').catch(error=>{if(error.code!=='ENOENT')throw error;return '';})==='release';
  const f=await subject(t,{async intercept({req}){
-  if(admission&&(!await released(admission.prepare)||await released(admission.prepared)&&!await released(admission.send)))
+  if(admission&&(!await released(admission.prepare)||await released(admission.prepared)))
    prematureRequests.push(req.method+' '+req.url);
   if(req.method==='GET'&&req.url==='/repos/owner/repo/pulls/12')await delay(150);
   return false;
@@ -20,15 +20,12 @@ test('actual terminal prepares then separately sends from the refreshed original
  const draft='KEEP 한국어',list='Retained PR merges · opening does not resume or send';
  const spend=amount=>({sql:"SELECT consumed FROM budgets WHERE lineage=? AND kind='execution'",params:[f.workId],rows:[[spent+amount]]});
  const phase=state=>({sql:'SELECT phase FROM effect_operations WHERE id=?',params:[original.operationId],rows:[[state]]});
- const prepareAction='Review original merge preparation',sendAction='Review original merge send';
+ const prepareAction='Review original merge preparation',handoffAction='Review exact GitHub PR handoff';
  admission={prepare:path.join(f.native.root,'explicit-preparation-admitted'),
-  prepared:path.join(f.native.root,'preparation-receipt'),
-  send:path.join(f.native.root,'explicit-send-admitted')};
+  prepared:path.join(f.native.root,'preparation-receipt')};
  const preparePicker={wait:prepareAction,queries:[spend(0)],assertDraft:draft,send:prepareAction+'\r'};
- const sendPicker={wait:sendAction,queries:[spend(1),phase('RESERVED')],send:sendAction+'\r'};
+ const handoffPicker={wait:handoffAction,queries:[spend(1),phase('RESERVED')],send:handoffAction+'\r'};
  const prepareReview={wait:'Continue to confirmation',send:'\r'};
- const sendReview={wait:'Continue to confirmation',queries:[spend(1)],send:'\r'};
- const confirmedPicker={wait:'Before another hosted change',queries:[spend(2),phase('CONFIRMED')],assertDraft:draft,send:'Back\r'};
  const steps=[
   {wait:'Model: not selected',send:draft+'\x07t'},
   {wait:'Setup and next actions',send:'More settings\r'},
@@ -41,12 +38,10 @@ test('actual terminal prepares then separately sends from the refreshed original
   {wait:'Private repository credential JSON file',queries:[spend(0)],send:'\x1b'},
   preparePicker,prepareReview,{wait:'Confirm original PR merge preparation',queries:[spend(0)],send:'Prepare this same original PR merge\r'},
   {wait:'Private repository credential JSON file',queries:[spend(0)],releaseFile:admission.prepare,send:credential+'\r'},
-  {wait:'Original PR merge preparation retained · sending remains separate',queries:[spend(1)],releaseFile:admission.prepared,send:'\x1b'},
-  sendPicker,{...sendReview,send:'\x1b'},
-  sendPicker,sendReview,{wait:'Confirm original PR merge send',queries:[spend(1)],send:'\r'},
-  sendPicker,sendReview,{wait:'Confirm original PR merge send',queries:[spend(1)],releaseFile:admission.send,send:'Send this prepared original PR merge\r'},
-  {wait:'Original PR merge send retained · inspect actual outcome',queries:[phase('CONFIRMED')],send:'\x1b'},
-  confirmedPicker,
+  {wait:'Original PR handoff retained · merge on GitHub',queries:[spend(1)],releaseFile:admission.prepared,send:'\x1b'},
+  handoffPicker,
+  {wait:'https://github.com/owner/repo/pull/12',queries:[spend(1),phase('RESERVED')],send:'\x1b'},
+  {wait:handoffAction,queries:[spend(1),phase('RESERVED')],assertDraft:draft,send:'Back\r'},
   {wait:list,send:'Back\r'},
   {wait:'Repository management · owner actions',send:'Close\r'},
   {wait:'More settings and details · current and saved configuration',send:'Return to request\r'},
@@ -57,15 +52,12 @@ test('actual terminal prepares then separately sends from the refreshed original
  await fs.writeFile(file,JSON.stringify({command:[process.execPath,...guard,'--import','./tests/ui/merge-send-preload.mjs',entry??'dist/cli/entry.js','conversation','ui','--conversation',conversation],env,steps,timeoutSeconds:18,expectedInputs:0,database:path.join(f.home,'state/controller.sqlite'),output:file+'.terminal',gracefulShutdownSeconds:3}));
  try{const result=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:22000,maxBuffer:1024*1024})).stdout);assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);
   const bytes=await fs.readFile(file+'.terminal'),{actionOutputOffsets:offsets}=JSON.parse(await fs.readFile(file+'.terminal.progress.json','utf8'));
-  const screen=bytes.toString('utf8');assert.match(screen,/Working · Preparing the PR merge/);assert.match(screen,/Working · Submitting the original PR merge/);
+  const screen=bytes.toString('utf8');assert.match(screen,/Working · Preparing the PR merge/);assert.doesNotMatch(screen,/Review original merge send|Submitting the original PR merge/);
   const screenBefore=stage=>{const index=steps.indexOf(stage);return bytes.subarray(offsets[index-1],offsets[index]).toString('utf8');};
   assert.deepEqual(prematureRequests,[]);
-  for(const stage of [preparePicker,sendPicker,confirmedPicker]){
+  for(const stage of [preparePicker,handoffPicker]){
    const picker=screenBefore(stage);
    for(const line of ['PR merge record',original.operationId])assert.ok(picker.includes(line),'Refreshed original must show '+line);
   }
-  const confirmed=screenBefore(confirmedPicker);
-  assert.match(confirmed,/Merge recorded as confirmed · [a-f0-9]{40}/);
-  assert.ok(!confirmed.includes(sendAction));
-  const db=new DatabaseSync(path.join(f.home,'state/controller.sqlite'),{readOnly:true});try{assert.equal(JSON.stringify(tables.map(table=>db.prepare('SELECT * FROM '+table+' ORDER BY rowid').all())),before);assert.equal(db.prepare('SELECT COUNT(*) AS n FROM effect_operations WHERE target=? AND grant_id=?').get(f.targetId,grant.delegationId).n,1);assert.equal(db.prepare("SELECT consumed FROM budgets WHERE lineage=? AND kind='execution'").get(f.workId).consumed,spent+2);assert.equal(db.prepare("SELECT COUNT(*) AS n FROM runs WHERE reservation='reserved'").get().n,0);}finally{db.close();}assert.equal(f.native.puts(),1);f.native.pass();}catch(error){t.diagnostic((await fs.readFile(file+'.terminal','utf8').catch(()=> '')).slice(-4500));throw error;}
+  const db=new DatabaseSync(path.join(f.home,'state/controller.sqlite'),{readOnly:true});try{assert.equal(JSON.stringify(tables.map(table=>db.prepare('SELECT * FROM '+table+' ORDER BY rowid').all())),before);assert.equal(db.prepare('SELECT COUNT(*) AS n FROM effect_operations WHERE target=? AND grant_id=?').get(f.targetId,grant.delegationId).n,1);assert.equal(db.prepare("SELECT consumed FROM budgets WHERE lineage=? AND kind='execution'").get(f.workId).consumed,spent+1);assert.equal(db.prepare("SELECT COUNT(*) AS n FROM runs WHERE reservation='reserved'").get().n,0);}finally{db.close();}assert.equal(f.native.puts(),0);f.native.pass();}catch(error){t.diagnostic((await fs.readFile(file+'.terminal','utf8').catch(()=> '')).slice(-4500));throw error;}
 });
