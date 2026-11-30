@@ -1,4 +1,4 @@
-import { assertInitializedNativeGitProof, assertInitializedProofShape, captureInitializedNativeGitProof } from './native-initialized.js';
+import { assertInitializedNativeGitProof, assertInitializedProofShape, assertNativeGitBinaryMetadata, captureInitializedNativeGitProof } from './native-initialized.js';
 export { assertInitializedNativeGitProof } from './native-initialized.js';
 import { inspectSourceCapture, assertSourceCapture, copySourceBlob, parseSourceOids, parseSourceTree, sourceContextRelation, sourcePublicationBaseline, sourcePathAncestors, sourceCaptureLimits, sourceHash, sourceStat, administration } from './source-snapshot-projection.js';
 import { performance } from 'node:perf_hooks';
@@ -17,10 +17,19 @@ import { freeze } from '../controller/change-files.js';
 import type { Manifest } from '../controller/capture.js';
 import { captureSourceGitEnvironment, sourcePolicyFile, type SourceConfigFacts } from './source-policy.js';
 import type { SourceGitEnvironment, SourceBranchTarget, SourcePolicyFile, SourceBranchCreate, PreparedSourceBranchCreate, SourceBranchCreationReceipt, SourceBranchReconciliation, NativeGitLifecycle, NativeGitNamespaceProof, NativeGitInitializedProof, NativeGitInitializedResume, NativeGitOpenLifecycle, NativeGitOwnerIdentity, SourceBranchNoLaunchReference, SourceBranchPreparedReference, SourceBasisTree, SourceBasisEntry, SourceSnapshotProjectionInput, SourceSnapshotProjectionResult, SourceSnapshotBlob } from './types.js';
-import type { CapturedTree, NativeGitProfile, ObjectFormat, LocalBareTarget, GitFile, CommandReceipt, ProjectionInput, ProjectionResult, IntegrationResult, ForwardSend, PreparedForwardSend, SendReceipt, LocalRefObservation, ForwardReconciliation } from './types.js';
+import type { CapturedTree, NativeGitFileMetadata, NativeGitProfile, ObjectFormat, LocalBareTarget, GitFile, CommandReceipt, ProjectionInput, ProjectionResult, IntegrationResult, ForwardSend, PreparedForwardSend, ForwardSendNoLaunchProof, SendReceipt, LocalRefObservation, ForwardReconciliation } from './types.js';
 const digest = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
 const contains = (root: string, target: string) => target === root || target.startsWith(root + path.sep);
 const text = (bytes: Buffer) => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+function captureReviewedBinary(profile: NativeGitProfile): NativeGitProfile {
+    if (profile.expectedBinary === undefined) return profile;
+    return Object.freeze({ ...profile, expectedBinary: Object.freeze(structuredClone(profile.expectedBinary)) });
+}
+function assertReviewedProfileBinary(profile: NativeGitProfile, canonical: string): void {
+    if (profile.expectedBinary === undefined) return;
+    if (profile.gitBinary !== canonical) throw Error('Reviewed Git executable path changed before native admission');
+    assertNativeGitBinaryMetadata(canonical, profile.expectedBinary);
+}
 
 export class SourceBranchAlreadyExists extends Error {
     constructor() { super('Destination branch already exists'); }
@@ -66,12 +75,8 @@ function synchronous(callback: () => unknown): void {
     }
 }
 const sourceDirectoryIdentity = (s: fsSync.Stats) => JSON.stringify([s.dev,s.ino,s.uid,s.mode]);
-function sourceCommandJournal(proof: NativeGitInitializedProof, commandId: string) {
-    const root = proof.namespace.clientRoot, binary = proof.owner.gitBinary;
-    assertInitializedProofShape(proof, { clientRoot: root, gitBinary: binary, objectFormat: proof.owner.objectFormat });
-    assertNamespace(proof.namespace, root);
-    if (!/^[a-f0-9-]{36}$/u.test(commandId)) throw Error('Exact prepared source command identity required');
-    const directory = path.join(root, 'runs', commandId), initial = fsSync.lstatSync(directory);
+function ownedCommandJournal(directory: string) {
+    const initial = fsSync.lstatSync(directory);
     if (!initial.isDirectory() || initial.isSymbolicLink() || initial.uid !== process.getuid?.() || initial.mode & 0o077 || fsSync.realpathSync(directory) !== directory)
         throw Error('Original prepared source namespace unavailable');
     const readBytes = (name: string, max: number) => {
@@ -91,9 +96,16 @@ function sourceCommandJournal(proof: NativeGitInitializedProof, commandId: strin
     };
     const assertCurrent = () => {
         if (sourceDirectoryIdentity(fsSync.lstatSync(directory)) !== sourceDirectoryIdentity(initial)) throw Error('Prepared source namespace changed');
-        assertNamespace(proof.namespace, root);
     };
     return { directory, readBytes, read(name: string, max: number) { const observed = readBytes(name,max); return { ...observed, value: JSON.parse(text(observed.bytes)) }; }, assertCurrent, identity: sourceDirectoryIdentity(initial) };
+}
+function sourceCommandJournal(proof: NativeGitInitializedProof, commandId: string) {
+    const root = proof.namespace.clientRoot, binary = proof.owner.gitBinary;
+    assertInitializedProofShape(proof, { clientRoot: root, gitBinary: binary, objectFormat: proof.owner.objectFormat });
+    assertNamespace(proof.namespace, root);
+    if (!/^[a-f0-9-]{36}$/u.test(commandId)) throw Error('Exact prepared source command identity required');
+    const journal = ownedCommandJournal(path.join(root, 'runs', commandId));
+    return { ...journal, assertCurrent() { journal.assertCurrent(); assertNamespace(proof.namespace, root); } };
 }
 function sourceDescriptor(proof: NativeGitInitializedProof, input: SourceBranchCreate, commandId: string) {
     const journal = sourceCommandJournal(proof, commandId), descriptor = journal.read('descriptor.json', 1024 * 1024);
@@ -152,6 +164,8 @@ type BytesFile = GitFile & {
 type Run = {
     receipt: CommandReceipt;
     bytes: Buffer;
+    resultSha256?: string;
+    launcherClosed?: true;
 };
 const positive = (value: number | undefined, fallback: number, max: number, name: string) => {
     const chosen = value ?? fallback;
@@ -159,12 +173,12 @@ const positive = (value: number | undefined, fallback: number, max: number, name
         throw new Error(`Invalid finite Git ${name}`);
     return chosen;
 };
-/** Definite rejection is one complete native porcelain result, never exit/stderr inference. */
-function sendTransport(command: CommandReceipt, integration: string, ref: string): SendReceipt['transport'] {
+/** Definite rejection and existing-ref HTTPS updates require one complete native porcelain result. */
+function sendTransport(command: CommandReceipt, integration: string, ref: string, expectedBase?: string): SendReceipt['transport'] {
     const complete = command.settled && !command.aborted && !command.timedOut && !command.truncated;
     if (!complete)
         return 'uncertain';
-    if (command.exitCode === 0)
+    if (command.exitCode === 0 && expectedBase === undefined)
         return 'native-success';
     if (command.stdoutExcerpted)
         return 'uncertain';
@@ -173,6 +187,13 @@ function sendTransport(command: CommandReceipt, integration: string, ref: string
     if (typeof command.exitCode !== 'number' || rows.length !== 1 || lines.at(-1) !== 'Done')
         return 'uncertain';
     const row = rows[0]!.split('\t');
+    if (command.exitCode === 0) {
+        const range = /^([0-9a-f]{4,64})\.\.([0-9a-f]{4,64})$/.exec(row[2] ?? '');
+        // Git reports an already-up-to-date push as exit zero even when
+        // the expected-old lease names a different commit.
+        return row.length === 3 && row[0] === ' ' && row[1] === `${integration}:${ref}` && range &&
+            expectedBase?.startsWith(range[1]!) && integration.startsWith(range[2]!) ? 'native-success' : 'uncertain';
+    }
     return row.length === 3 && row[0] === '!' && row[1] === `${integration}:${ref}` && /^(\[rejected\]|\[remote rejected\])(?: |$)/.test(row[2]!) ? 'native-rejection' : 'uncertain';
 }
 function relativeFile(value: string): void {
@@ -226,6 +247,7 @@ interface PreparedCommand {
     signal: AbortSignal;
     commandId: string;
     maxBytes: number;
+    reviewedDescriptor?: { sha256: string; directoryIdentity: string };
     auth?: Buffer;
     projection?: SourceCommandProof;
     sourceDescriptor?: { sha256: string; identity: string; directoryIdentity: string };
@@ -250,6 +272,7 @@ class OwnedNativeGit {
     private readonly timeout: number;
     private readonly outputLimit: number;
     private readonly operationTimeout: number;
+    private readonly expectedBinary: NativeGitFileMetadata | undefined;
     private readonly env: NodeJS.ProcessEnv;
     private readonly shutdown = new AbortController();
     private readonly prepared = new WeakMap<PreparedForwardSend, Prepared>();
@@ -273,6 +296,7 @@ class OwnedNativeGit {
         this.home = path.join(this.root, 'home');
         this.hooks = path.join(this.root, 'no-hooks');
         this.gitBinary = binary;
+        this.expectedBinary = profile.expectedBinary === undefined ? undefined : Object.freeze(structuredClone(profile.expectedBinary));
         this.objectFormat = profile.objectFormat ?? 'sha1';
         if (!['sha1', 'sha256'].includes(this.objectFormat))
             throw new Error('Unsupported Git object format');
@@ -624,6 +648,7 @@ class OwnedNativeGit {
                 fsSync.realpathSync(this.repo) !== this.repo || JSON.stringify([String(stat.dev), String(stat.ino)]) !== this.repositoryIdentity)
                 throw Error('Original source projection repository changed before native admission');
         }
+        if (this.expectedBinary !== undefined) assertNativeGitBinaryMetadata(this.gitBinary, this.expectedBinary);
     }
     private oid(value: string): string {
         if (!(this.objectFormat === 'sha1' ? /^[0-9a-f]{40}$/ : /^[0-9a-f]{64}$/).test(value))
@@ -645,21 +670,21 @@ class OwnedNativeGit {
         if (!runStat.isDirectory() || runStat.isSymbolicLink() || runStat.uid !== process.getuid?.() || (runStat.mode & 0o077) || await fs.realpath(runRoot) !== runRoot)
             throw new Error('Owned command namespace changed');
         await privateDirectory(directory);
-        const sourceDirectory = source?.sourceCreation ? sourceDirectoryIdentity(await fs.lstat(directory)) : undefined;
+        const directoryIdentity = source?.sourceCreation || this.expectedBinary !== undefined ? sourceDirectoryIdentity(await fs.lstat(directory)) : undefined;
         const input = stdin ?? EMPTY, descriptor = path.join(directory, 'descriptor.json');
         const write = async (file: string, bytes: Buffer | string) => {
             const handle = await fs.open(path.join(directory, file), 'wx', 0o600);
             try {
                 await handle.writeFile(bytes);
                 await handle.sync();
-                if (sourceDirectory && file === 'descriptor.json') return sourceStat(await handle.stat());
+                if (source?.sourceCreation && file === 'descriptor.json') return sourceStat(await handle.stat());
             }
             finally {
                 await handle.close();
             }
         };
         await write('stdin.bin', input);
-        const descriptorBytes = JSON.stringify({ version: 1, parentPid: process.pid, commandId, directory, binary: this.gitBinary, argv, cwd: source?.cwd ?? this.root, env: source ? this.sourceEnvironment(source.environment) : authenticated ? { ...this.env, GIT_EXEC_PATH: this.https!.execPath } : this.env, ...(authenticated ? { authProfile: 'fd4-config-env-v1' } : {}), ...(source ? { sourceDiagnostics: true } : {}), ...(source?.sourceCreation ? { sourceCreation: source.sourceCreation } : {}), ...(source?.configTarget ? { sourcePolicyOutput: { targetPath: source.configTarget } } : {}), timeoutMs: this.timeout, maxStdout: maxBytes, excerptBytes: this.outputLimit, inputBytes: input.length, inputSha256: digest(input) });
+        const descriptorBytes = JSON.stringify({ version: 1, parentPid: process.pid, commandId, directory, binary: this.gitBinary, argv, cwd: source?.cwd ?? this.root, env: source ? this.sourceEnvironment(source.environment) : authenticated ? { ...this.env, GIT_EXEC_PATH: this.https!.execPath } : this.env, ...(this.expectedBinary === undefined ? {} : { expectedBinary: this.expectedBinary }), ...(authenticated ? { authProfile: 'fd4-config-env-v1' } : {}), ...(source ? { sourceDiagnostics: true } : {}), ...(source?.sourceCreation ? { sourceCreation: source.sourceCreation } : {}), ...(source?.configTarget ? { sourcePolicyOutput: { targetPath: source.configTarget } } : {}), timeoutMs: this.timeout, maxStdout: maxBytes, excerptBytes: this.outputLimit, inputBytes: input.length, inputSha256: digest(input) });
         const descriptorIdentity = await write('descriptor.json', descriptorBytes);
         const admissionDirectory = await fs.open(directory, 'r');
         try {
@@ -679,9 +704,10 @@ class OwnedNativeGit {
             throw new Error('Owned Git client closed before launcher');
         }
         const command: PreparedCommand = { directory, descriptor, argv, signal, commandId, maxBytes, ...(projection ? { projection } : {}), ...(authenticated ? { auth: Buffer.from(this.https!.token) } : {}),
-            ...(sourceDirectory && descriptorIdentity ? { sourceDescriptor: { sha256: digest(descriptorBytes), identity: descriptorIdentity, directoryIdentity: sourceDirectory } } : {}) };
+            ...(directoryIdentity && descriptorIdentity ? { sourceDescriptor: { sha256: digest(descriptorBytes), identity: descriptorIdentity, directoryIdentity } } : {}),
+            ...(directoryIdentity && this.expectedBinary !== undefined ? { reviewedDescriptor: { sha256: digest(descriptorBytes), directoryIdentity } } : {}) };
         this.unlaunched.add(command);
-        if (this.lifecycle || this.initializedResume) {
+        if (this.lifecycle || this.initializedResume || this.expectedBinary !== undefined) {
             try { this.assertAdmission(); if (projection) assertSourceCommandProof(projection); signal.throwIfAborted(); }
             catch (error) { this.noLaunch(command); throw error; }
         }
@@ -742,7 +768,7 @@ class OwnedNativeGit {
                     child.send({ type: 'cancel' }, () => { });
             };
             command.signal.addEventListener('abort', abort, { once: true });
-            const finish = async () => {
+            const finish = async (launcherClosed = false) => {
                 if (done)
                     return;
                 done = true;
@@ -751,20 +777,20 @@ class OwnedNativeGit {
                 command.signal.removeEventListener('abort', abort);
                 try {
                     const rawBytes = await this.boundedFile(path.join(command.directory, 'result.json'), this.outputLimit * 2 + 65536);
-                    const raw = JSON.parse(text(rawBytes));
+                    const raw = JSON.parse(text(rawBytes)), resultSha256 = digest(rawBytes);
                     const bytes = await this.boundedFile(path.join(command.directory, 'stdout.bin'), command.maxBytes);
                     const identity = raw.identity;
                     if (identity.commandId !== command.commandId || identity.pid !== child.pid || raw.cleanup !== 'confirmed' && raw.cleanup !== 'unknown' || raw.stdoutBytes < bytes.length || raw.stdoutSha256 !== digest(bytes) && !raw.truncated)
                         throw new Error('Supervisor result identity/output mismatch');
                     const ack = await fs.open(path.join(command.directory, 'parent-closed.json'), 'wx', 0o600);
                     try {
-                        await ack.writeFile(JSON.stringify({ commandId: command.commandId, pid: child.pid, resultHash: digest(rawBytes) }));
+                        await ack.writeFile(JSON.stringify({ commandId: command.commandId, pid: child.pid, resultHash: resultSha256 }));
                         await ack.sync();
                     }
                     finally {
                         await ack.close();
                     }
-                    resolve({ bytes, receipt: { ...(raw.sanitizedPolicyDiagnostics === true ? { sanitizedPolicyDiagnostics: true as const } : {}), ...(raw.sanitizedAuthDiagnostics === true ? { sanitizedAuthDiagnostics: true as const } : {}), argv: command.argv, exitCode: raw.exitCode, stdout: raw.stdout, stderr: raw.stderr, truncated: raw.truncated, timedOut: raw.timedOut, aborted: raw.aborted, settled: raw.settled && raw.cleanup === 'confirmed', stdoutBytes: raw.stdoutBytes, stdoutSha256: raw.stdoutSha256, stdoutExcerpted: raw.stdoutExcerpted, commandId: command.commandId, journalPath: command.directory, launcherPid: child.pid ?? null, gitPid: raw.gitPid, gitStarted: raw.gitStarted, cleanup: raw.cleanup } });
+                    resolve({ bytes, resultSha256, ...(launcherClosed ? { launcherClosed: true as const } : {}), receipt: { ...(raw.sanitizedPolicyDiagnostics === true ? { sanitizedPolicyDiagnostics: true as const } : {}), ...(raw.sanitizedAuthDiagnostics === true ? { sanitizedAuthDiagnostics: true as const } : {}), argv: command.argv, exitCode: raw.exitCode, stdout: raw.stdout, stderr: raw.stderr, truncated: raw.truncated, timedOut: raw.timedOut, aborted: raw.aborted, settled: raw.settled && raw.cleanup === 'confirmed', stdoutBytes: raw.stdoutBytes, stdoutSha256: raw.stdoutSha256, stdoutExcerpted: raw.stdoutExcerpted, commandId: command.commandId, journalPath: command.directory, launcherPid: child.pid ?? null, gitPid: raw.gitPid, gitStarted: raw.gitStarted, cleanup: raw.cleanup } });
                 }
                 catch (error) {
                     resolve({ bytes: EMPTY, receipt: { argv: command.argv, exitCode: null, stdout: '', stderr: errors + ' Supervisor outcome unavailable: ' + String(error), truncated: false, timedOut: false, aborted: command.signal.aborted, settled: false, stdoutBytes: 0, stdoutSha256: digest(EMPTY), stdoutExcerpted: false, commandId: command.commandId, journalPath: command.directory, launcherPid: child.pid ?? null, gitPid: null, gitStarted: false, cleanup: 'unknown' } });
@@ -775,7 +801,7 @@ class OwnedNativeGit {
                     errors += bytes.toString('utf8');
             });
             child.once('error', error => { errors += String(error); });
-            child.once('close', () => void finish());
+            child.once('close', () => void finish(true));
             // The supervisor owns its Git deadline even after controller death.
             // Parent fallback reports UNKNOWN; it does not kill the supervisor
             // and orphan its separately owned native process group.
@@ -1654,6 +1680,53 @@ class OwnedNativeGit {
         this.prepared.set(handle, { input: owned, signal, policy, used: false, command });
         return handle;
     }
+    private forwardSendNoLaunch(prepared: PreparedCommand, run: Run): ForwardSendNoLaunchProof | undefined {
+        const command = run.receipt, launcherPid = command.launcherPid, reviewed = prepared.reviewedDescriptor;
+        if (!reviewed || run.launcherClosed !== true || !run.resultSha256 || typeof launcherPid !== 'number' || !Number.isSafeInteger(launcherPid) || launcherPid < 1 ||
+            command.gitStarted !== false || command.gitPid !== null || command.cleanup !== 'confirmed' || !command.settled ||
+            command.commandId !== prepared.commandId || command.journalPath !== prepared.directory ||
+            command.journalPath !== path.join(this.root, 'runs', prepared.commandId)) return;
+        try {
+            const journal = ownedCommandJournal(prepared.directory);
+            if (journal.identity !== reviewed.directoryIdentity) return;
+            const descriptor = journal.read('descriptor.json', 1024 * 1024), d = descriptor.value;
+            if (descriptor.sha256 !== reviewed.sha256 || d.commandId !== prepared.commandId || d.directory !== prepared.directory ||
+                JSON.stringify(d.argv) !== JSON.stringify(prepared.argv)) return;
+            const lifecycle = journal.read('lifecycle.json', 16384).value;
+            const result = journal.read('result.json', this.outputLimit * 2 + 65536), raw = result.value;
+            const terminal = journal.read('terminal.json', 16384), closed = terminal.value;
+            const ack = journal.read('parent-closed.json', 16384).value;
+            const sameIdentity = (value: typeof lifecycle) => value && value.commandId === prepared.commandId && value.pid === launcherPid &&
+                value.descriptorSha256 === reviewed.sha256 && value.uid === process.getuid?.() && value.startIdentity === lifecycle.startIdentity;
+            if (!sameIdentity(lifecycle) || Object.keys(lifecycle).sort().join() !== 'commandId,descriptorSha256,gitPid,phase,pid,startIdentity,uid' ||
+                lifecycle.phase !== 'HELPER_READY' || lifecycle.gitPid !== null ||
+                typeof lifecycle.startIdentity !== 'string' || !lifecycle.startIdentity.trim() ||
+                result.sha256 !== run.resultSha256 || !sameIdentity(raw.identity) ||
+                Object.keys(raw.identity).sort().join() !== 'commandId,descriptorSha256,pid,startIdentity,uid' ||
+                raw.gitPid !== null || raw.gitStarted !== false ||
+                raw.cleanup !== 'confirmed' || raw.settled !== true || raw.exitCode !== null || raw.stdoutBytes !== 0 ||
+                raw.stdoutSha256 !== digest(EMPTY) || raw.stdout !== '' || raw.stdoutExcerpted !== false ||
+                raw.truncated !== false || raw.timedOut !== false || raw.aborted !== true ||
+                !sameIdentity(closed) || Object.keys(closed).sort().join() !== 'cleanup,commandId,descriptorSha256,gitPid,gitStarted,pid,startIdentity,uid' ||
+                closed.gitPid !== null || closed.gitStarted !== false || closed.cleanup !== 'confirmed' ||
+                !ack || Object.keys(ack).sort().join() !== 'commandId,pid,resultHash' ||
+                ack.commandId !== prepared.commandId || ack.pid !== launcherPid || ack.resultHash !== result.sha256) return;
+            try { fsSync.lstatSync(path.join(journal.directory, 'git-start.json')); return; }
+            catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+            journal.assertCurrent();
+            return { protocol: 'owned-forward-send-no-launch/v1', clientRoot: this.root, commandId: prepared.commandId,
+                launcherPid, descriptorSha256: descriptor.sha256, resultSha256: result.sha256, terminalSha256: terminal.sha256 };
+        } catch { return; }
+    }
+    private forwardSendReceipt(input: ForwardSend | HttpsForwardSend, prepared: PreparedCommand, run: Run, expectedBase?: string): SendReceipt {
+        const command = run.receipt, noLaunch = this.forwardSendNoLaunch(prepared, run);
+        if (noLaunch)
+            return { operationId: input.operationId, handoff: 'not-started', transport: 'native-rejection', command, noLaunch,
+                reason: 'The supervisor confirmed that Git did not start for the original prepared send' };
+        const transport = prepared.reviewedDescriptor && command.gitStarted !== true ? 'uncertain' :
+            sendTransport(command, input.integrationCommit, input.target.ref, expectedBase);
+        return { operationId: input.operationId, handoff: 'started', transport, command };
+    }
     spawnPreparedForwardSend(handle: PreparedForwardSend): Promise<SendReceipt> {
         const state = this.prepared.get(handle);
         const notStarted = (reason: string): Promise<SendReceipt> => Promise.resolve({ operationId: state?.input.operationId ?? handle.operationId, handoff: 'not-started', transport: 'native-rejection', reason });
@@ -1669,9 +1742,7 @@ class OwnedNativeGit {
             // NO await between captured cancellation/endpoint comparison and
             // actual start(), which performs spawn synchronously.
             const running = this.launch(state.command);
-            return running.then(({ receipt: command }) => {
-                return { operationId: input.operationId, handoff: 'started' as const, transport: sendTransport(command, input.integrationCommit, input.target.ref), command };
-            });
+            return running.then(run => this.forwardSendReceipt(input, state.command, run));
         }
         catch (error) {
             try {
@@ -1827,6 +1898,36 @@ class OwnedNativeGit {
         await this.run(['merge-base', '--is-ancestor', basis, observed.commit], commands, this.finite(signal));
         return { commit: basis, observedBase: observed.commit, commands };
     }
+    /** Inspect the exact object fetched through the captured HTTPS receiver. */
+    async inspectFetchedHttpsCommit(target: HttpsGitTarget, commit: string, signal?: AbortSignal): Promise<Extract<IntegrationResult, { kind: 'candidate' }>> {
+        this.httpsUrl(target);
+        signal = this.finite(signal);
+        const commands: CommandReceipt[] = [];
+        const tree = await this.commitTree(commit, commands, signal);
+        const ids = text(await this.run(['rev-list', '--parents', '-n', '1', commit], commands, signal)).trim().split(' ');
+        if (ids.shift() !== commit)
+            throw Error('Exact fetched commit parent readback differs');
+        const parents = ids.map(id => this.oid(id));
+        const files = [...(await this.treeFiles(tree, commands, signal)).values()].map(({ bytes, ...file }) => file);
+        return { kind: 'candidate' as const, commit, tree, expectedBase: commit, head: commit, parents, files, commands };
+    }
+    async verifyHttpsSourceSynchronization(target: HttpsGitTarget, oldHead: string, base: string, currentHead: string, signal?: AbortSignal) {
+        this.httpsUrl(target);
+        signal = this.finite(signal);
+        const commands: CommandReceipt[] = [];
+        for (const parent of [oldHead, base])
+            await this.run(['merge-base', '--is-ancestor', this.oid(parent), this.oid(currentHead)], commands, signal);
+        const ancestor = await this.start(['merge-base', '--is-ancestor', this.oid(base), this.oid(oldHead)], signal);
+        commands.push(ancestor.receipt);
+        this.throwSettledAbort(ancestor.receipt, signal);
+        if (ancestor.receipt.exitCode !== 1 || !ancestor.receipt.settled || ancestor.receipt.truncated)
+            throw Error('Registered PR base has not advanced beyond the previous source');
+        const mergeBase = this.oid(text(await this.run(['merge-base', '--all', oldHead, base], commands, signal)).trim());
+        const tree = await this.merge(mergeBase, oldHead, base, commands, signal);
+        if (!tree || tree !== await this.commitTree(currentHead, commands, signal))
+            throw Error('Current source does not match the clean native merge of its original publication and exact PR base');
+        return { oldHead, base, currentHead, tree, commands };
+    }
     prepareHttpsForwardSend(input: HttpsForwardSend, signal: AbortSignal): Promise<PreparedHttpsSend> {
         return this.ownAdmission((async () => {
             const owned = structuredClone(input), commands: CommandReceipt[] = [];
@@ -1842,7 +1943,7 @@ class OwnedNativeGit {
                 throw Error('HTTPS base changed before preparation');
             const command = await this.prepareCommand(['push', '--porcelain', '--no-verify', '--recurse-submodules=no', `--force-with-lease=${owned.target.ref}:${owned.expectedBase}`, '--', this.httpsUrl(owned.target), `${owned.integrationCommit}:${owned.target.ref}`], signal, undefined, this.outputLimit, undefined, true);
             const handle = Object.freeze({ operationId: owned.operationId, expectedBase: owned.expectedBase, integrationCommit: owned.integrationCommit, credentialSessionId: this.https!.credentialSessionId });
-            this.httpsPrepared.set(handle, { input: owned, command, used: false });
+            this.httpsPrepared.set(handle, { input: owned, command, used: false, expectedPreviousRef: owned.expectedBase });
             return handle;
         })());
     }
@@ -1850,6 +1951,7 @@ class OwnedNativeGit {
         input: HttpsForwardSend;
         command: PreparedCommand;
         used: boolean;
+        expectedPreviousRef?: string;
     }>();
     spawnPreparedHttpsForwardSend(handle: PreparedHttpsSend): Promise<SendReceipt> {
         const saved = this.httpsPrepared.get(handle);
@@ -1860,7 +1962,7 @@ class OwnedNativeGit {
             this.assertOpen();
             saved.command.signal.throwIfAborted();
             const running = this.launch(saved.command);
-            return running.then(({ receipt: command }) => ({ operationId: saved.input.operationId, handoff: 'started' as const, transport: sendTransport(command, saved.input.integrationCommit, saved.input.target.ref), command }));
+            return running.then(run => this.forwardSendReceipt(saved.input, saved.command, run, saved.expectedPreviousRef));
         }
         catch (error) {
             this.noLaunch(saved.command);
@@ -1914,6 +2016,7 @@ export async function openNativeGit(profile: NativeGitProfile, signal?: AbortSig
     let capturedLifecycle: NativeGitLifecycle | undefined, capturedResume: NativeGitInitializedResume | undefined;
     try {
         signal?.throwIfAborted();
+        profile = captureReviewedBinary(profile);
         if (lifecycle !== undefined && (!lifecycle || typeof lifecycle !== 'object' || Array.isArray(lifecycle)))
             throw Error('Malformed present native lifecycle mode');
         if (lifecycle && 'kind' in lifecycle) {
@@ -1939,6 +2042,7 @@ export async function openNativeGit(profile: NativeGitProfile, signal?: AbortSig
             throw error;
         });
         if (contains(clientRoot, binary)) throw new Error('Trusted Git executable must be outside owned client root');
+        assertReviewedProfileBinary(profile, binary);
         if (capturedResume) assertInitializedNativeGitProof(capturedResume.initialized, { clientRoot: profile.ownedClientRoot, gitBinary: binary, objectFormat: profile.objectFormat ?? 'sha1' });
         signal?.throwIfAborted();
     } catch (error) {
@@ -2132,6 +2236,7 @@ export async function openGitHubHttpsGit(profile: NativeGitProfile, capture: {
         signal?.throwIfAborted();
         if (!profile || !capture || typeof profile.gitBinary !== 'string' || typeof profile.ownedClientRoot !== 'string' || typeof capture.token !== 'string' || typeof capture.credentialSessionId !== 'string')
             throw Error('Explicit normal Git profile and captured credential required');
+        profile = captureReviewedBinary(profile);
         const binary = await fs.realpath(profile.gitBinary), stat = await fs.stat(binary), roots = [...(capture.excludedRoots ?? []), profile.ownedClientRoot];
         if (!stat.isFile() || !(stat.mode & 0o111) || stat.mode & 0o022 || ![0, process.getuid?.()].includes(stat.uid) || roots.some(root => contains(path.resolve(root), binary)))
             throw Error('Trusted canonical HTTPS Git required');
@@ -2151,6 +2256,7 @@ export async function openGitHubHttpsGit(profile: NativeGitProfile, capture: {
         }
         if (!contains(execPath, helper))
             throw Error('HTTPS helper escaped fixed installed directory');
+        assertReviewedProfileBinary(profile, binary);
         signal?.throwIfAborted();
     }
     catch (error) {
@@ -2163,6 +2269,7 @@ async function constructHttps(profile: NativeGitProfile, options: OwnedHttpsOpti
     let captured: OwnedHttpsOptions, url: URL, binary: string, exec: string, ca: string | undefined;
     try {
         signal?.throwIfAborted();
+        profile = captureReviewedBinary(profile);
         captured = structuredClone(options);
         url = new URL(captured.origin);
         if (!path.isAbsolute(profile.gitBinary) || !path.isAbsolute(profile.ownedClientRoot) || path.resolve(profile.ownedClientRoot) !== profile.ownedClientRoot)
@@ -2190,6 +2297,7 @@ async function constructHttps(profile: NativeGitProfile, options: OwnedHttpsOpti
             if (!caStat.isFile() || (caStat.mode & 0o022) || caStat.uid !== process.getuid?.())
                 throw Error('Owned fixture CA required');
         }
+        assertReviewedProfileBinary(profile, binary);
         signal?.throwIfAborted();
     }
     catch (error) {

@@ -1,5 +1,7 @@
+import { matchesPublishedOwnerHandoff, readConfirmedOwnerHandoff, readPendingOwnerHandoff } from './merge-handoff.js';
 import { defaultRoleBounds } from '../workflow/execution-bounds.js';
 import { originalFailedWaitOutcome } from './original-wait-outcome.js';
+import { assertMergeDiagnosticAdmission, assertMergeDiagnosticDispatch, settleConsumedMergeDiagnostics } from './consumed-wait.js';
 import { prepareGovernedResult } from './governed-result.js';
 import { matchesEffectAssignmentProfile } from './effect-assignment-provenance.js';
 import { defaultConversationExecutionLimit, defaultConversationResolutionLimit, workCleanupUnconfirmed } from './work-recovery.js';
@@ -49,7 +51,7 @@ interface OrdinaryHost {
     options: ControllerOptions;
     assertOpen(): void;
     assertTarget(cid: string, interruptedRetry?: boolean): void;
-    resolveOperation(options: RunConversationOptions, completeOnly?: boolean, validateRecipe?: () => void, interruptedRetry?: boolean): Promise<ResolvedConversationOptions>;
+    resolveOperation(options: RunConversationOptions, validateRecipe?: () => void, interruptedRetry?: boolean): Promise<ResolvedConversationOptions>;
     entry(run: string): void;
     patchRun(run: string, phase: string, data: Record<string, unknown>): void;
     register(work: string, handle: {
@@ -129,7 +131,7 @@ export class Ordinary {
         const captured = captureConversationOptions(options);
         if (captured.signal?.aborted)
             return Promise.reject(captured.signal.reason);
-        return this.own(this.h.resolveOperation(captured, false, retry?.assertCurrent, !!retry).then(resolved => this.runInner(resolved, retry)));
+        return this.own(this.h.resolveOperation(captured, retry?.assertCurrent, !!retry).then(resolved => this.runInner(resolved, retry)));
     }
     private async runInner(options: ResolvedConversationOptions, retry?: InterruptedInputRetry): Promise<LiveConversationTurnResult> {
         options.signal?.throwIfAborted();
@@ -245,6 +247,7 @@ export class Ordinary {
                         this.h.store.run('INSERT INTO requirements VALUES(?,?,?,?)', work.id, version, input.text, JSON.stringify({ status: 'unconfirmed', sourceId: input.source }));
                     }
                 }
+                const mergeDiagnosticReceipt = assertMergeDiagnosticAdmission(this.h.store, cid, input.id, runId);
                 if (incomingAssignment)
                     this.h.store.run('UPDATE conversation_assignments SET work=?,state=? WHERE id=?', work.id, 'RUNNING', incomingAssignment);
                 const revision = (previousRoleBinding?.revision ?? 0) + 1;
@@ -284,7 +287,7 @@ export class Ordinary {
                 // Registration is the admission's last step, so a busy refusal rolls the admission back.
                 this.h.register(work.id, handle);
                 registeredWork = work.id;
-                return { work, runId, staging, identity, runtimeProfile };
+                return { work, runId, staging, identity, runtimeProfile, mergeDiagnosticReceipt };
             });
             this.h.goals.attach(a.identity, handle);
         }
@@ -455,7 +458,7 @@ export class Ordinary {
                 continue;
             }
             this.pendingResumes.add(cid);
-            this.own(this.h.resolveOperation(captureConversationOptions(request), true, explicit?.validate).then(resolved => {
+            this.own(this.h.resolveOperation(captureConversationOptions(request), explicit?.validate).then(resolved => {
                 explicit?.validate();
                 return this.runInner(resolved);
             }).catch(() => {
@@ -751,7 +754,12 @@ export class Ordinary {
                                 const published = inspectConversationResult(this.h.store, resultId);
                                 if (published.assignmentId !== receipt.assignmentId || published.conversationId !== receipt.conversationId || published.workId !== assignment.work)
                                     throw Error('Effect result publication correspondence changed');
-                                const complete = (published.result as { phase?: string }).phase === 'CONFIRMED';
+                                const outcome = published.result as Partial<import('./merge-types.js').MergeView>;
+                                const handoff = originalData.operation === 'effect-merge' && Object.hasOwn(data, 'handoffMode');
+                                const complete = handoff ? operation.phase === outcome.phase &&
+                                    !!(operation.phase === 'CONFIRMED' ? readConfirmedOwnerHandoff(this.h.store, operation.id, data) :
+                                        operation.phase === 'RESERVED' && readPendingOwnerHandoff(this.h.store, operation.id, data)) &&
+                                    matchesPublishedOwnerHandoff(this.h.store, operation.id, data, outcome) : outcome.phase === 'CONFIRMED';
                                 this.h.store.run('UPDATE conversation_assignments SET state=?,data=? WHERE id=?', complete ? 'COMPLETE' : 'UNAVAILABLE', JSON.stringify({ ...JSON.parse(assignment.data), result: published.result, resultId }), receipt.assignmentId);
                                 this.h.store.run('UPDATE conversation_state SET resource=? WHERE conversation=?', effectResource(result.phase), receipt.conversationId);
                                 if (complete)
@@ -835,6 +843,8 @@ export class Ordinary {
                         cp = await nativeCheckpoint(file);
                     }
                     this.h.goals.assertCurrent(a.identity);
+                    if (!reviewedDispatch)
+                        assertMergeDiagnosticDispatch(this.h.store, a.identity.conversationId, a.mergeDiagnosticReceipt);
                     this.h.modelDispatch(a.runId, cp);
                     reviewedDispatch = true;
                 }, onModelDispatch: model => { this.h.entry(a.runId); this.h.observe(a.runId, { type: 'resolved-model', model }); },
@@ -851,10 +861,15 @@ export class Ordinary {
                         else if (pi && initialPrepared)
                             observeHostInputPresentation(this.h.store, a.identity, pi.sessionManager, event.message, initialPrepared.text);
                         initialPrepared = undefined;
-                        this.h.store.run('UPDATE conversation_inputs SET state=? WHERE id=?', 'CONSUMED', input.id);
+                        this.h.store.tx(() => {
+                            this.h.store.run('UPDATE conversation_inputs SET state=? WHERE id=?', 'CONSUMED', input.id);
+                            this.h.observe(a.runId, { type: 'native-user-boundary', initialInputId: input.id });
+                            settleConsumedMergeDiagnostics(this.h.store, a.identity, input.id);
+                        });
                         this.h.interactions.inputConsumed(a.identity);
                     }
-                    this.h.observe(a.runId, { type: 'native-user-boundary', initialInputId: input.id });
+                    else
+                        this.h.observe(a.runId, { type: 'native-user-boundary', initialInputId: input.id });
                 }
                 if (event.type === 'agent_settled') {
                     settled = true;
@@ -906,6 +921,7 @@ export class Ordinary {
                     const bound = assertCapturedInputRun(this.h.store, input.id, a.identity, 'initial', prepared.comparison);
                     if (bound.row.source !== input.source || bound.row.text !== input.text || bound.row.data !== input.data)
                         throw new Error('Initial captured input changed before dispatch');
+                    assertMergeDiagnosticDispatch(this.h.store, a.identity.conversationId, a.mergeDiagnosticReceipt);
                     this.h.patchRun(a.runId, 'RUNNING', { nativePromptAttempted: true,
                         ...(prepared.comparison ? { initialInputComparison: prepared.comparison } : {}) });
                     initialPrepared = prepared;
@@ -1052,9 +1068,9 @@ export class Ordinary {
                     if (this.h.store.one('SELECT state FROM works WHERE id=?', a.work.id).state === 'CANCELLED')
                         status = 'cancelled';
                     if (retry && (!reviewedDispatch || status === 'interrupted') && status !== 'cancelled')
-                        this.h.store.run('UPDATE conversation_inputs SET state=? WHERE id=?', 'RECONCILIATION_REQUIRED', input.id);
+                        this.h.store.run("UPDATE conversation_inputs SET state=? WHERE id=? AND state<>'CANCELLED'", 'RECONCILIATION_REQUIRED', input.id);
                     else if (status === 'interrupted')
-                        this.h.store.run('UPDATE conversation_inputs SET state=?,data=? WHERE id=?', 'QUEUED', JSON.stringify({ ...JSON.parse(input.data), interruptedRun: a.runId }), input.id);
+                        this.h.store.run("UPDATE conversation_inputs SET state=?,data=? WHERE id=? AND state<>'CANCELLED'", 'QUEUED', JSON.stringify({ ...JSON.parse(input.data), interruptedRun: a.runId }), input.id);
                     this.h.settleBudget(a.runId);
                     this.h.patchRun(a.runId, cleanup.startsWith('quarantined') ? 'UNKNOWN' : 'SETTLED', { cleanup, outcome: status });
                     if (options.manual)

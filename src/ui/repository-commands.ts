@@ -47,6 +47,12 @@ const identity = (target: RepositoryTarget) => ('provider' in target ? target.pr
 const display = (value: unknown, recovery = 'repo plan') => { const text = JSON.stringify(value, null, 2); return text.length > 32768 ? text.slice(0, 32768) + '\n[Shortened; use ' + recovery + ' for full detail]' : text; };
 const retainedOperationArgument = /^operation\s+([A-Za-z0-9-]{1,128})\s+([A-Za-z0-9-]{1,128})$/u;
 const repositoryActions = ['targets', 'plans', 'contributions', 'publications', 'merges', 'mergeTargets', 'integrations', 'integrationTargets', 'register', 'close'] as const;
+const integrationGitInputs = {
+    read: 'integration.git.read',
+    preparation: 'integration.git.preparation',
+    'first preparation': 'integration.git.firstPreparation',
+    send: 'integration.git.send',
+} as const;
 type RepositoryAction = typeof repositoryActions[number];
 const commandEntries: Partial<Record<string, RepositoryAction>> = {
     register: 'register', targets: 'targets', 'integration-targets': 'integrationTargets', 'merge-targets': 'mergeTargets',
@@ -94,13 +100,15 @@ export function repositoryCommands(host: Host) {
         });
         return task;
     };
-    const commands: HostCommand[] = [{ name: 'repo', descriptionId: 'command.description.repo', argumentHint: '[register|targets|integration-targets|deliver WORK_ID [history]|merge-targets|merge OPERATION_ID|operation OPERATION_ID WORK_ID]', run: async (argument, source, context) => {
-                const originalMerge = /^merge\s+(\S+)$/u.exec(argument)?.[1];
+    const commands: HostCommand[] = [{ name: 'repo', descriptionId: 'command.description.repo', argumentHint: '[register|targets|integration-targets|deliver WORK_ID [history]|merge-targets|merge OPERATION_ID|merge WORK_ID history|operation OPERATION_ID WORK_ID]', run: async (argument, source, context) => {
+                const mergeArgument = /^merge\s+(\S+)(?:\s+(history))?$/u.exec(argument);
+                const mergeHistory = mergeArgument?.[2] ? mergeArgument[1] : undefined;
+                const originalMerge = mergeHistory ? undefined : mergeArgument?.[1];
                 const deliveryArgument = /^deliver\s+(\S+)(?:\s+(history))?$/u.exec(argument);
                 const resultWork = deliveryArgument?.[1], directHistory = deliveryArgument?.[2] === 'history';
                 const operation = retainedOperationArgument.exec(argument);
                 const operationId = operation?.[1];
-                if (argument && !originalMerge && !resultWork && !operation && !Object.hasOwn(commandEntries, argument))
+                if (argument && !originalMerge && !mergeHistory && !resultWork && !operation && !Object.hasOwn(commandEntries, argument))
                     throw Error('Unknown repository command. See /help repo.');
                 const locale = host.uiLocale?.(source) ?? 'en';
                 const t = translator(locale);
@@ -109,7 +117,8 @@ export function repositoryCommands(host: Host) {
                     host.notice(uiText(locale, 'notice.operationUnavailable'));
                     return 'cancelled';
                 }
-                const history = resultWork && directHistory ? captureDeliveryWork(c, resultWork, locale) : undefined;
+                const historyWork = mergeHistory ?? (directHistory ? resultWork : undefined);
+                const history = historyWork ? captureDeliveryWork(c, historyWork, locale) : undefined;
                 const delivery = resultWork && !directHistory ? captureResultDelivery(c, resultWork, { locale }) : undefined;
                 let followingDeliveryRecord = false;
                 const resultCurrent = () => {
@@ -263,19 +272,6 @@ export function repositoryCommands(host: Host) {
                         throw Error('Original PR merge ' + context.operationId + ' · work ' + context.workId + ' · target ' + context.targetId + ' preparation unavailable: ' + (error instanceof Error ? error.message : 'Native preparation unavailable'), { cause: error });
                     }
                 }, fresh, 'merge');
-                const dispatchPreparedMerge = async (context: ReturnType<Controller['inspectMergeDispatch']>, fresh: () => void) => {
-                    fresh();
-                    return withLeasedActivity(locale => uiText(locale, 'repository.activity.sendMerge'), async () => {
-                        fresh();
-                        retainedMerge = context.operationId;
-                        try {
-                            return await c.dispatchOwnerMerge({ operationId: context.operationId, expectedContext: context.fingerprint, signal: abort.signal }, guard);
-                        }
-                        catch (error) {
-                            throw Error('Original PR merge ' + context.operationId + ' · work ' + context.workId + ' · target ' + context.targetId + ' send unavailable: ' + (error instanceof Error ? error.message : 'Native merge unavailable'), { cause: error });
-                        }
-                    });
-                };
                 const registerMergeTarget = (request: import('../controller/merge-types.js').RegisterMergeTarget, fresh: () => void) => withCredential('repository.activity.verifyPullRequest', async (signal) => { fresh(); const result = await c.registerMergeTarget(request, signal, fresh); retainedMergeTarget = result.targetId; guard(); return result; }, fresh, 'merge');
                 const registerIntegrationTarget = async (request: import('../controller/effect-types.js').RegisterLocalTarget, fresh: () => void) => {
                     let gitProfile = c.options.effectsProfile ? structuredClone(c.options.effectsProfile) : undefined;
@@ -324,7 +320,7 @@ export function repositoryCommands(host: Host) {
                     const { firstWorkId, interrupt } = options;
                     let gitProfile = context.gitProfile ?? undefined;
                     if (!gitProfile) {
-                        const binary = await input('Trusted Git executable for this ' + label + ' · canonical absolute path');
+                        const binary = await input(t(integrationGitInputs[label]));
                         if (binary === undefined)
                             return;
                         gitProfile = { gitBinary: binary };
@@ -375,7 +371,7 @@ export function repositoryCommands(host: Host) {
                 const prepareIntegration = (operationId: string, context: ReturnType<Controller['inspectIntegrationPreparation']>, fresh: () => void) => integrationAction(operationId, context.context, fresh, gitProfile => { const operation = c.retainedWorkModelOperation(context.reviewed.work.id, host.model); return c.prepareRetainedIntegration({ ...operation, operationId, targetId: context.reviewed.targetId, expectedContext: context.contextFingerprint, gitProfile, signal: abort.signal }, guard); }, 'preparation');
                 const firstIntegration = (workId: string, targetId: string, context: ReturnType<Controller['inspectFirstIntegrationPreparation']>, fresh: () => void) => integrationAction(workId, { gitProfile: context.gitProfile, family: context.delegation.target.state === 'RETAINED' ? context.delegation.target.family : 'unavailable' }, fresh, gitProfile => {
                     const operation = c.retainedWorkModelOperation(workId, host.model);
-                    return c.prepareFirstIntegration({ ...operation, targetId, expectedContext: context.contextFingerprint, gitProfile, signal: abort.signal }, guard, id => {
+                    return c.prepareFirstIntegration({ ...operation, targetId, ...context.previousOperationId ? { previousOperationId: context.previousOperationId } : {}, expectedContext: context.contextFingerprint, gitProfile, signal: abort.signal }, guard, id => {
                         // The original allocation has rechecked the exact result and current evidence.
                         // Its own authority/derived-candidate lifecycle now owns further result changes.
                         retainedIntegration = id;
@@ -410,7 +406,14 @@ export function repositoryCommands(host: Host) {
                     }
                     return browseIntegrations({ ...navigation, ...integrationPresentation, guard, choose, input, show, notice, reauthorize: reauthorizeIntegration, reconcile: reconcileIntegration, dispatch: dispatchIntegration, prepare: prepareIntegration, ...host.model ? { preparationModel: { provider: host.model.provider, modelId: host.model.modelId } } : {} }, c, id, { pinned: !!delivery || exact === true });
                 };
-                const dispatchIntegration = (operationId: string, context: ReturnType<Controller['inspectIntegrationDispatch']>, fresh: () => void) => integrationAction(operationId, context.context, fresh, gitProfile => c.dispatchRetainedIntegration({ operationId, expectedContext: context.contextFingerprint, gitProfile, signal: abort.signal }, guard), 'send');
+                const dispatchIntegration = (operationId: string, context: ReturnType<Controller['inspectIntegrationDispatch']>, fresh: () => void,
+                    suggested?: Awaited<ReturnType<Controller['suggestIntegrationGitProfile']>>) => integrationAction(operationId,
+                    {...context.context, gitProfile: suggested?.profile ?? context.context.gitProfile}, fresh,
+                    gitProfile => c.dispatchRetainedIntegration({ operationId, expectedContext: context.contextFingerprint, gitProfile,
+                        ...suggested ? {gitBinaryIdentity: suggested.binaryIdentity} : {}, signal: abort.signal }, () => {
+                        guard();
+                        if (suggested && !suggested.isCurrent()) throw Error(t('integration.git.changed'));
+                    }), 'send');
                 const planChanged = (id: string) => Error(t('repository.plan.changed', { id: escapeDisplayControls(id) }));
                 const configurationPlanGuard = (plan: RepositoryConfigurationView) => {
                     const captured = JSON.stringify(plan);
@@ -963,8 +966,12 @@ export function repositoryCommands(host: Host) {
                     return typeof outcome === 'string' ? outcome : outcome ? 'completed' : 'cancelled';
                 };
                 guard();
-                if (history)
-                    return browseDeliveryHistory(history.workId);
+                if (history) {
+                    if (!mergeHistory) return browseDeliveryHistory(history.workId);
+                    const outcome = await browseMerges({ ...navigation, ...integrationPresentation, guard, choose, input, show,
+                        reauthorize: reauthorizeMerge, reconcile: reconcileMerge, prepare: prepareRetainedMerge },c,undefined,false,history.workId);
+                    return typeof outcome === 'string' ? outcome : outcome ? 'completed' : 'cancelled';
+                }
                 if (delivery) {
                     const t = translator(locale), result = delivery.result;
                     const scope = t('result.receiverScope', {
@@ -1017,7 +1024,7 @@ export function repositoryCommands(host: Host) {
                             outcome = await retainedPublications(operationId);
                             break;
                         case 'merges':
-                            outcome = await browseMerges({ ...navigation, ...integrationPresentation, guard, choose, input, show, reauthorize: reauthorizeMerge, reconcile: reconcileMerge, prepare: prepareRetainedMerge, dispatch: dispatchPreparedMerge }, c, operationId ?? originalMerge, !!operationId);
+                            outcome = await browseMerges({ ...navigation, ...integrationPresentation, guard, choose, input, show, reauthorize: reauthorizeMerge, reconcile: reconcileMerge, prepare: prepareRetainedMerge }, c, operationId ?? originalMerge, !!operationId);
                             break;
                         case 'mergeTargets':
                             outcome = await browseMergeTargets({ ...navigation, ...integrationPresentation, guard, choose, input, show, register: registerMergeTarget, prepare: prepareFirstMerge }, c);

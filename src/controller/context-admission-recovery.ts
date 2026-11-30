@@ -5,6 +5,7 @@ import { workAllowance, workFamilyUnsettled } from './work-recovery.js';
 import { hash } from './change-files.js';
 import { conversationModelChoice } from './model-choice.js';
 import { cancelledContextWait } from './context-cancelled-wait.js';
+import { ordinaryRunCensus } from './run-census.js';
 const bounded = (column: string, max: number) => `CASE WHEN length(CAST(${column} AS BLOB))<=${max} THEN ${column} ELSE NULL END`;
 /** Recorded eligibility; physical history validation is owned by the final action. */
 export function contextWorkRecovery(s: Store, workId: string, busy: (id: string) => boolean) {
@@ -33,7 +34,7 @@ export function contextWorkRecovery(s: Store, workId: string, busy: (id: string)
         const allowance = workAllowance(s, workId);
         if ([allowance.execution, allowance.resolution].some(b => !Number.isSafeInteger(b.limit) || !Number.isSafeInteger(b.consumed) || !Number.isSafeInteger(b.reserved) || b.limit < 0 || b.consumed < 0 || b.reserved !== 0 || b.consumed > b.limit))
             throw Error('Original shared finite allowance unavailable');
-        const histories: any[] = [], views: any[] = [], inputs: any[] = [], runs: any[] = [];
+        const histories: any[] = [], views: any[] = [], inputs: any[] = [], runDigests: string[] = [];
         let cancelledWait: ReturnType<typeof cancelledContextWait> | null = null;
         for (const [wid, conversationId] of [[saved.root.id, binding.origin.sourceConversationId], [workId, cid]]) {
             const conversation = s.one('SELECT * FROM conversations WHERE id=?', conversationId), view = s.one(`SELECT conversation,work,resource,direction,native_id,archived,${bounded('data', 65536)} AS boundedData FROM conversation_state WHERE conversation=?`, conversationId);
@@ -50,30 +51,24 @@ export function contextWorkRecovery(s: Store, workId: string, busy: (id: string)
             const original = s.all('SELECT id,work,state FROM conversation_inputs WHERE conversation=? AND source=(SELECT source FROM works WHERE id=?) LIMIT 2', conversationId, wid);
             if (original.length !== 1 || original[0].work !== wid || original[0].state !== 'CONSUMED')
                 throw Error('Original consumed owner input unavailable');
-            const records = s.all(`SELECT id,work,phase,reservation,epoch,generation,${bounded('data', 65536)} AS data FROM runs WHERE work=? ORDER BY rowid LIMIT 129`, wid);
-            if (!records.length || records.length > 128 || records.reduce((n, r) => n + Buffer.byteLength(r.data ?? ''), 0) > 1048576 || records.some(r => {
-                if (!r.data || !['SETTLED', 'INTERRUPTED'].includes(r.phase) || !['consumed', 'released'].includes(r.reservation))
-                    return true;
-                const value = JSON.parse(r.data), cp = value.nativeCheckpoint;
-                return !['removed', 'not-allocated', 'unbound', 'confirmed'].includes(value.cleanup) || (value.nativeInputObserved || value.modelDispatchAttempted) && !value.attainedNative ||
-                    value.attainedNative && (typeof value.historyRef !== 'string' || !value.historyRef.startsWith('/') || typeof value.nativeSessionId !== 'string' || !cp || cp.sessionId !== value.nativeSessionId || typeof cp.leafId !== 'string' || !cp.leafId || !Number.isSafeInteger(cp.bytes) || cp.bytes < 1 || cp.bytes > 33554432 || typeof cp.sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(cp.sha256));
-            }))
+            const records = ordinaryRunCensus(s, wid);
+            if (!records.count || !records.valid)
                 throw Error('Original native input, producers or cleanup remain unavailable; reconcile the original input before admission recovery');
-            const latest = [...records].reverse().find(r => JSON.parse(r.data).attainedNative), native = latest ? JSON.parse(latest.data) : null, cp = native?.nativeCheckpoint;
-            if (!cp || native.historyRef !== conversation.history || native.nativeSessionId !== view.native_id || cp.sessionId !== view.native_id || !Number.isSafeInteger(cp.bytes) || cp.bytes < 1 || cp.bytes > 33554432 || typeof cp.leafId !== 'string' || !cp.leafId || !/^[a-f0-9]{64}$/u.test(cp.sha256))
+            const native = records.latestNative;
+            if (!native || native.historyRef !== conversation.history || native.nativeSessionId !== view.native_id)
                 throw Error('Original recorded native history/session/checkpoint unavailable');
             const project = conversation.project ? s.one(`SELECT id,root,${bounded('profile', 131072)} AS profile FROM projects WHERE id=?`, conversation.project) : null;
             if (conversation.project && (!project?.profile || Buffer.byteLength(project.root) > 4096))
                 throw Error('Original bounded context project unavailable');
-            histories.push({ workId: wid, conversationId, runId: latest.id, historyRef: conversation.history, checkpoint: cp });
+            histories.push({ workId: wid, conversationId, runId: native.id, historyRef: conversation.history, checkpoint: native.checkpoint });
             views.push({ conversation, view, project, choice: conversationModelChoice(s, conversationId) });
             inputs.push(original);
-            runs.push(records);
+            runDigests.push(records.digest);
         }
         const seed = JSON.parse(views[1].view.boundedData).nativeSeed;
         if (!seed || seed.source?.conversationId !== binding.origin.sourceConversationId || seed.source?.generation !== binding.origin.sourceGeneration || seed.source?.sessionId !== histories[0].checkpoint.sessionId || seed.source?.historyRef !== histories[0].historyRef || seed.destination?.sessionId !== histories[1].checkpoint.sessionId || seed.destination?.historyRef !== histories[1].historyRef || !seed.source?.checkpoint || !seed.destination?.checkpoint)
             throw Error('Original native fork/clone seed correspondence unavailable');
-        captured = { work: saved.work, root: saved.root, identity: saved.fingerprint, origin: binding.origin, family: binding.family, views, inputs, runs, histories, seed, familyWorks: family, allowance, cancelledWait };
+        captured = { work: saved.work, root: saved.root, identity: saved.fingerprint, origin: binding.origin, family: binding.family, views, inputs, runDigests, histories, seed, familyWorks: family, allowance, cancelledWait };
     }
     catch (error) {
         holds.push(error instanceof Error ? error.message : 'Original context recovery unavailable');

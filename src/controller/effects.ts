@@ -2,15 +2,18 @@ import { captureSourceNativeProfile, type SourceNativeProfileControls } from './
 import { hasNoAllocatedProducer } from './capacity-settlement.js';
 import { effectiveAssignmentAuthority, propagateRecoveredOwnerSources } from './assignment-authority.js';
 import { NativeGitCleanupError, NativeGitNotAllocatedError } from '../effects/native-git.js';
+import { readOwnedNativeGitBinary } from '../effects/native-initialized.js';
 import { modelConfigurationIdentity } from '../pi/model-identity.js';
 import { integrationDelegation } from './integration-delegation.js';
 import { integrationGrantHistory } from './integration-grant-history.js';
-import { integrationStart } from './integration-start.js';
+import { integrationStart, registeredSourcePull, sourcePublicationPredecessor } from './integration-start.js';
 import { captureLocalReceiverInput, receiverInputMessage } from './integration-registration-input.js';
 import { integrationTransmissionHolds } from './integration-transmission.js';
 import { integrationSendReview } from './integration-dispatch.js';
 import { integrationReadContext, integrationReadIdentity } from './integration-recovery.js';
 import { settleRecoveredEffectAssignment } from './effect-assignment-settlement.js';
+import { ownerHandoffMode } from './merge-handoff.js';
+import { mergeDiagnosticContinuation } from './merge-wait.js';
 import type { EffectsProfile } from './effect-types.js';
 import { listRetainedIntegrations, retainedIntegration, type RetainedIntegrationPage } from './integration-registry.js';
 import { assertOwnerRootActivated, ownerRootActivation, ownerRootProfile } from './owner-activation.js';
@@ -32,7 +35,7 @@ import type { Interactions } from './interaction.js';
 import { CapacityUnavailable, type Capacity } from './capacity.js';
 import type { NativeIdentity } from './interaction-types.js';
 import type { RegisterLocalTarget, DelegateIntegration, PrepareIntegration, EffectView, CurrentEvidence } from './effect-types.js';
-import type { LocalBareTarget, ForwardSend } from '../effects/types.js';
+import type { LocalBareTarget, ForwardSend, NativeGitFileMetadata } from '../effects/types.js';
 import { hash } from './change-files.js';
 import type { SourceSnapshotActions, SourceSnapshotDispatch } from './source-snapshot-actions.js';
 import type { NativeGitClient } from '../effects/native-git.js';
@@ -355,7 +358,9 @@ export class Effects {
     inspect(id: string): EffectView { this.h.assertOpen(); return this.inspectInternal(id); }
     private inspectInternal(id: string): EffectView {
         const op = this.op(id), send = this.s.one("SELECT data FROM effect_receipts WHERE operation=? AND kind='send' ORDER BY rowid DESC LIMIT 1", id), observation = this.s.one("SELECT data FROM effect_receipts WHERE operation=? AND kind IN ('readback','reconciliation') ORDER BY rowid DESC LIMIT 1", id), transport = send ? parse(send.data) : null;
-        return { operationId: id, workId: op.work, targetId: op.target, phase: op.phase, candidateVersion: op.data.evidence?.versions.candidate ?? null, expectedBase: op.data.expectedBase ?? null, headCommit: op.data.headCommit ?? null, integrationCommit: op.data.integrationCommit ?? null, receiptIds: this.s.all('SELECT id FROM effect_receipts WHERE operation=? ORDER BY rowid', id).map(r => r.id), transportOutcome: transport ? (transport.handoff === 'not-started' ? 'not-started' : transport.transport) : op.data.dispatchRun != null || op.phase === 'UNKNOWN' || op.phase === 'INVOKING' ? 'uncertain' : null, observedOutcome: observation ? (parse(observation.data).kind === 'contains-integration' ? 'contains-integration' : 'unknown') : 'not-observed', blocked: op.data.blocked ?? [], nextAction: op.data.nextAction ?? '' };
+        const noLaunch = op.phase === 'REFUSED' && !Object.hasOwn(op.data, 'dispatchRun') && !send && !observation &&
+            typeof op.data.noLaunchReceipt === 'string' && this.s.one("SELECT id FROM effect_receipts WHERE id=? AND operation=? AND kind='no-launch'", op.data.noLaunchReceipt, id);
+        return { operationId: id, workId: op.work, targetId: op.target, phase: op.phase, ...(op.data.previousOperationId ? { previousOperationId: op.data.previousOperationId } : {}), candidateVersion: op.data.evidence?.versions.candidate ?? null, expectedBase: op.data.expectedBase ?? null, headCommit: op.data.headCommit ?? null, integrationCommit: op.data.integrationCommit ?? null, receiptIds: this.s.all('SELECT id FROM effect_receipts WHERE operation=? ORDER BY rowid', id).map(r => r.id), transportOutcome: transport ? (transport.handoff === 'not-started' ? 'not-started' : transport.transport) : op.data.dispatchRun != null || op.phase === 'UNKNOWN' || op.phase === 'INVOKING' ? 'uncertain' : null, observedOutcome: observation ? (parse(observation.data).kind === 'contains-integration' ? 'contains-integration' : 'unknown') : 'not-observed', ...(noLaunch ? {lastAttempt: 'no-launch' as const} : {}), blocked: op.data.blocked ?? [], nextAction: op.data.nextAction ?? '' };
     }
     list(options: RetainedIntegrationPage = {}) { this.h.assertOpen(); return listRetainedIntegrations(this.s, options, id => this.inspect(id)); }
     inspectRetained(id: string, includeRequestPreview?: true) { this.h.assertOpen(); return retainedIntegration(this.s, id, operation => this.inspect(operation), includeRequestPreview); }
@@ -375,7 +380,7 @@ export class Effects {
             throw Error('Trusted Git binary cannot originate from project or mutable installation scopes');
         return { ...profile, gitBinary: binary };
     }
-    private async client(root: string, resume = false, hosted = false, capturedSession = this.hostedSession, readProfile?: EffectsProfile, initializationSignal?: AbortSignal): Promise<EffectGitClient> {
+    private async client(root: string, resume = false, hosted = false, capturedSession = this.hostedSession, readProfile?: EffectsProfile, initializationSignal?: AbortSignal, expectedBinary?: NativeGitFileMetadata): Promise<EffectGitClient> {
         let factoryEntered = false;
         try {
             const profile = await this.trustedProfile(readProfile ?? this.h.options.effectsProfile), binary = profile.gitBinary;
@@ -389,7 +394,8 @@ export class Effects {
                 await privateDirectory(directory);
             }
             const { openNativeGit } = await import('../effects/native-git.js');
-            const captured = { ...profile, gitBinary: binary, ownedClientRoot: root, ...(resume ? { resumeOwned: true } : {}) };
+            const captured = { ...profile, gitBinary: binary, ownedClientRoot: root, ...(resume ? { resumeOwned: true } : {}),
+                ...(expectedBinary !== undefined ? {expectedBinary} : {}) };
             if (hosted) {
                 if (!this.hostedSession)
                     throw Error('HOSTED_GIT_DISABLED: captured fixture session unavailable');
@@ -687,19 +693,30 @@ export class Effects {
         }
         throw Error('No actual current owner grant covers this original reviewed W lineage/target');
     }
-    private sourceToken(identity: NativeIdentity) {
+    private sourceImpacts(workId: string, diagnosticInput?: string) {
+        return hash(this.h.interactions.impacts(workId).filter(i => i.input_id !== diagnosticInput)
+            .map(i => ({ id: i.input_id, source: i.source, revision: i.revision, text: i.text })));
+    }
+    private sourceToken(identity: NativeIdentity, diagnosticInput?: string) {
         const root = this.work(identity.workId), view = this.h.interactions.inspect(identity.conversationId);
-        return { identity, workEpoch: root.epoch, direction: view.directionRevision, sourceFingerprint: hash(this.h.interactions.impacts(root.id).map(i => ({ id: i.input_id, source: i.source, revision: i.revision, text: i.text }))), rootSource: root.source, ...this.contextToken(root.id) };
+        return { identity, workEpoch: root.epoch, direction: diagnosticInput ? identity.directionRevision : view.directionRevision,
+            sourceFingerprint: this.sourceImpacts(root.id, diagnosticInput), rootSource: root.source, ...this.contextToken(root.id) };
     }
     private validateOrigin(op: any) {
         if (this.contextToken(op.work).contextFingerprint !== op.data.subjectContextFingerprint)
             throw Error('Original subject context changed; inspect retained work');
         if (!op.data.origin)
             return;
-        const before = op.data.origin, current = this.sourceToken(before.identity);
+        const before = op.data.origin;
+        const diagnosticInput = op.data.kind === 'github-merge' && typeof op.data.assignmentId === 'string' && before.direction === before.identity.directionRevision ?
+            mergeDiagnosticContinuation(this.s, before.identity, op.data.assignmentId, this.h.interactions.inspect(before.identity.conversationId).directionRevision) : undefined;
+        const current = this.sourceToken(before.identity, diagnosticInput);
         if (current.workEpoch !== before.workEpoch || current.direction !== before.direction || current.sourceFingerprint !== before.sourceFingerprint || current.rootSource !== before.rootSource || current.contextFingerprint !== before.contextFingerprint || ['CANCELLED', 'UNKNOWN', 'INTERRUPTED'].includes(this.work(before.identity.workId).state))
             throw Error('Captured coordinator/owner source changed; same child source-fit/replan required before effect');
-        if (op.data.ownerRoot && hash(this.ownerToken(op.data.ownerRoot.workId)) !== hash(op.data.ownerRoot))
+        const owner = op.data.ownerRoot;
+        const diagnosticOwner = diagnosticInput && owner?.conversationId === before.identity.conversationId && owner.direction === before.direction ?
+            { inputId: diagnosticInput, direction: before.direction } : undefined;
+        if (owner && hash(this.ownerToken(owner.workId, diagnosticOwner)) !== hash(owner))
             throw Error('Original owner root source/direction changed; child source-fit required');
         const original = this.s.one('SELECT * FROM conversation_assignments WHERE id=?', op.data.reviewedAssignmentId);
         if (!original || original.work !== op.work || parse(original.data).operation !== 'change' || original.state === 'CANCELLED')
@@ -736,8 +753,9 @@ export class Effects {
     async queueIntegration(input: {
         reviewedAssignmentId: string;
         targetId: string;
+        previousOperationId?: string;
     }, identity: NativeIdentity, entry: () => void) {
-        const request = { reviewedAssignmentId: input.reviewedAssignmentId, targetId: input.targetId }, actor = { ...identity };
+        const request = structuredClone(input), actor = { ...identity };
         const context = () => {
             this.h.assertOpen();
             entry();
@@ -767,6 +785,23 @@ export class Effects {
         const previous = this.s.one("SELECT id,phase,CASE WHEN length(CAST(data AS BLOB))<=1048576 THEN data ELSE NULL END AS data FROM effect_operations WHERE work=? AND target=? AND json_extract(data,'$.reviewedAssignmentId')=? ORDER BY rowid DESC LIMIT 1", subject.id, request.targetId, original.id);
         if (previous && !previous.data)
             throw Error('Original integration exceeds the bounded agent reentry profile');
+        if (request.previousOperationId !== undefined && previous?.phase !== 'REFUSED') {
+            const predecessor = this.sourceContinuation(subject.id, request.targetId, request.previousOperationId);
+            if (predecessor.grantId !== grant.id)
+                throw Error('Original hosted publication grant differs');
+            const id = this.allocate(subject.id, request.targetId, evidence, {
+                origin: captured.origin, ownerRoot: captured.ownerRoot, reviewedAssignmentId: original.id,
+                previousOperationId: predecessor.id, previousPublicationFingerprint: predecessor.fingerprint,
+                sourceMergeTarget: { id: predecessor.merge.id, observationId: predecessor.merge.observationId },
+            }, { identity: actor, reviewedAssignmentId: original.id }, () => {
+                current();
+                const latest = this.sourceContinuation(subject.id, request.targetId, predecessor.id);
+                if (latest.fingerprint !== predecessor.fingerprint || latest.merge.fingerprint !== predecessor.merge.fingerprint)
+                    throw Error('Original hosted publication changed before continuation allocation');
+            });
+            const op = this.op(id);
+            return { operationId: id, assignmentId: op.data.assignmentId as string, conversationId: op.data.conversationId as string, state: 'QUEUED' as const };
+        }
         if (previous && previous.phase === 'CONFIRMED' && parse(previous.data).evidence.fingerprint === evidence.fingerprint)
             throw Error('Exact current integration already confirmed; inspect retained operation instead of repeating');
         if (previous && previous.phase !== 'CONFIRMED') {
@@ -779,6 +814,8 @@ export class Effects {
                 const old = this.op(previous.id);
                 if (old.phase !== 'REFUSED' || hash(old.data) !== hash(parse(previous.data)) || old.data.reviewedAssignmentId !== original.id || old.grant_id !== grant.id || old.data.rootEpoch !== grant.data.rootEpoch)
                     throw Error('Original refused integration changed before reentry');
+                if (request.previousOperationId !== undefined && old.data.previousOperationId !== request.previousOperationId)
+                    throw Error('Select the retained continuation matching the original hosted publication');
                 this.assertPreparationGrant({ workId: subject.id, targetId: request.targetId, operationId: old.id });
                 const alias = this.s.one('SELECT id,source_conversation,target,work,state,CASE WHEN length(CAST(data AS BLOB))<=65536 THEN data ELSE NULL END AS data FROM conversation_assignments WHERE id=?', old.data.assignmentId);
                 if (!alias?.data || !['COMPLETE', 'UNAVAILABLE'].includes(alias.state))
@@ -847,7 +884,7 @@ export class Effects {
                 throw Error('Original reauthorization receipt exceeds the bounded inspection profile');
             const receiptId = this.receipt(id, 'agent-reauthorization', event), old = ctx.old.data;
             // Rebuild from an allowlist: stale projection and authority remain only in the immutable receipt.
-            const data = { kind: old.kind ?? 'local-git', evidence: c.evidence, grantEpoch: ctx.grant.epoch, rootEpoch: ctx.grant.data.rootEpoch, blocked: [], nextAction: 'Explicitly prepare this original integration; reauthorization never establishes send eligibility', origin, ownerRoot, reviewedAssignmentId: old.reviewedAssignmentId, assignmentId: old.assignmentId, conversationId: old.conversationId, ...Object.hasOwn(old, 'clientRoot') ? { clientRoot: old.clientRoot } : {}, ...Object.hasOwn(old, 'clientInitialized') ? { clientInitialized: old.clientInitialized } : {} };
+            const data = { kind: old.kind ?? 'local-git', ...this.reauthorizedSourceContinuation(ctx.old), evidence: c.evidence, grantEpoch: ctx.grant.epoch, rootEpoch: ctx.grant.data.rootEpoch, blocked: [], nextAction: 'Explicitly prepare this original integration; reauthorization never establishes send eligibility', origin, ownerRoot, reviewedAssignmentId: old.reviewedAssignmentId, assignmentId: old.assignmentId, conversationId: old.conversationId, ...Object.hasOwn(old, 'clientRoot') ? { clientRoot: old.clientRoot } : {}, ...Object.hasOwn(old, 'clientInitialized') ? { clientInitialized: old.clientInitialized } : {} };
             this.s.run('UPDATE effect_operations SET phase=?,data=? WHERE id=?', 'PREPARED', JSON.stringify(data), id);
             this.validate(id);
             this.assertPreparationGrant({ workId: ctx.old.work, targetId: ctx.old.target, operationId: id });
@@ -862,9 +899,11 @@ export class Effects {
             return { operationId: id, assignmentId: ctx.alias.id as string, conversationId: ctx.alias.target as string, state: 'QUEUED' as const, reauthorized: true, receiptId };
         });
     }
-    private ownerToken(root: string) {
+    private ownerToken(root: string, diagnostic?: { inputId: string; direction: number }) {
         const w = this.work(root), cid = parse(w.data).conversation;
-        return { workId: root, epoch: w.epoch, source: w.source, conversationId: cid ?? null, direction: cid ? this.h.interactions.inspect(cid).directionRevision : null, chain: hash(this.h.interactions.impacts(root).map(i => ({ id: i.input_id, source: i.source, revision: i.revision, text: i.text }))), ...this.contextToken(root) };
+        return { workId: root, epoch: w.epoch, source: w.source, conversationId: cid ?? null,
+            direction: cid ? diagnostic?.direction ?? this.h.interactions.inspect(cid).directionRevision : null,
+            chain: this.sourceImpacts(root, diagnostic?.inputId), ...this.contextToken(root) };
     }
     operationWork(assignmentId: string) {
         const assignment = this.s.one('SELECT * FROM conversation_assignments WHERE id=?', assignmentId);
@@ -950,10 +989,10 @@ export class Effects {
             this.h.changes.assertCurrentEvidence(op.data.evidence);
         return op;
     }
-    private nativeRun<T>(id: string, kind: string, signal: AbortSignal | undefined, body: (client: EffectGitClient, signal: AbortSignal, runId: string, capturedSession: HostedIntegrationSession | undefined) => Promise<T>, isolatedObservation = false, readProfile?: EffectsProfile, assertReadOriginal?: () => void): Promise<T> {
+    private nativeRun<T>(id: string, kind: string, signal: AbortSignal | undefined, body: (client: EffectGitClient, signal: AbortSignal, runId: string, capturedSession: HostedIntegrationSession | undefined) => Promise<T>, isolatedObservation = false, readProfile?: EffectsProfile, assertReadOriginal?: () => void, expectedBinary?: NativeGitFileMetadata): Promise<T> {
         const task = Promise.resolve().then(() => {
             assertReadOriginal?.();
-            return this.nativeRunInner(id, kind, signal, body, isolatedObservation, readProfile, !!assertReadOriginal);
+            return this.nativeRunInner(id, kind, signal, body, isolatedObservation, readProfile, !!assertReadOriginal, undefined, expectedBinary);
         });
         this.nativeTasks.add(task);
         void task.then(() => this.nativeTasks.delete(task), () => this.nativeTasks.delete(task));
@@ -984,7 +1023,7 @@ export class Effects {
         });
         this.nativeTasks.add(task);void task.then(()=>this.nativeTasks.delete(task),()=>this.nativeTasks.delete(task));return task;
     }
-    private async nativeRunInner<T>(id: string, kind: string, signal: AbortSignal | undefined, body: ((client: EffectGitClient, signal: AbortSignal, runId: string, capturedSession: HostedIntegrationSession | undefined) => Promise<T>) | undefined, isolatedObservation = false, readProfile?: EffectsProfile, retainedRead = false, source?:SourceSnapshotDispatch): Promise<T> {
+    private async nativeRunInner<T>(id: string, kind: string, signal: AbortSignal | undefined, body: ((client: EffectGitClient, signal: AbortSignal, runId: string, capturedSession: HostedIntegrationSession | undefined) => Promise<T>) | undefined, isolatedObservation = false, readProfile?: EffectsProfile, retainedRead = false, source?:SourceSnapshotDispatch, expectedBinary?: NativeGitFileMetadata): Promise<T> {
         if (retainedRead) signal?.throwIfAborted();
         const op = source ? {...this.s.one('SELECT id,work,phase FROM effect_operations WHERE id=?',id),data:{kind:'source-snapshot'} as any} : this.op(id), w = this.work(op.work);
         this.h.assertOpen();
@@ -1012,7 +1051,7 @@ export class Effects {
                 this.s.run('UPDATE works SET state=? WHERE id=?', 'ACTIVE', w.id);
             if(!source)this.s.run('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)', runId, w.id, w.epoch, w.generation, 'CREATED', clientRoot, 'reserved', JSON.stringify({ kind: 'native-effect', operationId: id, clientRoot, controllerPid: process.pid, ...(retainedRead ? { retainedIntegrationRead: true, readPhase: 'reconcile', generation: w.generation, originalWorkState: w.state } : {}), ...(isolatedObservation ? { readOnlyObservation: true, originalRunId: original!.id, generation: w.generation } : {}) }));
             if (!source && !isolatedObservation && !retainedRead)
-                this.patch(id, op.phase, { clientRoot });
+                this.patch(id, op.phase, { clientRoot, ...kind === 'projection' || kind === 'dispatch' ? {noLaunchReceipt: undefined} : {} });
         });
         if(source)source.runId=runId;
         const abort = new AbortController(), stop = () => abort.abort(signal?.reason);
@@ -1031,7 +1070,7 @@ export class Effects {
                     this.h.sourceActions().assertNativeDispatch(source);abort.signal.throwIfAborted();
                     sourceClient=await openNativeGit({...source.proof.native.profile,ownedClientRoot:clientRoot,objectFormat:source.proof.anchor.objectFormat,resumeOwned:true},abort.signal,{kind:'initialized-resume/v1',initialized:source.proof.native.initialized,assertCurrent:()=>{this.h.sourceActions().assertNativeDispatch(source);abort.signal.throwIfAborted();}});
                     client=sourceClient;
-                }else client = await this.client(clientRoot, isolatedObservation || retainedRead ? false : !!op.data.clientInitialized, op.data.kind === 'github-existing-ref', capturedSession, readProfile, abort.signal);
+                }else client = await this.client(clientRoot, isolatedObservation || retainedRead ? false : !!op.data.clientInitialized, op.data.kind === 'github-existing-ref', capturedSession, readProfile, abort.signal, expectedBinary);
             }
             catch (error) {
                 // A fresh absent scope plus an affirmative factory outcome is not a missing cleanup journal.
@@ -1133,7 +1172,7 @@ export class Effects {
             repository: target.data.repository ?? null, basisCommit: target.data.basisCommit,
             publicationInventory: target.data.publicationInventory, authorizedDeltaPaths: target.data.authorizedDeltaPaths });
     }
-    private projectionContinuation(id: string, target: ReturnType<Effects['target']>, evidence: CurrentEvidence) {
+    private projectionContinuation(id: string, target: ReturnType<Effects['target']>, evidence: CurrentEvidence, previousOperationId?: string) {
         const seen = new Set<string>();
         let key: string | null = evidence.versions.candidate;
         while (key && key !== evidence.versions.base) {
@@ -1145,6 +1184,8 @@ export class Effects {
                 throw Error('Current candidate predecessor provenance unavailable');
             const data = parse(row.data);
             if (data.derived) {
+                if (previousOperationId && data.producer === previousOperationId)
+                    return null;
                 if (data.producer !== id)
                     throw Error('Derived candidate belongs to another operation; fresh scoped derivation required');
                 const native = data.native;
@@ -1171,7 +1212,27 @@ export class Effects {
         if (manifest?.dependencyLinks?.length || !Array.isArray(manifest?.files) || hash(normalize(manifest.files, true)) !== hash(normalize(files, false)))
             throw Error('Derived continuation manifest/native I tree differ');
     }
-    firstPreparationContext(workId: string, targetId: string) { return integrationStart(this.s, workId, targetId, this.h.busy(workId) || this.hasActiveWork(workId), this.h.options.effectsProfile); }
+    private sourceContinuation(workId: string, targetId: string, previousOperationId: string, operationId?: string, exact?: { id: string; observationId: string }) {
+        const target = this.target(targetId);
+        if (target.data.kind !== 'github-existing-ref' || target.data.repository?.visibility !== 'public')
+            throw Error('Publication continuation requires the exact public hosted receiver');
+        const previous = sourcePublicationPredecessor(this.s, workId, targetId, previousOperationId, operationId);
+        return { ...previous, merge: registeredSourcePull(this.s, targetId, workId, exact) };
+    }
+    private reauthorizedSourceContinuation(op: { id: string; work: string; target: string; grant_id: string; data: Record<string, any> }) {
+        const { previousOperationId, previousPublicationFingerprint, sourceMergeTarget } = op.data;
+        if (previousOperationId === undefined && previousPublicationFingerprint === undefined && sourceMergeTarget === undefined)
+            return {};
+        if (op.data.kind !== 'github-existing-ref' || typeof previousOperationId !== 'string' ||
+            typeof sourceMergeTarget?.id !== 'string' || typeof sourceMergeTarget.observationId !== 'string')
+            throw Error('Original hosted source continuation identity unavailable');
+        const previous = this.sourceContinuation(op.work, op.target, previousOperationId, op.id, sourceMergeTarget);
+        if (previous.grantId !== op.grant_id || previous.fingerprint !== previousPublicationFingerprint)
+            throw Error('Original hosted source continuation correspondence changed');
+        return { previousOperationId, previousPublicationFingerprint,
+            sourceMergeTarget: { id: previous.merge.id, observationId: previous.merge.observationId } };
+    }
+    firstPreparationContext(workId: string, targetId: string, previousOperationId?: string) { return integrationStart(this.s, workId, targetId, this.h.busy(workId) || this.hasActiveWork(workId), this.h.options.effectsProfile, previousOperationId); }
     prepareFirst(options: PrepareIntegration & {
         expectedContext: string;
         gitProfile?: EffectsProfile;
@@ -1200,7 +1261,7 @@ export class Effects {
             this.h.assertOpen();
             input.signal.throwIfAborted();
             validate?.();
-            const context = this.firstPreparationContext(input.workId, input.targetId);
+            const context = this.firstPreparationContext(input.workId, input.targetId, input.previousOperationId);
             if (context.contextFingerprint !== input.expectedContext)
                 throw Error('First integration preparation context changed; inspect the original work and target');
             if (context.holds.length)
@@ -1389,7 +1450,7 @@ export class Effects {
                 throw Error('Original reauthorization receipt exceeds the bounded inspection profile');
             // Rebuild from an explicit allowlist: prior projection/authority stays
             // in its immutable receipt, and cannot remain live send eligibility.
-            const data = { kind: old.kind ?? 'local-git', evidence, grantEpoch: grant.epoch, rootEpoch: grant.data.rootEpoch, blocked: [], nextAction: 'Explicitly prepare this original integration; reauthorization never establishes send eligibility', ...Object.hasOwn(old, 'clientRoot') ? { clientRoot: old.clientRoot } : {}, ...Object.hasOwn(old, 'clientInitialized') ? { clientInitialized: old.clientInitialized } : {} };
+            const data = { kind: old.kind ?? 'local-git', ...this.reauthorizedSourceContinuation(context.previous), evidence, grantEpoch: grant.epoch, rootEpoch: grant.data.rootEpoch, blocked: [], nextAction: 'Explicitly prepare this original integration; reauthorization never establishes send eligibility', ...Object.hasOwn(old, 'clientRoot') ? { clientRoot: old.clientRoot } : {}, ...Object.hasOwn(old, 'clientInitialized') ? { clientInitialized: old.clientInitialized } : {} };
             const receiptId = this.receipt(input.operationId, 'owner-reauthorization', event);
             this.s.run('UPDATE effect_operations SET phase=?,data=? WHERE id=?', 'PREPARED', JSON.stringify(data), input.operationId);
             if (!this.inspectRetained(input.operationId).view)
@@ -1408,6 +1469,146 @@ export class Effects {
         if (grant.epoch !== original.data.grantEpoch)
             throw Error('Delegation epoch changed; explicit same-original reauthorization required before preparation');
     }
+    private async prepareSourceContinuation(id: string, options: PrepareIntegration, evidence: CurrentEvidence, reviewed?: {
+        profile: EffectsProfile;
+        guard: () => void;
+    }) {
+        const op = this.op(id), target = this.target(op.target), grant = this.grant(op.work, op.target, op.grant_id);
+        const merge = registeredSourcePull(this.s, op.target, op.work, op.data.sourceMergeTarget);
+        const ensurePrevious = () => {
+            reviewed?.guard();
+            options.signal?.throwIfAborted();
+            const previous = this.sourceContinuation(op.work, op.target, op.data.previousOperationId, id, op.data.sourceMergeTarget);
+            if (previous.grantId !== grant.id || previous.fingerprint !== op.data.previousPublicationFingerprint || previous.merge.fingerprint !== merge.fingerprint ||
+                hash(this.target(op.target)) !== hash(target) || hash(this.grant(op.work, op.target, grant.id)) !== hash(grant))
+                throw Error('Original hosted publication or current authority changed');
+            this.validateOrigin(this.op(id));
+            this.assertTargetTransmissionClear(op.target, id);
+            return previous;
+        };
+        const previous = ensurePrevious(), endpoint = target.data.target, baseEndpoint = { ...endpoint, ref: merge.baseRef };
+        const version = (key: string) => (this.h.changes as any).version(key);
+        const original = version(previous.candidate), candidate = version(evidence.versions.candidate);
+        if (original.work !== op.work || original.kind !== 'candidate' || candidate.work !== op.work || candidate.kind !== 'candidate')
+            throw Error('Published and current candidate versions must belong to the original governed work');
+        const draft = this.projectionContinuation(id, target, evidence, previous.id);
+        const projection = await this.nativeRun(id, 'projection', options.signal, async (client, signal, runId, session) => {
+            ensurePrevious();
+            if (!session?.normal)
+                throw Error('Current public hosted credential required for publication continuation');
+            const identity = await session.observeReadIdentity(target.data, signal);
+            const basis = await client.fetchHttpsPinnedBasis(endpoint, previous.commit, signal);
+            if (!('commit' in identity) || basis.observedBase !== identity.commit || basis.observedBase === previous.commit)
+                throw Error('Exact hosted source must advance from the previous publication; synchronize it on GitHub or through ordinary Git first');
+            const baseIdentity = await session.observeReadIdentity({ ...target.data, target: baseEndpoint }, signal);
+            if (!('commit' in baseIdentity) || typeof baseIdentity.commit !== 'string')
+                throw Error('Current registered PR base identity unavailable');
+            await client.fetchHttpsBasis(baseEndpoint, baseIdentity.commit, signal);
+            const synchronization = await client.verifyHttpsSourceSynchronization(endpoint, previous.commit, baseIdentity.commit, basis.observedBase, signal);
+            const prior = await client.inspectFetchedHttpsCommit(endpoint, previous.commit, signal);
+            if (prior.tree !== previous.integration.tree)
+                throw Error('Previous published commit tree differs from its original receipt');
+            this.assertDerivedTree(original.data.manifest, previous.integration.files);
+            this.assertDerivedTree(original.data.manifest, prior.files);
+            const received = await client.inspectFetchedHttpsCommit(endpoint, basis.observedBase, signal);
+            const baseline = draft?.version ?? original;
+            let projectionBase = prior, pendingHead: string | undefined;
+            if (draft) {
+                const priorReceiver = await client.fetchHttpsPinnedBasis(endpoint, draft.integration.expectedBase, signal);
+                if (priorReceiver.observedBase !== received.commit)
+                    throw Error('Hosted source changed while recovering the retained draft');
+                projectionBase = await client.inspectFetchedHttpsCommit(endpoint, draft.integration.commit, signal);
+                if (projectionBase.tree !== draft.integration.tree)
+                    throw Error('Retained draft tree no longer corresponds');
+                this.assertDerivedTree(baseline.data.manifest, draft.integration.files);
+                this.assertDerivedTree(baseline.data.manifest, projectionBase.files);
+                if (draft.integration.commit !== draft.integration.expectedBase)
+                    pendingHead = draft.integration.commit;
+            }
+            const inventory = [...new Set<string>([...target.data.publicationInventory, ...projectionBase.files.map(file => file.path)])];
+            let integrated = received, projectionReceipt: string | null = null;
+            let effectiveDifferences: readonly { path: string; reason: string }[] = [];
+            if (baseline.hash !== candidate.hash) {
+                const prepared = await client.project({ operationId: id,
+                    base: { versionId: baseline.id, digest: baseline.hash, root: baseline.artifact, manifest: baseline.data.manifest },
+                    candidate: { versionId: candidate.id, digest: candidate.hash, root: candidate.artifact, manifest: candidate.data.manifest },
+                    basisCommit: projectionBase.commit, publicationInventory: inventory, authorizedDeltaPaths: target.data.authorizedDeltaPaths,
+                }, signal);
+                projectionReceipt = this.receipt(id, 'projection', prepared);
+                if (prepared.kind !== 'projected' && prepared.kind !== 'no-change')
+                    throw Error(prepared.reason);
+                effectiveDifferences = prepared.kind === 'projected' ? prepared.receipt.effectiveDifferences : prepared.effectiveDifferences;
+                if (prepared.kind === 'projected')
+                    pendingHead = prepared.receipt.projectedCommit;
+            }
+            if (pendingHead) {
+                const result = await client.buildIntegration({ operationId: id, head: pendingHead, expectedBase: received.commit }, signal);
+                if (result.kind !== 'candidate')
+                    throw Error(result.reason);
+                if (result.tree !== received.tree)
+                    integrated = result;
+            }
+            const observed = await client.observeHttpsRef(endpoint, signal);
+            if (observed.commit !== received.commit)
+                throw Error('Hosted source advanced while deriving exact publication; prepare the same operation again');
+            const noWrite = integrated.commit === received.commit;
+            const authority = noWrite ? null : await session.observe(target.data, grant.data.mode, received.commit, signal);
+            this.assertHostedCapture(session, client);
+            ensurePrevious();
+            const integrationReceipt = this.receipt(id, 'integration', integrated);
+            const advancement = { runId, previousOperationId: previous.id, previousPublicationFingerprint: previous.fingerprint, previousCommit: previous.commit, currentCommit: received.commit,
+                currentTree: received.tree, readIdentity: identity, baseIdentity, mergeTargetId: merge.id, mergeObservationId: merge.observationId, synchronization,
+                files: received.files, commands: basis.commands };
+            const advancementReceipt = this.receipt(id, 'source-publication-advancement', advancement);
+            const materialized = await client.materializeVerifiedTree(integrated.tree, path.join(this.h.options.installationHome, 'effects', id, randomUUID()), signal);
+            this.s.tx(() => {
+                ensurePrevious();
+                this.h.patchRun(runId, 'RUNNING', { sourcePublicationAdvancement: { id: advancementReceipt, hash: hash(advancement) } });
+                this.patch(id, 'REFRESHED', { expectedBase: received.commit, headCommit: integrated.head, integrationCommit: integrated.commit,
+                    tree: integrated.tree, projectionReceipt, integrationReceipt, advancementReceipt, authority });
+            });
+            return { materialized, noWrite, effectiveDifferences, integrationReceipt, advancementReceipt, integrated, received: received.commit, base: baseIdentity.commit };
+        }, false, reviewed?.profile);
+        ensurePrevious();
+        const { materialized, effectiveDifferences, integrated } = projection;
+        await this.h.changes.adoptDerivedCandidate({ workId: op.work, expectedEvidence: evidence, kind: 'publication-projection',
+            artifact: materialized.root, manifest: materialized.manifest, digest: materialized.digest, producerOperationId: id,
+            predecessorCandidate: evidence.versions.candidate, native: { baseVersion: evidence.versions.base, targetId: target.id,
+                targetFingerprint: this.projectionTargetFingerprint(target), basisCommit: target.data.basisCommit, headCommit: integrated.head,
+                integrationCommit: integrated.commit, tree: integrated.tree, receiptId: projection.integrationReceipt, sourceAdvancement: projection.advancementReceipt },
+            effectiveDifferences, publicationInventory: target.data.publicationInventory,
+        }, { validate: () => { ensurePrevious(); }, ...options.signal ? { signal: options.signal } : {} });
+        const reviewedCandidate = await this.h.changes.drive(this.h.changes.captureModelOperation(options));
+        if (!reviewedCandidate.reviewReady)
+            throw Error('Actual synchronized source procedure incomplete: ' + reviewedCandidate.blocked.join('; '));
+        const current = await this.h.changes.currentEvidence(op.work);
+        if (current.candidateDigest !== materialized.digest)
+            throw Error('Synchronized source review selected a repaired candidate; explicitly prepare the same operation to bind it');
+        ensurePrevious();
+        const observed = await this.nativeRun(id, 'projection', options.signal, async (client, signal, _runId, session) => {
+            ensurePrevious();
+            const identity = await session!.observeReadIdentity(target.data, signal);
+            const final = await client.observeHttpsRef(endpoint, signal);
+            const finalBase = await client.observeHttpsRef(baseEndpoint, signal);
+            if (!('commit' in identity) || identity.commit !== projection.received || final.commit !== projection.received || finalBase.commit !== projection.base)
+                throw Error('Reviewed synchronized source changed; prepare the same operation again');
+            this.assertHostedCapture(session, client);
+            return { kind: 'contains-integration' as const, targetCommit: final.commit, observation: 'already-present-at-exact-source' as const,
+                identity, commands: final.commands };
+        }, false, reviewed?.profile);
+        return this.s.tx(() => {
+            ensurePrevious();
+            this.h.changes.assertCurrentEvidence(current);
+            if (!projection.noWrite) {
+                const ready = this.patch(id, 'RESERVED', { evidence: current, blocked: [], nextAction: 'dispatchIntegration' });
+                this.validate(id);
+                return ready;
+            }
+            this.receipt(id, 'readback', observed);
+            return this.patch(id, 'CONFIRMED', { evidence: current, confirmed: observed, blocked: [],
+                nextAction: 'Observed the exact reviewed publication already present on its source branch; prepare its PR handoff' });
+        });
+    }
     private async prepareInner(options: PrepareIntegration, reviewed?: {
         profile: EffectsProfile;
         evidence: CurrentEvidence;
@@ -1425,14 +1626,22 @@ export class Effects {
                 const old = this.op(id);
                 if (old.work !== options.workId || old.target !== options.targetId || ['UNKNOWN', 'INVOKING', 'CONFIRMED'].includes(old.phase))
                     throw Error('Operation cannot be blindly re-prepared');
+                if (options.previousOperationId !== undefined && old.data.previousOperationId !== options.previousOperationId)
+                    throw Error('Original publication continuation selector differs');
                 this.patch(id, old.phase, { evidence });
                 this.refreshSourceFit(this.op(id));
                 this.grant(old.work, old.target, old.grant_id);
             }
             else {
-                id = this.allocate(options.workId, options.targetId, evidence, {}, undefined, reviewed?.beforeAllocate);
+                const previous = options.previousOperationId === undefined ? undefined : this.sourceContinuation(options.workId, options.targetId, options.previousOperationId);
+                if (previous && this.grant(options.workId, options.targetId).id !== previous.grantId)
+                    throw Error('Original hosted publication grant differs');
+                id = this.allocate(options.workId, options.targetId, evidence, previous ? { previousOperationId: previous.id,
+                    previousPublicationFingerprint: previous.fingerprint, sourceMergeTarget: { id: previous.merge.id, observationId: previous.merge.observationId } } : {}, undefined, reviewed?.beforeAllocate);
                 reviewed?.allocated?.(id);
             }
+            if (this.op(id).data.previousOperationId)
+                return await this.prepareSourceContinuation(id, options, evidence, reviewed);
             const target = this.target(options.targetId), t = target.data.target as LocalBareTarget;
             const derived = await this.nativeRun(id, 'projection', options.signal, async (client, signal, _runId, session) => {
                 reviewed?.guard();
@@ -1559,7 +1768,11 @@ export class Effects {
             if (!send || !(send.handoff === 'not-started' || send.transport === 'native-rejection'))
                 throw Error('Unresolved possible transmission forbids authority renewal');
         }
-        if (op.data.authority?.fixtureProfile !== 'public-personal-owner/v1' || op.data.authority?.action !== 'existing-ref-forward' || op.data.authority?.fingerprintVersion !== 'hosted-authority-fingerprint/v1' || op.data.authority?.policy?.normalVisibility?.profile !== 'public-personal-owner-no-classic/v1')
+        const authority = op.data.authority;
+        const visibility = authority?.policy?.normalVisibility?.profile;
+        const admittedProfile = authority?.fixtureProfile === 'public-personal-owner/v1' && visibility === 'public-personal-owner-no-classic/v1' ||
+            authority?.fixtureProfile === 'public-repository-writer/v1' && visibility === 'public-repository-writer/v1';
+        if (!admittedProfile || authority.action !== 'existing-ref-forward' || authority.fingerprintVersion !== 'hosted-authority-fingerprint/v1')
             throw Error('Explicit same-operation preparation required for authority profile/version');
         return true;
     }
@@ -1583,10 +1796,37 @@ export class Effects {
         const { mode, originalQuarantinedRun, originalQuarantinedCapacity, fingerprint: ignored, ...admission } = context;
         return { ...send, context: { ...admission, mode: 'original-conditional-send' }, contextFingerprint: hash({ send: send.fingerprint, admission }) };
     }
+    /** Optional host-review operand, never a profile setting or action authority. */
+    async suggestDispatchGitProfile(id: string) {
+        const context = this.dispatchContext(id), op = this.op(id);
+        if (context.context.gitProfile || context.context.holds.length || op.phase !== 'RESERVED' ||
+            Object.hasOwn(op.data, 'dispatchRun') || !/^[A-Za-z0-9-]{1,128}$/u.test(id) || op.data.clientInitialized !== true ||
+            op.data.clientRoot !== path.join(this.h.options.installationHome, 'effects', id, 'client')) return;
+        const root = op.data.clientRoot as string;
+        let observed: ReturnType<typeof readOwnedNativeGitBinary>, profile: EffectsProfile;
+        try {
+            observed = readOwnedNativeGitBinary(root);
+            if (Buffer.byteLength(observed.gitBinary) > 4096 || /[\x00-\x1f\x7f-\x9f\u2028\u2029\p{Bidi_Control}]/u.test(observed.gitBinary)) return;
+            profile = await this.trustedProfile({gitBinary: observed.gitBinary});
+            if (profile.gitBinary !== observed.gitBinary) return;
+        } catch { return; }
+        this.h.assertOpen();
+        const identity = hash(observed), isCurrent = () => {
+            this.h.assertOpen();
+            try {
+                const current = this.op(id);
+                return current.data.clientInitialized === true && current.data.clientRoot === root &&
+                    hash(readOwnedNativeGitBinary(root)) === identity;
+            } catch { return false; }
+        };
+        if (this.dispatchContext(id).contextFingerprint !== context.contextFingerprint || !isCurrent()) return;
+        return {profile: Object.freeze(profile), binaryIdentity: Object.freeze({...observed.identity.binary}), isCurrent};
+    }
     dispatchRetained(options: {
         operationId: string;
         expectedContext: string;
         gitProfile?: EffectsProfile;
+        gitBinaryIdentity?: NativeGitFileMetadata;
         signal?: AbortSignal;
     }, validate?: () => void) {
         const task = this.dispatchRetainedInner(options, validate);
@@ -1598,10 +1838,12 @@ export class Effects {
         operationId: string;
         expectedContext: string;
         gitProfile?: EffectsProfile;
+        gitBinaryIdentity?: NativeGitFileMetadata;
         signal?: AbortSignal;
     }, validate?: () => void) {
         this.h.assertInteractionAdmission();
-        const input = { ...options, ...options.gitProfile ? { gitProfile: structuredClone(options.gitProfile) } : {} };
+        const input = { ...options, ...options.gitProfile ? { gitProfile: structuredClone(options.gitProfile) } : {},
+            ...options.gitBinaryIdentity !== undefined ? {gitBinaryIdentity: structuredClone(options.gitBinaryIdentity)} : {} };
         const current = () => {
             this.h.assertOpen();
             input.signal?.throwIfAborted();
@@ -1625,7 +1867,8 @@ export class Effects {
             if (integrationSendReview(this.s, input.operationId).fingerprint !== expected.fingerprint)
                 throw Error('Reviewed integration operands changed during native preflight; no send');
         };
-        return this.dispatch({ operationId: input.operationId, ...input.signal ? { signal: input.signal } : {} }, { profile, guard });
+        return this.dispatch({ operationId: input.operationId, ...input.signal ? { signal: input.signal } : {} },
+            {profile, guard, ...input.gitBinaryIdentity !== undefined ? {expectedBinary: input.gitBinaryIdentity} : {}});
     }
     async dispatch(options: {
         operationId: string;
@@ -1633,6 +1876,7 @@ export class Effects {
     }, reviewed?: {
         profile: EffectsProfile;
         guard: () => void;
+        expectedBinary?: NativeGitFileMetadata;
     }) {
         const id = options.operationId;
         try {
@@ -1665,9 +1909,17 @@ export class Effects {
                     });
                 }
                 this.receipt(id, 'native-preflight', 'commands' in prepared ? prepared.commands : { credentialSessionId: prepared.credentialSessionId });
+                const ownerRoot = this.s.one('SELECT root FROM effect_delegations WHERE id=?', current.grant_id).root;
+                const writerScope = () => {
+                    const work = this.work(current.work), root = this.work(ownerRoot);
+                    return {operation: this.op(id), work, root, target: this.target(current.target),
+                        grant: this.s.one('SELECT * FROM effect_delegations WHERE id=?', current.grant_id),
+                        source: this.s.one('SELECT * FROM sources WHERE id=?', work.source),
+                        rootSource: root.source === work.source ? null : this.s.one('SELECT * FROM sources WHERE id=?', root.source)};
+                };
                 // Commit possible-effect intent before the irreversible launcher handoff.
                 // There is no await or application callback between this commit and spawn.
-                this.s.tx(() => {
+                const intent = this.s.tx(() => {
                     this.validate(id);
                     this.assertTargetTransmissionClear(current.target, id);
                     reviewed?.guard();
@@ -1677,6 +1929,7 @@ export class Effects {
                     if (hosted)
                         assertNoPendingRulesetWrite(this.s, this.target(current.target).data.target);
                     this.patch(id, 'INVOKING', { dispatchRun: Date.now() });
+                    return writerScope();
                 });
                 signal.throwIfAborted();
                 this.validate(id);
@@ -1686,6 +1939,39 @@ export class Effects {
                     assertNoPendingRulesetWrite(this.s, this.target(current.target).data.target);
                 const send = hosted ? client.spawnPreparedHttpsForwardSend(prepared as any) : client.spawnPreparedForwardSend(prepared as any);
                 const result = await send;
+                if (result.noLaunch !== undefined) {
+                    // Settle facts under the original writer, not the viewing pane or a new admission.
+                    return this.s.tx(() => {
+                        const proof = result.noLaunch!, command = result.command;
+                        const run = this.s.one('SELECT * FROM runs WHERE id=?', _runId);
+                        const original = hash(writerScope()) === hash(intent) && this.activeNative.get(id)?.signal === signal;
+                        const matches = original && intent.operation.phase === 'INVOKING' &&
+                            result.operationId === id && result.handoff === 'not-started' && result.transport === 'native-rejection' &&
+                            proof.protocol === 'owned-forward-send-no-launch/v1' && proof.clientRoot === intent.operation.data.clientRoot &&
+                            /^[a-f0-9-]{36}$/u.test(proof.commandId) && Number.isSafeInteger(proof.launcherPid) && proof.launcherPid > 0 &&
+                            [proof.descriptorSha256, proof.resultSha256, proof.terminalSha256].every(value => /^[a-f0-9]{64}$/u.test(value)) &&
+                            command?.commandId === proof.commandId && command.launcherPid === proof.launcherPid &&
+                            command.journalPath === path.join(proof.clientRoot, 'runs', proof.commandId) &&
+                            command.gitStarted === false && command.gitPid === null && command.cleanup === 'confirmed' && command.settled === true &&
+                            run?.work === current.work && run.epoch === intent.work.epoch && run.generation === intent.work.generation &&
+                            run.phase === 'RUNNING' && run.reservation === 'reserved' && run.staging === proof.clientRoot &&
+                            parse(run.data).kind === 'native-effect' && parse(run.data).operationId === id &&
+                            !this.s.one("SELECT id FROM effect_receipts WHERE operation=? AND kind IN ('send','readback','reconciliation') LIMIT 1", id);
+                        if (!matches) {
+                            this.receipt(id, 'no-launch-unattributed', {runId: _runId, intent: intent.operation, result});
+                            const latest = this.op(id);
+                            if (latest.phase !== 'INVOKING' || latest.work !== intent.operation.work || latest.target !== intent.operation.target ||
+                                latest.grant_id !== intent.operation.grant_id || latest.data.dispatchRun !== intent.operation.data.dispatchRun ||
+                                this.activeNative.get(id)?.signal !== signal) return this.inspectInternal(id);
+                            return this.patch(id, 'UNKNOWN', {blocked: ['Original no-launch evidence no longer matches its active send intent'],
+                                nextAction: 'Inspect original intent, cancellation and command evidence; no resend'});
+                        }
+                        const receiptId = this.receipt(id, 'no-launch', {runId: _runId, intent: intent.operation, result});
+                        return this.patch(id, 'REFUSED', {dispatchRun: undefined, noLaunchReceipt: receiptId,
+                            blocked: [command!.stderr.trim() || result.reason || 'The original send command did not start'],
+                            nextAction: 'Restore the recorded prerequisite, explicitly prepare this same original, then review sending separately; spent usage is retained'});
+                    });
+                }
                 // The send receipt and the phase it establishes commit together, so a definite refusal is never left INVOKING.
                 const refused = result.handoff === 'not-started' || result.transport === 'native-rejection';
                 const settled = this.s.tx(() => {
@@ -1698,7 +1984,7 @@ export class Effects {
                 const observed = hosted ? await client.reconcileHttpsForward(forward as any, signal) : await client.reconcileForward(forward, signal);
                 this.receipt(id, 'readback', observed);
                 return observed.kind === 'contains-integration' ? this.patch(id, 'CONFIRMED', { blocked: [], nextAction: 'Confirmed branch integration; no hosted PR closure claimed', confirmed: observed }) : this.inspect(id);
-            }, false, reviewed?.profile);
+            }, false, reviewed?.profile, undefined, reviewed?.expectedBinary);
         }
         catch (error) {
             this.inheritOwnerSources(this.op(id));
@@ -1917,12 +2203,39 @@ export class Effects {
             this.inheritOwnerSources({ ...row, data: parse(row.data) });
         for (const row of this.s.all("SELECT * FROM effect_operations WHERE CASE WHEN json_valid(data) THEN json_type(data)='object' AND (phase='INVOKING' AND (json_extract(data,'$.kind') IS NULL OR json_extract(data,'$.kind') IN ('local-git','github-existing-ref'))) ELSE 0 END"))
             this.patch(row.id, 'UNKNOWN', { blocked: ['Owner restarted after possible transport handoff'], nextAction: 'Reconcile exact integration without resend' });
-        // A crash can retain native confirmation before the ordinary callback
-        // publishes its alias result. Inspect only; never prepare, send or retry.
-        for (const row of this.s.all("SELECT id,data FROM effect_operations WHERE CASE WHEN json_valid(data) THEN json_type(data)='object' AND (phase='CONFIRMED' AND (json_extract(data,'$.kind') IS NULL OR json_extract(data,'$.kind') IN ('local-git','github-existing-ref','github-merge')) AND json_extract(data,'$.assignmentId') IS NOT NULL) ELSE 0 END")) {
-            const metadata = parse(row.data);
-            const result = metadata.kind === 'github-merge' ? this.merges.inspect(row.id) : this.inspectInternal(row.id);
-            settleRecoveredEffectAssignment(this.s, this.h.interactions, row.id, result);
+        // A crash can retain an effect result or PR handoff before its ordinary callback publishes. Recover the original alias read-only.
+        let position = 0;
+        while (true) {
+            const page = this.s.all(`SELECT o.rowid AS position,o.id,
+                CASE WHEN json_valid(o.data) THEN json_extract(o.data,'$.kind') END AS kind,
+                CASE WHEN json_valid(o.data) THEN json_type(o.data,'$.handoffMode') END AS handoff
+                FROM effect_operations o JOIN conversation_assignments a ON a.id=
+                    CASE WHEN length(CAST(o.data AS BLOB))<=1048576 AND json_valid(o.data) THEN json_extract(o.data,'$.assignmentId') END
+                WHERE o.rowid>? AND a.work=o.work AND
+                    (a.state IN ('QUEUED','RUNNING') OR a.state='UNAVAILABLE' AND
+                        CASE WHEN json_valid(o.data) THEN json_extract(o.data,'$.kind')='github-merge' AND
+                            (o.phase='REFUSED' OR json_extract(o.data,'$.handoffMode')=?) END) AND
+                    CASE WHEN json_valid(o.data) THEN json_type(o.data)='object' AND (
+                        o.phase='CONFIRMED' AND (json_extract(o.data,'$.kind') IS NULL OR
+                            json_extract(o.data,'$.kind') IN ('local-git','github-existing-ref','github-merge')) OR
+                        o.phase='REFUSED' AND json_extract(o.data,'$.kind')='github-merge' OR
+                        o.phase='RESERVED' AND json_extract(o.data,'$.kind')='github-merge' AND
+                            json_extract(o.data,'$.handoffMode')=?) END
+                ORDER BY o.rowid LIMIT 128`, position, ownerHandoffMode, ownerHandoffMode);
+            for (const row of page) {
+                position = row.position;
+                try {
+                    const result = row.kind === 'github-merge' ? this.merges.inspect(row.id) : this.inspectInternal(row.id);
+                    if ('sourceAdvanceRequired' in result && result.sourceAdvanceRequired || (row.kind === 'github-merge' && row.handoff !== null
+                        ? 'ownerHandoff' in result && result.ownerHandoff
+                        : result.phase === 'CONFIRMED'))
+                        settleRecoveredEffectAssignment(this.s, this.h.interactions, row.id, result);
+                } catch {
+                    // Unavailable originals retain their pending obligation.
+                }
+            }
+            if (page.length < 128)
+                break;
         }
     }
 }

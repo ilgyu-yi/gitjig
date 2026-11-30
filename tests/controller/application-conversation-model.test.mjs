@@ -83,6 +83,79 @@ test('first model selection keeps unstarted owner requests until explicit same-i
     assert.deepEqual(f.c.inspectConversation(cid).draft,draft);
     f.pass();
 });
+
+test('first model binding preserves an unstarted goal and its exact captured owner request', async t => {
+    const f = await fixture(t), cid = f.c.createConversation({projectId:'P'}).conversationId;
+    const goal = f.c.createGoal({conversationId:cid, objective:'Review original scope', criteria:['Retain original file context']});
+    await f.c.pauseGoal({goalId:goal.goalId, expectedRevision:goal.revision, reason:'Pause before first admission'});
+    const raw = 'Review @file.txt and preserve @@literal';
+    const request = await f.c.queueConversationInputWithContext({conversationId:cid, expectedGeneration:0, text:raw, mode:'idle'});
+    const source = f.c.store.one('SELECT raw FROM sources WHERE id=?', request.sourceId);
+    const input = f.c.store.one('SELECT text FROM conversation_inputs WHERE id=?', request.inputId);
+    assert.equal(source.raw, raw);
+    assert.notEqual(input.text, raw);
+    f.c.setDraft({conversationId:cid, expectedRevision:0, text:'Keep this separate draft'});
+    const draft = f.c.inspectConversation(cid).draft;
+    const select = (expectedRevision = 0, modelId = 'beta') => f.models.select({
+        conversationId:cid, expectedGeneration:0, expectedRevision, provider:'c3-fixture', modelId,
+    });
+    const assertBindingOnly = () => {
+        const [observed] = f.c.inspectConversationInputs(cid);
+        assert.equal(observed.inputId, request.inputId);
+        assert.equal(observed.text, raw);
+        assert.equal(observed.state, 'QUEUED');
+        for (const action of ['retry', 'withdraw']) {
+            assert.equal(observed[action + 'Eligible'], false);
+            assert.throws(() => f.c.recoverConversationInput({
+                conversationId:cid, inputId:request.inputId, expectedContext:observed.fingerprint, action,
+            }), /not safe to recover/);
+        }
+    };
+    assertBindingOnly();
+    assert.equal(f.c.canSelectFirstRetainedModel(cid), true);
+    const savedGoal = f.c.store.one('SELECT data FROM goals WHERE id=?', goal.goalId).data;
+    f.c.store.run("UPDATE goals SET data=json_set(data,'$.startedAttempts',json('false')) WHERE id=?", goal.goalId);
+    try {
+        assert.equal(f.c.canSelectFirstRetainedModel(cid), false);
+        await assert.rejects(select(), /LIFECYCLE_HELD/);
+    } finally {
+        f.c.store.run('UPDATE goals SET data=? WHERE id=?', savedGoal, goal.goalId);
+    }
+    f.c.store.run('UPDATE sources SET raw=? WHERE id=?', raw + ' replaced', request.sourceId);
+    assert.equal(f.c.canSelectFirstRetainedModel(cid), false);
+    await assert.rejects(select(), /LIFECYCLE_HELD/);
+    f.c.store.run('UPDATE sources SET raw=? WHERE id=?', raw, request.sourceId);
+
+    const reclaim = f.c.completed.reclaim.bind(f.c.completed);
+    f.c.completed.reclaim = async (...args) => {
+        await reclaim(...args);
+        // The same paused-before-admission goal is still eligible after this fresh state,
+        // but the model choice was reviewed against the earlier state.
+        f.c.store.run("UPDATE goals SET state='INTERRUPTED' WHERE id=?", goal.goalId);
+    };
+    try {
+        await assert.rejects(select(), /LIFECYCLE_HELD/);
+        assert.equal(f.c.getConversationModelChoice(cid).kind, 'unbound');
+        assert.equal(f.c.canSelectFirstRetainedModel(cid), true);
+    } finally {
+        f.c.completed.reclaim = reclaim;
+    }
+    const before = snapshot(f.c), retainedGoal = f.c.inspectGoal(goal.goalId);
+    const binding = await select();
+    assert.equal(binding.modelId, 'beta');
+    assert.equal(binding.revision, 1);
+    assert.deepEqual(f.c.inspectGoal(goal.goalId), retainedGoal);
+    assert.deepEqual(f.c.inspectConversation(cid).draft, draft);
+    for (const [name, rows] of Object.entries(snapshot(f.c)))
+        if (name !== 'conversation_state') assert.deepEqual(rows, before[name], name);
+    assertBindingOnly();
+    assert.equal(f.c.canSelectFirstRetainedModel(cid), false);
+    await assert.rejects(select(1, 'alpha/slash'), /LIFECYCLE_HELD/);
+    assert.equal(f.capacity, 0);
+    assert.equal(f.seen.length, 0);
+    f.pass();
+});
+
 function classifyFailedReservation(f, turn, expected, mode) {
     assert.equal(turn.status, 'unavailable');
     const run = f.c.store.one('SELECT * FROM runs WHERE id=?', turn.runId), data = JSON.parse(run.data), work = f.c.store.one('SELECT data FROM works WHERE id=?', turn.workId);
@@ -208,17 +281,17 @@ test('actual awaited conversation resolution refuses newer input and abort witho
 test('original continuation enqueue atomically claims one controlled wait token and rejects changed results', async t => {
     const f = await fixture(t), first = await controlledWait(f);
     const beforeRuns = f.c.store.one('SELECT COUNT(*) AS n FROM runs').n;
-    const receipt = f.c.explicitWaitContinuation(first.cid, true); assert.ok(receipt); assert.equal(receipt.conversationId, first.cid);
+    const receipt = f.c.explicitWaitContinuation(first.cid); assert.ok(receipt); assert.equal(receipt.conversationId, first.cid);
     const row = f.c.store.one('SELECT resource,data FROM conversation_state WHERE conversation=?', first.cid);
     assert.equal(row.resource, 'IDLE'); assert.equal(JSON.parse(row.data).continuationAuthorized, false);
-    assert.equal(f.c.explicitWaitContinuation(first.cid, true), null); assert.equal(f.c.store.one('SELECT COUNT(*) AS n FROM conversation_inputs WHERE conversation=?', first.cid).n, 1);
+    assert.equal(f.c.explicitWaitContinuation(first.cid), null); assert.equal(f.c.store.one('SELECT COUNT(*) AS n FROM conversation_inputs WHERE conversation=?', first.cid).n, 1);
     assert.equal(f.c.store.one('SELECT COUNT(*) AS n FROM runs').n, beforeRuns); assert.equal(f.capacity, 0);
     const second = await controlledWait(f), original = f.c.interactions.enqueue.bind(f.c.interactions); let changed;
     f.c.interactions.enqueue = (...args) => { f.c.store.run('UPDATE conversation_assignments SET state=? WHERE id=?', 'UNAVAILABLE', second.assignment); changed = snapshot(f.c); return original(...args); };
-    assert.throws(() => f.c.explicitWaitContinuation(second.cid, true), /WAIT continuation token\/source changed/); assert.deepEqual(snapshot(f.c), changed);
+    assert.throws(() => f.c.explicitWaitContinuation(second.cid), /WAIT continuation token\/source changed/); assert.deepEqual(snapshot(f.c), changed);
     f.c.interactions.enqueue = original;
-    assert.equal(f.c.explicitWaitContinuation(second.cid, true), null); assert.ok(f.c.explicitWaitContinuation(second.cid, false));
-    assert.equal(f.c.store.one('SELECT COUNT(*) AS n FROM conversation_inputs WHERE conversation=?', second.cid).n, 1);
+    assert.equal(f.c.explicitWaitContinuation(second.cid), null);
+    assert.deepEqual(snapshot(f.c), changed);
     f.pass();
 });
 

@@ -32,10 +32,6 @@ export type NativeJsonTransport = (url: URL, request: {
     method: 'GET' | 'POST';
     body?: Uint8Array;
 }, signal?: AbortSignal) => NativeJsonStart;
-export type NativeMergeTransport = (url: URL, request: {
-    method: 'GET' | 'POST' | 'PUT';
-    body?: Uint8Array;
-}, signal?: AbortSignal) => NativeJsonStart;
 /** Internal transport seam. The public factory fixes the HTTPS origin. */
 export function nativeReadTransport(token: string, limits: ReadLimits): ReadTransport {
     const start = nativeJsonTransport(token, limits);
@@ -48,10 +44,6 @@ export function nativeJsonTransport(token: string, limits: ReadLimits): NativeJs
 /** Internal finite configuration client only; existing read/publication transport stays GET/POST. */
 export function nativeConfigurationTransport(token: string, limits: ReadLimits): NativeConfigurationTransport {
     return nativeFixedJsonTransport(token, limits, ['GET', 'POST', 'PUT', 'PATCH']);
-}
-/** Internal finite merge client only; public publication routes retain their GET/POST boundary. */
-export function nativeMergeTransport(token: string, limits: ReadLimits): NativeMergeTransport {
-    return nativeFixedJsonTransport(token, limits, ['GET', 'POST', 'PUT']);
 }
 function nativeFixedJsonTransport(token: string, limits: ReadLimits, allowed: readonly string[]): NativeConfigurationTransport {
     if (!token || token.length > 8192 || /[^\x21-\x7e]/.test(token))

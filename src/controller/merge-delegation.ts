@@ -1,3 +1,4 @@
+import { runCensus, settledMergeHttpRun, settledRun, standardRunCleanup } from './run-census.js';
 import type { Store } from './store.js';
 import { mergeGrantHistory } from './merge-grant-history.js';
 import { hash } from './change-files.js';
@@ -11,7 +12,7 @@ export function mergeDelegation(store: Store, workId: string, targetId: string, 
     if (!work)
         throw Error('Original owner merge work unavailable');
     const project = store.one(`SELECT id,${bounded('root', 4096)} AS root,${bounded('profile', 131072)} AS profile FROM projects WHERE id=?`, work.project);
-    const change = store.one('SELECT phase,epoch FROM change_state WHERE work=?', workId), source = store.one(`SELECT id,conversation,${bounded('origin', 65536)} AS origin,${bounded('raw', 32768)} AS raw FROM sources WHERE id=?`, work.source), grants = store.all(`SELECT id,root,target,epoch,${bounded('data', 65536)} AS data FROM effect_delegations WHERE root=? AND target=? LIMIT 2`, workId, targetId), runs = store.all(`SELECT id,phase,reservation,${bounded('data', 65536)} AS data FROM runs WHERE work=? ORDER BY rowid DESC LIMIT 129`, workId), capacities = store.all("SELECT id,state FROM capacity_leases WHERE work=? AND state NOT IN ('RELEASED','CANCELLED') LIMIT 129", workId), budgets = store.all("SELECT * FROM budgets WHERE lineage=? AND kind IN ('execution','resolution') ORDER BY kind", work.lineage);
+    const change = store.one('SELECT phase,epoch FROM change_state WHERE work=?', workId), source = store.one(`SELECT id,conversation,${bounded('origin', 65536)} AS origin,${bounded('raw', 32768)} AS raw FROM sources WHERE id=?`, work.source), grants = store.all(`SELECT id,root,target,epoch,${bounded('data', 65536)} AS data FROM effect_delegations WHERE root=? AND target=? LIMIT 2`, workId, targetId), capacities = store.all("SELECT id,state FROM capacity_leases WHERE work=? AND state NOT IN ('RELEASED','CANCELLED') LIMIT 129", workId), budgets = store.all("SELECT * FROM budgets WHERE lineage=? AND kind IN ('execution','resolution') ORDER BY kind", work.lineage);
     const grantSources = grants.map(row => {
         try {
             return store.one(`SELECT id,conversation,${bounded('origin', 65536)} AS origin,${bounded('raw', 65536)} AS raw FROM sources WHERE id=?`, JSON.parse(row.data).source);
@@ -20,12 +21,7 @@ export function mergeDelegation(store: Store, workId: string, targetId: string, 
             return null;
         }
     });
-    const settledMerge = (row: Record<string, any>, data: Record<string, any>) => {
-        if (data.kind !== 'merge-http' || !(row.phase === 'SETTLED' && data.cleanup === 'in-process-http-settled' || row.phase === 'INTERRUPTED' && data.cleanup === 'owner-dead-http-producer') || typeof data.operationId !== 'string' || !['prepare', 'dispatch', 'reconcile'].includes(data.phase))
-            return false;
-        const operation = store.one(`SELECT work,CASE WHEN length(CAST(data AS BLOB))<=1048576 AND json_valid(data) THEN json_extract(data,'$.kind') ELSE NULL END AS kind FROM effect_operations WHERE id=?`, data.operationId);
-        return operation?.work === workId && operation.kind === 'github-merge';
-    };
+    const runs = runCensus(store, workId, (row, data) => settledRun(row) && (standardRunCleanup(data) || settledMergeHttpRun(store, row, data)));
     const holds: string[] = [];
     let history: ReturnType<typeof mergeGrantHistory> | null = null;
     let transmission: ReturnType<typeof receiverTransmissionHolds> = [], existing: {
@@ -43,6 +39,7 @@ export function mergeDelegation(store: Store, workId: string, targetId: string, 
         projectId?: string;
         configuration?: {
             target: Record<string, any>;
+            identity: { headRef: string };
         };
     };
     try {
@@ -62,16 +59,16 @@ export function mergeDelegation(store: Store, workId: string, targetId: string, 
             throw Error('Original captured owner activation requires recovery');
         if (!['ACTIVE', 'DELIVERED'].includes(work.state) || !Number.isSafeInteger(work.epoch) || work.epoch < 1 || !Number.isSafeInteger(work.generation) || work.generation < 1)
             throw Error('Original work state or epoch requires recovery');
-        if (busy || runs.length > 128 || runs.reduce((n, row) => n + Buffer.byteLength(row.data ?? ''), 0) > 1048576 || runs.some(row => {
-            if (!row.data)
-                return true;
-            const d = JSON.parse(row.data);
-            return !['SETTLED', 'INTERRUPTED'].includes(row.phase) || !['consumed', 'released'].includes(row.reservation) || !(['removed', 'not-allocated', 'unbound', 'confirmed'].includes(d.cleanup) || settledMerge(row, d));
-        }) || capacities.length)
+        if (busy || !runs.valid || capacities.length)
             throw Error('Original producer, reservation or cleanup is unsettled');
         if (budgets.length !== 2 || budgets.some(row => !Number.isSafeInteger(row.lim) || row.lim < 0 || !Number.isSafeInteger(row.consumed) || row.consumed < 0 || !Number.isSafeInteger(row.reserved) || row.reserved !== 0 || row.consumed > row.lim))
             throw Error('Original finite work allowance is invalid or reserved');
-        transmission = receiverTransmissionHolds(store, { family: 'github-merge', target: t.configuration!.target });
+        const baseTarget = t.configuration!.target;
+        const baseHolds = receiverTransmissionHolds(store, { family: 'github-merge', target: baseTarget });
+        const sourceHolds = receiverTransmissionHolds(store, { family: 'github-merge',
+            target: { ...baseTarget, ref: 'refs/heads/' + t.configuration!.identity.headRef } });
+        const uniqueHolds = new Map([...baseHolds, ...sourceHolds].map(hold => [hold.id, hold]));
+        transmission = [...uniqueHolds.values()];
         if (transmission.length)
             throw Error('Original receiver transmission requires reconciliation; delegation cannot recover: ' + transmission.map(row => row.id + ' (work ' + row.work + ')').join(', '));
         if (purpose === 'renewal' && grants.length !== 1)

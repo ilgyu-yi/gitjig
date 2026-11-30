@@ -30,3 +30,27 @@ export async function subject(t,options={}){
 
  return {c,native,workId:work.workId,home:path.join(native.root,'home'),registration,targetId:registered?.targetId,branchOperationId:operation,invalidate:()=>{current=false;},grant:()=>c.delegateMerge({workId:work.workId,targetId:registered?.targetId,operationLimit:1,notifications:'allow-merge-notifications'})};
 }
+
+// Real external Git merge, with an explicit legacy ledger premise. The current
+// application never sends a merge request or produces a historical PUT receipt.
+export async function prepareHistoricalMerge(f, prepared, {received = true} = {}) {
+    const commit = await f.native.mergeAsMaintainer();
+    const store = f.c.store;
+    const row = store.one('SELECT data FROM effect_operations WHERE id=?', prepared.operationId);
+    const data = JSON.parse(row.data);
+    delete data.handoffMode;
+    const result = received ? {kind: 'merged', commit, causality: 'native-success-response'} : null;
+    const attempt = {
+        handoff: 'request-created', responseStatus: received ? 200 : null, result,
+        receipts: received ? [{route: '/repos/owner/repo/pulls/12/merge', method: 'PUT', status: 200}] : [],
+        unavailable: null,
+    };
+    const receiptId = randomUUID();
+    store.tx(() => {
+        store.run('UPDATE effect_operations SET phase=?,data=? WHERE id=?', 'UNKNOWN',
+            JSON.stringify({...data, dispatchRun: Date.now(), transportOutcome: received ? 'native-success' : 'uncertain',
+                ...(received ? {mergedCommit: commit} : {})}), prepared.operationId);
+        store.run('INSERT INTO effect_receipts VALUES(?,?,?,?)', receiptId, prepared.operationId, 'merge-send', JSON.stringify(attempt));
+    });
+    return {commit, receiptId};
+}

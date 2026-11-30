@@ -5,6 +5,7 @@ import path from 'node:path';
 import {subject} from '../controller/merge-controller-fixture.mjs';
 import {configureOwnedMergeFixture} from '../../.qualification/controller-testing.js';
 import {readCommand as readRepositoryCommand} from './integration-command-fixture.mjs';
+import {uiText} from '../../dist/ui/i18n.js';
 const readCommand=(f,choices,inputs=[],extra={})=>readRepositoryCommand(f,choices,inputs,{acceptReviewPages:true,...extra});
 const tables=['works','sources','effect_operations','effect_delegations','effect_receipts','runs','budgets'];
 const snapshot=c=>JSON.stringify(tables.map(table=>c.store.all('SELECT * FROM '+table+' ORDER BY rowid')));
@@ -81,7 +82,7 @@ test('an original retained while choosing publication takes over without replace
 });
 
 test('public first owner preparation uses existing work/grant and actual native eligibility without merge send; repeat opens original',async t=>{
- const f=await world(t),before=f.c.store.one('SELECT * FROM effect_delegations WHERE target=?',f.targetId),execution=f.c.store.one("SELECT consumed FROM budgets WHERE lineage=? AND kind='execution'",f.workId).consumed,h=readCommand(f,choices(f),[f.credential]);assert.equal(await h.run(),'completed');await h.ui.close();const op=f.c.store.one('SELECT * FROM effect_operations WHERE target=?',f.targetId);assert.equal(op.phase,'RESERVED');assert.equal(op.work,f.workId);assert.equal(op.grant_id,before.id);assert.deepEqual(f.c.store.one('SELECT * FROM effect_delegations WHERE target=?',f.targetId),before);assert.equal(f.c.store.one("SELECT consumed FROM budgets WHERE lineage=? AND kind='execution'",f.workId).consumed,execution+1);assert.equal(f.native.puts(),0);
+ const f=await world(t),before=f.c.store.one('SELECT * FROM effect_delegations WHERE target=?',f.targetId),execution=f.c.store.one("SELECT consumed FROM budgets WHERE lineage=? AND kind='execution'",f.workId).consumed,picks=choices(f),h=readCommand(f,picks,[f.credential]);picks.splice(-2,1);assert.equal(await h.run(),'completed');await h.ui.close();const op=f.c.store.one('SELECT * FROM effect_operations WHERE target=?',f.targetId);assert.equal(op.phase,'RESERVED');assert.equal(op.work,f.workId);assert.equal(op.grant_id,before.id);assert.deepEqual(f.c.store.one('SELECT * FROM effect_delegations WHERE target=?',f.targetId),before);assert.equal(f.c.store.one("SELECT consumed FROM budgets WHERE lineage=? AND kind='execution'",f.workId).consumed,execution+1);assert.equal(f.native.puts(),0);
  const frozen=snapshot(f.c),requests=f.native.requests.length,repeat=choices(f);repeat.splice(4,2);const again=readCommand(f,repeat);await again.run();await again.ui.close();assert.ok(again.shown.some(row=>row.title.startsWith('Original PR merge retained')&&row.text.includes(op.id)));assert.equal(snapshot(f.c),frozen);assert.equal(f.native.requests.length,requests);f.native.pass();
 });
 test('genuine missing procedure refuses without operation, run, spend or native read',async t=>{
@@ -109,7 +110,7 @@ test('same-work original remains the route beyond a full global history page',as
 });
 
 test('navigation after successful native preparation names retained original instead of losing its result',async t=>{
- const f=await world(t);let current=true;const h=readCommand(f,choices(f),[f.credential],{isCurrent:()=>current,show:async(title,_text,primary)=>{await primary?.run();if(title.startsWith('Original PR merge preparation retained'))current=false;}});await assert.rejects(h.run(),error=>{const op=f.c.store.one('SELECT id,phase FROM effect_operations WHERE target=?',f.targetId);assert.equal(op.phase,'RESERVED');return error.message.includes(op.id);});await h.ui.close();assert.equal(f.native.puts(),0);f.native.pass();
+ const f=await world(t);let current=true;const h=readCommand(f,choices(f),[f.credential],{isCurrent:()=>current,show:async(title,_text,primary)=>{await primary?.run();if(title===uiText('en','merge.firstOutcomeTitle'))current=false;}});await assert.rejects(h.run(),error=>{const op=f.c.store.one('SELECT id,phase FROM effect_operations WHERE target=?',f.targetId);assert.equal(op.phase,'RESERVED');return error.message.includes(op.id);});await h.ui.close();assert.equal(f.native.puts(),0);f.native.pass();
 });
 test('form close after native preparation admission aborts and joins while preserving original IDs and spend',async t=>{
  const entered=Promise.withResolvers(),release=Promise.withResolvers();let hold=false;const f=await world(t,{intercept:async({req})=>{if(hold&&req.url==='/repos/owner/repo/pulls/12'){hold=false;entered.resolve();await release.promise;}return false;}}),h=readCommand(f,choices(f),[f.credential]);hold=true;const pending=h.run();void pending.catch(()=>{});await entered.promise;

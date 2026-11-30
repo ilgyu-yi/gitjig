@@ -33,3 +33,21 @@ test('host source validation inside allocation rolls back and native failure ret
 test('cancellation raised by the final host callback cannot admit an original after its callback returns',async t=>{
  const f=await subject(t);f.grant();const before=snapshot(f.c),abort=new AbortController();await assert.rejects(f.c.prepareOwnerMerge(f.workId,f.targetId,f.branchOperationId,abort.signal,()=>{if(f.c.store.db.isTransaction)abort.abort(Error('Final owner callback cancelled'));}),/Final owner callback cancelled/);assert.equal(snapshot(f.c),before);assert.equal(f.native.puts(),0);f.native.pass();
 });
+
+test('a possible transmission to the exact PR head holds preparation while an unrelated ref does not', async t => {
+ const f = await subject(t);
+ f.grant();
+ const {target, grant_id, data} = f.c.store.one('SELECT * FROM effect_operations WHERE id=?', f.branchOperationId);
+ const source = f.c.store.one('SELECT * FROM effect_targets WHERE id=?', target);
+ const unrelated = JSON.parse(source.data);
+ unrelated.target.ref = 'refs/heads/colleague';
+ f.c.store.run('INSERT INTO effect_targets VALUES (?,?,?)', 'unrelated-branch', source.project, JSON.stringify(unrelated));
+ f.c.store.run('INSERT INTO effect_operations VALUES (?,?,?,?,?,?)', 'possible-branch-write', f.workId, target, grant_id, 'INVOKING', data);
+ const pending = f.native.requests.length;
+ await assert.rejects(f.c.prepareOwnerMerge(f.workId, f.targetId, f.branchOperationId), /receiver transmission.*possible-branch-write/);
+ assert.equal(f.native.requests.length, pending);
+ assert.equal(f.c.store.one('SELECT COUNT(*) AS n FROM effect_operations WHERE target=?', f.targetId).n, 0);
+ f.c.store.run('UPDATE effect_operations SET target=? WHERE id=?', 'unrelated-branch', 'possible-branch-write');
+ assert.ok((await f.c.prepareOwnerMerge(f.workId, f.targetId, f.branchOperationId)).ownerHandoff);
+ f.native.pass();
+});

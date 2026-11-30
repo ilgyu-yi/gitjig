@@ -1,10 +1,10 @@
 const unicodeEscape = (character: string) => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0');
 
-/** JSON already escapes C0 controls; escape the remaining viewer-sensitive characters. */
-export const escapeJsonControls = (text: string): string => text.replace(/[\u007f-\u009f]/gu, unicodeEscape);
+/** JSON already escapes C0 controls. Keep other controls and direction marks visible. */
+export const escapeJsonControls = (text: string): string => text.replace(/[\u007f-\u009f\p{Bidi_Control}\u2028\u2029\ufeff]/gu, unicodeEscape);
 
 /** Preserve control-bearing native field names as visible text rather than terminal input. */
-export const escapeDisplayControls = (text: string): string => text.replace(/[\u0000-\u001f\u007f-\u009f]/gu, unicodeEscape);
+export const escapeDisplayControls = (text: string): string => escapeJsonControls(text.replace(/[\u0000-\u001f]/gu, unicodeEscape));
 
 export const quoteText = (value: string): string => escapeJsonControls(JSON.stringify(value));
 

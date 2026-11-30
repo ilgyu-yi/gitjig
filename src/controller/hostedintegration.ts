@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { nativeJsonTransport, type ReadLimits, type NativeJsonTransport } from '../platform/github-transport.js';
-import { createNativePublicOwnerPolicyObserver, policyReadLimits } from '../platform/github-policy.js';
+import { createNativePublicBranchPolicyObserver, policyReadLimits } from '../platform/github-policy.js';
 import { openGitHubHttpsGit, createOwnedHttpsGitFixture } from '../effects/native-git.js';
 import { createdAcceptanceSession, type CreatedAcceptanceContext, type CreatedAcceptanceSession } from '../platform/hosted-context.js';
 import { createOwnedPublicationSession, type OwnedPublicationSession, type OwnedNativeHttpsProfile } from '../platform/github-publication-session.js';
@@ -8,7 +8,7 @@ import { createOwnedPolicyFixture, type HostedPolicyObservation } from '../platf
 import type { CapabilityTarget } from '../platform/github-capability.js';
 import type { NativeGitProfile } from '../effects/types.js';
 import type { NativeGitClient, HttpsGitTarget } from '../effects/native-git.js';
-export type EffectGitClient = Pick<NativeGitClient, 'root' | 'gitBinary' | 'objectFormat' | 'project' | 'buildIntegration' | 'materializeVerifiedTree' | 'close' | 'registerLocalTarget' | 'fetchLocalBasis' | 'prepareForwardSend' | 'spawnPreparedForwardSend' | 'reconcileForward' | 'fetchHttpsPinnedBasis' | 'fetchHttpsBasis' | 'observeHttpsRef' | 'prepareHttpsForwardSend' | 'spawnPreparedHttpsForwardSend' | 'reconcileHttpsForward'>;
+export type EffectGitClient = Pick<NativeGitClient, 'root' | 'gitBinary' | 'objectFormat' | 'project' | 'buildIntegration' | 'materializeVerifiedTree' | 'close' | 'registerLocalTarget' | 'fetchLocalBasis' | 'prepareForwardSend' | 'spawnPreparedForwardSend' | 'reconcileForward' | 'fetchHttpsPinnedBasis' | 'fetchHttpsBasis' | 'inspectFetchedHttpsCommit' | 'verifyHttpsSourceSynchronization' | 'observeHttpsRef' | 'prepareHttpsForwardSend' | 'spawnPreparedHttpsForwardSend' | 'reconcileHttpsForward'>;
 export interface NormalHostedIntegrationCredential {
     token: string;
     limits?: Partial<ReadLimits>;
@@ -17,7 +17,7 @@ export interface OwnedNormalHostedIntegrationFixture extends NormalHostedIntegra
     origin: string;
     https: OwnedNativeHttpsProfile;
 }
-type Deployment = 'public-personal-owner/v1' | 'owned-disposable-complete-policy/v1' | 'created-private-isolated-policy/v1';
+type Deployment = 'public-personal-owner/v1' | 'public-repository-writer/v1' | 'owned-disposable-complete-policy/v1' | 'created-private-isolated-policy/v1';
 export interface RegisterHostedIntegrationTarget {
     projectId: string;
     repository: CapabilityTarget;
@@ -60,7 +60,7 @@ export interface HostedAuthority {
     action?: 'existing-ref-forward';
 }
 /** No caller-supplied permission or observation enters this object. Normal
- * deployments require actual finite public-owner native operands; owned and
+ * deployments require observed finite public repository authority. Owned and
  * exact-created acceptance deployments retain their separate scoped premises. */
 export class HostedIntegrationSession {
     readonly #session: Pick<OwnedPublicationSession, 'credentialSessionId' | 'observePublicationCapability'>;
@@ -95,7 +95,7 @@ export class HostedIntegrationSession {
                 };
             }
             this.#session = { credentialSessionId: identity, observePublicationCapability: async () => { throw Error('Normal read identity is not publication permission'); } };
-            this.#policy = createNativePublicOwnerPolicyObserver(read, limits);
+            this.#policy = createNativePublicBranchPolicyObserver(read, limits);
             this.#profile = 'public-personal-owner/v1';
             const https = options.owned ? structuredClone(options.owned.https) : null;
             this.#open = (profile, excludedRoots, signal) => https ? createOwnedHttpsGitFixture(profile, { ...https, token, credentialSessionId: identity }, signal) : openGitHubHttpsGit(profile, { token, credentialSessionId: identity, excludedRoots }, signal);
@@ -117,8 +117,12 @@ export class HostedIntegrationSession {
                 };
                 const user = await get('/user'), repo = await get('/repos/' + encodeURIComponent(target.repository.owner) + '/' + encodeURIComponent(target.repository.repository));
                 const wanted = target.repository;
-                if (user.type !== 'User' || user.id !== target.expectedUserId || typeof user.login !== 'string' || !user.login || repo.id !== wanted.repositoryId || repo.node_id !== wanted.repositoryNodeId || repo.full_name?.toLowerCase() !== `${wanted.owner}/${wanted.repository}`.toLowerCase() || repo.name?.toLowerCase() !== wanted.repository.toLowerCase() || repo.owner?.type !== 'User' || repo.owner.id !== user.id || repo.owner.login?.toLowerCase() !== wanted.owner.toLowerCase() || user.login.toLowerCase() !== wanted.owner.toLowerCase() || repo.private !== false || repo.visibility !== 'public' || wanted.visibility !== 'public')
-                    throw Error('Exact native public personal User/repository identity differs');
+                if (user.type !== 'User' || user.id !== target.expectedUserId || typeof user.login !== 'string' || !user.login ||
+                    repo.id !== wanted.repositoryId || repo.node_id !== wanted.repositoryNodeId ||
+                    repo.full_name?.toLowerCase() !== `${wanted.owner}/${wanted.repository}`.toLowerCase() || repo.name?.toLowerCase() !== wanted.repository.toLowerCase() ||
+                    !['User', 'Organization'].includes(repo.owner?.type) || repo.owner.login?.toLowerCase() !== wanted.owner.toLowerCase() ||
+                    repo.private !== false || repo.visibility !== 'public' || wanted.visibility !== 'public')
+                    throw Error('Exact native public repository or registered GitHub account identity differs');
                 const branch = target.target.ref.slice('refs/heads/'.length), ref = await get('/repos/' + encodeURIComponent(wanted.owner) + '/' + encodeURIComponent(wanted.repository) + '/git/ref/heads/' + encodeURIComponent(branch));
                 if (ref.ref !== target.target.ref || ref.object?.type !== 'commit' || typeof ref.object.sha !== 'string' || !/^[a-f0-9]{40}$/.test(ref.object.sha))
                     throw Error('Exact current commit ref unavailable');
@@ -135,7 +139,7 @@ export class HostedIntegrationSession {
             this.#open = async (profile, _excludedRoots, signal) => {
                 const native = await joined.openNativeGit(profile, signal);
                 const refuse = (): never => { throw Error('Created acceptance Git session has no local receiver route'); };
-                return Object.freeze({ ...native, registerLocalTarget: refuse, fetchLocalBasis: refuse, prepareForwardSend: refuse, spawnPreparedForwardSend: refuse, reconcileForward: refuse });
+                return Object.freeze({ ...native, inspectFetchedHttpsCommit: refuse, verifyHttpsSourceSynchronization: refuse, registerLocalTarget: refuse, fetchLocalBasis: refuse, prepareForwardSend: refuse, spawnPreparedForwardSend: refuse, reconcileForward: refuse });
             };
             return;
         }
@@ -188,22 +192,17 @@ export class HostedIntegrationSession {
         const policy = await this.#policy.observeTargetPolicy({ expectedUserId: target.expectedUserId, target: target.repository, branch: target.target.ref.slice('refs/heads/'.length), expectedBase }, signal);
         if (!policy.completeVisibleInputs || !policy.fingerprint || policy.capability?.state !== 'matched')
             throw Error('Complete actual native hosted account/policy inputs unavailable: ' + policy.conditions.join('; '));
-        if (this.normal && (!policy.normalVisibility || policy.normalVisibility.profile !== 'public-personal-owner-no-classic/v1' || policy.normalVisibility.fingerprintVersion !== 'hosted-authority-fingerprint/v1'))
+        if (this.normal && (!policy.normalVisibility || policy.normalVisibility.fingerprintVersion !== 'hosted-authority-fingerprint/v1'))
             throw Error('Normal native visibility profile unavailable');
-        // Normal deployments use the typed native-derived public-owner profile:
-        // best-current bounded inference, never universal visibility or policy CAS.
-        // Owned/exact-created fixtures instead retain their separate setup and
-        // isolation premises; those premises are not normal deployment authority.
-        // Neither context creation nor a reader label substitutes for actual
-        // native permission operands, current core standing or the server decision.
-        if (!policy.classic.completeVisibleConnections || policy.classic.matchedRuleIds.length)
+        const shared = this.normal && policy.normalVisibility?.profile === 'public-repository-writer/v1';
+        if (!shared && (!policy.classic.completeVisibleConnections || policy.classic.matchedRuleIds.length))
             throw Error('Native classic coverage unavailable or matching protection unsupported');
         const route = mode === 'ordinary' ? policy.ordinary : policy.override;
         if (route.visiblePolicyFit !== 'matched')
             throw Error('Hosted ' + mode + ' policy incompatible: ' + route.conditions.join('; '));
         if (mode === 'owner-override' && !policy.applicableSetKeys.length)
             throw Error('No applicable override obligation; use ordinary delegation');
-        return { credentialSessionId: this.identity, mode, policy, fixtureProfile: this.#profile, ...(this.normal ? { fingerprintVersion: 'hosted-authority-fingerprint/v1' as const, action: 'existing-ref-forward' as const } : {}) };
+        return { credentialSessionId: this.identity, mode, policy, fixtureProfile: shared ? 'public-repository-writer/v1' : this.#profile, ...(this.normal ? { fingerprintVersion: 'hosted-authority-fingerprint/v1' as const, action: 'existing-ref-forward' as const } : {}) };
     }
 }
 export function hostedTarget(options: RegisterHostedIntegrationTarget): HostedTargetData {

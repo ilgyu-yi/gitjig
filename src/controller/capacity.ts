@@ -121,8 +121,11 @@ export class Capacity {
         const work = this.store.one('SELECT lineage FROM works WHERE id=?', row.work);
         if (run.reservation === 'reserved') {
             this.store.run('UPDATE budgets SET reserved=reserved-1 WHERE lineage=? AND kind=?', work.lineage, 'execution');
-            if(source)this.store.run('UPDATE runs SET reservation=?,phase=?,data=? WHERE id=?','released','INTERRUPTED',JSON.stringify({...data,cleanup:'not-allocated',sourceQueueSettlement:'never-admitted-unopened'}),run.id);
-            else this.store.run('UPDATE runs SET reservation=?,phase=? WHERE id=?', 'released', 'INTERRUPTED', run.id);
+            const ordinaryUnallocated = data.kind === 'ordinary-conversation' && hasNoAllocatedProducer(data) &&
+                (data.nativePromptAttempted === undefined || data.nativePromptAttempted === false);
+            const settled = source || ordinaryUnallocated ? JSON.stringify({ ...data, cleanup: 'not-allocated',
+                ...(source ? { sourceQueueSettlement: 'never-admitted-unopened' } : {}) }) : run.data;
+            this.store.run('UPDATE runs SET reservation=?,phase=?,data=? WHERE id=?', 'released', 'INTERRUPTED', settled, run.id);
         }
         const launch = this.store.one('SELECT * FROM role_launches WHERE run=?', run.id);
         if (launch?.resolution_reservation === 'reserved') {
@@ -150,6 +153,17 @@ export class Capacity {
         const rows=this.store.all('SELECT id,state FROM capacity_leases WHERE run=? LIMIT 2',runId);
         if(rows.length!==1 || rows[0].state!=='QUEUED')throw Error('Exact original queued run required');
         this.cancelQueued(rows[0].id,'Original owner stopped before actual source admission');
+    }
+    /** Refund before runtime recovery can settle the run. Current input direction is irrelevant to an unopened lease. */
+    recoverUnadmittedOrdinaryRun(run: { id: string; work: string; epoch: number; phase: string; reservation: string }, data: Record<string, unknown>): boolean {
+        if (run.phase !== 'WAITING_CAPACITY' || run.reservation !== 'reserved' || data.kind !== 'ordinary-conversation' ||
+            data.admission !== 'never-admitted' || typeof data.capacityId !== 'string' || !hasNoAllocatedProducer(data) ||
+            ['nativePromptAttempted', 'nativeManualAttempted', 'nativeUserBashAttempted'].some(key => Object.hasOwn(data, key) && data[key] !== false)) return false;
+        const [lease, extra] = this.store.all('SELECT id,work,epoch,state,data FROM capacity_leases WHERE run=? LIMIT 2', run.id);
+        if (!lease || extra || lease.id !== data.capacityId || lease.work !== run.work || lease.epoch !== run.epoch || lease.state !== 'QUEUED' ||
+            JSON.parse(lease.data)?.admitted !== false) return false;
+        this.cancelQueued(lease.id, 'Previous owner stopped before actual admission');
+        return true;
     }
     private pumping = false;
     private pump() {

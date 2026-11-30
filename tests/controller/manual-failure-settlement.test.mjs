@@ -26,7 +26,7 @@ test('a cleanly refused manual action is handled without claiming success or blo
         const state={home,id,work:refused.workId,run:run.id,input:inputId,historyRef:view.historyRef,historyHash:hash,source:c.store.one('SELECT source FROM conversation_inputs WHERE id=?',inputId).source};
         await fs.writeFile(path.join(root,'identity.json'),JSON.stringify(state));
         assert.equal(c.store.one('SELECT state FROM conversation_inputs WHERE id=?',inputId).state,'CONSUMED','A settled failed attempt is handled, not left INITIAL_RESERVED');
-        assert.deepEqual({...c.inspectWork(refused.workId).allowance},{limit:32,consumed:2,reserved:0});
+        assert.deepEqual({...c.inspectWork(refused.workId).allowance},{limit:1000,consumed:2,reserved:0});
         assert.equal(createHash('sha256').update(await fs.readFile(view.historyRef)).digest('hex'),hash);
         // A retained failed manual request can remain INITIAL_RESERVED.
         const inputBefore=c.store.one('SELECT * FROM conversation_inputs WHERE id=?',inputId);
@@ -38,7 +38,7 @@ test('a cleanly refused manual action is handled without claiming success or blo
         await c.close(); c=await openController({installationHome:home});
         assert.equal(c.inspectConversation(id).generation,laterGeneration);
         assert.equal(c.store.one('SELECT state FROM conversation_inputs WHERE id=?',queued.inputId).state,'QUEUED');
-        assert.deepEqual({...c.inspectWork(refused.workId).allowance},{limit:32,consumed:3,reserved:0});
+        assert.deepEqual({...c.inspectWork(refused.workId).allowance},{limit:1000,consumed:3,reserved:0});
         const settledRun=c.store.one('SELECT * FROM runs WHERE id=?',run.id);
         for (const bad of [{phase:'UNKNOWN'},{phase:'INTERRUPTED'},{data:{cleanup:'quarantined'}},{data:{outcome:'interrupted'}}]) {
             c.store.run('UPDATE conversation_inputs SET state=? WHERE id=?','INITIAL_RESERVED',inputId);
@@ -56,7 +56,7 @@ test('a cleanly refused manual action is handled without claiming success or blo
         const target=(await c.getConversationHistory(id)).sessionManager.getBranch().find(e=>e.type==='message'&&e.message.role==='user').id;
         const next=await c.navigateConversationTree({conversationId:id,expectedGeneration:c.inspectConversation(id).generation,model,entryId:target});
         assert.equal(next.status,'delivered'); assert.equal(calls,3);
-        assert.deepEqual({...c.inspectWork(refused.workId).allowance},{limit:32,consumed:5,reserved:0});
+        assert.deepEqual({...c.inspectWork(refused.workId).allowance},{limit:1000,consumed:5,reserved:0});
         assert.equal(c.store.one('SELECT source FROM conversation_inputs WHERE id=?',inputId).source,state.source);
         assert.equal(c.inspectWork(refused.workId).runs.find(r=>r.id===run.id).data.outcome,'unavailable');
         const early=await c.compactConversation({conversationId:id,expectedGeneration:c.inspectConversation(id).generation,model:{...model,modelId:'missing-owned-model'}});
@@ -68,7 +68,7 @@ test('a cleanly refused manual action is handled without claiming success or blo
         assert.equal(earlyRun.data.manualAction.kind,'compact');
         const retry=await c.compactConversation({conversationId:id,expectedGeneration:c.inspectConversation(id).generation,model});
         assert.equal(retry.status,'unavailable'); assert.match(retry.failure,/Nothing to compact/);
-        assert.deepEqual({...c.inspectWork(refused.workId).allowance},{limit:32,consumed:7,reserved:0});
+        assert.deepEqual({...c.inspectWork(refused.workId).allowance},{limit:1000,consumed:7,reserved:0});
         assert.equal(calls,3);
         passed=true;
 

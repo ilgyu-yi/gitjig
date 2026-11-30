@@ -5,6 +5,33 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {openController} from '../../dist/controller/index.js';
+test('generated goal previews keep queue positions while identical owner text stays visible',async t=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-goal-preview-')));
+ let c=await openController({installationHome:root});
+ t.after(async()=>{await c.close();await fs.rm(root,{recursive:true,force:true});});
+ const cid=c.createConversation().conversationId;
+ const goal=c.createGoal({conversationId:cid,objective:'Keep the chosen design',criteria:['Retain the owner choice']});
+ const literal='Continue the retained goal. Plan, execute, verify and replan as needed.';
+ const generated=c.interactions.enqueueGenerated({conversationId:cid,expectedGeneration:0,text:literal,mode:'idle'},
+  {goalId:goal.goalId,revision:goal.revision});
+ const owner=await c.queueConversationInput({conversationId:cid,expectedGeneration:0,text:literal,mode:'idle'});
+ const rows=()=>['sources','conversation_inputs'].map(table=>c.store.all('SELECT * FROM '+table+' ORDER BY rowid'));
+ const before=rows();
+ const check=()=>{
+  const status=c.inspectConversationInputStatus(cid,generated.inputId);
+  assert.equal(status.count,2);assert.equal(status.waiting,2);assert.equal(status.reserved,0);
+  assert.equal(status.preview,'');assert.deepEqual(status.waitingPreviews,['',literal]);
+  assert.deepEqual(status.waitingInputIds,[generated.inputId,owner.inputId]);
+  assert.deepEqual(status.waitingModes,['idle','idle']);assert.equal(status.firstQueuedInputId,generated.inputId);
+  assert.equal(status.activeOwnerPreview,null);
+  assert.equal(c.inspectConversationInputStatus(cid,owner.inputId).activeOwnerPreview,literal);
+  assert.deepEqual(rows(),before);
+ };
+ check();await c.close();c=await openController({installationHome:root});check();
+ const another=c.createConversation().conversationId;
+ await c.queueConversationInput({conversationId:another,expectedGeneration:0,text:literal,mode:'idle'});
+ assert.equal(c.inspectConversationInputStatus(another).preview,literal);
+});
 test('pending delivery issues stay bounded, attributed and distinct from healthy/native-pending input',async t=>{
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-input-status-'))),c=await openController({installationHome:root});let passed=false;
  t.after(async()=>{await c.close();if(passed)await fs.rm(root,{recursive:true,force:true});else t.diagnostic('Retained input status '+root);});

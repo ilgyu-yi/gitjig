@@ -40,10 +40,10 @@ export async function policyFixture(native, options={}) {
   const ref={__typename:'Ref',id:'REF-'+branchName,name:branchName,prefix:'refs/heads/',target:{__typename:'Commit',oid:B}};
   if(req.headers.authorization!=='Bearer '+native.token){send({},401);return;}
   if(readHold&&req.url===readHold.route){const h=readHold;readHold=null;h.enter();await h.barrier;}
-  if(req.url==='/user'){send({id:7,type:'User',login:'owner'});return;}
+  if(req.url==='/user'){send(options.actor??{id:7,type:'User',login:'owner'});return;}
   if(req.url==='/repos/owner/repo'&&req.method==='GET'){send({...repo,...options.repoPatch});return;}
   if(req.url==='/repos/owner/repo'&&req.method==='PATCH'){Object.assign(repo,JSON.parse(raw));send(repo);return;}
-  if(req.url.startsWith('/repos/owner/repo/git/ref/heads/')){send({ref:selectedRef,node_id:'REF-'+branchName,url:'https://api.github.com/repos/owner/repo/git/refs/heads/'+branchName,object:{type:'commit',sha:B}});return;}
+  if(req.url.startsWith('/repos/owner/repo/git/ref/heads/')){const name=options.readAllRefs?decodeURIComponent(new URL(req.url,'http://fixture').pathname.split('/heads/')[1]):branchName;const sha=name===branchName?B:(await native.command(['rev-parse','refs/heads/'+name])).toString().trim();send({ref:'refs/heads/'+name,node_id:'REF-'+name,url:'https://api.github.com/repos/owner/repo/git/refs/heads/'+name,object:{type:'commit',sha}});return;}
   const sets=options.sets??=[];
   if(req.url==='/repos/owner/repo/rulesets'&&req.method==='POST'){if(ruleHold){const h=ruleHold;ruleHold=null;h.enter();await h.barrier;}const payload=JSON.parse(raw),id=40+sets.length,row={...payload,id,node_id:'RS'+id,source_type:'Repository',source:'owner/repo',current_user_can_bypass:'never'};sets.push(row);send(row,201);return;}
   const write=req.url.match(/^\/repos\/owner\/repo\/rulesets\/(\d+)$/);if(write&&req.method==='PUT'){if(ruleHold){const h=ruleHold;ruleHold=null;h.enter();await h.barrier;}const row=sets.find(s=>s.id===Number(write[1]));if(!row){send({},404);return;}const payload=JSON.parse(raw);if(partialPut){partialPut=false;row.enforcement=payload.enforcement;}else Object.assign(row,payload);send(row);return;}
@@ -52,6 +52,7 @@ export async function policyFixture(native, options={}) {
   const match=req.url.match(/^\/repos\/owner\/repo\/rulesets\/(\d+)\?/);if(match){send(sets.find(s=>s.id===Number(match[1])));return;}
   if(req.url.startsWith('/repos/owner/repo/rules/branches/')){send(sets.filter(s=>s.enforcement==='active').flatMap(s=>s.rules.map(r=>({...r,ruleset_source_type:s.source_type,ruleset_source:s.source,ruleset_id:s.id}))));return;}
   if(req.url.endsWith('/protection')){send({},404);return;}
+  if(req.url==='/repos/owner/repo/branches/'+encodeURIComponent(branchName)&&options.actor){send({name:branchName,commit:{sha:B},protected:false});return;}
   if(req.url==='/graphql'){if(options.missingVisibility){send({data:{},errors:[{message:'fixture inventory unavailable'}]});return;}send({data:{repository:{__typename:'Repository',id:'R9',nameWithOwner:'owner/repo',...(options.normalNative?{viewerCanAdminister:true}:{}),ref:options.normalNative?{...ref,branchProtectionRule:null}:ref,branchProtectionRules:{nodes:[],totalCount:0,pageInfo:{hasNextPage:false,endCursor:null}}}}});return;}
   send({},404);
  }catch(e){res.destroy(e);}});

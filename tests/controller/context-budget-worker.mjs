@@ -47,7 +47,7 @@ try {
     assert.ok(works.some(w => w.id === family.budgetAnchorWorkId));
     assert.equal(works[0].lineage, family.budgetLineage);
     assert.equal(store.one('SELECT COUNT(*) AS n FROM budgets').n, 2);
-    assert.deepEqual({ ...store.one('SELECT lim,consumed,reserved FROM budgets WHERE lineage=? AND kind=?', family.budgetLineage, 'execution') }, { lim: 32, consumed: 3, reserved: 0 });
+    assert.deepEqual({ ...store.one('SELECT lim,consumed,reserved FROM budgets WHERE lineage=? AND kind=?', family.budgetLineage, 'execution') }, { lim: 1000, consumed: 3, reserved: 0 });
     assert.equal(new Set(works.map(w => JSON.parse(w.data).delegation.rootWorkId)).size, 1);
     assert.equal(JSON.parse(works[1].data).delegation.maxAssignments, 0);
     assert.equal(JSON.parse(works[2].data).delegation.maxAssignments, 8);

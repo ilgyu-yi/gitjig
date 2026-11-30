@@ -9,6 +9,7 @@ const keys = (v: unknown, fields: string[]) => !!v && typeof v === 'object' && !
 const directoryFields = ['device','inode','ownerUid','mode'];
 const fileFields = [...directoryFields,'nlink','size','mtimeMs','ctimeMs'];
 const controlFields = [...fileFields,'sha256'];
+const ownerFields = ['version','root','rootDevice','rootInode','repoDevice','repoInode','gitBinary','binaryDevice','binaryInode','objectFormat','metadataDate','configHash','attributesHash'];
 export function nativeDirectoryMetadata(stat: Stats): NativeGitDirectoryMetadata {
     return { device: String(stat.dev), inode: String(stat.ino), ownerUid: stat.uid, mode: stat.mode };
 }
@@ -44,10 +45,36 @@ function control(file: string, max: number, privateMode: boolean, flush: boolean
     } finally { fs.closeSync(fd); }
 }
 function binary(file: string) {
+    if (fs.realpathSync(file) !== file) throw Error('Original initialized binary metadata unavailable');
     const stat = fs.lstatSync(file);
-    if (!stat.isFile() || stat.isSymbolicLink() || fs.realpathSync(file) !== file || ![0,process.getuid?.()].includes(stat.uid) || stat.mode & 0o022 || !(stat.mode & 0o111))
+    if (!stat.isFile() || stat.isSymbolicLink() || ![0,process.getuid?.()].includes(stat.uid) || stat.mode & 0o022 || !(stat.mode & 0o111))
         throw Error('Original initialized binary metadata unavailable');
     return metadata(stat);
+}
+export function assertNativeGitBinaryMetadata(file: string, expected: NativeGitFileMetadata): void {
+    if (!keys(expected, fileFields)) throw Error('Reviewed Git executable metadata is malformed');
+    const actual = binary(file);
+    for (const field of Object.keys(actual) as (keyof NativeGitFileMetadata)[])
+        if (actual[field] !== expected[field]) throw Error('Reviewed Git executable metadata changed before native admission');
+}
+/** Read an existing client's binary identity only. This neither opens Git nor establishes initialization/dispatch proof. */
+export function readOwnedNativeGitBinary(root: string) {
+    if (!path.isAbsolute(root) || path.resolve(root) !== root) throw Error('Canonical original client root required');
+    const rootIdentity = directory(root), repository = directory(path.join(root, 'client.git'), false);
+    const marker = control(path.join(root, 'native-owner.json'), 16384, true, false);
+    const owner = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(marker.bytes));
+    if (!keys(owner, ownerFields) || owner.version !== 1 || owner.root !== root ||
+        owner.rootDevice !== rootIdentity.device || owner.rootInode !== rootIdentity.inode ||
+        owner.repoDevice !== repository.device || owner.repoInode !== repository.inode ||
+        typeof owner.gitBinary !== 'string' || !path.isAbsolute(owner.gitBinary) ||
+        !['sha1','sha256'].includes(owner.objectFormat) || typeof owner.metadataDate !== 'string' ||
+        !Number.isFinite(Date.parse(owner.metadataDate)) || new Date(owner.metadataDate).toISOString() !== owner.metadataDate ||
+        ![owner.configHash, owner.attributesHash].every(value => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value)))
+        throw Error('Original client owner identity unavailable');
+    const executable = binary(owner.gitBinary);
+    if (owner.binaryDevice !== executable.device || owner.binaryInode !== executable.inode)
+        throw Error('Original client executable identity changed');
+    return {gitBinary: owner.gitBinary as string, identity: {root: rootIdentity, repository, marker: marker.proof, binary: executable}};
 }
 function syncDirectory(file: string) {
     const fd = fs.openSync(file, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -56,7 +83,7 @@ function syncDirectory(file: string) {
 export function assertInitializedProofShape(proof: NativeGitInitializedProof, expected: { clientRoot: string; gitBinary: string; objectFormat: ObjectFormat }): void {
     if (!keys(proof,['protocol','namespace','owner','repository','marker','config','attributes','binary','home','hooks']) || proof.protocol !== 'owned-native-git-initialized/v1' ||
         !keys(proof.namespace,['protocol','clientRoot','device','inode','ownerUid','runsDirectory','runsDevice','runsInode','runsOwnerUid','gitBinary']) ||
-        !keys(proof.owner,['version','root','rootDevice','rootInode','repoDevice','repoInode','gitBinary','binaryDevice','binaryInode','objectFormat','metadataDate','configHash','attributesHash']) ||
+        !keys(proof.owner,ownerFields) ||
         !keys(proof.repository,directoryFields) || !keys(proof.home,directoryFields) || !keys(proof.hooks,directoryFields) ||
         !keys(proof.marker,controlFields) || !keys(proof.config,controlFields) || !keys(proof.attributes,controlFields) || !keys(proof.binary,fileFields))
         throw Error('Original initialized proof shape unavailable');

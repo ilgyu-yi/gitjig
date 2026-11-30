@@ -24,7 +24,7 @@ export interface CapabilityReceipt {
     acceptedPermissionHeader: string | null;
 }
 export interface CapabilityObservation {
-    profile: 'scope-bearing-user/personal-admin/v1' | 'existing-ruleset-history-gate/v1';
+    profile: 'scope-bearing-user/personal-admin/v1' | 'scope-bearing-user/public-repository-writer/v1' | 'existing-ruleset-history-gate/v1';
     credentialInstanceId: string;
     observedAt: string;
     state: 'matched' | 'denied' | 'unknown';
@@ -133,6 +133,12 @@ export function createNativeCapabilityObserver(read: ReadTransport, timeoutMs: n
         throw Error('Finite capability observation deadline required');
     return new CapabilityReader('https://api.github.com', read, timeoutMs);
 }
+/** Only bounded branch publication and PR handoff use the shared repository profile. */
+export function createNativeRepositoryWriterObserver(read: ReadTransport, timeoutMs: number) {
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120000)
+        throw Error('Finite capability observation deadline required');
+    return new CapabilityReader('https://api.github.com', read, timeoutMs, true);
+}
 /** Internal actual HTTP fixture entry; never routed from model/CLI input. */
 export function createOwnedCapabilityFixture(options: Options & {
     origin: string;
@@ -145,7 +151,7 @@ export function createOwnedCapabilityFixture(options: Options & {
 }
 class CapabilityReader {
     private readonly credentialInstanceId = randomUUID();
-    constructor(private readonly origin: string, private readonly read: ReadTransport, private readonly timeoutMs: number) { }
+    constructor(private readonly origin: string, private readonly read: ReadTransport, private readonly timeoutMs: number, private readonly allowShared = false) { }
     private async get(route: string, context: Context, signal: AbortSignal) {
         const response = await this.read(new URL(route, this.origin), signal);
         context.receipts.push({ route, status: response.status, requestId: response.requestId, bodyHash: response.bodyHash, bodyBytes: response.bodyBytes,
@@ -154,7 +160,7 @@ class CapabilityReader {
             return fail('Native identity/visibility response unavailable; status alone does not prove capability');
         return response;
     }
-    private async personalTarget(context: Context, signal: AbortSignal) {
+    private async repositoryTarget(context: Context, signal: AbortSignal, allowShared = false) {
         const { target: t, expectedUserId } = context.input;
         const userResponse = await this.get('/user', context, signal), user = object(userResponse.data);
         context.userId = integer(user.id);
@@ -166,18 +172,21 @@ class CapabilityReader {
         if (integer(repo.id) !== t.repositoryId || string(repo.node_id) !== t.repositoryNodeId || string(repo.full_name) !== `${t.owner}/${t.repository}` || repo.url !== `https://api.github.com${repoPath}`)
             return fail('Canonical repository identity differs from retained target');
         const ownerType = identityType(owner.type), ownerId = integer(owner.id), ownerLogin = login(owner.login);
-        if (ownerType !== 'User' || ownerId !== expectedUserId || ownerLogin !== t.owner || userLogin !== t.owner)
-            return denied('Target is outside the personally owned User profile');
+        if (ownerLogin !== t.owner || ownerType === 'Bot')
+            return denied('Canonical User or organization repository owner required');
         if (typeof repo.private !== 'boolean' || !['public', 'private'].includes(String(repo.visibility)) || repo.private !== (repo.visibility === 'private') || repo.visibility !== t.visibility)
             return fail('Repository visibility is missing/inconsistent/changed');
         const permissions = object(repo.permissions);
         if (typeof permissions.admin !== 'boolean' || typeof repo.archived !== 'boolean' || typeof repo.disabled !== 'boolean')
             return fail('Native account/target state unavailable');
-        if (!permissions.admin)
-            return denied('Native account admin operand is absent for this bounded profile');
+        const personalAdmin = ownerType === 'User' && ownerId === expectedUserId && userLogin === t.owner && permissions.admin;
+        if (!personalAdmin && (!allowShared || t.visibility !== 'public' || permissions.push !== true))
+            return denied('Native repository ownership or shared repository write permission is unavailable');
+        if (allowShared && (t.visibility !== 'public' || repo.fork !== false))
+            return denied('Public nonfork repository required for branch publication and PR handoff');
         if (repo.archived || repo.disabled)
             return denied('Repository is archived or disabled');
-        return { userResponse, repoResponse, repoPath, repo };
+        return { userResponse, repoResponse, repoPath, repo, personalAdmin };
     }
     private result(context: Context, state: CapabilityObservation['state'], conditions: readonly string[], profile: CapabilityObservation['profile'] = 'scope-bearing-user/personal-admin/v1'): CapabilityObservation {
         return { profile, credentialInstanceId: this.credentialInstanceId, observedAt: new Date().toISOString(), state, activation: 'disabled', action: context.input.action, target: context.input.target, expectedUserId: context.input.expectedUserId, observedUserId: context.userId, grantedScopes: context.scopes, receipts: context.receipts, conditions };
@@ -188,7 +197,8 @@ class CapabilityReader {
         const context: Context = { input: captured, receipts: [], userId: null, scopes: null };
         signal = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(this.timeoutMs)]);
         try {
-            const actual = await this.personalTarget(context, signal);
+            const sharedAction = captured.action === 'merge-pull-request' || captured.action === 'existing-ref-forward';
+            const actual = await this.repositoryTarget(context, signal, this.allowShared && sharedAction);
             const userScopes = scopes(header(actual.userResponse, 'x-oauth-scopes')), repoScopes = scopes(header(actual.repoResponse, 'x-oauth-scopes'));
             if (JSON.stringify(userScopes) !== JSON.stringify(repoScopes))
                 return fail('Fresh granted scope headers conflict');
@@ -202,7 +212,8 @@ class CapabilityReader {
                 if (!actual.repo.has_issues)
                     return denied('Issues are disabled on this repository');
             }
-            return this.result(context, 'matched', ['Native scope/account/target operands match only; this is not canWrite or token-family classification', 'Authorized real same-User permitted/insufficient-token fixture for THIS action remains pending', 'Core authority/delegation/current procedure/source/payload and exact action head/base/parent prerequisites remain independent', 'External app restrictions/revocation/permission races remain unproved; hosted activation stays disabled']);
+            return this.result(context, 'matched', ['Native scope/account/target operands match only; this is not canWrite or token-family classification', 'Authorized real same-User permitted/insufficient-token fixture for THIS action remains pending', 'Core authority/delegation/current procedure/source/payload and exact action head/base/parent prerequisites remain independent', 'External app restrictions/revocation/permission races remain unproved; hosted activation stays disabled'],
+                actual.personalAdmin ? 'scope-bearing-user/personal-admin/v1' : 'scope-bearing-user/public-repository-writer/v1');
         }
         catch (error) {
             return this.result(context, error instanceof ObservationFailure ? error.state : 'unknown', [error instanceof ObservationFailure ? error.message : 'Native read cancelled/unavailable or unsupported response', 'Hosted activation remains disabled; obtain supported operands or use the manual path']);
@@ -221,7 +232,7 @@ class CapabilityReader {
         signal = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(this.timeoutMs)]);
         const result = (state: CapabilityObservation['state'], conditions: string[]): CapabilityObservation => ({ ...this.result(context, state, conditions, 'existing-ruleset-history-gate/v1'), action: 'repository-ruleset-administration' });
         try {
-            const actual = await this.personalTarget(context, signal), source = `${captured.target.owner}/${captured.target.repository}`;
+            const actual = await this.repositoryTarget(context, signal), source = `${captured.target.owner}/${captured.target.repository}`;
             const route = actual.repoPath + `/rulesets/${captured.rulesetId}`;
             const rule = object((await this.get(route + '?includes_parents=true', context, signal)).data);
             if (integer(rule.id) !== captured.rulesetId || rule.source_type !== 'Repository' || rule.source !== source)

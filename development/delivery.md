@@ -22,7 +22,7 @@ Establish the actor, entry, required inputs, declared endpoint and recovery path
 
 Retain source identity, partial outcomes, native histories, pending obligations, consumed allowances and uncertain external outcomes across interruption and reopening. A view-only reopen does not dispatch work. Original recovery, grant renewal, definitely-unsent reauthorization and subsequent native preparation are separate decisions where the contracts require them. New IDs cannot clear an old uncertainty or replace its accounting.
 
-Repeated use is part of the supported path. Identify recurring external steps and their cost, including native source synchronization and administrator policy transitions for restricted hosted merges. Verify a feasible repeated journey instead of treating a single successful operation as proof of a usable cycle. See [integration prerequisites](../docs/integrations.md#restricted-pr-merge-operator-prerequisites).
+Repeated use is part of the supported path. Identify recurring external steps and their cost, including native source synchronization and the maintainer’s GitHub action for PR handoffs. Verify a feasible repeated journey instead of treating a single successful operation as proof of a usable cycle. See [integration prerequisites](../docs/integrations.md#github-pr-handoff).
 
 ## Verification and support scope
 

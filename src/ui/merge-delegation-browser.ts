@@ -62,9 +62,9 @@ export async function browseMergeDelegation(host: Host, c: Controller, targetId:
                 throw Error('Enter a finite PR merge operation limit1..100');
             operationLimit = Number(value);
         }
-        if (!await showExactReview(host, 'Review exact owner PR merge delegation', { scope: 'Separate conditional ordinary merge ceiling for this original governed work. New grants cover this work only; existing grants keep their original scope, epoch, limit and cumulative usage. Explicitly permits native merge notifications. Does not change policy, grant bypass, establish procedure standing, create work/operations, read credentials, prepare or send. Current procedure, exact published candidate, native CI/approvals and restrictive destination fence remain separate merge gates.', context, requested: { workId: context.workId, targetId, operationLimit, scope: context.existing?.scope ?? 'work', notifications: 'allow-merge-notifications' } }, fresh, 'no native request', host.locale ?? 'en'))
+        if (!await showExactReview(host, 'Review exact owner PR merge delegation', { scope: 'Bound PR handoff preparation for this original governed work. New grants cover this work only; compatible grants retain their original scope, epoch, limit and usage. A later handoff checks the exact published candidate, current procedure evidence, native CI and approvals. An authorized maintainer merges on GitHub', context, requested: { workId: context.workId, targetId, operationLimit, scope: context.existing?.scope ?? 'work' } }, fresh, 'no native request', host.locale ?? 'en'))
             continue;
-        const accept = context.existing ? 'Keep this original merge grant' : 'Delegate PR merge and its notifications to this work', decision = await host.choose('Confirm separate PR merge authority', ['Back without delegation', accept]);
+        const accept = context.existing ? 'Keep this original merge grant' : 'Delegate PR handoff preparation to this work', decision = await host.choose('Confirm separate PR merge authority', ['Back without delegation', accept]);
         fresh();
         if (!decision || decision === 'Back without delegation')
             continue;

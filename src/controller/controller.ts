@@ -11,10 +11,13 @@ import { captureSourceGitRoute, retainSourceGitRoute } from '../effects/source-p
 import { originalFailedWaitOutcome, ordinaryWaitDiagnosticDigest, ordinaryWaitDiagnosticInputDigest, assertOrdinaryWaitDiagnosticCurrent } from './original-wait-outcome.js';
 import { inspectQueuedAssignmentCancellation, type QueuedAssignmentCancellationInput } from './queued-assignment-cancellation.js';
 import { inspectEffectAssignmentObligations } from './effect-assignment-provenance.js';
+import { settleRecoveredEffectAssignment } from './effect-assignment-settlement.js';
+import { NativeMergeSourceChanged } from '../platform/github-merge-session.js';
 import { inspectAssignedWorkObligations } from './assigned-work-provenance.js';
 import { reconcileCompletedAssignmentResults } from './assignment-result-reconciliation.js';
 import { inspectPendingInputs } from './input-recovery.js';
-import { explicitWaitResultPrefix, queuedWaitContinuation } from './consumed-wait.js';
+import { queuedWaitContinuation, withdrawUndispatchedMergeDiagnostic } from './consumed-wait.js';
+import { explicitWaitResultPrefix } from './wait-input.js';
 import { inspectInterruptedInputRetry, interruptedRuntimeMatches, openInterruptedNativePreview } from './interrupted-native-preview.js';
 import { readCapturedInputPresentation, readNativeInputPresentation } from './captured-input-presentation.js';
 import { inspectConversationProgress, inspectConversationWait } from './conversation-progress.js';
@@ -28,7 +31,7 @@ import { listIntegrationTargets, inspectIntegrationTarget, type IntegrationTarge
 import type { RetainedIntegrationPage } from './integration-registry.js';
 import { initialWorkAllowance, listLocalChecks, inspectLocalCheck, localCheckNeedsRecovery, type LocalCheckView } from './local-checks.js';
 import { inspectConfigurationTarget, inspectConfigurationPlanEntry, listConfigurationTargets, listConfigurationPlans, type ConfigurationDiscoveryOptions } from './configuration-discovery.js';
-import { ordinaryWorkRecovery, workAllowance, assertAllowanceExtension, workFamilyUnsettled, isWorkSettlementUnconfirmed, workCleanupUnconfirmed, lineageAllowance, managedStartExecutionHold,
+import { ordinaryWorkRecovery, workAllowance, assertAllowanceExtension, workFamilyUnsettled, inspectWorkFamilyHold, isWorkSettlementUnconfirmed, workCleanupUnconfirmed, lineageAllowance, managedStartExecutionHold,
     defaultConversationExecutionLimit, defaultConversationResolutionLimit, type WorkAllowanceSnapshot } from './work-recovery.js';
 import { contextWorkRecovery } from './context-admission-recovery.js';
 import { contextAdmissionProof } from './context-admission-proof.js';
@@ -112,18 +115,35 @@ export class Controller {
     private goalCore?: Goals;
     private get goals(): Goals { return this.goalCore ??= new Goals({ store: this.store, interactions: this.interactions, assertOpen: () => this.assertOpen(), run: input => this.runConversation(input), reviewer: (run, model) => this.resolveGoalReviewer(run, model), evidence: work => this.changes.currentEvidence(work), assertEvidence: value => this.changes.assertCurrentEvidence(value), verificationEvidence: work => this.changes.inspectVerificationEvidence(work), ownerRootProfile: () => this.effects.ownerRootProfile(), prepareDependencyResume: (cid, request) => this.ordinary.prepareGoalContinuation(cid, request), resumeDependencies: () => this.ordinary.resumeAuthorized() }); }
     initializeGoalRecovery(): void { void this.goals; }
-    createGoal(input: Parameters<Goals['create']>[0]) {
+    private assertGoalCreationTarget(conversationId: string) {
         this.assertOpen();
-        this.assertManagedTarget(input.conversationId);
-        assertConversationExecutable(this.store, input.conversationId);
-        if (this.lifecycleBusy.has(input.conversationId))
+        this.assertManagedTarget(conversationId);
+        assertConversationExecutable(this.store, conversationId);
+        if (this.lifecycleBusy.has(conversationId))
             throw Error('Conversation lifecycle operation active');
+    }
+    inspectGoalCreation(conversationId: string): {hold: import('./goal-types.js').GoalCreationHold | null} {
+        try { this.assertGoalCreationTarget(conversationId); }
+        catch (error) {
+            if (error instanceof ControllerError && error.code === 'NATIVE_INPUT_RECOVERY_REQUIRED' || error instanceof ManagedConversationOperationActive) {
+                const hold = this.goals.creationHold(conversationId);
+                if (hold?.kind === 'goal') return {hold};
+                return {hold:{kind:error instanceof ManagedConversationOperationActive ? 'conversation'
+                    : this.goals.hasPendingInput(conversationId) ? 'inputs' : 'conversation'}};
+            }
+            throw error;
+        }
+        return {hold:this.goals.creationHold(conversationId) ?? null};
+    }
+    createGoal(input: Parameters<Goals['create']>[0]) {
+        this.assertGoalCreationTarget(input.conversationId);
         return this.goals.create(input);
     }
     inspectGoal(id: string) { this.assertOpen(); return this.goals.inspect(id); }
     conversationGoal(cid: string) { this.assertOpen(); this.interactions.inspect(cid); return this.goals.forConversation(cid); }
     listGoals() { this.assertOpen(); return this.goals.list(); }
     pendingGoalInput(id: string) { this.assertOpen(); return this.goals.pendingInputs(id); }
+    inspectGoalOwnerInput(conversationId: string) { this.assertOpen(); return this.goals.ownerInputRequest(conversationId); }
     reviseGoal(input: Parameters<Goals['revise']>[0]) { return this.goals.revise(input); }
     extendGoal(input: Parameters<Goals['extend']>[0]) { return this.goals.extend(input); }
     pauseGoal(input: Parameters<Goals['stop']>[0]) { return this.goals.stop(input); }
@@ -215,8 +235,10 @@ export class Controller {
     }
     /** Trusted host entry. Agent coordination continues to use literal queue(). */
     queueConversationInputWithContext(options: import('./interaction-types.js').InputOptions, signal?: AbortSignal,
-        intent: 'retain' | 'dispatch' = 'retain', acknowledgeDraft = false) {
+        intent: 'retain' | 'dispatch' = 'retain', acknowledgeDraft = false,
+        expectedGoalAnswer?: import('./goal-types.js').GoalOwnerInputRequest) {
         options = structuredClone(options);
+        expectedGoalAnswer = expectedGoalAnswer && structuredClone(expectedGoalAnswer);
         this.assertOpen();
         this.assertTarget(options.conversationId);
         this.interactions.assertInputReady(options.conversationId);
@@ -229,6 +251,15 @@ export class Controller {
             options.draftRevision !== undefined && (before.draft.revision !== options.draftRevision || before.draft.text !== options.text))
             throw new Error('Input target or exact draft changed before file capture');
         const checkRequestContext = () => {
+            if (expectedGoalAnswer) {
+                let question: ReturnType<Controller['inspectGoalOwnerInput']>;
+                try { question = this.inspectGoalOwnerInput(options.conversationId); }
+                catch (error) { if (!(error instanceof ControllerError) || error.code !== 'GOAL_OWNER_INPUT_UNAVAILABLE') throw error; }
+                if (options.conversationId !== expectedGoalAnswer.conversationId || options.mode !== 'idle' || intent !== 'retain' ||
+                    !acknowledgeDraft || !isDeepStrictEqual(question,expectedGoalAnswer))
+                    throw new ControllerError('GOAL_OWNER_INPUT_CHANGED','The goal question changed; your answer remains in the editor',
+                        'Review the current goal before submitting this answer');
+            }
             if (intent === 'dispatch' && options.mode === 'idle')
                 this.assertConversationRequestContext(options.conversationId);
         };
@@ -763,7 +794,10 @@ export class Controller {
     } | undefined {
         this.assertOpen();
         // One statement per pane render: aggregates plus the first and first two waiting previews.
-        const row = this.store.one(`WITH p AS (SELECT i.id,i.mode,i.rowid AS ord,i.state AS state,substr(s.raw,1,160) AS preview,CASE WHEN i.state='QUEUED' AND json_valid(i.data) THEN CASE WHEN json_type(i.data,'$.routeError')='text' AND length(CAST(json_extract(i.data,'$.routeError') AS BLOB))>0 THEN substr(json_extract(i.data,'$.routeError'),1,160) END END AS routeError FROM conversation_inputs i JOIN sources s ON s.id=i.source WHERE i.conversation=? AND i.state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING','RECONCILIATION_REQUIRED'))
+        const row = this.store.one(`WITH p AS (SELECT i.id,i.mode,i.rowid AS ord,i.state AS state,
+            CASE WHEN s.conversation=i.conversation AND length(CAST(s.origin AS BLOB))<=65536 AND json_valid(s.origin)
+                THEN CASE WHEN json_extract(s.origin,'$.kind')='goal-continuation' THEN '' ELSE substr(s.raw,1,160) END
+                ELSE substr(s.raw,1,160) END AS preview,CASE WHEN i.state='QUEUED' AND json_valid(i.data) THEN CASE WHEN json_type(i.data,'$.routeError')='text' AND length(CAST(json_extract(i.data,'$.routeError') AS BLOB))>0 THEN substr(json_extract(i.data,'$.routeError'),1,160) END END AS routeError FROM conversation_inputs i JOIN sources s ON s.id=i.source WHERE i.conversation=? AND i.state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING','RECONCILIATION_REQUIRED'))
             SELECT COUNT(*) AS count,COALESCE(SUM(state='INITIAL_RESERVED'),0) AS reserved,COALESCE(SUM(state IN ('QUEUED','NATIVE_PENDING')),0) AS waiting,COALESCE(SUM(state='RECONCILIATION_REQUIRED'),0) AS reconciliationCount,
             (SELECT preview FROM p ORDER BY ord LIMIT 1) AS preview,(SELECT json_group_array(preview) FROM (SELECT preview FROM p WHERE state IN ('QUEUED','NATIVE_PENDING') ORDER BY ord LIMIT 2)) AS waitingPreviews,
             (SELECT json_group_array(id) FROM (SELECT id FROM p WHERE state IN ('QUEUED','NATIVE_PENDING') ORDER BY ord LIMIT 2)) AS waitingInputIds,
@@ -810,7 +844,8 @@ export class Controller {
             this.hasActiveConversationProducer(id) || this.getConversationModelChoice(id).kind !== 'unbound')
             return;
         const inputs = this.inspectConversationInputs(id);
-        if (!inputs.length || inputs.some(input => input.state !== 'QUEUED' || !input.retryEligible || input.workId !== null || input.runId !== undefined))
+        if (!inputs.length || inputs.some(input => input.state !== 'QUEUED' || (!input.retryEligible && !input.goalFirstModelBinding) ||
+            input.workId !== null || input.runId !== undefined))
             return;
         if (this.store.one("SELECT 1 FROM runs WHERE CASE WHEN json_valid(data) THEN json_extract(data,'$.conversation') END=? LIMIT 1", id))
             return;
@@ -1353,7 +1388,7 @@ export class Controller {
     }
     private ordinaryCore: Ordinary | undefined;
     private interactionQuiesced = false;
-    private explicitWaitContinuation(conversationId: string, completeOnly = false) {
+    private explicitWaitContinuation(conversationId: string) {
         const inspect = () => {
             this.assertOpen();
             if (this.interactionQuiesced)
@@ -1370,36 +1405,35 @@ export class Controller {
             const handles = data.waitHandles;
             if (!Array.isArray(handles) || !handles.length || new Set(handles).size !== handles.length)
                 return null;
-            const results = [], ordinaryIds: string[] = [], requestLimitIds: string[] = [];
+            const results = [], ordinaryIds: string[] = [], requestLimitIds: string[] = [], mergeDiagnosticAssignments: string[] = [];
             for (const id of handles) {
                 const a = this.store.one('SELECT a.*,w.state AS workState FROM conversation_assignments a LEFT JOIN works w ON w.id=a.work WHERE a.id=?', id);
                 if (!a || !['COMPLETE', 'UNAVAILABLE'].includes(a.state) || isWorkSettlementUnconfirmed(a.workState))
                     return null;
-                const unavailable = a.state === 'UNAVAILABLE';
-                const outcome = unavailable && completeOnly ? originalFailedWaitOutcome(this.store, conversationId, id) : undefined;
-                if (outcome) {
+                if (a.state === 'UNAVAILABLE') {
+                    const outcome = originalFailedWaitOutcome(this.store, conversationId, id);
                     if (outcome.state !== 'deliverable') return null;
                     results.push({ assignmentId: outcome.assignmentId, resultId: outcome.resultId, conversationId: outcome.conversationId, workId: outcome.workId, outcome: outcome.outcome,
                         ...(outcome.historicalDiagnostic ? {historicalDiagnostic: outcome.historicalDiagnostic} : {}) });
-                } else {
-                    const result = this.store.one("SELECT id,conversation,work,CASE WHEN length(CAST(data AS BLOB))<=131072 THEN data ELSE NULL END AS data FROM conversation_results WHERE conversation=? AND json_valid(data) AND json_extract(data,'$.assignmentId')=? ORDER BY rowid DESC LIMIT 1", a.target, a.id);
-                    if (!result || result.work !== a.work || result.conversation !== a.target || typeof result.data !== 'string' || parse(result.data).assignmentId !== a.id)
-                        return null;
-                    results.push({ assignmentId: a.id, resultId: result.id, conversationId: a.target, workId: a.work, outcome: a.state });
-                }
-                if (unavailable) {
                     const task = parse(a.data);
-                    if (task.operation === 'investigate' && (outcome ?? originalFailedWaitOutcome(this.store, conversationId, id)).state === 'deliverable') {
+                    if (task.operation === 'effect-merge' && task.result?.sourceAdvanceRequired)
+                        mergeDiagnosticAssignments.push(id);
+                    if (task.operation === 'investigate') {
                         ordinaryIds.push(id);
                         if (task.result?.requestLimit !== undefined) requestLimitIds.push(id);
                     }
+                    continue;
                 }
+                const result = this.store.one("SELECT id,conversation,work,CASE WHEN length(CAST(data AS BLOB))<=131072 THEN data ELSE NULL END AS data FROM conversation_results WHERE conversation=? AND json_valid(data) AND json_extract(data,'$.assignmentId')=? ORDER BY rowid DESC LIMIT 1", a.target, a.id);
+                if (!result || result.work !== a.work || result.conversation !== a.target || typeof result.data !== 'string' || parse(result.data).assignmentId !== a.id)
+                    return null;
+                results.push({ assignmentId: a.id, resultId: result.id, conversationId: a.target, workId: a.work, outcome: a.state });
             }
             const ordinaryDiagnosticFence = ordinaryIds.length ? {
                 kind: requestLimitIds.length ? 'ordinary-failed-wait/v2' as const : 'ordinary-missing-report-wait/v1' as const,
                 assignmentIds: ordinaryIds, ...(requestLimitIds.length ? {requestLimitAssignmentIds: requestLimitIds} : {}),
                 digest: ordinaryWaitDiagnosticDigest(this.store, conversationId, identity, ordinaryIds, undefined, requestLimitIds.length ? requestLimitIds : undefined)} : undefined;
-            return { view, data, identity, results, ordinaryDiagnosticFence };
+            return { view, data, identity, results, ordinaryDiagnosticFence, mergeDiagnosticAssignments };
         };
         const before = inspect();
         if (!before)
@@ -1417,7 +1451,8 @@ export class Controller {
             this.store.run('UPDATE conversation_state SET resource=?,data=? WHERE conversation=?', 'IDLE', JSON.stringify({ ...data, continuationAuthorized: false,
                 explicitContinuation: { runId: before.identity.runId, sourceIdentity: before.identity, waitHandles: before.data.waitHandles,
                     inputId: receipt.inputId, sourceId: receipt.sourceId, directionRevision: receipt.directionRevision,
-                    resultIds: before.results.map(r => r.resultId), ...(before.ordinaryDiagnosticFence ? {
+                    resultIds: before.results.map(r => r.resultId),
+                    ...(before.mergeDiagnosticAssignments.length ? { mergeDiagnosticAssignments: before.mergeDiagnosticAssignments } : {}), ...(before.ordinaryDiagnosticFence ? {
                         ordinaryDiagnosticFence: before.ordinaryDiagnosticFence,
                         ordinaryDiagnosticInputDigest: ordinaryWaitDiagnosticInputDigest(this.store, receipt.inputId)
                     } : {}) } }), conversationId);
@@ -1456,7 +1491,7 @@ export class Controller {
             throw Error('APPLICATION_MODEL_UNAVAILABLE: external assignment target changed');
         return { model: fallback };
     }
-    private async resolveConversationOperation(options: import('./interaction-types.js').RunConversationOptions, completeOnly = false, validateRecipe?: () => void, interruptedRetry = false): Promise<import('./interaction-types.js').ResolvedConversationOptions> {
+    private async resolveConversationOperation(options: import('./interaction-types.js').RunConversationOptions, validateRecipe?: () => void, interruptedRetry = false): Promise<import('./interaction-types.js').ResolvedConversationOptions> {
         const cid = options.conversationId;
         this.assertOpen();
         this.assertTarget(cid, interruptedRetry);
@@ -1481,7 +1516,7 @@ export class Controller {
         let fingerprint = hash(before);
         let admissionInputId = options.initialInputId ?? before.inputs.find(input => input.state === 'QUEUED')?.id;
         const retainedWait = !interruptedRetry && before.state === 'IDLE' && admissionInputId !== undefined && before.continuation?.inputId === admissionInputId;
-        const waitProof = retainedWait ? queuedWaitContinuation(this.store, cid, admissionInputId) : undefined;
+        let waitProof = retainedWait ? queuedWaitContinuation(this.store, cid, admissionInputId) : undefined;
         if (retainedWait && !waitProof) throw Error('Retained dependency result changed or is unavailable; reopen /inputs');
         if (before.project && !this.options.runtimeProfile)
             throw Error('Explicit runtime profile required for project conversation');
@@ -1506,6 +1541,7 @@ export class Controller {
             assertBinding();
             let supersedeWait: import('./interaction-types.js').ResolvedConversationOptions['supersedeWait'];
             if (!options.manual && !options.userBash) {
+                let continuation: { inputId: string; sourceId: string } | undefined;
                 const selected = before.inputs.find(input => input.state === 'QUEUED' && (!options.initialInputId || input.id === options.initialInputId));
                 const direction = before.ownerDirection, wait = before.wait;
                 const owner = selected && selected.generation === before.generation && selected.sourceConversation === cid &&
@@ -1527,36 +1563,39 @@ export class Controller {
                     };
                 }
                 else if (waitProof) {
-                    common.initialInputId = admissionInputId;
-                    supersedeWait = (inputId, newRunId) => {
-                        assertBinding();
-                        const data = parse(this.store.one('SELECT data FROM conversation_state WHERE conversation=?', cid).data);
-                        if (inputId !== admissionInputId || data.explicitContinuation?.inputId !== inputId)
-                            throw Error('Retained dependency result changed before reservation');
-                        this.store.run('UPDATE conversation_state SET data=? WHERE conversation=?', JSON.stringify({ ...data,
-                            explicitContinuation: { ...data.explicitContinuation, newRunId } }), cid);
-                    };
+                    continuation = before.continuation;
                 }
                 else if (!options.initialInputId) {
-                    const receipt = this.explicitWaitContinuation(cid, completeOnly);
+                    const receipt = this.explicitWaitContinuation(cid);
                     if (before.state === 'WAITING' && !receipt)
                         throw Error('WAIT continuation unavailable; retain original authorization and results');
                     if (receipt) {
-                        common.initialInputId = receipt.inputId;
+                        continuation = receipt;
                         admissionInputId = receipt.inputId;
-                        fingerprint = hash(snapshot());
-                        supersedeWait = (inputId, newRunId) => {
-                            assertBinding();
-                            const data = parse(this.store.one('SELECT data FROM conversation_state WHERE conversation=?', cid).data);
-                            if (inputId !== receipt.inputId || data.explicitContinuation?.inputId !== inputId || data.explicitContinuation.sourceId !== receipt.sourceId)
-                                throw Error('WAIT successor input changed before reservation');
-                            this.store.run('UPDATE conversation_state SET data=? WHERE conversation=?', JSON.stringify({ ...data,
-                                explicitContinuation: { ...data.explicitContinuation, newRunId } }), cid);
-                        };
+                        const after = snapshot();
+                        fingerprint = hash(after);
+                        waitProof = queuedWaitContinuation(this.store, cid, receipt.inputId);
+                        if (!waitProof)
+                            throw Error('Retained dependency result changed before admission; reopen /inputs');
+                        if (after.continuation?.mergeDiagnosticAssignments && !waitProof.hasMergeDiagnostics)
+                            throw Error('Original PR source diagnostic changed before admission');
                     }
                 }
                 else if (before.state === 'WAITING')
                     throw Error('WAIT input lacks current owner attribution; retain original authorization');
+                if (continuation) {
+                    const { inputId: expectedInputId, sourceId } = continuation;
+                    common.initialInputId = expectedInputId;
+                    supersedeWait = (inputId, newRunId) => {
+                        assertBinding();
+                        const data = parse(this.store.one('SELECT data FROM conversation_state WHERE conversation=?', cid).data);
+                        const receipt = data.explicitContinuation;
+                        if (inputId !== expectedInputId || receipt?.inputId !== inputId || receipt.sourceId !== sourceId)
+                            throw Error('WAIT successor input changed before reservation');
+                        this.store.run('UPDATE conversation_state SET data=? WHERE conversation=?', JSON.stringify({ ...data,
+                            explicitContinuation: { ...receipt, newRunId } }), cid);
+                    };
+                }
             }
             return { ...common, model, modelMode, assertModelCurrent: assertBinding, ...(supersedeWait ? { supersedeWait } : {}) };
         };
@@ -1606,7 +1645,7 @@ export class Controller {
     private get ordinary(): Ordinary {
         return this.ordinaryCore ??= new Ordinary({ busyWork: id => this.integrationGrantBusy(id), goals: this.goals, store: this.store, interactions: this.interactions, capacity: this.capacity, completed: this.completed, options: this.options,
             assertApplicationSource: (model, desired) => this.assertApplicationModelSource(model, desired),
-            resolveOperation: (request, completeOnly, validateRecipe, interruptedRetry) => this.resolveConversationOperation(request, completeOnly, validateRecipe, interruptedRetry), assignmentModelRequest: (id, fallback, mode) => this.assignmentModelRequest(id, fallback, mode), assertOpen: () => {
+            resolveOperation: (request, validateRecipe, interruptedRetry) => this.resolveConversationOperation(request, validateRecipe, interruptedRetry), assignmentModelRequest: (id, fallback, mode) => this.assignmentModelRequest(id, fallback, mode), assertOpen: () => {
                 this.assertOpen();
                 this.assertExecutionAdmission();
                 if (this.interactionQuiesced)
@@ -1650,6 +1689,7 @@ export class Controller {
                 }, ...(this.options.effectsProfile ? { integrate: async (input: {
                         reviewedAssignmentId: string;
                         targetId: string;
+                        previousOperationId?: string;
                     }) => {
                         const receipt = await this.effects.queueIntegration(input, identity, () => this.entry(identity.runId));
                         onQueue(receipt);
@@ -2026,28 +2066,32 @@ export class Controller {
             if (!context.eligible || context.fingerprint !== captured.expectedContext)
                 throw Error('Original PR merge preparation context changed or is held; review again');
         };
+        const publish = (result: import('./merge-types.js').MergeView) => {
+            if (settleRecoveredEffectAssignment(this.store, this.interactions, captured.operationId, result))
+                this.ordinary.resumeAuthorized();
+        };
         return this.effects.merges.prepareRetained(captured.operationId, captured.signal, () => {
             if (validate() !== undefined)
                 throw Error('Synchronous original merge preparation validation required');
-        }, admission);
+        }, admission).then(result => {
+            if (result.ownerHandoff) publish(result);
+            return result;
+        }, error => {
+            if (error instanceof NativeMergeSourceChanged) {
+                const result = this.effects.merges.inspect(captured.operationId);
+                if (result.sourceAdvanceRequired) publish(result);
+            }
+            throw error;
+        });
     }
     dispatchOwnerMerge(input: {
         operationId: string;
         expectedContext: string;
         signal?: AbortSignal;
-    }, validate: () => unknown) {
+    }, _validate: () => unknown) {
         this.assertOperationTarget(input.operationId);
         this.assertNoApplicationMutation();
-        const captured = { ...input };
-        const admission = () => {
-            const context = this.inspectMergeDispatch(captured.operationId);
-            if (!context.eligible || context.fingerprint !== captured.expectedContext)
-                throw Error('Original PR merge send context changed or is held; review again');
-        };
-        return this.effects.merges.dispatch(captured.operationId, captured.signal, () => {
-            if (validate() !== undefined)
-                throw Error('Synchronous original merge dispatch validation required');
-        }, admission);
+        return this.effects.merges.dispatch(input.operationId, input.signal);
     }
     reconcileOwnerMerge(input: {
         operationId: string;
@@ -2068,6 +2112,7 @@ export class Controller {
         }, admission);
     }
     listMerges(options: {
+        workId?: string;
         limit?: number;
         before?: string;
     } = {}) { return this.effects.merges.list(options); }
@@ -2197,7 +2242,7 @@ export class Controller {
     }
     listIntegrations(options: RetainedIntegrationPage = {}) { return this.effects.list(options); }
     inspectRetainedIntegration(operationId: string, includeRequestPreview?: true) { return this.effects.inspectRetained(operationId, includeRequestPreview); }
-    inspectFirstIntegrationPreparation(workId: string, targetId: string) { this.assertOpen(); return this.effects.firstPreparationContext(workId, targetId); }
+    inspectFirstIntegrationPreparation(workId: string, targetId: string, previousOperationId?: string) { this.assertOpen(); return this.effects.firstPreparationContext(workId, targetId, previousOperationId); }
     prepareFirstIntegration(options: PrepareIntegration & {
         expectedContext: string;
         gitProfile?: import('./effect-types.js').EffectsProfile;
@@ -2225,10 +2270,12 @@ export class Controller {
         });
     }
     inspectIntegrationDispatch(operationId: string) { return this.effects.dispatchContext(operationId); }
+    suggestIntegrationGitProfile(operationId: string) { this.assertOperationTarget(operationId); return this.effects.suggestDispatchGitProfile(operationId); }
     dispatchRetainedIntegration(options: {
         operationId: string;
         expectedContext: string;
         gitProfile?: import('./effect-types.js').EffectsProfile;
+        gitBinaryIdentity?: import('../effects/types.js').NativeGitFileMetadata;
         signal?: AbortSignal;
     }, validate?: () => void) { this.assertOperationTarget(options.operationId); return this.effects.dispatchRetained(options, validate); }
     inspectIntegrationReconciliation(operationId: string) { return this.effects.reconciliationContext(operationId); }
@@ -2849,7 +2896,7 @@ export class Controller {
             return { workId: context.workId, conversationId: context.conversationId, sourceId, epoch: result.epoch, generation: context.workGeneration, withdrawCancelledWait: context.withdrawCancelledWait, withdrawConsumedWait: !!context.withdrawConsumedWait, state: 'ACTIVE' as const };
         });
     }
-    private workAllowanceUnsettled(lineage: string): boolean {
+    private workAllowanceHold(lineage: string): {unsettled:boolean;workId?:string} {
         const heldWorks = new Set<string>(), preparingLineages = new Set<string>();
         for (const [cid, op] of this.managedOperations) {
             if (op.workId)
@@ -2863,12 +2910,17 @@ export class Controller {
                     preparingLineages.add(binding.family.budgetLineage);
             }
         }
-        return workFamilyUnsettled(this.store, lineage, id => this.active.has(id) || heldWorks.has(id) || preparingLineages.has(lineage));
+        const hold = inspectWorkFamilyHold(this.store,lineage,id => this.active.has(id) || heldWorks.has(id));
+        return hold.unsettled ? hold : {unsettled:preparingLineages.has(lineage)};
+    }
+    private workAllowanceUnsettled(lineage: string): boolean {
+        return this.workAllowanceHold(lineage).unsettled;
     }
     /** Read-only hold observation. Confirmation still uses the owning transaction. */
     inspectWorkAllowanceExtension(workId: string) {
         const snapshot = this.inspectWorkAllowance(workId);
-        return {snapshot, unsettled: this.workAllowanceUnsettled(snapshot.lineageRoot)};
+        const hold = this.workAllowanceHold(snapshot.lineageRoot);
+        return {snapshot,unsettled:hold.unsettled,...(hold.workId ? {holdingWorkId:hold.workId} : {})};
     }
     extendWorkAllowance(input: {
         expected: WorkAllowanceSnapshot;
@@ -2971,6 +3023,13 @@ export class Controller {
     inspectChangeResult(workId: string, options?: ChangeResultOptions) {
         this.assertOpen();
         return this.changes.inspectResult(workId, options);
+    }
+    inspectRetainedChangeFile(input: import('./retained-change-file.js').RetainedChangeFileRequest) {
+        this.assertOpen();
+        const request = structuredClone(input);
+        const signal = AbortSignal.any([this.contextAbort.signal, AbortSignal.timeout(5000)]);
+        return this.trackContextInput(import('./retained-change-file.js').then(({readRetainedChangeFile}) =>
+            readRetainedChangeFile(this.store, this.options.installationHome, request, signal)));
     }
     driveChange(options: DriveChangeOptions) {
         this.assertManagedDispatch(options.workId);
@@ -3660,6 +3719,7 @@ export class Controller {
         if (!options.reason.trim() || Buffer.byteLength(options.reason) > 128 * 1024)
             throw new Error('Cancellation requires a retained bounded reason');
         const works = new Set<string>(), assignments = new Set<string>(), changedCoordinators = new Set<string>();
+        const withdrawnDiagnosticRuns = new Set<Active>();
         this.store.tx(() => {
             if (options.workId) {
                 works.add(options.workId);
@@ -3694,6 +3754,13 @@ export class Controller {
             }
             const aliases = inspectEffectAssignmentObligations(this.store, works);
             for (const alias of aliases) assignments.add(alias.assignmentId);
+            for (const work of works)
+                for (const alias of this.store.all(`SELECT id,source_conversation FROM conversation_assignments WHERE work=? AND
+                    state IN ('UNAVAILABLE','COMPLETE') AND CASE WHEN json_valid(data) THEN json_extract(data,'$.operation')='effect-merge' END`, work)) {
+                    const coordinator = withdrawUndispatchedMergeDiagnostic(this.store, alias.source_conversation, alias.id);
+                    const producer = coordinator && this.active.get(coordinator);
+                    if (producer && producer.ordinaryProducer) withdrawnDiagnosticRuns.add(producer);
+                }
             const source = randomUUID();
             const requested = options.explicitOwnerWork && options.workId ? this.work(options.workId) : null;
             for (const assignmentId of assignments) {
@@ -3722,6 +3789,7 @@ export class Controller {
             };
             this.store.run('INSERT INTO sources VALUES(?,?,?,?)', source, null, JSON.stringify(origin), options.reason);
         });
+        for (const run of withdrawnDiagnosticRuns) run.abort.abort();
         for (const coordinator of changedCoordinators) this.interactions.assignmentChanged(coordinator);
         for (const operation of this.managedOperations.values())
             if (operation.workId && works.has(operation.workId))
@@ -3953,7 +4021,20 @@ export class Controller {
     async recover() {
         await this.sourcePreviews.recover();
         for (const run of this.store.all("SELECT * FROM runs WHERE phase NOT IN ('SETTLED','INTERRUPTED')")) {
-            const data = parse(run.data);
+            let data: ReturnType<typeof parse>;
+            try {
+                data = parse(run.data);
+            }
+            catch (error) {
+                if (run.staging !== this.state)
+                    throw error;
+            }
+            // The HTTP producers share the live controller state directory.
+            // Unreadable ownership is a held run, never a generic scratch scope.
+            if (run.staging === this.state && !['configuration-http', 'publication-http', 'merge-http'].includes(data?.kind)) {
+                this.store.run("UPDATE runs SET phase='UNKNOWN' WHERE id=?", run.id);
+                continue;
+            }
             switch (data.kind) {
                 case 'configuration-http':
                     this.configurationEngine.recoverRun(run);
@@ -3975,6 +4056,8 @@ export class Controller {
                     continue;
             }
 
+            if (this.capacity.recoverUnadmittedOrdinaryRun(run, data))
+                continue;
             const { cleanup, rejectedCreate } = await this.recoverRuntime(run, data);
             const held = cleanup.startsWith('quarantined');
             if (!held && !['governed-role', 'governed-check'].includes(data.kind))

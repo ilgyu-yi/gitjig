@@ -10,7 +10,7 @@ import {HostCommands} from '../../dist/ui/host-commands.js';
 const readCommand=(f,choices,inputs=[],extra={})=>readRepositoryCommand(f,choices,inputs,{acceptReviewPages:true,...extra});
 test('held result admission reads the original receiver without sending or reopening stale result',async t=>{
  const f=await integrationReadWorld(t),workId=f.op.workId,operationId=f.op.operationId;
- const cid=f.conversation=f.c.createConversation().conversationId, history='Review prior branch delivery for this work';
+ const cid=f.conversation=f.c.createConversation().conversationId, history='Browse delivery records';
  assert.equal(f.c.inspectChangeResult(workId).reviewReady,false);
  const marker='Request catalogue only';
  f.c.store.run('UPDATE sources SET raw=? WHERE id=(SELECT source FROM works WHERE id=?)',marker,workId);
@@ -39,7 +39,7 @@ test('held result admission reads the original receiver without sending or reope
  assert.equal(actual.phase,'CONFIRMED');
  assert.equal(actual.transportOutcome,'uncertain');
  assert.equal(actual.observedOutcome,'contains-integration');
- assert.deepEqual(notices,['Branch delivery · Integration recorded as confirmed, original send uncertain · refs/heads/main · '+operationId]);
+ assert.deepEqual(notices,['Send uncertain · receiver confirmed · refs/heads/main · '+operationId]);
  assert.ok(h.shown.every(({text})=>!text.includes(marker)));
  assert.deepEqual(await receiverSnapshot(f.receiver),receiver);
  assert.deepEqual(f.c.store.all('SELECT * FROM effect_delegations ORDER BY rowid'),before.grants);

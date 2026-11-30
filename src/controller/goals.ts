@@ -1,8 +1,11 @@
+import { matchesPublishedOwnerHandoff, ownerHandoffMode, precedesOwnerHandoff, readConfirmedOwnerHandoff, readPendingOwnerHandoff, retainedHandoffSuccessor } from './merge-handoff.js';
 import { originalFailedWaitOutcome } from './original-wait-outcome.js';
-import { inspectConversationResult } from './conversation-results.js';
+import { queuedWaitContinuation } from './consumed-wait.js';
+import { coordinationBytes, inspectConversationResult } from './conversation-results.js';
 import { sameNativeIdentity } from './native-identity.js';
 import { captureGoalEvidence } from './goal-evidence.js';
-import { goalAllowance as allowance } from './goal-allowance.js';
+import { defaultGoalTurns, goalAllowance as allowance } from './goal-allowance.js';
+import { goalText as text, goalCriteria as criteria, goalTextLimits } from './goal-definition.js';
 import { englishWorkingLanguage, internalResultLanguage } from '../pi/language-policy.js';
 import { randomUUID } from 'node:crypto';
 import { hash } from './change-files.js';
@@ -12,21 +15,13 @@ import type { NativeIdentity, ConversationModelRequest, ConversationTurnResult }
 import type { PiModelSelection } from '../pi/session.js';
 import type { PiGoalControls } from '../pi/goal-tools.js';
 import type { CurrentEvidence } from './effect-types.js';
-import type { GoalState, GoalView, GoalSummary, GoalProgress, GoalVerdict, GoalFinding } from './goal-types.js';
+import type { GoalState, GoalView, GoalSummary, GoalProgress, GoalVerdict, GoalFinding, GoalOwnerInputRequest, GoalCreationHold } from './goal-types.js';
 import { pendingOwnerRoot, ownerRootActivation, type OwnerRootProfile } from './owner-activation.js';
 import { contextBinding } from './context-origin.js';
+import { ControllerError } from './types.js';
 const parse = (value: string) => JSON.parse(value);
 const terminal = (state: GoalState) => state === 'COMPLETED' || state === 'CANCELLED';
-const text = (value: unknown, limit = 4096): string => {
-    if (typeof value !== 'string' || !value.trim() || Buffer.byteLength(value) > limit || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/u.test(value))
-        throw Error('Goal text is empty, unsafe or exceeds its finite bound');
-    return value.trim();
-};
-const criteria = (value: unknown): string[] => {
-    if (!Array.isArray(value) || !value.length || value.length > 16)
-        throw Error('Provide one to sixteen explicit completion criteria');
-    return value.map(item => text(item, 2048));
-};
+const pendingGoalInputFrom = "FROM conversation_inputs i JOIN sources s ON s.id=i.source WHERE i.conversation=? AND i.state IN ('QUEUED','NATIVE_PENDING','INITIAL_RESERVED','RECONCILIATION_REQUIRED')";
 interface OwnerContinuation {
     version: 1;
     eventId: string;
@@ -208,30 +203,60 @@ export class Goals {
                 });
         }), id);
     }
-    inspect(id: string): GoalView {
-        const row = this.row(id), data = parse(row.data);
-        const attempts = this.s.all('SELECT * FROM goal_attempts WHERE goal=? ORDER BY ordinal', id);
-        const latest = attempts.at(-1), latestData = latest && parse(latest.data);
+    private settledAuthorReport(row: any, data: GoalData, latest: any, hasRunning: boolean, disposition: 'need-owner' | 'wait-external', authorRevision = row.revision) {
+        const latestData = latest && parse(latest.data);
         const report = latestData?.report, result = latestData?.result, identity = latestData?.identity;
-        const externalReport = row.state === 'WAITING_DEPENDENCY' && !this.signals.has(id) && !this.handles.get(id)?.size && !!latest &&
-            latest.kind === 'author' && latest.state === 'SETTLED' && latest.revision === row.revision &&
-            !attempts.some(attempt => attempt.state === 'RUNNING') &&
+        const matching = !this.signals.has(row.id) && !this.handles.get(row.id)?.size && !!latest &&
+            latest.kind === 'author' && latest.state === 'SETTLED' && latest.revision === authorRevision &&
+            !hasRunning &&
             latest.ordinal === data.startedAttempts && latest.conversation === row.conversation &&
             identity?.runId === latest.run && identity.initialInputId === latest.input && identity.conversationId === row.conversation &&
             usableGoalTurn(result) && result.runId === latest.run && result.conversationId === row.conversation &&
             result.workId === identity.workId &&
-            report?.disposition === 'wait-external' && report.reason === data.reason && report.nextAction === data.nextAction && report.plan === data.plan;
-        const owner = externalReport ? this.h.interactions.inspect(row.conversation) : undefined;
+            report?.disposition === disposition && report.reason === data.reason && report.nextAction === data.nextAction && report.plan === data.plan;
+        const owner = matching ? this.h.interactions.inspect(row.conversation) : undefined;
         const run = owner?.state === 'IDLE' && !owner.archived && !owner.deleted && owner.workId === result.workId
-            ? this.s.one("SELECT data FROM runs WHERE id=? AND work=? AND phase='SETTLED'", latest.run, result.workId) : undefined;
+            ? this.s.one("SELECT reservation,data FROM runs WHERE id=? AND work=? AND phase='SETTLED'", latest.run, result.workId) : undefined;
         const settled = run && parse(run.data);
+        return settled?.outcome === 'delivered' && settled.cleanup === result.cleanup
+            ? { latest, report, result, identity: identity as NativeIdentity, owner: owner!, run } : undefined;
+    }
+    ownerInputRequest(conversationId: string): GoalOwnerInputRequest | undefined {
+        const row = this.current(conversationId);
+        if (this.stopped || row?.state !== 'WAITING_INPUT') return;
+        const data: GoalData = parse(row.data), latest = this.s.one('SELECT * FROM goal_attempts WHERE goal=? ORDER BY ordinal DESC LIMIT 1',row.id);
+        if (!latest || parse(latest.data).report?.disposition !== 'need-owner' || this.pending(conversationId).length) return;
+        const unavailable = () => new ControllerError('GOAL_OWNER_INPUT_UNAVAILABLE','The recorded goal question cannot be verified',
+            'Review the current goal before answering');
+        // Extending the finite allowance preserves a question, but not authority
+        // to continue. Authenticate its original accepted definition and limit.
+        if (latest.revision !== row.revision) {
+            const proof = parse(latest.data).ownerContinuation;
+            if (!Number.isSafeInteger(latest.revision) || latest.revision < 1 || latest.revision >= row.revision ||
+                !proof || data.turnLimit < proof.turnLimit) throw unavailable();
+            try { this.ownerContinuation({...row,revision:latest.revision},{...data,turnLimit:proof.turnLimit},proof,true); }
+            catch { throw unavailable(); }
+        }
+        const hasRunning = !!this.s.one("SELECT id FROM goal_attempts WHERE goal=? AND state='RUNNING' LIMIT 1",row.id);
+        const current = this.settledAuthorReport(row,data,latest,hasRunning,'need-owner',latest.revision);
+        if (!current) throw unavailable();
+        const {owner,identity,report,run} = current;
+        if (owner.role || owner.generation !== identity.generation || owner.directionRevision !== identity.directionRevision ||
+            owner.directionRevision !== data.expectedDirection || owner.projectId !== data.projectId ||
+            run.reservation !== 'consumed') throw unavailable();
+        return {goalId:row.id,revision:row.revision,conversationId,workId:identity.workId,attemptId:latest.id,
+            fingerprint:hash({goal:row.id,revision:row.revision,identity,report,run,project:owner.projectId,direction:owner.directionRevision})};
+    }
+    inspect(id: string): GoalView {
+        const row = this.row(id), data = parse(row.data);
+        const attempts = this.s.all('SELECT * FROM goal_attempts WHERE goal=? ORDER BY ordinal', id);
         return {
             goalId: row.id,
             conversationId: row.conversation,
             revision: row.revision,
             state: row.state,
             ...data,
-            externalWait: settled?.outcome === 'delivered' && settled.cleanup === result.cleanup,
+            externalWait: row.state === 'WAITING_DEPENDENCY' && !!this.settledAuthorReport(row,data,attempts.at(-1),attempts.some(attempt=>attempt.state==='RUNNING'),'wait-external'),
             attempts: attempts.map(a => ({
                 attemptId: a.id,
                 ordinal: a.ordinal,
@@ -274,6 +299,20 @@ export class Goals {
     list() {
         return this.s.all('SELECT id FROM goals ORDER BY rowid').map(row => this.inspect(row.id));
     }
+    creationHold(conversationId: string): GoalCreationHold | undefined {
+        this.h.assertOpen();
+        const view = this.h.interactions.inspect(conversationId);
+        if (view.deleted || view.archived) return {kind:'conversation'};
+        const current = this.current(conversationId);
+        if (current) return {kind:'goal',goalId:current.id};
+        if (view.state !== 'IDLE') return {kind:'conversation'};
+        if (this.hasPendingInput(conversationId)) return {kind:'inputs'};
+        return undefined;
+    }
+    hasPendingInput(conversationId: string): boolean {
+        this.h.assertOpen();
+        return !!this.s.one('SELECT i.id ' + pendingGoalInputFrom + ' LIMIT 1',conversationId);
+    }
     create(input: {
         conversationId: string;
         objective: string;
@@ -282,10 +321,11 @@ export class Goals {
     }): GoalView {
         this.h.assertOpen();
         input = structuredClone(input);
-        const objective = text(input.objective, 8192), accepted = criteria(input.criteria), limit = allowance(input.turnLimit ?? 8), v = this.h.interactions.inspect(input.conversationId);
-        if (v.deleted || v.archived || v.state !== 'IDLE' || this.current(v.conversationId))
+        const objective = text(input.objective, goalTextLimits.objective), accepted = criteria(input.criteria), limit = allowance(input.turnLimit ?? defaultGoalTurns), v = this.h.interactions.inspect(input.conversationId);
+        const hold = this.creationHold(v.conversationId);
+        if (hold && hold.kind !== 'inputs')
             throw Error('Goal creation requires an idle conversation without an unfinished goal');
-        if (this.pending(v.conversationId).length)
+        if (hold)
             throw Error('Reconcile pending conversation input before creating a goal');
         const id = randomUUID(), data: GoalData = {
             objective,
@@ -314,7 +354,7 @@ export class Goals {
         return this.inspect(id);
     }
     private pending(cid: string) {
-        return this.s.all("SELECT i.*,s.origin FROM conversation_inputs i JOIN sources s ON s.id=i.source WHERE i.conversation=? AND i.state IN ('QUEUED','NATIVE_PENDING','INITIAL_RESERVED','RECONCILIATION_REQUIRED') ORDER BY i.rowid", cid);
+        return this.s.all('SELECT i.*,s.origin ' + pendingGoalInputFrom + ' ORDER BY i.rowid', cid);
     }
     private expected(id: string, revision: number) {
         this.h.assertOpen();
@@ -336,7 +376,7 @@ export class Goals {
     }) {
         const row = this.expected(input.goalId, input.expectedRevision);
         this.assertQuiescent(row.id);
-        const data = parse(row.data), objective = text(input.objective, 8192), accepted = criteria(input.criteria), reason = text(input.reason);
+        const data = parse(row.data), objective = text(input.objective, goalTextLimits.objective), accepted = criteria(input.criteria), reason = text(input.reason);
         this.s.tx(() => {
             const withdrawn = this.withdrawUnadmittedOwnerStart(row, reason, 'revise');
             this.s.run('UPDATE goals SET revision=revision+1 WHERE id=?', row.id);
@@ -406,6 +446,7 @@ export class Goals {
         const row = this.expected(input.goalId, input.expectedRevision), reason = text(input.reason);
         this.s.tx(() => {
             const withdrawn = input.cancel ? this.withdrawUnadmittedOwnerStart(row, reason, 'cancel') : false;
+            if (input.cancel) this.withdrawQueuedAuthorWait(row);
             this.s.run('UPDATE goals SET revision=revision+1 WHERE id=?', row.id);
             this.set(row, input.cancel ? 'CANCELLED' : 'PAUSED', {
                 ...(withdrawn ? { pendingInputId: null } : {}),
@@ -425,7 +466,23 @@ export class Goals {
             handle.abort.abort();
         await Promise.all(handles.map(handle => handle.done));
         await this.drain(row.id);
+        if (input.cancel) this.s.tx(() => this.withdrawQueuedAuthorWait(row));
         return this.inspect(row.id);
+    }
+    private queuedAuthorWait(row: { id: string; conversation: string }, state = this.s.one(
+        'SELECT resource,data FROM conversation_state WHERE conversation=?', row.conversation)) {
+        if (state?.resource !== 'IDLE') return;
+        const receipt = parse(state.data).explicitContinuation;
+        if (typeof receipt?.inputId !== 'string' || typeof receipt.runId !== 'string') return;
+        const author = this.s.one(`SELECT data FROM goal_attempts WHERE goal=? AND conversation=? AND run=?
+            AND kind='author' AND state IN ('WAITING','CONTINUED')`, row.id, row.conversation, receipt.runId);
+        if (author && sameNativeIdentity(parse(author.data).identity, receipt.sourceIdentity) &&
+            queuedWaitContinuation(this.s, row.conversation, receipt.inputId)) return receipt.inputId as string;
+    }
+    private withdrawQueuedAuthorWait(row: { id: string; conversation: string }) {
+        const inputId = this.queuedAuthorWait(row);
+        if (inputId) this.s.run(`UPDATE conversation_inputs SET state='CANCELLED',data=json_set(data,'$.cancelledGoal',?)
+            WHERE id=? AND conversation=? AND state='QUEUED'`, row.id, inputId, row.conversation);
     }
     private ownerStartEntry(inputId: string) {
         const input = this.s.one("SELECT id,conversation,source,state,work,json_type(data,'$.ownerGoalStart') IS NOT NULL AS goal_start,CASE WHEN length(CAST(data AS BLOB))<=65536 THEN data ELSE NULL END AS data FROM conversation_inputs WHERE id=?", inputId);
@@ -745,9 +802,12 @@ export class Goals {
                     identity?.conversationId === row.conversation && identity.runId === wait.runId && identity.workId === state.work &&
                     identity.generation === view.generation && identity.directionRevision === state.direction && !view.archived && !view.deleted &&
                     this.s.one("SELECT id FROM goal_attempts WHERE goal=? AND conversation=? AND run=? AND state='WAITING'", row.id, row.conversation, identity.runId);
+                const queuedWait = this.queuedAuthorWait(row, state);
                 const failed = this.links(row.id).find(link => {
                     if (link.state === 'CANCELLED') return true;
                     if (link.state !== 'UNAVAILABLE') return false;
+                    // The same WAIT owns its result while ordinary admission prepares history and resources.
+                    if (queuedWait) return false;
                     if (!currentWait) return true;
                     // Historical failure remains in goal evidence; only this current wait drives progress.
                     if (!wait.waitHandles.includes(link.id)) return false;
@@ -797,9 +857,29 @@ export class Goals {
     admit(identity: NativeIdentity, model: PiModelSelection) {
         const review = this.s.one("SELECT * FROM goal_reviews WHERE conversation=? AND state='PENDING'", identity.conversationId);
         const row = review ? this.row(review.goal) : this.current(identity.conversationId);
+        const continuation = review ? undefined : this.s.one(`SELECT CASE WHEN json_valid(data) THEN
+            CASE WHEN json_extract(data,'$.explicitContinuation.inputId')=? THEN json_extract(data,'$.explicitContinuation') END END AS receipt
+            FROM conversation_state WHERE conversation=?`, identity.initialInputId, identity.conversationId);
+        const receipt = continuation?.receipt && parse(continuation.receipt);
+        if (!row && !receipt)
+            return;
+        const input = this.s.one('SELECT * FROM conversation_inputs WHERE id=?', identity.initialInputId);
+        const origin = input ? parse(this.s.one('SELECT origin FROM sources WHERE id=?', input.source).origin) : null;
+        if (typeof receipt?.runId === 'string') {
+            const author = this.s.one("SELECT goal,state,data FROM goal_attempts WHERE conversation=? AND run=? AND kind='author'",
+                identity.conversationId, receipt.runId);
+            if (author && (!row || row.id !== author.goal || !['ACTIVE', 'WAITING_DEPENDENCY'].includes(row.state) ||
+                !['WAITING', 'CONTINUED'].includes(author.state) || input?.state !== 'INITIAL_RESERVED' ||
+                input.conversation !== identity.conversationId || input.work !== identity.workId || input.generation !== identity.generation ||
+                receipt.newRunId !== identity.runId || receipt.sourceId !== input.source ||
+                receipt.directionRevision !== identity.directionRevision || origin?.kind !== 'agent-conversation-input' ||
+                origin.actor?.runId !== receipt.runId || !sameNativeIdentity(origin.actor, receipt.sourceIdentity) ||
+                !sameNativeIdentity(parse(author.data).identity, receipt.sourceIdentity)))
+                throw Error('Original goal dependency continuation is no longer authorized');
+        }
         if (!row)
             return;
-        const data: GoalData = parse(row.data), input = this.s.one('SELECT * FROM conversation_inputs WHERE id=?', identity.initialInputId), origin = input ? parse(this.s.one('SELECT origin FROM sources WHERE id=?', input.source).origin) : null;
+        const data: GoalData = parse(row.data);
         if (!review && !['ACTIVE', 'WAITING_DEPENDENCY'].includes(row.state)) {
             if (origin?.kind === 'goal-continuation')
                 throw Error('Goal continuation is not active');
@@ -1170,16 +1250,94 @@ export class Goals {
         assertClassifiable();
         return links;
     }
+    private handoffPublication(link: any, task: any, op: any, historical = false) {
+        const data = parse(op.data), actor = task.source;
+        const current = op.phase === 'CONFIRMED' ? readConfirmedOwnerHandoff(this.s, op.id, data) :
+            op.phase === 'RESERVED' || historical && op.phase === 'REFUSED' ? readPendingOwnerHandoff(this.s, op.id, data) : undefined;
+        if (!current || op.work !== link.work || data.assignmentId !== link.id || data.conversationId !== link.target ||
+            actor?.conversationId !== link.source_conversation || !sameNativeIdentity(data.origin?.identity, actor) ||
+            typeof task.resultId !== 'string' || !/^result-[a-f0-9]{64}$/u.test(task.resultId))
+            throw Error('Original goal PR handoff outcome or assignment correspondence unavailable');
+        const producer = this.s.one('SELECT project FROM works WHERE id=?', link.work);
+        const coordinator = this.s.one('SELECT w.data FROM runs r JOIN works w ON w.id=r.work WHERE r.id=? AND w.id=?', actor.runId, actor.workId);
+        const delegation = coordinator && parse(coordinator.data).delegation;
+        const grant = this.s.one('SELECT root FROM effect_delegations WHERE id=?', op.grant_id);
+        const publicationRow = this.s.one(`SELECT * FROM conversation_results WHERE id=? AND conversation=? AND work=?
+            AND length(CAST(data AS BLOB))<=?`, task.resultId, link.target, link.work, coordinationBytes);
+        if (!producer || !delegation?.rootWorkId || grant?.root !== task.delegationRoot ||
+            grant.root !== delegation.rootWorkId || !publicationRow)
+            throw Error('Original goal PR handoff result publication unavailable');
+        const publication = inspectConversationResult(this.s, task.resultId, { identity: actor, delegation });
+        const result = publication.result;
+        if (!result || typeof result !== 'object' || !task.result || typeof task.result !== 'object' ||
+            publication.assignmentId !== link.id || publication.conversationId !== link.target ||
+            publication.workId !== link.work || publication.projectId !== producer.project ||
+            task.resultId !== 'result-' + hash([link.target, ['structured', link.id, result]]) ||
+            publication.publicationHash !== hash(result) || publication.publicationHash !== hash(task.result) ||
+            result.workId !== link.work || result.targetId !== op.target ||
+            !matchesPublishedOwnerHandoff(this.s, op.id, data, result))
+            throw Error('Original goal PR handoff result publication correspondence changed');
+        return publicationRow;
+    }
     private evidenceSource(a: any) {
         const row = this.row(a.goal), data: GoalData = parse(row.data), owner = this.h.interactions.inspect(row.conversation), ad = parse(a.data);
         if (row.revision !== a.revision || owner.directionRevision !== data.expectedDirection || owner.projectId !== data.projectId || owner.generation !== ad.identity.generation || owner.workId !== ad.identity.workId)
             throw Error('Goal author/scope/direction changed before completion review');
-        const links = this.links(row.id), results: any[] = [], operations = links.filter(l => parse(l.data).operation?.startsWith('effect-')).map(l => this.s.one('SELECT * FROM effect_operations WHERE id=?', parse(l.data).effectOperationId));
+        const links = this.links(row.id), results = new Map<string, any>(), operations: any[] = [];
         for (const rid of ad.report?.resultIds ?? []) {
             const r = this.s.one('SELECT * FROM conversation_results WHERE id=?', rid);
             if (!r || r.conversation === row.conversation && !this.s.one("SELECT id FROM goal_attempts WHERE goal=? AND run=?", row.id, parse(r.data).result?.runId ?? '') || r.conversation !== row.conversation && !links.some(l => l.target === r.conversation && parse(l.data).resultId === rid))
                 throw Error('Foreign or stale goal result reference');
-            results.push(r);
+            results.set(r.id, r);
+        }
+        const handoffs = new Map<string, { link: any; task: any; op: any }>();
+        for (const link of links) {
+            const task = parse(link.data);
+            if (!task.operation?.startsWith('effect-'))
+                continue;
+            const op = this.s.one('SELECT * FROM effect_operations WHERE id=?', task.effectOperationId);
+            operations.push(op);
+            if (task.operation === 'effect-merge' && op) {
+                if (handoffs.has(op.id))
+                    throw Error('Original goal PR handoff has more than one assignment');
+                handoffs.set(op.id, {link, task, op});
+            }
+        }
+        const successors = new Map<string, string>();
+        for (const {link, task, op} of handoffs.values()) {
+            if (link.state === 'COMPLETE' && ['RESERVED', 'CONFIRMED'].includes(op.phase) && Object.hasOwn(parse(op.data), 'handoffMode')) {
+                const publication = this.handoffPublication(link, task, op);
+                results.set(publication.id, publication);
+                let current = op;
+                const visited = new Set<string>([op.id]);
+                while (true) {
+                    const previous = handoffs.get(parse(current.data).precedingHandoffId);
+                    if (!previous)
+                        break;
+                    if (visited.has(previous.op.id) || previous.op.work !== previous.link.work ||
+                        parse(previous.op.data).assignmentId !== previous.link.id ||
+                        parse(previous.op.data).conversationId !== previous.link.target ||
+                        !sameNativeIdentity(parse(previous.op.data).origin?.identity, previous.task.source) ||
+                        parse(previous.op.data).reviewedAssignmentId !== parse(current.data).reviewedAssignmentId ||
+                        !precedesOwnerHandoff(this.s, previous.op, current) ||
+                        successors.has(previous.link.id) && successors.get(previous.link.id) !== current.id)
+                        throw Error('Goal PR handoff continuation is contradictory');
+                    visited.add(previous.op.id);
+                    successors.set(previous.link.id, current.id);
+                    current = previous.op;
+                }
+            }
+        }
+        for (const {link, task, op} of handoffs.values()) {
+            if (link.state === 'COMPLETE' && op.phase !== 'CONFIRMED' && !successors.has(link.id)) {
+                const successor = retainedHandoffSuccessor(this.s, op);
+                if (successor && !handoffs.has(successor))
+                    throw Error('Current successor PR handoff is outside the original goal evidence: ' + successor);
+            }
+            if (link.state === 'COMPLETE' && !['RESERVED', 'CONFIRMED'].includes(op.phase) && Object.hasOwn(parse(op.data), 'handoffMode')) {
+                const publication = this.handoffPublication(link, task, op, successors.has(link.id));
+                results.set(publication.id, publication);
+            }
         }
         const run = this.s.one('SELECT * FROM runs WHERE id=?', a.run);
         if (run?.phase !== 'SETTLED' || run.reservation !== 'consumed' || ad.result?.answer?.state !== 'delivered')
@@ -1206,8 +1364,9 @@ export class Goals {
                 report: ad.report ?? null
             },
             links,
-            results,
+            results: [...results.values()],
             operations,
+            ...(successors.size ? {handoffSuccessors: Object.fromEntries(successors)} : {}),
             findings: data.findings
         };
     }
@@ -1246,6 +1405,8 @@ export class Goals {
     private async evidence(a: any) {
         const source = this.evidenceSource(a), sourceHash = hash(source), governed: CurrentEvidence[] = [];
         for (const link of source.links) {
+            if (source.handoffSuccessors?.[link.id] && ['COMPLETE', 'UNAVAILABLE'].includes(link.state))
+                continue;
             if (link.state !== 'COMPLETE')
                 throw Error('Required original goal assignment remains ' + link.state + ': ' + link.id);
             const d = parse(link.data);
@@ -1257,7 +1418,10 @@ export class Goals {
             }
             if (d.operation?.startsWith('effect-')) {
                 const op = this.s.one('SELECT * FROM effect_operations WHERE id=?', d.effectOperationId);
-                if (!op || op.phase !== 'CONFIRMED')
+                // Current owner handoffs and their immutable result publication
+                // have already been validated by the frozen evidence source.
+                const handoff = op && d.operation === 'effect-merge' && parse(op.data).handoffMode === ownerHandoffMode;
+                if (!op || op.work !== link.work || op.phase !== 'CONFIRMED' && !handoff)
                     throw Error('Goal effect outcome remains unconfirmed');
             }
         }
@@ -1303,7 +1467,7 @@ export class Goals {
             conversationId: child.conversationId,
             expectedGeneration: child.generation,
             text: 'Independently assess this frozen goal completion proposal. Use only actual supplied/current evidence. Report pass only when every criterion is met and every pending finding is explicitly resolved. ' +
-                'Candidate checks, original-base observations and complete-manifest scope witnesses have distinct purposes. A baseline-observed receipt records the declared original-base observation, not candidate success. Assess the actual expected/observed evidence and distinct selected review/adjudication decisions against each criterion. Missing or omitted necessary evidence and references alone are not a pass. Evidence capsule:\n' + JSON.stringify(evidence.value),
+                'Candidate checks, original-base observations and complete-manifest scope witnesses have distinct purposes. A baseline-observed receipt records the declared original-base observation, not candidate success. Assess the actual expected/observed evidence and distinct selected review/adjudication decisions against each criterion. A RESERVED GitHub PR handoff records preparation only. Follow any recorded handoff successor to its current outcome; a predecessor is historical. A landing criterion needs matching external merge evidence. Missing or omitted necessary evidence and references alone are not a pass. Evidence capsule:\n' + JSON.stringify(evidence.value),
             mode: 'idle'
         }, {
             goalId: row.id,

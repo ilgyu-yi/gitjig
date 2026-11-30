@@ -7,6 +7,7 @@ These principles govern this new product and its design. Their application to ad
 - P1.1 Required stages have reachable entries, sufficient inputs, and usable continuations.
 - P1.2 Mechanisms compose without contradicting or obstructing the prescribed normal path.
 - P1.3 Work can resume from retained state and evidence after interruption.
+- P1.4 Routine managed change and landing must compose with concurrent work in a shared repository. Eligibility for one change must not depend on suspending unrelated maintainers’ branch work.
 
 ## P2. Keep solutions proportionate to their purpose
 

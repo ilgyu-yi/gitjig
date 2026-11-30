@@ -3,7 +3,11 @@ import { isDeepStrictEqual } from 'node:util';
 import { hash } from './change-files.js';
 import { createHash } from 'node:crypto';
 import { parseFileReferences } from './input-context.js';
+import { readMergeWaitDiagnostic } from './merge-wait.js';
+import { explicitWaitResultPrefix, readWaitAttempts, readWaitInput } from './wait-input.js';
 import type { Store } from './store.js';
+
+export { explicitWaitResultPrefix } from './wait-input.js';
 
 const bounded = (column: string, limit: number) => `CASE WHEN length(CAST(${column} AS BLOB))<=${limit} THEN ${column} ELSE NULL END`;
 function unavailable(): never { throw Error('Consumed wait correspondence is unavailable; retain its original continuation records'); }
@@ -17,46 +21,151 @@ const ids = (value: unknown): value is string[] => Array.isArray(value) && value
     value.every(id => typeof id === 'string' && id.length > 0 && id.length <= 128) && new Set(value).size === value.length;
 const identity = (value: any) => value && ['conversationId', 'workId', 'runId', 'initialInputId'].every(key => typeof value[key] === 'string' && value[key].length > 0 && value[key].length <= 128) &&
     value.launchId === null && Number.isSafeInteger(value.generation) && value.generation >= 0 && Number.isSafeInteger(value.directionRevision) && value.directionRevision >= 0;
-export const explicitWaitResultPrefix = 'Explicitly resumed authorized dependency outcomes (outcome is not success): ';
 const textHash = (text: string) => createHash('sha256').update(text).digest('hex');
 
+function waitRecoveryCurrent(store: Store, workId: string, currentRunId: string, recovery: { runId: string; epoch: number; generation: number }, reserving: boolean) {
+    const work = store.one('SELECT epoch,generation FROM works WHERE id=?', workId);
+    return currentRunId === recovery.runId && work?.epoch === recovery.epoch && work.generation === recovery.generation + Number(reserving);
+}
 /** Exact undispatched successor, for the existing retained-input recovery action. */
-export function queuedWaitContinuation(store: Store, conversationId: string, inputId: string) {
+export function queuedWaitContinuation(store: Store, conversationId: string, inputId: string, reservingRunId?: string) {
     try {
         const owner = store.one(`SELECT c.generation,s.direction,s.resource,s.archived,s.work,s.data
             FROM conversations c JOIN conversation_state s ON s.conversation=c.id WHERE c.id=?`, conversationId);
         const state = object(owner?.data), receipt = state.explicitContinuation, actor = receipt?.sourceIdentity;
         if (owner.resource !== 'IDLE' || owner.archived || state.lifecycle?.deleted || state.continuationAuthorized !== false ||
-            receipt?.inputId !== inputId || receipt.newRunId !== undefined || receipt.directionRevision !== owner.direction ||
+            receipt?.inputId !== inputId || receipt.directionRevision !== owner.direction ||
             !identity(actor) || actor.conversationId !== conversationId || actor.workId !== owner.work || receipt.runId !== actor.runId ||
             !ids(receipt.waitHandles) || !ids(receipt.resultIds) || receipt.waitHandles.length !== receipt.resultIds.length) return;
         const waiting = store.one(`SELECT work,phase,${bounded('data', 65536)} AS data FROM runs WHERE id=?`, receipt.runId);
         const prior = object(waiting?.data);
         if (waiting.work !== owner.work || waiting.phase !== 'SETTLED' || prior.kind !== 'ordinary-conversation' ||
             prior.conversation !== conversationId || prior.outcome !== 'waiting' || prior.initialInputId !== actor.initialInputId) return;
-        const input = store.one(`SELECT i.id,i.source,i.state,i.mode,i.generation,i.work,${bounded('i.text', 131072)} AS text,
-            ${bounded('s.raw', 131072)} AS raw,${bounded('s.origin', 65536)} AS origin,s.conversation
-            FROM conversation_inputs i JOIN sources s ON s.id=i.source WHERE i.id=? AND i.conversation=?`, inputId, conversationId);
-        const origin = object(input?.origin);
-        if (input.state !== 'QUEUED' || input.mode !== 'idle' || input.generation !== owner.generation || input.work !== owner.work ||
-            input.source !== receipt.sourceId || input.conversation !== conversationId || input.raw !== input.text ||
-            !input.raw?.startsWith(explicitWaitResultPrefix) || origin.kind !== 'agent-conversation-input' || !sameNativeIdentity(origin.actor, actor) ||
-            store.one("SELECT id FROM runs WHERE json_extract(data,'$.initialInputId')=? LIMIT 1", inputId) ||
+        const input = readWaitInput(store, actor, inputId);
+        if (!input || input.state !== 'QUEUED' || input.mode !== 'idle' || input.generation !== owner.generation || input.source !== receipt.sourceId ||
             store.one("SELECT id FROM conversation_inputs WHERE conversation=? AND id<>? AND state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING','RECONCILIATION_REQUIRED') LIMIT 1", conversationId, inputId)) return;
+        const history = readWaitAttempts(store, owner.work, conversationId, input, receipt, reservingRunId);
+        if (!history) return;
+        const { attempts, recoveredOwner } = history;
+        if (recoveredOwner && !waitRecoveryCurrent(store, owner.work, state.runId, recoveredOwner, reservingRunId !== undefined)) return;
         const direction = store.one(`SELECT source,data FROM conversation_directions WHERE conversation=? AND revision=?`, conversationId, owner.direction);
         if (direction?.source !== input.source || object(direction.data).inputId !== inputId) return;
-        const entries = JSON.parse(input.raw.slice(explicitWaitResultPrefix.length));
-        if (!Array.isArray(entries) || entries.length !== receipt.resultIds.length) return;
-        const results = [];
-        for (const [index, entry] of entries.entries()) {
+        if (input.entries.length !== receipt.resultIds.length) return;
+        const results = [], mergeDiagnostics: string[] = [];
+        for (const [index, entry] of input.entries.entries()) {
             if (entry?.assignmentId !== receipt.waitHandles[index] || entry.resultId !== receipt.resultIds[index] ||
                 !['COMPLETE','UNAVAILABLE'].includes(entry.outcome)) return;
             const row = store.one(`SELECT conversation,work,${bounded('data', 131072)} AS data FROM conversation_results WHERE id=?`, entry.resultId);
             if (row?.conversation !== entry.conversationId || row.work !== entry.workId || object(row.data).assignmentId !== entry.assignmentId) return;
+            if (object(row.data).result?.sourceAdvanceRequired) {
+                if (entry.outcome !== 'UNAVAILABLE' || !readMergeWaitDiagnostic(store, actor, entry.assignmentId, entry.resultId, true, recoveredOwner)) return;
+                mergeDiagnostics.push(entry.assignmentId);
+            }
             results.push(row);
         }
-        return { digest: hash([owner, waiting, input, direction, results]) };
+        if (!isDeepStrictEqual(mergeDiagnostics, receipt.mergeDiagnosticAssignments ?? [])) return;
+        return { digest: hash([owner, waiting, input, direction, results, attempts]), hasMergeDiagnostics: mergeDiagnostics.length > 0, recoveredOwner };
     } catch { return undefined; }
+}
+
+/** Retire an undispatched diagnostic superseded by a newer direct owner input. */
+function supersededMergeDiagnostic(store: Store, conversationId: string, workId: string, inputId: string, runId: string) {
+    try {
+        const owner = store.one(`SELECT s.direction,s.data,c.generation FROM conversation_state s JOIN conversations c ON c.id=s.conversation
+            WHERE s.conversation=? AND s.work=? AND s.resource='IDLE' AND NOT s.archived`, conversationId, workId);
+        const state = object(owner?.data), receipt = state.explicitContinuation, actor = receipt?.sourceIdentity;
+        if (state.lifecycle?.deleted || receipt?.inputId !== inputId || receipt.newRunId !== runId || !identity(actor) || actor.workId !== workId ||
+            actor.conversationId !== conversationId || receipt.runId !== actor.runId || receipt.directionRevision !== actor.directionRevision + 1 ||
+            owner.direction <= receipt.directionRevision || !ids(receipt.mergeDiagnosticAssignments)) return;
+        const input = readWaitInput(store, actor, inputId);
+        if (!input || input.state !== 'QUEUED' || input.source !== receipt.sourceId || input.generation !== owner.generation) return;
+        const recovered = readWaitAttempts(store, workId, conversationId, input, receipt)?.recoveredOwner;
+        if (!recovered || !waitRecoveryCurrent(store, workId, state.runId, recovered, false)) return;
+        const revision = receipt.directionRevision + 1;
+        const direction = store.one(`SELECT d.data,s.origin FROM conversation_directions d
+            JOIN sources s ON s.id=d.source AND s.conversation=d.conversation
+            JOIN conversation_inputs i ON i.source=s.id AND i.conversation=d.conversation AND i.work=? AND i.generation=? AND i.state='QUEUED'
+            WHERE d.conversation=? AND d.revision=? AND CASE WHEN json_valid(d.data) THEN json_extract(d.data,'$.inputId')=i.id END`,
+            workId, owner.generation, conversationId, revision);
+        const binding = object(direction?.data), origin = object(direction?.origin);
+        if (origin.kind !== 'owner-conversation-input' || !Number.isSafeInteger(origin.uid) || origin.uid !== process.getuid?.() ||
+            binding.affectedWorkId !== workId || binding.affectedRunId !== runId || binding.affectedGeneration !== owner.generation) return;
+        store.run('UPDATE conversation_inputs SET state=?,data=? WHERE id=?', 'CONFLICTED', JSON.stringify({ ...object(input.data),
+            reason: 'New direct owner direction supersedes unconsumed parent input', newRevision: revision }), inputId);
+        return recovered;
+    } catch { return; }
+}
+
+/** Preserve the original work epoch for an exact retained diagnostic after startup joins its interrupted run. */
+export function recoverInterruptedMergeDiagnostic(store: Store, conversationId: string, workId: string, inputId: string, runId: string) {
+    const delivered = queuedWaitContinuation(store, conversationId, inputId);
+    const recovered = delivered?.hasMergeDiagnostics ? delivered.recoveredOwner :
+        supersededMergeDiagnostic(store, conversationId, workId, inputId, runId);
+    if (recovered)
+        store.run("UPDATE works SET state='ACTIVE' WHERE id=? AND state='INTERRUPTED' AND epoch=? AND generation=?",
+            workId, recovered.epoch, recovered.generation);
+}
+
+/** Final reservation check after ordinary admission binds the effective delegation. */
+export function assertMergeDiagnosticAdmission(store: Store, conversationId: string, inputId: string, runId: string) {
+    const state = store.one('SELECT data FROM conversation_state WHERE conversation=?', conversationId);
+    const receipt = state && object(state.data).explicitContinuation;
+    if (receipt?.inputId !== inputId || !Object.hasOwn(receipt, 'mergeDiagnosticAssignments')) return;
+    if (!queuedWaitContinuation(store, conversationId, inputId, runId)?.hasMergeDiagnostics)
+        throw Error('Original PR source diagnostic scope changed before reservation');
+    return hash(receipt);
+}
+
+function mergeDiagnosticProofs(store: Store, receipt: any) {
+    const { mergeDiagnosticAssignments, waitHandles, resultIds, sourceIdentity } = receipt;
+    if (!ids(mergeDiagnosticAssignments) || !ids(waitHandles) || !ids(resultIds) || waitHandles.length !== resultIds.length) return;
+    const proofs = mergeDiagnosticAssignments.map(assignmentId => {
+        const resultId = resultIds[waitHandles.indexOf(assignmentId)];
+        return resultId ? readMergeWaitDiagnostic(store, sourceIdentity, assignmentId, resultId, true) : undefined;
+    });
+    if (proofs.every(proof => proof !== undefined)) return proofs;
+}
+
+/** The resource setup awaits can outlast the original diagnostic's authority. */
+export function assertMergeDiagnosticDispatch(store: Store, conversationId: string, originalReceipt?: string) {
+    if (!originalReceipt) return;
+    const state = store.one('SELECT data FROM conversation_state WHERE conversation=?', conversationId);
+    const receipt = state && object(state.data).explicitContinuation;
+    if (!receipt || hash(receipt) !== originalReceipt || !mergeDiagnosticProofs(store, receipt))
+        throw Error('Original PR source diagnostic scope changed before dispatch');
+}
+
+/** Called inside the transaction cancelling the exact linked work or assignment. */
+export function withdrawUndispatchedMergeDiagnostic(store: Store, conversationId: string, assignmentId: string) {
+    const state = store.one(`SELECT resource,CASE WHEN json_valid(data) THEN json_extract(data,'$.runId') END AS activeRun,
+        CASE WHEN length(CAST(data AS BLOB))<=131072 AND json_valid(data) THEN
+        CASE WHEN json_type(data,'$.explicitContinuation')='object' THEN json_extract(data,'$.explicitContinuation') END END AS receipt
+        FROM conversation_state WHERE conversation=?`, conversationId);
+    if (typeof state?.receipt !== 'string') return;
+    const receipt = object(state.receipt);
+    if (!ids(receipt?.mergeDiagnosticAssignments) || !receipt.mergeDiagnosticAssignments.includes(assignmentId)) return;
+    if (state.resource === 'IDLE' && queuedWaitContinuation(store, conversationId, receipt.inputId)?.hasMergeDiagnostics) {
+        store.run(`UPDATE conversation_inputs SET state='CANCELLED',data=json_set(data,'$.cancelledMergeDependency',?)
+            WHERE id=? AND conversation=? AND state='QUEUED'`, assignmentId, receipt.inputId, conversationId);
+    } else if (typeof receipt.newRunId === 'string' && state.activeRun === receipt.newRunId && mergeDiagnosticProofs(store, receipt)) {
+        const input = store.one(`UPDATE conversation_inputs SET state='CANCELLED',data=json_set(data,'$.cancelledMergeDependency',?)
+            WHERE id=? AND conversation=? AND source=? AND state='INITIAL_RESERVED' AND EXISTS (SELECT 1 FROM runs r
+            WHERE r.id=? AND r.work=conversation_inputs.work AND CASE WHEN json_valid(r.data) THEN
+                json_extract(r.data,'$.initialInputId')=conversation_inputs.id AND json_type(r.data,'$.nativePromptAttempted') IS NULL END)
+            RETURNING work`,
+            assignmentId, receipt.inputId, conversationId, receipt.sourceId, receipt.newRunId);
+        return input?.work as string | undefined;
+    }
+}
+
+/** Called at the native user boundary in the transaction consuming the original continuation. */
+export function settleConsumedMergeDiagnostics(store: Store, actor: import('./interaction-types.js').NativeIdentity, inputId: string) {
+    const state = store.one('SELECT data FROM conversation_state WHERE conversation=?', actor.conversationId);
+    const receipt = state && object(state.data).explicitContinuation;
+    if (receipt?.inputId !== inputId || receipt?.newRunId !== actor.runId) return;
+    for (const { resultId, dependencyId } of mergeDiagnosticProofs(store, receipt) ?? [])
+        store.run(`UPDATE conversation_dependencies SET state='RESOLVED',data=json_set(data,'$.mergeDiagnostic',json(?))
+            WHERE id=? AND state='PENDING'`, JSON.stringify({ resultId, inputId, runId: actor.runId }), dependencyId);
 }
 
 /** Read-only proof for pre-fix IDLE records. A false authorization flag alone

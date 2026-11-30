@@ -6,6 +6,8 @@ import { sameNativeIdentity } from './native-identity.js';
 import { inspectAssignedWorkObligations } from './assigned-work-provenance.js';
 import { isWorkSettlementUnconfirmed } from './work-recovery.js';
 import { currentAssignmentResultId } from './assignment-result-attempt.js';
+import { readMergeWaitDiagnostic } from './merge-wait.js';
+import { readWaitAttempts } from './wait-input.js';
 
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const clean = (value: unknown) => ['removed', 'not-allocated', 'unbound'].includes(value as string);
@@ -138,6 +140,13 @@ export function originalFailedWaitOutcome(s: Store, conversationId: string, assi
         const assignment = s.one('SELECT * FROM conversation_assignments WHERE id=?', assignmentId);
         if (!assignment || assignment.state !== 'UNAVAILABLE' || assignment.source_conversation !== conversationId || !assignment.work) return { state: 'held' };
         const a = object(assignment.data), work = s.one('SELECT * FROM works WHERE id=?', assignment.work);
+        if (a.operation === 'effect-merge') {
+            const diagnostic = readMergeWaitDiagnostic(s, actor, assignmentId, a.resultId);
+            if (!diagnostic) return { state: 'held' };
+            if (waitRun.phase === 'RUNNING' && waitRun.reservation === 'reserved') return { state: 'pending' };
+            return waitRun.phase === 'SETTLED' && waitRun.reservation === 'consumed' && clean(waitData.cleanup) && waitData.outcome === 'waiting' ?
+                { state: 'deliverable', ...diagnostic } : { state: 'held' };
+        }
         const ordinary = a.operation === 'investigate';
         if ((!ordinary && a.operation !== 'change') || !currentAssignmentResultId(a) || a.contextAssignment || a.contextReentry || a.delegationRoot !== delegation.rootWorkId ||
             !work || isWorkSettlementUnconfirmed(work.state) || ['CANCELLED', 'INTERRUPTED'].includes(work.state) || a.projectId !== work.project || !delegation.projectIds.includes(work.project)) return { state: 'held' };
@@ -300,7 +309,7 @@ export function ordinaryWaitDiagnosticInputDigest(s: Store, inputId: string, nor
             throw Error('Original diagnostic owner supersession unavailable');
         delete data.reason;
         delete data.newRevision;
-        original = {...input, state: 'QUEUED', data: JSON.stringify(data)};
+        original = {...original, state: 'QUEUED', data: JSON.stringify(data)};
     }
     return hash([original, s.one('SELECT * FROM sources WHERE id=?', input.source), directions[0]]);
 }
@@ -319,7 +328,11 @@ export function assertOrdinaryWaitDiagnosticCurrent(s: Store, conversation: stri
     const input = s.one('SELECT * FROM conversation_inputs WHERE id=?', receipt.inputId), actor = receipt.sourceIdentity;
     if (!input || input.conversation !== conversation || input.source !== receipt.sourceId || input.work !== actor?.workId)
         throw Error('Original diagnostic input binding changed');
-    if (receipt.newRunId !== undefined) {
+    const superseded = input.state === 'CONFLICTED' && selectedInputId !== input.id &&
+        !state.archived && !data.lifecycle?.deleted && state.direction > receipt.directionRevision;
+    const undispatched = superseded && receipt.newRunId !== undefined &&
+        readWaitAttempts(s, actor.workId, conversation, input, receipt)?.recoveredOwner;
+    if (receipt.newRunId !== undefined && !undispatched) {
         const run = s.one('SELECT * FROM runs WHERE id=?', receipt.newRunId), rd = run && object(run.data);
         const original = s.one('SELECT * FROM runs WHERE id=?', receipt.runId), previous = original && object(original.data);
         if (original?.id === actor.runId && original.work === actor.workId && original.phase === 'SETTLED' && original.reservation === 'consumed' &&
@@ -330,8 +343,7 @@ export function assertOrdinaryWaitDiagnosticCurrent(s: Store, conversation: stri
             ordinaryWaitDiagnosticInputDigest(s, input.id, {admittedGeneration: actor.generation}) === receipt.ordinaryDiagnosticInputDigest) return;
         throw Error('Original diagnostic reservation correspondence unavailable');
     }
-    if (input.state === 'CONFLICTED' && selectedInputId && selectedInputId !== input.id && state.resource === 'IDLE' && !state.archived &&
-        !data.lifecycle?.deleted && state.direction > receipt.directionRevision) {
+    if (superseded) {
         const conflict = object(input.data), revision = conflict.newRevision;
         if (!Number.isSafeInteger(revision) || revision <= receipt.directionRevision || revision > state.direction)
             throw Error('Original diagnostic supersession revision unavailable');
@@ -339,10 +351,27 @@ export function assertOrdinaryWaitDiagnosticCurrent(s: Store, conversation: stri
             firstData = firstDirection && object(firstDirection.data), firstInput = firstData && s.one('SELECT * FROM conversation_inputs WHERE id=?', firstData.inputId),
             firstSource = firstInput && s.one('SELECT * FROM sources WHERE id=?', firstInput.source), firstOrigin = firstSource && object(firstSource.origin);
         if (!firstInput || firstInput.conversation !== conversation || firstInput.source !== firstDirection.source || firstSource?.conversation !== conversation ||
-            firstData.affectedWorkId !== actor.workId || firstData.affectedRunId !== actor.runId || firstData.affectedGeneration !== actor.generation ||
+            firstData.affectedWorkId !== actor.workId || firstData.affectedRunId !== (undispatched ? undispatched.runId : actor.runId) ||
+            firstData.affectedGeneration !== (undispatched ? input.generation : actor.generation) ||
             firstOrigin?.kind !== 'owner-conversation-input' || !Number.isSafeInteger(firstOrigin.uid) || firstOrigin.uid !== process.getuid?.() ||
-            ordinaryWaitDiagnosticInputDigest(s, input.id, {supersedingRevision: revision}) !== receipt.ordinaryDiagnosticInputDigest)
+            ordinaryWaitDiagnosticInputDigest(s, input.id, {supersedingRevision: revision, ...(undispatched ? {admittedGeneration: actor.generation} : {})}) !== receipt.ordinaryDiagnosticInputDigest)
             throw Error('Original diagnostic owner supersession event changed');
+        // A settled delivery of an exact later owner input makes this diagnostic historical.
+        if (s.one(`SELECT 1 FROM conversation_directions d
+            JOIN sources p ON p.id=d.source AND p.conversation=d.conversation
+            JOIN conversation_inputs i ON i.source=p.id AND i.conversation=d.conversation
+            JOIN runs r ON r.work=i.work AND CASE WHEN json_valid(r.data) THEN
+                json_extract(r.data,'$.kind')='ordinary-conversation' AND json_extract(r.data,'$.conversation')=i.conversation AND
+                json_extract(r.data,'$.initialInputId')=i.id AND json_extract(r.data,'$.raw')=i.text AND
+                json_extract(r.data,'$.cleanup') IN ('removed','not-allocated','unbound') END
+            WHERE d.conversation=? AND d.revision BETWEEN ? AND ? AND i.work=? AND i.state='CONSUMED' AND
+                r.phase='SETTLED' AND r.reservation='consumed' AND
+                CASE WHEN json_valid(d.data) THEN json_extract(d.data,'$.inputId')=i.id END AND
+                CASE WHEN json_valid(p.origin) THEN json_extract(p.origin,'$.kind')='owner-conversation-input' AND json_extract(p.origin,'$.uid')=? END AND
+                EXISTS (SELECT 1 FROM observations o WHERE o.run=r.id AND CASE WHEN json_valid(o.data) THEN
+                    json_extract(o.data,'$.type')='native-user-boundary' AND json_extract(o.data,'$.initialInputId')=i.id END)
+            LIMIT 1`, conversation, revision, state.direction, actor.workId, process.getuid?.() ?? -1)) return;
+        if (!selectedInputId || state.resource !== 'IDLE') throw Error('Original diagnostic supersession requires the selected current owner input');
         const owner = s.one('SELECT * FROM conversation_inputs WHERE id=?', selectedInputId),
             source = owner && s.one('SELECT * FROM sources WHERE id=?', owner.source), origin = source && object(source.origin),
             directions = owner ? s.all('SELECT * FROM conversation_directions WHERE conversation=? AND source=? ORDER BY revision LIMIT 2', conversation, owner.source) : [],

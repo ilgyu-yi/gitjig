@@ -4,6 +4,7 @@ import {randomUUID} from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {failedWaitWorld} from './original-failed-wait-fixture.mjs';
+import {openController} from '../../dist/controller/index.js';
 import {originalFailedWaitOutcome} from '../../dist/controller/original-wait-outcome.js';
 import {projectCommands} from '../../dist/ui/project-commands.js';
 import {reviewConversationInputs} from '../../dist/ui/input-commands.js';
@@ -82,6 +83,64 @@ test('accepted WAIT on a default nondependent task delivers its original failure
     f.pass();
 });
 
+for(const resultDependency of [false,true])test(`explicit WAIT resume verifies its original result before admission · dependency ${resultDependency}`,{timeout:20000},async t=>{
+    const f=await failedWaitWorld(t,{resultDependency,automatic:false});await f.settle();
+    const home=f.c.applicationHome(),child=f.children[0];
+    await f.c.close();
+    const c=await openController({installationHome:home});
+    try {
+        const s=c.store,original=s.one('SELECT id,data FROM conversation_results WHERE conversation=? ORDER BY rowid DESC LIMIT 1',child.conversationId);
+        const changed=JSON.parse(original.data);
+        changed.result.blocked=['Changed after the original publication'];
+        s.run('UPDATE conversation_results SET data=? WHERE id=?',JSON.stringify(changed),original.id);
+        const snapshot=()=>Object.fromEntries(['works','runs','budgets','sources','conversation_directions','conversation_state','conversation_inputs','conversation_results']
+            .map(table=>[table,s.all('SELECT * FROM '+table+' ORDER BY rowid')]));
+        const before=snapshot();
+        assert.equal(originalFailedWaitOutcome(s,f.parent,child.assignmentId).state,'held');
+        await assert.rejects(c.runConversation({conversationId:f.parent,model:f.model}),/WAIT continuation unavailable/);
+        assert.deepEqual(snapshot(),before);
+        assert.equal(f.continuations.length,0);
+        s.run('UPDATE conversation_results SET data=? WHERE id=?',original.data,original.id);
+        assert.equal(originalFailedWaitOutcome(s,f.parent,child.assignmentId).state,'deliverable');
+        const childRuns=s.all('SELECT * FROM runs WHERE work=? ORDER BY rowid',child.workId);
+        assert.equal((await c.runConversation({conversationId:f.parent,model:f.model})).status,'delivered');
+        assert.equal(f.continuations.length,1);
+        assert.equal(s.one('SELECT state FROM conversation_assignments WHERE id=?',child.assignmentId).state,'UNAVAILABLE');
+        assert.deepEqual(s.all('SELECT * FROM runs WHERE work=? ORDER BY rowid',child.workId),childRuns);
+        f.pass();
+    } finally {await c.close();}
+});
+
+for(const resultDependency of [false,true])test(`prepared WAIT result stays bound through asynchronous admission · dependency ${resultDependency}`,{timeout:20000},async t=>{
+    const f=await failedWaitWorld(t,{resultDependency,automatic:false});await f.settle();
+    const home=f.c.applicationHome(),child=f.children[0];await f.c.close();
+    const c=await openController({installationHome:home});
+    try {
+        const s=c.store,original=s.one('SELECT id,data FROM conversation_results WHERE conversation=? ORDER BY rowid DESC LIMIT 1',child.conversationId);
+        const completed=c.ordinary.h.completed,beforeFresh=completed.beforeFresh;
+        const runs=s.all('SELECT * FROM runs ORDER BY rowid'),budgets=s.all('SELECT * FROM budgets ORDER BY rowid');
+        completed.beforeFresh=async function(...args){
+            const value=await beforeFresh.apply(this,args),changed=JSON.parse(original.data);
+            changed.result.blocked=['Changed during preparation'];
+            s.run('UPDATE conversation_results SET data=? WHERE id=?',JSON.stringify(changed),original.id);
+            return value;
+        };
+        try {
+            await assert.rejects(c.runConversation({conversationId:f.parent,model:f.model}),/Retained dependency result changed before dispatch/);
+        } finally {completed.beforeFresh=beforeFresh;}
+        assert.deepEqual(s.all('SELECT * FROM runs ORDER BY rowid'),runs);
+        assert.deepEqual(s.all('SELECT * FROM budgets ORDER BY rowid'),budgets);
+        assert.equal(f.continuations.length,0);
+        const [queued]=c.inspectConversationInputs(f.parent);
+        assert.equal(queued.state,'QUEUED');
+        assert.equal(queued.waitDelivery,true);
+        s.run('UPDATE conversation_results SET data=? WHERE id=?',original.data,original.id);
+        assert.equal((await c.runConversation({conversationId:f.parent,model:f.model})).status,'delivered');
+        assert.equal(f.continuations.length,1);
+        f.pass();
+    } finally {await c.close();}
+});
+
 test('nondependent failure still requires exact accepted WAIT and unambiguous dependency provenance', {timeout: 20000}, async t => {
     const f = await failedWaitWorld(t, {resultDependency: false, automatic: false});
     await f.settle();
@@ -109,6 +168,49 @@ test('nondependent failure still requires exact accepted WAIT and unambiguous de
     assert.equal(originalFailedWaitOutcome(s, f.parent, child.assignmentId).state, 'deliverable');
     assert.equal(f.continuations.length, 0);
     f.pass();
+});
+
+for (const resultDependency of [false,true]) test('explicit WAIT resume authenticates the original failed publication · dependent=' + resultDependency,
+    {timeout: 20000}, async t => {
+    const f = await failedWaitWorld(t, {automatic:false,resultDependency});
+    await f.settle();
+    await f.c.close();
+    const c = await openController({installationHome:f.home});
+    try {
+        const child = f.children[0], s = c.store, parent = f.parent;
+        const proof = originalFailedWaitOutcome(s,parent,child.assignmentId);
+        assert.equal(proof.state,'deliverable');
+        assert.equal(c.inspectConversation(parent).state,'WAITING');
+        const original = s.one('SELECT data FROM conversation_results WHERE id=?',proof.resultId).data;
+        const childRuns = s.all('SELECT * FROM runs WHERE work=? ORDER BY rowid',child.workId);
+        const write = value => s.run('UPDATE conversation_results SET data=? WHERE id=?',value,proof.resultId);
+        const changed = JSON.parse(original);
+        changed.result.blocked = ['Changed retained failure with original publication hash'];
+        write(JSON.stringify(changed));
+        assert.equal(originalFailedWaitOutcome(s,parent,child.assignmentId).state,'held');
+        const tables = ['conversation_state','conversation_directions','conversation_inputs','conversation_dependencies',
+            'conversation_assignments','conversation_results','sources','works','runs','budgets'];
+        const snapshot = () => Object.fromEntries(tables.map(table=>[table,s.all('SELECT * FROM '+table+' ORDER BY rowid')]));
+        const held = snapshot();
+        await assert.rejects(c.runConversation({conversationId:parent,model:f.model}),/WAIT continuation unavailable/);
+        assert.deepEqual(snapshot(),held,'A refused original WAIT never queues a successor or charges the parent');
+        assert.deepEqual(f.continuations,[]);
+        write(original);
+        assert.equal(originalFailedWaitOutcome(s,parent,child.assignmentId).state,'deliverable');
+        const resumed = await c.runConversation({conversationId:parent,model:f.model});
+        assert.equal(resumed.status,'delivered');
+        assert.equal(f.continuations.length,1);
+        assert.ok(f.continuations[0].includes(proof.resultId));
+        assert.ok(f.continuations[0].includes('UNAVAILABLE'));
+        const parentWork = c.inspectConversation(parent).workId;
+        assert.equal(s.one("SELECT consumed FROM budgets WHERE lineage=? AND kind='execution'",parentWork).consumed,2);
+        assert.equal(s.one("SELECT COUNT(*) AS count FROM conversation_inputs WHERE conversation=? AND state='CONSUMED'",parent).count,2);
+        assert.equal(s.one('SELECT state FROM conversation_assignments WHERE id=?',child.assignmentId).state,'UNAVAILABLE');
+        assert.deepEqual(s.all('SELECT * FROM runs WHERE work=? ORDER BY rowid',child.workId),childRuns);
+        assert.equal(s.one('SELECT state FROM conversation_dependencies WHERE assignment=?',child.assignmentId)?.state,
+            resultDependency ? 'PENDING' : undefined);
+        f.pass();
+    } finally { await c.close(); }
 });
 
 for (const mixed of [false, true]) test('accepted original WAIT delivers failed diagnostic once without retry/success; mixed=' + mixed, {timeout: 20000}, async t => {
@@ -195,7 +297,7 @@ for (const mutation of ['wrong-row-work-spoof', 'missing-publication', 'stale-ep
     try {
         assert.equal(originalFailedWaitOutcome(s, f.parent, child.assignmentId).state, 'held');
         if (['wrong-row-work-spoof', 'unknown', 'quarantined-work'].includes(mutation))
-            assert.equal(f.c.explicitWaitContinuation(f.parent, false), null);
+            assert.equal(f.c.explicitWaitContinuation(f.parent), null);
         assert.equal(f.continuations.length, 0); f.pass();
     } finally {cleanup();}
 });
@@ -267,13 +369,14 @@ test('goal observer waits for a known physical tail, but blocks unknown cleanup'
     f.c.store.run('UPDATE runs SET phase=?,reservation=?,data=? WHERE id=?', run.phase, run.reservation, run.data, run.id); f.pass();
 });
 
-test('mismatched investigation label cannot authorize automatic governed diagnostic; explicit inspection remains available', {timeout: 20000}, async t => {
+test('mismatched investigation label holds both WAIT continuations while original work remains inspectable', {timeout: 20000}, async t => {
     const f = await failedWaitWorld(t, {automatic: false}); await f.settle();
     const child = f.children[0], row = f.c.store.one('SELECT data FROM conversation_assignments WHERE id=?', child.assignmentId);
     f.c.store.run('UPDATE conversation_assignments SET data=? WHERE id=?', JSON.stringify({...JSON.parse(row.data), operation: 'investigate'}), child.assignmentId);
     assert.equal(originalFailedWaitOutcome(f.c.store, f.parent, child.assignmentId).state, 'held');
-    const receipt = f.c.explicitWaitContinuation(f.parent, false);
-    assert.ok(receipt.inputId);
+    assert.equal(f.c.explicitWaitContinuation(f.parent),null);
+    assert.equal(f.c.inspectWorkRecovery(child.workId).workId,child.workId);
+    assert.equal(f.c.inspectConversation(f.parent).state,'WAITING');
     assert.equal(f.c.store.one('SELECT state FROM conversation_assignments WHERE id=?', child.assignmentId).state, 'UNAVAILABLE');
     assert.equal(f.c.store.one('SELECT state FROM conversation_dependencies WHERE assignment=?', child.assignmentId).state, 'PENDING');
     assert.equal(f.continuations.length, 0); f.pass();

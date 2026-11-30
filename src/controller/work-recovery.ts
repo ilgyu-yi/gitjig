@@ -3,9 +3,10 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Store } from './store.js';
 import { hash } from './change-files.js';
 import { ControllerError } from './types.js';
+import { ordinaryRunCensus, unsettledLineageRun } from './run-census.js';
 // New conversational families must leave room for governed planning, checks and review.
 // Retained and explicitly selected allowances are never migrated by this default.
-export const defaultConversationExecutionLimit = 32;
+export const defaultConversationExecutionLimit = 1000;
 export const defaultConversationResolutionLimit = 8;
 /** Retained work states that cannot establish execution settlement. */
 export function isWorkSettlementUnconfirmed(state: string): boolean {
@@ -61,24 +62,31 @@ export function workAllowance(s: Store, id: string): WorkAllowanceSnapshot {
     return { workId: id, epoch: work.epoch, lineageRoot: work.lineage, ...lineageAllowance(s, work.lineage), governed: !!s.one('SELECT work FROM change_state WHERE work=?', id),
         family: { ...family, workIds: s.all('SELECT id FROM works WHERE lineage=? ORDER BY rowid DESC LIMIT 20', work.lineage).map(r => r.id) } };
 }
+/** Shared family hold, with an exact work witness when the original record identifies one. */
+export function inspectWorkFamilyHold(s: Store, lineage: string, busy: (id: string) => boolean): {unsettled:boolean;workId?:string} {
+    const ids = s.all('SELECT id,state FROM works WHERE lineage=?', lineage);
+    const held = ids.find(w => busy(w.id) || isWorkSettlementUnconfirmed(w.state)) ??
+        s.one("SELECT w.id FROM runs r JOIN works w ON w.id=r.work WHERE w.lineage=? AND (r.reservation='reserved' OR r.phase NOT IN ('SETTLED','INTERRUPTED') OR json_extract(r.data,'$.cleanup') LIKE 'quarantined%') LIMIT 1", lineage) ??
+        s.one("SELECT w.id FROM capacity_leases c JOIN works w ON w.id=c.work WHERE w.lineage=? AND c.state IN ('ADMITTED','ACTIVE','QUEUED','SETTLING','QUARANTINED') LIMIT 1", lineage);
+    return held ? {unsettled:true,workId:held.id} : {unsettled:!!s.one('SELECT kind FROM budgets WHERE lineage=? AND reserved>0 LIMIT 1',lineage)};
+}
 /** Shared authoritative family hold predicate for owner recovery and evidence reads. */
 export function workFamilyUnsettled(s: Store, lineage: string, busy: (id: string) => boolean): boolean {
-    const ids = s.all('SELECT id,state FROM works WHERE lineage=?', lineage);
-    return ids.some(w => busy(w.id) || isWorkSettlementUnconfirmed(w.state)) || !!s.one("SELECT r.id FROM runs r JOIN works w ON w.id=r.work WHERE w.lineage=? AND (r.reservation='reserved' OR r.phase NOT IN ('SETTLED','INTERRUPTED') OR json_extract(r.data,'$.cleanup') LIKE 'quarantined%') LIMIT 1", lineage) ||
-        !!s.one("SELECT c.id FROM capacity_leases c JOIN works w ON w.id=c.work WHERE w.lineage=? AND c.state IN ('ADMITTED','ACTIVE','QUEUED','SETTLING','QUARANTINED') LIMIT 1", lineage) || !!s.one('SELECT kind FROM budgets WHERE lineage=? AND reserved>0 LIMIT 1', lineage);
+    return inspectWorkFamilyHold(s,lineage,busy).unsettled;
 }
 /** Pure recorded admission facts. History is validated again by ordinary dispatch. */
 export function ordinaryWorkRecovery(s: Store, id: string, busy: (id: string) => boolean) {
     const bounded = (column: string, max: number) => `CASE WHEN length(CAST(${column} AS BLOB))<=${max} THEN ${column} ELSE NULL END`;
     const unsettled = (lineage: string) => s.one('SELECT COUNT(*) AS n FROM works WHERE lineage=?', lineage).n > 128 || workFamilyUnsettled(s, lineage, busy) ||
-        !!s.one("SELECT r.id FROM runs r JOIN works w ON w.id=r.work WHERE w.lineage=? AND (r.phase NOT IN ('SETTLED','INTERRUPTED') OR r.reservation NOT IN ('consumed','released') OR NOT COALESCE(CASE WHEN json_valid(r.data) THEN json_extract(r.data,'$.cleanup') IN ('removed','not-allocated','unbound','confirmed') ELSE 0 END,0)) LIMIT 1", lineage) ||
+        !!unsettledLineageRun(s, lineage) ||
         !!s.one("SELECT c.id FROM capacity_leases c JOIN works w ON w.id=c.work WHERE w.lineage=? AND c.state NOT IN ('RELEASED','CANCELLED') LIMIT 1", lineage) ||
         s.one("SELECT COUNT(*) AS n FROM budgets WHERE lineage=? AND kind IN ('execution','resolution')", lineage).n !== 2 || !!s.one("SELECT kind FROM budgets WHERE lineage=? AND kind IN ('execution','resolution') AND (typeof(lim)!='integer' OR typeof(consumed)!='integer' OR typeof(reserved)!='integer' OR lim<0 OR lim>9007199254740991 OR consumed<0 OR consumed>lim OR reserved!=0) LIMIT 1", lineage);
     const work = s.one(`SELECT id,project,source,predecessor,lineage,state,epoch,generation,${bounded('data', 1048576)} AS data FROM works WHERE id=?`, id);
     if (!work)
         throw Error('Original ordinary work unavailable');
     const source = s.one(`SELECT id,conversation,${bounded('origin', 65536)} AS origin,${bounded('raw', 131072)} AS raw FROM sources WHERE id=?`, work.source);
-    let conversation: any = null, view: any = null, inputs: any[] = [], originalInputs: any[] = [], runs: any[] = [], waits: any[] = [], family: any[] = [], goal: any = null, allowance: WorkAllowanceSnapshot | null = null;
+    let conversation: any = null, view: any = null, inputs: any[] = [], originalInputs: any[] = [], waits: any[] = [], family: any[] = [], goal: any = null, allowance: WorkAllowanceSnapshot | null = null;
+    let runDigest: string | null = null;
     const holds: string[] = [];
     let consumedWait: ReturnType<typeof consumedWaitProof> | null = null;
     try {
@@ -116,15 +124,12 @@ export function ordinaryWorkRecovery(s: Store, id: string, busy: (id: string) =>
         goal = s.one("SELECT id,revision,state FROM goals WHERE conversation=? AND state NOT IN ('COMPLETED','CANCELLED') LIMIT 1", data.conversation);
         if (goal)
             throw Error('Recover or finish the original goal separately before conversation admission recovery');
-        runs = s.all(`SELECT id,phase,reservation,epoch,generation,${bounded('data', 65536)} AS data FROM runs WHERE work=? ORDER BY rowid LIMIT 129`, id);
-        if (!runs.length || runs.length > 128 || runs.reduce((n, row) => n + Buffer.byteLength(row.data ?? ''), 0) > 1048576 || runs.some(row => {
-            if (!row.data || !['SETTLED', 'INTERRUPTED'].includes(row.phase) || !['consumed', 'released'].includes(row.reservation))
-                return true;
-            const run = JSON.parse(row.data), cp = run.nativeCheckpoint;
-            return !['removed', 'not-allocated', 'unbound', 'confirmed'].includes(run.cleanup) || run.nativeInputObserved && !run.attainedNative || run.modelDispatchAttempted && !run.attainedNative || run.attainedNative && (typeof run.historyRef !== 'string' || !run.historyRef.startsWith('/') || typeof run.nativeSessionId !== 'string' || !cp || cp.sessionId !== run.nativeSessionId || typeof cp.leafId !== 'string' || !cp.leafId || !Number.isSafeInteger(cp.bytes) || cp.bytes < 1 || cp.bytes > 33554432 || typeof cp.sha256 !== 'string' || !(/^[a-f0-9]{64}$/u).test(cp.sha256));
-        }))
-            throw Error('Original producer, native input or cleanup is unsettled or exceeds the bounded history profile');
-        const latestNative = [...runs].reverse().map(row => JSON.parse(row.data)).find(run => run.attainedNative);
+        const runs = ordinaryRunCensus(s, id), latestNative = runs.latestNative;
+        runDigest = runs.digest;
+        if (!runs.count)
+            throw Error('Original producer records unavailable');
+        if (!runs.valid)
+            throw Error('Original producer, native input or cleanup is unsettled or exceeds the bounded record profile');
         if (latestNative && (!conversation.history || !view.native_id || latestNative.historyRef !== conversation.history || latestNative.nativeSessionId !== view.native_id))
             throw Error('Original conversation history/session correspondence is unavailable; no silent history initialization');
         family = s.all('SELECT id,state,epoch,generation FROM works WHERE lineage=? ORDER BY rowid LIMIT 129', work.lineage);
@@ -137,7 +142,7 @@ export function ordinaryWorkRecovery(s: Store, id: string, busy: (id: string) =>
     catch (error) {
         holds.push(error instanceof Error ? error.message : 'Original ordinary recovery facts unavailable');
     }
-    return { workId: id, conversationId: conversation?.id ?? null, workState: work.state as string, workEpoch: work.epoch as number, workGeneration: work.generation as number, sourceId: work.source as string, request: source?.raw as string | null, withdrawCancelledWait: view?.resource === 'WAITING', withdrawConsumedWait: consumedWait, allowance, holds, eligible: holds.length === 0, fingerprint: hash({ work, source, conversation, view, inputs, originalInputs, runs, waits, family, goal, allowance, consumedWait }) };
+    return { workId: id, conversationId: conversation?.id ?? null, workState: work.state as string, workEpoch: work.epoch as number, workGeneration: work.generation as number, sourceId: work.source as string, request: source?.raw as string | null, withdrawCancelledWait: view?.resource === 'WAITING', withdrawConsumedWait: consumedWait, allowance, holds, eligible: holds.length === 0, fingerprint: hash({ work, source, conversation, view, inputs, originalInputs, runDigest, waits, family, goal, allowance, consumedWait }) };
 }
 /** Validate inside the existing extension transaction; never opens a nested transaction. */
 export function assertAllowanceExtension(s: Store, expected: WorkAllowanceSnapshot, kind: 'execution' | 'resolution', additional: number, unsettled: (lineage: string) => boolean): void {

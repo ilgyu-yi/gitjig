@@ -2,6 +2,7 @@ import type { Manifest } from '../controller/capture.js';
 export type ObjectFormat = 'sha1' | 'sha256';
 export interface NativeGitProfile {
     gitBinary: string;
+    expectedBinary?: NativeGitFileMetadata;
     ownedClientRoot: string;
     objectFormat?: ObjectFormat;
     resumeOwned?: boolean;
@@ -342,11 +343,21 @@ export interface PreparedForwardSend {
     readonly targetIdentity: LocalBareTarget;
     readonly commands: readonly CommandReceipt[];
 }
+export interface ForwardSendNoLaunchProof {
+    protocol: 'owned-forward-send-no-launch/v1';
+    clientRoot: string;
+    commandId: string;
+    launcherPid: number;
+    descriptorSha256: string;
+    resultSha256: string;
+    terminalSha256: string;
+}
 export interface SendReceipt {
     operationId: string;
     handoff: 'not-started' | 'started';
     transport: 'native-success' | 'native-rejection' | 'uncertain';
     command?: CommandReceipt;
+    noLaunch?: ForwardSendNoLaunchProof;
     reason?: string;
 }
 export interface LocalRefObservation {

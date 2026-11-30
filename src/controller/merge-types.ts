@@ -33,6 +33,16 @@ export interface MergeView {
     transportOutcome: 'not-started' | 'native-success' | 'native-rejection' | 'uncertain' | null;
     /** Native status bound to the exact original rejected PUT, when available. */
     rejectionStatus?: number;
+    successorOperationId?: string;
+    sourceAdvanceRequired?: { runId: string };
+    ownerHandoff?: {
+        url: string;
+        baseRef: string;
+        baseCommit: string;
+        headRef: string;
+        headCommit: string;
+        tree: string;
+    };
     observedOutcome: 'not-observed' | 'merged-candidate-matches';
     blocked: readonly string[];
     nextAction: string;

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {subject} from '../controller/merge-controller-fixture.mjs';
+import {subject,prepareHistoricalMerge} from '../controller/merge-controller-fixture.mjs';
 import {browseMerges} from '../../dist/ui/merge-browser.js';
 import {uiText} from '../../dist/ui/i18n.js';
 test('owner PR merge browser preserves pending original and all authority while opening recorded facts',async t=>{
@@ -17,6 +17,38 @@ test('owner PR merge browser preserves pending original and all authority while 
  assert.equal(shown,1);assert.equal(snapshot(),before);assert.equal(f.native.puts(),0);f.native.pass();
 });
 
+for(const locale of ['en','ko'])test(`a refused source update has readable recovery guidance without another request · ${locale}`,async t=>{
+ const f=await subject(t);f.grant();
+ f.native.options.head=f.native.options.base;
+ await assert.rejects(f.c.prepareOwnerMerge(f.workId,f.targetId,f.branchOperationId));
+ const row=f.c.store.one("SELECT id FROM effect_operations WHERE work=? AND json_extract(data,'$.kind')='github-merge'",f.workId);
+ const original=f.c.inspectMerge(row.id);assert.equal(original.phase,'REFUSED');assert.ok(original.sourceAdvanceRequired);
+ const requests=f.native.requests.length,before=JSON.stringify(f.c.store.all('SELECT * FROM effect_operations'));
+ let shown=false;
+ await browseMerges({locale,guard(){},show:async()=>assert.fail('Opening recorded guidance needs no extra detail page'),
+  chooseItems:async(title,rows)=>{
+   assert.ok(title.includes(uiText(locale,'merge.record.sourceAdvance')));
+   assert.ok(title.includes(uiText(locale,'merge.record.sourceAdvanceGuide')));
+   assert.equal(rows[0].value,'back');shown=true;return 'back';
+  },choose:async()=>assert.fail('Use exact choices'),
+ },f.c,row.id,true);
+ assert.equal(shown,true);assert.equal(f.native.requests.length,requests);
+ assert.equal(JSON.stringify(f.c.store.all('SELECT * FROM effect_operations')),before);
+ // Controlled successor projection isolates the historical display and exact navigation.
+ const inspect=f.c.inspectRetainedMerge.bind(f.c);
+ f.c.inspectRetainedMerge=id=>{const record=inspect(id);return {...record,view:{...record.view,successorOperationId:'later-handoff'}};};
+ const opened=await browseMerges({locale,guard(){},show:async()=>assert.fail('Open the existing successor'),
+  chooseItems:async(title)=>{
+   assert.ok(title.includes(uiText(locale,'merge.record.sourceAdvanceHistory')));
+   assert.ok(title.includes(uiText(locale,'merge.record.sourceAdvanceSuccessor',{id:'later-handoff'})));
+   assert.ok(!title.includes(uiText(locale,'merge.record.sourceAdvanceGuide')));
+   return 'successor';
+  },choose:async()=>assert.fail('Use exact choices'),navigate:async command=>{assert.equal(command,'/repo merge later-handoff');return true;},
+ },f.c,row.id,true);
+ assert.equal(opened,true);assert.equal(f.native.requests.length,requests);
+ assert.equal(f.native.puts(),0);f.native.pass();
+});
+
 test('merge original-work recovery remains reachable and forwards navigation instead of reporting action completion',async t=>{
  const f=await subject(t);f.grant();const original=await f.c.prepareOwnerMerge(f.workId,f.targetId,f.branchOperationId),before=f.c.store.all('SELECT * FROM runs');let choices=0;
  const outcome=await browseMerges({guard(){},choose:async(_title,rows)=>{choices++;return choices===1?rows[0]:rows.find(row=>row.startsWith('Open original work recovery'));},show:async()=>{},navigate:async command=>{assert.equal(command,'/work '+f.workId);return 'started';}},f.c);
@@ -28,8 +60,8 @@ for(const locale of ['en','ko'])test(locale+' confirmed-record guidance is a pur
  // evidence belongs to normal-landing-repeat-runtime.test.mjs, not this fixture.
  const f=await subject(t);f.grant();
  const original=await f.c.prepareOwnerMerge(f.workId,f.targetId,f.branchOperationId);
- const row=f.c.store.one('SELECT data FROM effect_operations WHERE id=?',original.operationId),recordedCommit='c'.repeat(40);
- f.c.store.run('UPDATE effect_operations SET phase=?,data=? WHERE id=?','CONFIRMED',JSON.stringify({...JSON.parse(row.data),mergedCommit:recordedCommit,transportOutcome:'native-success',blocked:[]}),original.operationId);
+ const recordedCommit=await f.native.mergeAsMaintainer();
+ await f.c.reconcileMerge(original.operationId);
  assert.equal(f.c.inspectRetainedMerge(original.operationId).view.phase,'CONFIRMED');
  const tables=['effect_operations','effect_targets','effect_delegations','effect_receipts','budgets','runs','works','sources','goals','conversation_inputs'];
  const snapshot=()=>JSON.stringify(Object.fromEntries(tables.map(table=>[table,f.c.store.all('SELECT * FROM '+table+' ORDER BY rowid')])));
@@ -60,7 +92,7 @@ for(const locale of ['en','ko'])test(locale+' confirmed-record guidance is a pur
  for(const line of [tr('merge.record.confirmed',{commit:recordedCommit}),tr('result.project',{id:'"P"'}),tr('merge.record.nextGuide')])
   assert.ok(shown[0].text.includes(line));
  assert.match(shown[0].text,/owner\/repo #12/);
- assert.match(shown[0].text,locale==='en'?/preserving local changes/:/로컬 변경을 보존/);
+ assert.match(shown[0].text,locale==='en'?/preserve local changes/:/로컬 변경을 보존/);
  assert.ok(guards>=5,'Original source guards still surround choices and inspection');
  assert.equal(snapshot(),before);assert.equal(f.native.requests.length,requests);assert.equal(f.native.puts(),0);
  f.native.pass();
@@ -69,7 +101,8 @@ for(const locale of ['en','ko'])test(locale+' confirmed-record guidance is a pur
 test('Korean merge catalogue keeps unknown transport separate from PR observation and uses exact choices',async t=>{
  const f=await subject(t,{dropAcceptance:true});f.grant();
  const prepared=await f.c.prepareOwnerMerge(f.workId,f.targetId,f.branchOperationId);
- const sent=await f.c.dispatchMerge(prepared.operationId);
+ await prepareHistoricalMerge(f,prepared,{received:false});
+ const sent=f.c.inspectMerge(prepared.operationId);
  assert.equal(sent.phase,'UNKNOWN');
  assert.equal(sent.transportOutcome,'uncertain');
  const before=f.native.requests.length,rows=f.c.store.all('SELECT * FROM effect_operations ORDER BY rowid');
@@ -171,9 +204,9 @@ test('the exact repository operation opens the original PR merge and Back skips 
 test('retained merge selection refuses if recorded state changes before an action review',async t=>{
  const f=await subject(t);f.grant();const original=await f.c.prepareOwnerMerge(f.workId,f.targetId,f.branchOperationId),calls=f.native.requests.length;
  const host={guard(){},show:async()=>assert.fail('Stale selection cannot open a review'),dispatch:async()=>assert.fail('Stale selection cannot send'),choose:async(_title,rows)=>{
-  assert.ok(rows.includes('Review original merge send'));
+  assert.ok(rows.includes('Review exact GitHub PR handoff'));
   f.c.store.run("UPDATE effect_operations SET phase='UNKNOWN' WHERE id=?",original.operationId);
-  return 'Review original merge send';
+  return 'Review exact GitHub PR handoff';
  }};
  await assert.rejects(browseMerges(host,f.c,original.operationId,true),/changed/);
  assert.equal(f.native.requests.length,calls);f.native.pass();
