@@ -100,7 +100,7 @@ async function world(t,{dependent=false,mixed=false,reportOnly=false,late,hold,p
   return observe();
  };
  if(pausedGoal){
-  const goal=c.createGoal({conversationId:parent,objective:'Inspect the original investigation outcome',criteria:['Do not invent a report'],turnLimit:8});
+  const goal=c.createGoal({endpoint:'response',conversationId:parent,objective:'Inspect the original investigation outcome',criteria:['Do not invent a report'],turnLimit:8});
   c.startGoal({goalId:goal.goalId,expectedRevision:goal.revision,model});
   for(let n=0;n<1000&&c.inspectConversation(parent).state!=='WAITING';n++)await new Promise(resolve=>setTimeout(resolve,5));
   assert.equal(c.inspectConversation(parent).state,'WAITING');const current=c.inspectGoal(goal.goalId);
@@ -342,7 +342,18 @@ for(const governed of [false,true])test('a nested original assignment exposes on
  assert.equal(entry.nextAction,undefined);
  assert.equal((await diagnose(outsider)).descendantRecovery,undefined);
  c.store.run("UPDATE conversation_assignments SET data=json_set(data,'$.launchResultUnavailable',json('true')) WHERE id=?",leaf.id);
- try { assert.equal((await diagnose(top)).descendantRecovery,undefined); }
+ try {
+  const unavailable = (await diagnose(top)).descendantRecovery;
+  if (!governed) assert.equal(unavailable, undefined);
+  else {
+   assert.deepEqual(unavailable.entries, []);
+   assert.equal(unavailable.unpublishedStops.length, 1);
+   const [stop] = unavailable.unpublishedStops;
+   assert.deepEqual({ assignmentId: stop.assignmentId, conversationId: stop.conversationId, workId: stop.workId, state: stop.state },
+    { assignmentId: leaf.id, conversationId: leaf.target, workId: leaf.work, state: 'UNAVAILABLE' });
+   for (const field of ['resultId', 'kind', 'resume', 'nextAction']) assert.equal(stop[field], undefined);
+  }
+ }
  finally { c.store.run('UPDATE conversation_assignments SET data=? WHERE id=?',leaf.data,leaf.id); }
  c.store.run("UPDATE conversation_assignments SET data=json_set(data,'$.delegation.projectIds',json('[]')) WHERE id=?",leaf.id);
  try { assert.equal((await diagnose(top)).descendantRecovery,undefined); }

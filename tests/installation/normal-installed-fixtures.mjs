@@ -15,9 +15,9 @@ const sourceDigests = {
     "tests/cli/normal-hosted-integration.test.mjs": "a798651adcada602702dfa550ebbe988243801c4ad83e277f22110d71f64c0e0",
     "tests/cli/normal-hosted-model.mjs": "0ccd6cf257dbcbde85289d00cfa7eb6a2cd76555831690e8d720c86a1b1d9627",
     "tests/controller/configuration-fixture.mjs": "3296556e64e851a1009e33ce27786ccde760ca0e0676001531346369785a004b",
-    "tests/controller/effect-fixture.mjs": "961a51032052e956d12a7ff7923d1ef6ce4fbdb47b56459897487383aa0e34ce",
+    "tests/controller/effect-fixture.mjs": "16c6a692a8547210c95e7dc82915ca60db5b742a82d2036518bfd1665e01f9c8",
     "tests/controller/hosted-core-fixture.mjs": "e744f9f4fda86a1b7e613aac668b26b391c207a39e2b635a140423c740d8f9b3",
-    "tests/controller/hosted-integration-fixture.mjs": "a5357bd2f86bea8349cdbfcc778132fd28cdcb1a2a5bc37b1af41cf92bec1047",
+    "tests/controller/hosted-integration-fixture.mjs": "635dd12dac15b80d54c877f5d295e18c49d234197feab6385181add0e49653cc",
     "tests/controller/normal-landing-agent.test.mjs": "bf1f1328adc82261d205b7d496b6c87c92e69928c722cf45b92530dddbb0bc3c",
     "tests/normal-hosted/agent-model.mjs": "54752797e7500a62c7aba9a9d70ef0d15dc9641fd3836c26c5b17b0697d8616f",
     "tests/normal-hosted/agent.test.mjs": "7e3f0d5dcb4b28831544ec3ebefb40532eff7773a708fa09f3c0b365156d80ac",
@@ -25,7 +25,7 @@ const sourceDigests = {
     "tests/normal-hosted/cli.test.mjs": "8a19b93255d2ba4c543164f579b8a5102e49b6537d30c5898cc65c1b35a424f3",
     "tests/normal-hosted/fixture.mjs": "45072d459bb83cb7cc6b4761b5968a6b5b9ac50aa72dabd9e652104853901ea7",
     "tests/normal-hosted/no-external.mjs": "df429cdb08a39e5e1f20adfb9c12a39089f1516beb1ed4a2ba767933b4496d3c",
-    "tests/workflow/current-verification-fixture.mjs": "37fc4213449cda3ad0f77a765c2c913044ae4fdc9f79c51c55edb9fbafe28bf2"
+    "tests/workflow/current-verification-fixture.mjs": "21093167ed09923397cdff9cf9baebdb4a7b93aac618b65ddf5b6f0ded8a7ed8"
 };
 const sourceFiles = {
     'publication': new Set([
@@ -108,7 +108,7 @@ export async function copyHostedFixtures(io, { payload, home, projectId, reposit
 
     let native = await read('tests/controller/hosted-integration-fixture.mjs');
     native = replace('native fixture uses installed effects', native, "'../../dist/effects/index.js'", JSON.stringify(url('dist/effects/index.js')));
-    native = replace('native repository paths', native, 'owner/repo', 'owner/' + repository, 13);
+    native = replace('native repository paths', native, 'owner/repo', 'owner/' + repository, 14);
     native = replace('native repository regex paths', native, 'owner\\/repo', 'owner\\/' + repository, 2);
     native = replace('native repository name', native, "name:'repo'", 'name:' + JSON.stringify(repository));
     native = replace('native target repository', native, "repository:'repo'", 'repository:' + JSON.stringify(repository));

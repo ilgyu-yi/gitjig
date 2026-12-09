@@ -20,7 +20,7 @@ for(const locale of ['en','ko'])for(const {roleStage,providerReport,unconfirmed}
         roleStage==='consumer-control-proposal' ? (locale==='ko'?'격리 대조안 제안':'Isolated check variant proposal') : undefined;
     const report=locale==='ko'?'서버 요청 재시도 중 (2/5)':'Provider retry (2/5)';
     await fs.writeFile(config,JSON.stringify({locale,roleStage,providerReport,unconfirmed,ready,observation,output,receipt:resultFile,timeoutSeconds:9,gracefulShutdownSeconds:2,
-        steps:[{wait:label,send:'\x07q',frame:{contains:[label,'Retained 한글 draft',...(roleLabel?[roleLabel]:[]),...(providerReport?[report]:[])],draft:'Retained 한글 draft',editorFocused:true}}],
+        steps:[{wait:label,send:'\x07q',frame:{contains:[label,'Retained 한글 draft',...(roleLabel?[roleLabel]:[]),...(providerReport?[report]:[])],excludes:['Execution stopped','실행 중단'],draft:'Retained 한글 draft',editorFocused:true}}],
         command:[process.execPath,...nodePreloads(),'--import',path.resolve('tests/ui/inspection-pty-observer.mjs'),path.resolve('tests/ui/waiting-activity-child.mjs'),config],
         env:{HOME:root,TMPDIR:root,PATH:path.dirname(process.execPath)+':/usr/bin:/bin',USER:'gitjig-fixture',LOGNAME:'gitjig-fixture',SHELL:'/bin/sh',TERM:'xterm-256color',LANG:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:'',GITJIG_RESULT_OBSERVATION:observation,GITJIG_NAVIGATION_RECEIPT:guard}}));
     const receipt=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',config],{timeout:12000,maxBuffer:2**20})).stdout);

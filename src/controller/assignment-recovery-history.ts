@@ -1,3 +1,4 @@
+import { originalCallerRun } from './run-census.js';
 import { parseUniqueJson } from '../workflow/json.js';
 import type { Store } from './store.js';
 import type { NativeIdentity } from './interaction-types.js';
@@ -14,7 +15,7 @@ const envelope = (column = 'data') => bounded(`json_remove(${column},'$.result',
 function ordinaryActorRun(store: Store, actor: NativeIdentity) {
     if (!Number.isSafeInteger(actor?.generation) || actor.generation < 1)
         throw Error('Original conversation input ordinal correspondence unavailable');
-    const run = store.one(`SELECT id,work,epoch,generation,phase,reservation,${bounded('data',65536)} AS data FROM runs WHERE id=?`,actor?.runId);
+    const run = originalCallerRun(store,actor?.runId);
     const work = run ? store.one(`SELECT epoch,generation,${bounded('data',1048576)} AS data FROM works WHERE id=?`,actor.workId) : null;
     if (!run?.data || !work?.data || run.work !== actor.workId ||
         !Number.isSafeInteger(run.generation) || run.generation < 1 || !Number.isSafeInteger(run.epoch) || run.epoch < 1 ||

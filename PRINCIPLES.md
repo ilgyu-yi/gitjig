@@ -8,6 +8,7 @@ These principles govern this new product and its design. Their application to ad
 - P1.2 Mechanisms compose without contradicting or obstructing the prescribed normal path.
 - P1.3 Work can resume from retained state and evidence after interruption.
 - P1.4 Routine managed change and landing must compose with concurrent work in a shared repository. Eligibility for one change must not depend on suspending unrelated maintainers’ branch work.
+- P1.5 A stopped delegated execution remains discoverable from its original owner without another question. Current execution, retained procedure state and recorded delivery are separate facts; an absent model continuation cannot hide the stop.
 
 ## P2. Keep solutions proportionate to their purpose
 
@@ -28,6 +29,7 @@ These principles govern this new product and its design. Their application to ad
 - P4.2 Independence concerns the production of judgment. Account separation is one form of evidence, not a universal definition. Same-account agent review does not constitute a separate-account platform approval.
 - P4.3 Tests detect important violations of required behavior and invariants. Expectations come from requirements and contracts, and observations must reach the behavior claimed.
 - P4.4 Preserve necessary verification while minimizing execution and maintenance costs. Test counts, copied implementation, and literal document preservation do not establish sufficiency.
+- P4.5 A completion claim must identify the requested endpoint and the actual candidate and consumer boundaries that establish it. A smaller derivative fixture cannot certify a wider implementation; unavailable required evidence keeps that wider claim open.
 
 ## P5. Make delegated standing conditional
 

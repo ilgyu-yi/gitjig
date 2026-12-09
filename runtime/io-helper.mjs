@@ -1,6 +1,8 @@
 import fs from 'node:fs/promises';
 import {constants} from 'node:fs';
 import path from 'node:path';
+import {constants as textCapacity} from 'node:buffer';
+const maximumReadBytes = Math.floor((Math.min(textCapacity.MAX_STRING_LENGTH,textCapacity.MAX_LENGTH-1)-1024)*3/4);
 const roots = ['/work', '/input', '/scratch'];
 const inside = (p, r) => p === r || p.startsWith(r + '/');
 let bytes = 0; const chunks = [];
@@ -23,15 +25,18 @@ try {
   let result = {ok:true};
   switch (request.op) {
     case 'read': {
-      if (!Number.isSafeInteger(request.maxBytes) || request.maxBytes < 1 || request.maxBytes > 16 * 1024 * 1024) throw new Error('invalid read limit');
+      if (!Number.isSafeInteger(request.maxBytes) || request.maxBytes < 1 || request.maxBytes > maximumReadBytes) throw new Error('invalid read limit');
       const handle = await fs.open(target, constants.O_RDONLY | constants.O_NONBLOCK);
       try {
         const stat = await handle.stat();
         if (!stat.isFile() || stat.size > request.maxBytes) throw new Error('file unsupported or exceeds read limit');
-        const data = Buffer.alloc(request.maxBytes + 1);
+        // A generous selected ceiling must not allocate that ceiling for every
+        // small file. Still read one extra byte and reject growth/overflow.
+        const data = Buffer.alloc(Math.min(stat.size + 1, request.maxBytes + 1));
         let length = 0;
         while (length < data.length) { const got = await handle.read(data, length, data.length-length, null); if (!got.bytesRead) break; length += got.bytesRead; }
-        if (length > request.maxBytes) throw new Error('file exceeds read limit');
+        const after = await handle.stat();
+        if (length > request.maxBytes || length !== stat.size || after.size !== stat.size || after.mtimeMs !== stat.mtimeMs) throw new Error('file exceeds read limit or changed');
         result.data = data.subarray(0,length).toString('base64');
       } finally { await handle.close(); }
       break;

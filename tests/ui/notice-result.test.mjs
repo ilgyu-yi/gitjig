@@ -7,6 +7,19 @@ const presentation = (result, locale = 'en') => noticeResultPresentation({result
 const view = (result, locale) => presentation(result, locale).text;
 const summary = text => text.split('Recorded details')[0];
 
+for(const locale of ['en','ko'])test('historical C193 notice separates raw evidence from current supported instructions · '+locale,()=>{
+ const legacy='Error: Accepted source scope change requires fresh planning; resume this same work with planChange';
+ const result={kind:'governed-work-observation/v1',workId:'original-work',phase:'BLOCKED',reviewReady:false,blocked:[legacy],nextAction:'planChange'};
+ for(const blockers of [[legacy],['Other retained diagnostic',legacy]])for(const body of [{...result,blocked:blockers},{...result,recordedResult:{workId:'original-work',recordedPhase:'BLOCKED',blocked:blockers,nextAction:'planChange'}}]){
+  const before=structuredClone(body),text=view(body,locale),[primary,raw]=text.split(uiText(locale,'notice.rawDetails'));
+  assert.match(primary,blockers[0]===legacy?/source scope change.*fresh planning/:/Other retained diagnostic/);assert.doesNotMatch(primary,/planChange/);assert.match(primary,/change inspect --work original-work/);assert.match(primary,/change resume --work original-work/);
+  assert.match(raw,/resume this same work with planChange/);assert.deepEqual(body,before,'Original historical payload must stay exact');
+ }
+ const foreign={...result,blocked:[legacy+' extra'],nextAction:'Foreign original instruction'};assert.match(view(foreign,locale).split(uiText(locale,'notice.rawDetails'))[0],/Foreign original instruction/);
+ const stopped=view({...result,state:'CANCELLED'},locale).split(uiText(locale,'notice.rawDetails'))[0];assert.match(stopped,/Work is cancelled; execution is stopped/);assert.doesNotMatch(stopped,/planChange/);
+ const ready=view({...result,phase:'REVIEW_READY',reviewReady:true,state:'DELIVERED'},locale).split(uiText(locale,'notice.rawDetails'))[0];assert.match(ready,/Inspect the saved candidate/);assert.doesNotMatch(ready,/change resume|planChange/);
+});
+
 test('a governed result puts recorded status and exact inspection before raw data', () => {
     const result = {kind:'governed-work-observation/v1',workId:'original-work',phase:'BLOCKED',reviewReady:false,
         nextAction:'Inspect the failed planner',recordedResult:{workId:'other-work',recordedPhase:'BLOCKED',nextAction:'Foreign guidance',pendingFindings:99}};

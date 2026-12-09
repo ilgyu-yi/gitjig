@@ -80,7 +80,7 @@ for (const locale of ['en', 'ko']) test(`goal-held project switch can open the e
         }
         cid = c.createConversation({projectId:'P'}).conversationId;
         c.setDraft({conversationId:cid,expectedRevision:0,text:draft});
-        goal = c.createGoal({conversationId:cid,objective,criteria:['Preserve the original scope'],turnLimit:2});
+        goal = c.createGoal({endpoint:'response',conversationId:cid,objective,criteria:['Preserve the original scope'],turnLimit:2});
         generation = c.inspectConversation(cid).generation;
     } finally {
         await c.close();

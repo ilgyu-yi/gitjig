@@ -15,8 +15,8 @@ const noExecution = ['goal_attempts', 'works', 'runs', 'conversation_inputs', 'b
     sql: 'SELECT COUNT(*) FROM ' + table, rows: [[0]],
 }));
 const definitionRows = (...rows) => ({
-    sql: "SELECT revision,state,json_extract(data,'$.objective'),json_extract(data,'$.criteria'),json_extract(data,'$.turnLimit'),json_extract(data,'$.startedAttempts') FROM goals",
-    rows: rows.map(([revision, objective, criteria, limit]) => [revision, 'READY', objective, JSON.stringify(criteria), limit, 0]),
+    sql: "SELECT revision,state,json_extract(data,'$.objective'),json_extract(data,'$.criteria'),json_extract(data,'$.turnLimit'),json_extract(data,'$.startedAttempts'),json_extract(data,'$.endpoint') FROM goals",
+    rows: rows.map(([revision, objective, criteria, limit, endpoint = 'response']) => [revision, 'READY', objective, JSON.stringify(criteria), limit, 0, endpoint]),
 });
 const events = (...rows) => ({
     sql: "SELECT kind,json_extract(data,'$.reason'),json_extract(data,'$.units') FROM goal_events ORDER BY rowid", rows,
@@ -26,7 +26,7 @@ const noGoal = [definitionRows(), events()];
 const separateDraft = 'Keep the separate draft · 한글';
 const clearField = '\x01\x0b';
 
-async function setup(t, locale, {draft = '', retained} = {}) {
+async function setup(t, locale, {draft = '', retained, legacy = false} = {}) {
     const root = await temporaryDirectory('goal-definition-ui');
     const home = path.join(root, 'home');
     const file = path.join(root, 'terminal.json');
@@ -43,7 +43,13 @@ async function setup(t, locale, {draft = '', retained} = {}) {
         controller.setConversationView({selectedId: conversation});
         controller.setConversationLanguage({conversationId: conversation, expectedGeneration: 0, expectedRevision: 0, replyLanguage: locale});
         if (draft) controller.setDraft({conversationId: conversation, expectedRevision: 0, text: draft});
-        if (retained) goal = controller.createGoal({conversationId: conversation, ...retained});
+        if (retained) {
+            goal = controller.createGoal({endpoint:'response',conversationId: conversation, ...retained});
+            if (legacy) {
+                controller.store.run("UPDATE goals SET data=json_remove(data,'$.endpoint') WHERE id=?",goal.goalId);
+                controller.store.run("UPDATE goal_events SET data=json_remove(data,'$.endpoint') WHERE goal=? AND kind='created'",goal.goalId);
+            }
+        }
     } finally { await controller.close(); }
 
     async function run(columns, steps) {
@@ -102,6 +108,7 @@ for (const locale of ['en', 'ko']) for (const columns of [40, 80]) test(
             ...(checkByteLimit ? [original(lengthIssue, clearField + '\r', [criterionTitle(2), lengthIssue, 'RETAINED_TAIL'])] : []),
             corrected(criterionTitle(2), criteria[1] + '\r'),
             original(tr('goal.criteriaInput'), '\r', [tr('goal.criteriaInput'), tr('goal.saveDefault', {limit: 8})]),
+            original(tr('goal.endpoint.choose').slice(0,16), tr('goal.endpoint.response') + '\r'),
             step(tr('goal.saved').split(' · ')[0], '\x07q',
                 [definitionRows([1, objective, criteria, 8]), events(createdEvent)], draft, true),
         ];
@@ -142,6 +149,7 @@ test('a newer goal revision cannot be overwritten from an open reason correction
         field(tr('goal.objectiveInput'), clearField + 'Stale revision must not save\r'),
         field(tr('goal.criterionInput', {index: 1}), '\r'),
         field(tr('goal.criteriaInput'), tr('goal.criteriaUse') + '\r'),
+        field(tr('goal.endpoint.choose').slice(0,16), tr('goal.endpoint.response') + '\r'),
         field(reason, '\r'),
         {
             ...field(required, 'Corrected reason for stale change\r', [reason, required]),
@@ -173,6 +181,7 @@ for (const locale of ['en', 'ko']) test(`pasting multiline or tabbed text leaves
         step('', safeEdit + '\r', noGoal, draft, false, [objectiveTitle, objective, warning]),
         step(criterion, completion[0] + '\r', noGoal, draft, false),
         step(tr('goal.criteriaInput'), '\r', noGoal, draft, false),
+        step(tr('goal.endpoint.choose').slice(0,16), tr('goal.endpoint.response') + '\r', noGoal, draft, false),
         step(tr('goal.saved').split(' · ')[0], '\x07q', [definitionRows([1, corrected, completion, 8]), events(createdEvent)], draft, true),
     ]);
 });
@@ -202,6 +211,7 @@ for (const locale of ['en', 'ko']) test(`correct revision and extension reasons 
         field(tr('goal.objectiveInput'), clearField + objective + '\r', before, [tr('goal.objectiveInput'), retained.objective]),
         field(tr('goal.criterionInput', {index: 1}), clearField + criteria[0] + '\r', before, [retained.criteria[0]]),
         field(tr('goal.criteriaInput'), tr('goal.criteriaUse') + '\r', before),
+        field(tr('goal.endpoint.choose').slice(0,16), tr('goal.endpoint.response') + '\r', before),
         field(reviseReasonTitle, '\r', before),
         field(required, revisionReason + '\r', before, [reviseReasonTitle, required]),
         step(tr('goal.revisedNotice').split(' · ')[0], '\x07/', afterRevision, draft, true),
@@ -210,5 +220,21 @@ for (const locale of ['en', 'ko']) test(`correct revision and extension reasons 
         field(extendReasonTitle, '  \r', afterRevision),
         field(required, clearField + extensionReason + '\r', afterRevision, [extendReasonTitle, required]),
         step(tr('goal.extendedNotice').split(' · ')[0], '\x07q', afterExtension, draft, true),
+    ]);
+});
+
+
+for (const locale of ['en','ko']) test('legacy goal selects its development endpoint in the terminal before separate Start · '+locale,{timeout:14000},async t=>{
+    const tr=translator(locale),draft=separateDraft,retained={objective:'Keep the original development request',criteria:['Produce the current reviewed candidate'],turnLimit:4};
+    const fixture=await setup(t,locale,{draft,retained,legacy:true});
+    const before=[definitionRows([1,retained.objective,retained.criteria,4,null]),events(createdEvent)];
+    const reason='Owner selected the explicit goal completion endpoint';
+    const after=[definitionRows([2,retained.objective,retained.criteria,4,'review-ready-change']),events(createdEvent,['state',reason,null],['owner-definition',reason,null])];
+    await fixture.run(80,[
+        step('/ready','\x07/',before,draft,true),
+        palette(tr,'/goal\r',before,draft),
+        step(tr('goal.endpoint.select'),tr('goal.endpoint.select')+'\r',before,draft,false),
+        step(tr('goal.endpoint.choose').slice(0,16),tr('goal.endpoint.reviewed')+'\r',before,draft,false),
+        step(tr('goal.endpoint.saved').slice(0,16),'\x07q',after,draft,true),
     ]);
 });

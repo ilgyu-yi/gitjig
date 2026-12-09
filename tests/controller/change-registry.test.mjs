@@ -61,12 +61,13 @@ test('retained blocked budget guidance names explicit same-original recovery wit
  const data=JSON.parse(f.c.store.one('SELECT data FROM change_state WHERE work=?',id).data);
  f.c.store.run("UPDATE change_state SET phase='BLOCKED',data=? WHERE work=?",JSON.stringify({...data,resumeStage:'resolve',nextAction:'resolveChange',blocked:['Execution allowance exhausted']}),id);
  const before=workLedger(f.c),view=f.c.inspectChange(id);
- assert.match(view.nextAction,/^resolveChange\./);assert.match(view.nextAction,new RegExp('/work '+id));assert.match(view.nextAction,/Extend shared execution allowance/);assert.match(view.nextAction,new RegExp('/change resume '+id));
+ assert.match(view.nextAction,/change resume --work/);assert.equal(view.recordedNextAction,'resolveChange');assert.match(view.nextAction,new RegExp('/work '+id));assert.match(view.nextAction,/Extend shared execution allowance/);assert.match(view.nextAction,new RegExp('/change resume '+id));
  assert.deepEqual({...view.execution},{limit:8,consumed:8,reserved:0});assert.deepEqual(workLedger(f.c),before);
  const expected=f.c.inspectWorkAllowance(id);f.c.extendWorkAllowance({expected,kind:'execution',additional:4,reason:'Explicit retained owner recovery'});
  assert.deepEqual({...f.c.inspectChange(id).execution},{limit:12,consumed:8,reserved:0});
  assert.equal(JSON.parse(f.c.store.one('SELECT data FROM change_state WHERE work=?',id).data).resumeStage,'resolve');
- assert.equal(f.c.inspectChange(id).nextAction,'resolveChange');
+ assert.match(f.c.inspectChange(id).nextAction,new RegExp('change resume --work '+id));
+ assert.equal(f.c.inspectChange(id).recordedNextAction,'resolveChange');
  f.c.store.run("UPDATE budgets SET consumed=lim WHERE lineage=?",id);
  const held=JSON.parse(f.c.store.one('SELECT data FROM change_state WHERE work=?',id).data);
  f.c.store.run('UPDATE change_state SET data=? WHERE work=?',JSON.stringify({...held,nextAction:'Restore exact interrupted history'}),id);

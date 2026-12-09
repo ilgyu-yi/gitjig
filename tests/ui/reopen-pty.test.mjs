@@ -57,7 +57,7 @@ for(const locale of ['en','ko'])for(const columns of [40,80])test(`normal reopen
  assert.ok(!output.includes('Reopened retained conversation'));f.pass();
 });
 test('recovery-held legacy conversation opens without rebinding, spending allowance or resuming retained dependencies',{timeout:10000},async t=>{
- const f=await world(t),a=f.c.createConversation(),draft='Keep uncertain owner input',goal=f.c.createGoal({conversationId:a.conversationId,objective:'Retained objective',criteria:['Retain exact state'],turnLimit:3});
+ const f=await world(t),a=f.c.createConversation(),draft='Keep uncertain owner input',goal=f.c.createGoal({endpoint:'response',conversationId:a.conversationId,objective:'Retained objective',criteria:['Retain exact state'],turnLimit:3});
  f.c.setConversationView({selectedId:a.conversationId});f.c.setDraft({conversationId:a.conversationId,expectedRevision:0,text:draft});await f.c.setConversationModelChoice({conversationId:a.conversationId,expectedGeneration:0,expectedRevision:0,choice:{kind:'legacy-external',provider:'reopen-external',modelId:'original'}});
  const st=JSON.parse(f.c.store.one('SELECT data FROM conversation_state WHERE conversation=?',a.conversationId).data);const marker={format:'gitjig-native-input-recovery-1',runId:'UNBOUND_FIXTURE',generation:0,reason:'queue-disposition-uncertain'};
  // Controlled retained disposition; not an actual generated model result.

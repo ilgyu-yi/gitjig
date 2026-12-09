@@ -22,7 +22,7 @@ test('public cold explicit Goal resume validates source, membership and missing 
  const data=JSON.parse(f.run.data);delete data.modelIdentity;c.store.run('UPDATE runs SET data=? WHERE id=?',JSON.stringify(data),f.run.id);
  assert.throws(()=>f.start(f.model),/identity unavailable/);assert.deepEqual(f.counts(),before);c.store.run('UPDATE runs SET data=? WHERE id=?',f.run.data,f.run.id);
  c.store.run('UPDATE goal_attempts SET state=? WHERE id=?','SETTLED',f.attempt.id);assert.throws(()=>f.start(f.model),/does not belong/);assert.deepEqual(f.counts(),before);c.store.run('UPDATE goal_attempts SET state=? WHERE id=?','WAITING',f.attempt.id);
- const other=c.createGoal({conversationId:c.createConversation().conversationId,objective:'Unrelated goal',criteria:['Separate source'],turnLimit:2});c.store.run('UPDATE goal_attempts SET goal=? WHERE id=?',other.goalId,f.attempt.id);assert.throws(()=>f.start(f.model),/does not belong/);assert.deepEqual(f.counts(),before);c.store.run('UPDATE goal_attempts SET goal=? WHERE id=?',f.goal.goalId,f.attempt.id);
+ const other=c.createGoal({endpoint:'response',conversationId:c.createConversation().conversationId,objective:'Unrelated goal',criteria:['Separate source'],turnLimit:2});c.store.run('UPDATE goal_attempts SET goal=? WHERE id=?',other.goalId,f.attempt.id);assert.throws(()=>f.start(f.model),/does not belong/);assert.deepEqual(f.counts(),before);c.store.run('UPDATE goal_attempts SET goal=? WHERE id=?',f.goal.goalId,f.attempt.id);
  // Preserve a retained unavailable label on wrong-profile refusal; an accepted
  // resume must fingerprint the exact WAIT row it commits during activation.
  c.store.run('UPDATE goal_attempts SET state=? WHERE id=?','UNAVAILABLE',f.attempt.id);

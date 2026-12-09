@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { matchesExternalModel } from '../controller/model-choice.js';
+import {maximumAllowance} from '../app/operational-limits.js';
 import { homedir } from 'node:os';
 import { captureSourceGitRoute } from '../effects/source-policy.js';
 import { captureClaudeOperatorEnvironment } from '../app/bridge-connection.js';
@@ -33,8 +34,8 @@ function boundedOption(options: ReadonlyMap<string, string>, key: string): numbe
     if (!options.has(key))
         return undefined;
     const value = nonnegativeInteger(required(options, key), key);
-    if (value < 1 || value > 1000)
-        throw new UsageError(`--${key} must be between 1 and 1000`);
+    if (value < 1)
+        throw new UsageError(`--${key} must be a positive safe integer`);
     return value;
 }
 function observationExit(result: ObservationResult): number {
@@ -187,14 +188,17 @@ async function main(args: readonly string[]): Promise<number> {
     }
     if (command.startsWith('goal ') && !['goal create', 'goal list'].includes(command))
         required(options, 'goal');
-    if (['goal run', 'goal resume', 'goal pause', 'goal cancel', 'goal revise', 'goal extend'].includes(command))
+    if (['goal run', 'goal resume', 'goal pause', 'goal cancel', 'goal revise', 'goal extend', 'goal reopen'].includes(command))
         nonnegativeInteger(required(options, 'revision'), 'revision');
-    if (['goal pause', 'goal cancel', 'goal revise', 'goal extend'].includes(command))
+    if (['goal pause', 'goal cancel', 'goal revise', 'goal extend', 'goal reopen'].includes(command))
         required(options, 'reason');
     if (command === 'goal create')
         required(options, 'conversation');
     let goalCriteria: string[] | undefined;
+    let requestedGoalEndpoint: import('../controller/goal-types.js').GoalEndpoint | undefined;
     if (command === 'goal create' || command === 'goal revise') {
+        const {goalEndpoint} = await import('../controller/goal-definition.js');
+        requestedGoalEndpoint = goalEndpoint(required(options, 'endpoint'));
         required(options, 'objective');
         let values: unknown;
         try {
@@ -362,8 +366,22 @@ async function main(args: readonly string[]): Promise<number> {
         required(options, 'project');
         required(options, 'message');
     }
-    if (['change activate', 'change inspect', 'change run', 'change resume', 'change replan', 'change extend-resolution', 'change refresh-criteria'].includes(command))
+    if (['change activate', 'change inspect', 'change run', 'change resume', 'change replan', 'change extend-resolution', 'change refresh-criteria', 'change allowance', 'change configure-allowance'].includes(command))
         required(options, 'work');
+    const developmentPolicy = command === 'change configure-allowance' ? {
+        version: 1 as const,
+        baseRepairs: nonnegativeInteger(required(options, 'base-repairs'), 'base-repairs'),
+        conditionalRepairs: nonnegativeInteger(required(options, 'conditional-repairs'), 'conditional-repairs'),
+        technicalReentries: nonnegativeInteger(required(options, 'technical-reentries'), 'technical-reentries'),
+        activeTimeMs: null, providerRequests: null, cost: 'unavailable' as const,
+    } : undefined;
+    if (developmentPolicy) {
+        required(options, 'reason');
+        if (!/^[a-f0-9]{64}$/u.test(required(options, 'fingerprint')))
+            throw new UsageError('--fingerprint must be the exact policy fingerprint from change allowance');
+        if (developmentPolicy.baseRepairs > maximumAllowance || developmentPolicy.conditionalRepairs > 1 || developmentPolicy.technicalReentries > maximumAllowance)
+            throw new UsageError(`Development policy requires --base-repairs and --technical-reentries 0..${maximumAllowance}, --conditional-repairs 0|1`);
+    }
     if (command === 'change activate') {
         required(options, 'epoch');
         if (options.has('resume-cancelled') && !['true', 'false'].includes(required(options, 'resume-cancelled')))
@@ -438,8 +456,8 @@ async function main(args: readonly string[]): Promise<number> {
     const additional = isExtension ? nonnegativeInteger(required(options, 'units'), 'units') : undefined;
     if (isExtension) {
         required(options, 'reason');
-        if (!additional || additional > 100)
-            throw new UsageError('--units must be between 1 and 100');
+        if (!additional)
+            throw new UsageError('--units must be a positive safe integer');
     }
     if (command === 'work resume' && options.has('command') && options.has('message'))
         throw new UsageError('Resume accepts either --command or --message');
@@ -571,13 +589,16 @@ async function main(args: readonly string[]): Promise<number> {
                 result = controller.inspectGoal(required(options, 'goal'));
                 break;
             case 'goal create':
-                result = controller.createGoal({ conversationId: required(options, 'conversation'), objective: required(options, 'objective'), criteria: goalCriteria!, ...(options.has('turn-limit') ? { turnLimit: nonnegativeInteger(required(options, 'turn-limit'), 'turn-limit') } : {}) });
+                result = controller.createGoal({ endpoint: requestedGoalEndpoint!, conversationId: required(options, 'conversation'), objective: required(options, 'objective'), criteria: goalCriteria!, ...(options.has('turn-limit') ? { turnLimit: nonnegativeInteger(required(options, 'turn-limit'), 'turn-limit') } : {}) });
                 break;
             case 'goal revise':
-                result = controller.reviseGoal({ goalId: required(options, 'goal'), expectedRevision: nonnegativeInteger(required(options, 'revision'), 'revision'), objective: required(options, 'objective'), criteria: goalCriteria!, reason: required(options, 'reason') });
+                result = controller.reviseGoal({ endpoint: requestedGoalEndpoint!, goalId: required(options, 'goal'), expectedRevision: nonnegativeInteger(required(options, 'revision'), 'revision'), objective: required(options, 'objective'), criteria: goalCriteria!, reason: required(options, 'reason') });
                 break;
             case 'goal extend':
                 result = controller.extendGoal({ goalId: required(options, 'goal'), expectedRevision: nonnegativeInteger(required(options, 'revision'), 'revision'), units: nonnegativeInteger(required(options, 'units'), 'units'), reason: required(options, 'reason') });
+                break;
+            case 'goal reopen':
+                result = controller.reopenGoal({goalId:required(options,'goal'),expectedRevision:nonnegativeInteger(required(options,'revision'),'revision'),reason:required(options,'reason')});
                 break;
             case 'goal pause':
             case 'goal cancel':
@@ -897,7 +918,7 @@ async function main(args: readonly string[]): Promise<number> {
                 result = controller.listConversations();
                 break;
             case 'conversation inspect':
-                result = controller.inspectConversation(required(options, 'conversation'));
+                result = {...controller.inspectConversation(required(options, 'conversation')), inputCapacity:controller.inspectConversationInputCapacity(required(options,'conversation'))};
                 break;
             case 'conversation parent':
                 result = controller.setConversationParent({ childId: required(options, 'conversation'), parentId: options.get('parent') ?? null, expectedRevision: relationRevision! });
@@ -960,6 +981,14 @@ async function main(args: readonly string[]): Promise<number> {
                 break;
             case 'change inspect':
                 result = await controller.inspectChange(required(options, 'work'));
+                break;
+            case 'change allowance':
+                result = controller.inspectChangeDevelopmentAllowance(required(options, 'work'));
+                break;
+            case 'change configure-allowance':
+                result = controller.configureChangeDevelopmentAllowance({workId: required(options, 'work'),
+                    expectedFingerprint: required(options, 'fingerprint'), reason: required(options, 'reason'),
+                    policy: {...developmentPolicy!, conditionalRepairs: developmentPolicy!.conditionalRepairs as 0 | 1}});
                 break;
             case 'change refresh-criteria':
                 result = await controller.refreshChangeCriteria({ workId: required(options, 'work'), reason: required(options, 'reason'), ...epoch !== undefined ? { expectedEpoch: epoch } : {} });

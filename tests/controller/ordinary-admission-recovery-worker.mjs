@@ -92,7 +92,7 @@ for(const kind of ['source','work epoch','conversation binding','history pointer
  else if(kind==='oversized family'){const row=f.s.one('SELECT * FROM works WHERE id=?',f.wid);for(let i=0;i<128;i++)f.s.run('INSERT INTO works VALUES(?,?,?,?,?,?,?,?,?,?)','bounded-family-'+i,null,row.source,null,f.wid,'DELIVERED',1,1,null,'{"fixture":"unexecuted family membership"}');}
  else if(kind==='delegated metadata')f.s.run("UPDATE works SET data=json_set(data,'$.assignmentId','unexecuted-assignment') WHERE id=?",f.wid);
  else if(kind==='context metadata')f.s.run("UPDATE works SET data=json_set(data,'$.contextOrigin',json('null')) WHERE id=?",f.wid);
- else if(kind==='pending goal')f.c.createGoal({conversationId:f.cid,objective:'Preserve existing goal recovery',criteria:['No admission bypass'],turnLimit:1});
+ else if(kind==='pending goal')f.c.createGoal({endpoint:'response',conversationId:f.cid,objective:'Preserve existing goal recovery',criteria:['No admission bypass'],turnLimit:1});
  else f.s.run("UPDATE runs SET phase='UNKNOWN' WHERE work=?",f.wid);
  const context=f.c.inspectOrdinaryWorkRecovery(f.wid),before=ledger(f.c);assert.equal(context.eligible,false,kind);assert.throws(()=>f.c.recoverOrdinaryWorkAdmission(f.request(),()=>{}),/held|changed/);assert.equal(ledger(f.c),before);assert.equal(f.calls(),1);f.pass();
 });

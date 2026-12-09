@@ -7,6 +7,7 @@ import { availableWorkAllowance } from './work-recovery.js';
 import { projectProtection } from './protection.js';
 import type { ProjectProtectionBinding } from './protection-types.js';
 import { inspectCapturedInputSource } from './input-context.js';
+import {prepareInputQueue} from './input-queue.js';
 
 function protectionAdvanced(store: Store, projectId: string, original?: ProjectProtectionBinding) {
     if (!original || original.version !== 1 || !Number.isSafeInteger(original.revision) || original.revision < 0 ||
@@ -41,7 +42,7 @@ export function inspectPendingInputs(store: Store, stateRoot: string, conversati
     const conversation = store.one('SELECT * FROM conversations WHERE id=?', conversationId);
     if (!conversation)
         throw Error('Unknown conversation');
-    const inputs = store.all("SELECT * FROM conversation_inputs WHERE conversation=? AND state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING','RECONCILIATION_REQUIRED') ORDER BY rowid", conversationId);
+    const inputs = prepareInputQueue(store,conversationId).pending;
     if (!inputs.length)
         return [];
     const state = store.one('SELECT * FROM conversation_state WHERE conversation=?', conversationId);

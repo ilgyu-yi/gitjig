@@ -8,7 +8,7 @@ export interface Invocation {
 }
 const commandsWithoutStartup = new Set([
     'project list', 'conversation list', 'conversation inspect', 'work inspect',
-    'change inspect', 'change list', 'change activate',
+    'change inspect', 'change list', 'change activate', 'change allowance', 'change configure-allowance',
     'local inspect', 'local protection', 'local git', 'local conventions', 'local configure',
     'local prepare', 'local evidence', 'local candidate', 'local audit', 'local candidates', 'local candidate-check',
     'repo track', 'repo parent', 'repo refresh', 'repo resources', 'repo contributions', 'repo summary',
@@ -34,13 +34,14 @@ const routes: Record<string, readonly string[]> = {
     'reset backups': ['home'],
     'reset backup-delete': ['home', 'backup', 'confirm'],
     'reset backup-recover': ['home'],
-    'goal create': ['home', 'conversation', 'objective', 'criteria', 'turn-limit'],
+    'goal create': ['home', 'conversation', 'objective', 'criteria', 'endpoint', 'turn-limit'],
     'goal inspect': ['home', 'goal'],
     'goal list': ['home'],
     'goal pause': ['home', 'goal', 'revision', 'reason'],
     'goal cancel': ['home', 'goal', 'revision', 'reason'],
-    'goal revise': ['home', 'goal', 'revision', 'objective', 'criteria', 'reason'],
+    'goal revise': ['home', 'goal', 'revision', 'objective', 'criteria', 'endpoint', 'reason'],
     'goal extend': ['home', 'goal', 'revision', 'units', 'reason'],
+    'goal reopen': ['home', 'goal', 'revision', 'reason'],
     'goal run': ['home', 'goal', 'revision', 'input', 'model-profile', 'delegate-projects', 'max-assignments', 'delegate-integrations', 'git-binary', 'git-timeout-ms', 'git-output-bytes', 'docker-binary', 'docker-context', 'image'],
     'goal resume': ['home', 'goal', 'revision', 'input', 'model-profile', 'delegate-projects', 'max-assignments', 'delegate-integrations', 'git-binary', 'git-timeout-ms', 'git-output-bytes', 'docker-binary', 'docker-context', 'image'],
     'setup edit': ['home'],
@@ -119,6 +120,8 @@ const routes: Record<string, readonly string[]> = {
     'change list': ['home', 'project', 'limit', 'before'],
     'change refresh-criteria': ['home', 'work', 'reason', 'epoch'],
     'change extend-resolution': ['home', 'work', 'units', 'reason'],
+    'change allowance': ['home', 'work'],
+    'change configure-allowance': ['home', 'work', 'fingerprint', 'reason', 'base-repairs', 'conditional-repairs', 'technical-reentries'],
     'effect register-target': ['home', 'target-profile', 'credential-profile', 'git-binary', 'git-timeout-ms', 'git-output-bytes'],
     'effect delegate-integration': ['home', 'work', 'target', 'operation-limit', 'scope', 'mode'],
     'effect prepare-integration': ['home', 'work', 'target', 'operation', 'model-profile', 'credential-profile', 'git-binary', 'git-timeout-ms', 'git-output-bytes', 'docker-binary', 'docker-context', 'image'],
@@ -217,13 +220,15 @@ Complete command reference:
     Backup recovery finishes an already confirmed interrupted backup deletion.
     Reset preserves external projects, installation and previous reset backups.
     Close all sessions first. Recovery finishes an explicitly confirmed interrupted reset.
-  goal create [--home PATH] --conversation ID --objective TEXT --criteria JSON_ARRAY [--turn-limit N]
+  goal create [--home PATH] --conversation ID --objective TEXT --criteria JSON_ARRAY --endpoint response|review-ready-change|landed-change [--turn-limit N]
   goal list [--home PATH]
   goal inspect [--home PATH] --goal ID
   goal run|resume [--home PATH] --goal ID --revision N [--input ID] [--model-profile FILE] [--delegate-projects IDS --max-assignments N] [--delegate-integrations PROJECT:TARGET:LIMIT,... GIT] [RUNTIME]
   goal pause|cancel [--home PATH] --goal ID --revision N --reason TEXT
-  goal revise [--home PATH] --goal ID --revision N --objective TEXT --criteria JSON_ARRAY --reason TEXT
+  goal revise [--home PATH] --goal ID --revision N --objective TEXT --criteria JSON_ARRAY --endpoint response|review-ready-change|landed-change --reason TEXT
   goal extend [--home PATH] --goal ID --revision N --units N --reason TEXT
+  goal reopen [--home PATH] --goal ID --revision N --reason TEXT
+    Reopen the same completed goal without resetting usage or starting work. Cancelled goals remain terminal.
     Goal turns count admitted author and independent review turns, not provider requests/child spend.
     Goal coordination grants no task or platform authority. Cancel retains delegated work.
     Start/resume is explicit; inspect/open never starts hidden work. UI: /goal.
@@ -339,6 +344,11 @@ Complete command reference:
   change refresh-criteria --home PATH --work W --reason TEXT [--epoch N]
     Explicit owned criteria re-entry; keeps old evidence and requires new planning/checks/review.
   change extend-resolution --home PATH --work W --units N --reason TEXT
+    Additional legacy review-role reservations, not development cycles. Does not resume work.
+  change allowance --home PATH --work W
+    Inspect development cycles, repair allowance, retained diagnosis and policy fingerprint without model execution.
+  change configure-allowance --home PATH --work W --fingerprint HASH --reason TEXT --base-repairs N --conditional-repairs 0|1 --technical-reentries N
+    Explicit owner policy on settled original work under current rules; retains spent usage. Does not resume work.
   effect register-target --home PATH --target-profile FILE [--credential-profile FILE] GIT
   effect delegate-integration --home PATH --work W --target T --operation-limit N [--scope work|delegation-lineage] [--mode ordinary|owner-override]
   effect prepare-integration --home PATH --work W --target T [--operation O] [--model-profile FILE] [--credential-profile FILE] GIT RUNTIME

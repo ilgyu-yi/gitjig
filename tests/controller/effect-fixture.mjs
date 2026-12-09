@@ -30,14 +30,14 @@ export function withValueCases(checkSource) {
     return prefix + checkSource.replace(/version:\s*1,\s*assertions:/, 'version:1,cases:__gcCases,assertions:');
 }
 const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
-export function scripted(onOrdinary, onRole, {expectedValue=3} = {}) {
+export function scripted(onOrdinary, onRole, {expectedValue=3,ownerValue=4,ownerSourceId} = {}) {
     const turns = new Map();
     return withAssignedReports({ provider: 'effect-core-fixture', modelId: 'fixture', definition: { api: 'effect-fixture-api', apiKey: 'fixture-only', baseUrl: 'http://unused.invalid', models: [{ id: 'fixture', name: 'fixture', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: scriptedWorkflowContextWindow, maxTokens: 20000 }], streamSimple(m, context) {
                 const user = context.messages.find(m => m.role === 'user'), text = user.content.filter(c => c.type === 'text').map(c => c.text).join(''), wireBody = text.startsWith('Perform the assigned ') ? JSON.parse(text.split('\n')[1]) : null, body = wireBody ? {...wireBody,context:readFixtureMetadataContext(wireBody.context)} : null, role = text.match(/assigned (\w+) task/)?.[1], turn = turns.get(text) ?? 0;
                 turns.set(text, turn + 1);
                 const result = { version: 1, summary: 'Inspect actual selected consumer bytes', findings: [], assessedScope: body?.requiredScope ?? [] };
                 let tool;
-                const revision=body?.context.sourceInputChain?.find(i=>i.sourceOrigin==='owner-conversation-input'&&i.text.includes('value4')),expected=revision?4:expectedValue;
+                const revision=body?.context.sourceInputChain?.find(i=>i.sourceOrigin==='owner-conversation-input'&&(!ownerSourceId||i.source===ownerSourceId)&&i.text.includes('value'+ownerValue)),expected=revision?ownerValue:expectedValue;
                 if (!role) {
                     const ordinary = onOrdinary(context, turn);
                     if (ordinary.tool)
@@ -47,12 +47,12 @@ export function scripted(onOrdinary, onRole, {expectedValue=3} = {}) {
                 }
                 if (role === 'planner')
                     result.plan = { intent: 'Export3 using existing consumer', requirements: [{ id: 'R1', text: 'Consumer exports3', source: body.context.ownerSource }], approach: 'One literal change', simplerAlternative: 'Reuse current export', factualSources: ['base:consumer.cjs'], ambiguities: [], verification: { checks: [{ id: 'value', guaranteeIds: ['R1'], command: 'node check.cjs', assertions: ['three'], timeoutMs: 2000, fixturePaths: ['check.cjs', 'consumer.cjs'], expectationPaths: ['check.cjs'] }], requiredPaths: ['consumer.cjs', 'check.cjs'], reviewRoles: [{ key: 'general', kind: 'reviewer', purpose: 'Read current consumer and actual check', requiredPaths: ['consumer.cjs', 'check.cjs'] }] } };
-                if(role==='planner'&&expected===4){result.plan.requirements=[{id:'R1',text:'Consumer exports value4',source:revision?.source??body.context.ownerSource}];result.plan.verification.checks=[{id:'value4',guaranteeIds:['R1'],command:'node check.cjs',assertions:['four'],timeoutMs:2000,fixturePaths:['consumer.cjs','check.cjs'],expectationPaths:['check.cjs']}];result.plan.verification.requiredPaths=['consumer.cjs','check.cjs'];result.plan.verification.reviewRoles[0].requiredPaths=['consumer.cjs','check.cjs'];}
+                if(role==='planner'&&expected!==3){result.plan.requirements=[{id:'R1',text:'Consumer exports value'+expected,source:revision?.source??body.context.ownerSource}];result.plan.verification.checks=[{id:'value'+expected,guaranteeIds:['R1'],command:'node check.cjs',assertions:[expected===4?'four':String(expected)],timeoutMs:2000,fixturePaths:['consumer.cjs','check.cjs'],expectationPaths:['check.cjs']}];result.plan.verification.requiredPaths=['consumer.cjs','check.cjs'];result.plan.verification.reviewRoles[0].requiredPaths=['consumer.cjs','check.cjs'];}
                 if (role === 'challenger')
                     result.alternatives = ['Reuse existing simple literal export'];
                 if (role === 'adjudicator') {
                     result.decisions = [];
-                    result.inputDecisions=(body.context.sourceInputChain??[]).filter(i=>i.data.effectHold).map(i=>({inputId:i.input_id,directionRevision:i.revision,impact:i===revision?'scope-change':'explanation',reason:i===revision?'Actual owner changed required consumer to value4':'This direction preserves the applicable owner criterion',requirementIds:['R1']}));
+                    result.inputDecisions=(body.context.sourceInputChain??[]).filter(i=>i.data.effectHold).map(i=>({inputId:i.input_id,directionRevision:i.revision,impact:i===revision?'scope-change':'explanation',reason:i===revision?'Actual owner changed required consumer to value'+expected:'This direction preserves the applicable owner criterion',requirementIds:['R1']}));
                     if(body.context.stage==='publication-payload-fit'){result.inputDecisions=(body.context.sourceInputChain??[]).filter(i=>i.data.effectHold).map(i=>({inputId:i.input_id,directionRevision:i.revision,impact:'explanation',reason:'Actual supplied source remains consistent with this exact scoped summary',requirementIds:['publication-intent']}));result.payloadDecision={payloadHash:body.context.payloadHash,sourceFingerprint:body.context.sourceFingerprint,verdict:'fit',reason:'Actual current evidence summary and raw owner source supplied'};}
                     if (body.context.stage === 'planning-adjudication') {
                         result.planAccepted = true;

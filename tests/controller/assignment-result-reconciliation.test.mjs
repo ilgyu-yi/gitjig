@@ -42,7 +42,7 @@ test('public project changes reclaim only after admitting a registered different
     await move('P');
     assert.deepEqual(await inspect(),before);
     const goalOwner=await openController({installationHome:f.home});
-    const goal=goalOwner.createGoal({conversationId:f.parent,objective:'Keep the original project',criteria:['Use the captured scope']});
+    const goal=goalOwner.createGoal({endpoint:'response',conversationId:f.parent,objective:'Keep the original project',criteria:['Use the captured scope']});
     await goalOwner.close();
     await assert.rejects(move('Q'),error=>JSON.parse(error.stderr).error==='PROJECT_GOAL_PENDING');
     assert.deepEqual(await inspect(),before);

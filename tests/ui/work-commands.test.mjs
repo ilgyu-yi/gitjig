@@ -5,6 +5,7 @@ import {uiText,uiCatalogues} from '../../dist/ui/i18n.js';
 import {HostCommands} from '../../dist/ui/host-commands.js';import {workCommands} from '../../dist/ui/work-commands.js';
 import {workAllowanceText} from '../../dist/ui/work-allowance-presentation.js';
 import {inspectWorkResumeEntry} from '../../dist/ui/work-resume-entry.js';
+import {developmentAllowanceSummary} from '../../dist/ui/development-allowance.js';
 import {scripted} from '../controller/effect-fixture.mjs';
 // Existing mechanism tests explicitly enter optional controls; overview journeys
 // below use their own selectors so primary actions are tested as presented.
@@ -114,7 +115,7 @@ test('work registry scopes pagination and keeps exact cross-project links reacha
  assert.ok(shown[0].rows.includes('All projects · first page'));
 });
 test('owner work extension changes only its shared limit and records its exact reason; goal turns stay separate',async t=>{
- const f=await registryWorld(t),id=f.works[0].workId,goal=f.c.createGoal({conversationId:f.c.createConversation().conversationId,objective:'Keep goal budget',criteria:['Separate counters'],turnLimit:3}),before=f.c.inspectWorkAllowance(id),g=f.c.inspectGoal(goal.goalId);
+ const f=await registryWorld(t),id=f.works[0].workId,goal=f.c.createGoal({endpoint:'response',conversationId:f.c.createConversation().conversationId,objective:'Keep goal budget',criteria:['Separate counters'],turnLimit:3}),before=f.c.inspectWorkAllowance(id),g=f.c.inspectGoal(goal.goalId);
  const h=command(f,['Extend shared execution allowance','Add 3 execution'],['3','Explicit owner recovery']);assert.equal(await h.run(id),'completed');const after=f.c.inspectWorkAllowance(id);assert.equal(after.execution.limit,before.execution.limit+3);assert.equal(after.execution.consumed,before.execution.consumed);assert.equal(after.execution.reserved,before.execution.reserved);assert.deepEqual(after.resolution,before.resolution);assert.deepEqual(f.c.inspectGoal(goal.goalId),g);assert.equal(f.c.store.one("SELECT raw FROM sources WHERE json_extract(origin,'$.kind')='owner-budget-extension' ORDER BY rowid DESC LIMIT 1").raw,'Explicit owner recovery');
  const resolution=command(f,['Extend shared resolution allowance','Add 2 resolution'],['2','Bounded independent resolution']);await resolution.run(id);assert.equal(f.c.inspectWorkAllowance(id).resolution.limit,after.resolution.limit+2);assert.equal(f.c.inspectWorkAllowance(id).execution.limit,after.execution.limit);
 });
@@ -186,7 +187,7 @@ test('ordinary selection snapshots both shared budgets and rejects sibling resol
  f.c.store.run('UPDATE budgets SET reserved=1 WHERE lineage=? AND kind=?',id,'resolution');const held=workLedger(f.c);assert.throws(()=>f.c.extendWorkAllowance({expected:f.c.inspectWorkAllowance(ordinary),kind:'execution',additional:1,reason:'Cannot skip hidden shared reservation'}),/unsettled/);assert.deepEqual(workLedger(f.c),held);
 });
 test('unavailable goal-link metadata remains visible without blocking original all-work discovery',async t=>{
- const f=await registryWorld(t),id=f.works[0].workId,h=command(f,['Goal links unavailable',(_title,rows)=>rows.find(r=>r.includes('#'+id)),'Inspect retained','Back to all','Close work registry']);f.c.createGoal({conversationId:h.cid,objective:'Discover retained original work',criteria:['No lost access during linkage diagnosis'],turnLimit:3});f.c.goalRecoveryWorkIds=()=>{throw Error('Controlled unavailable goal provenance');};
+ const f=await registryWorld(t),id=f.works[0].workId,h=command(f,['Goal links unavailable',(_title,rows)=>rows.find(r=>r.includes('#'+id)),'Inspect retained','Back to all','Close work registry']);f.c.createGoal({endpoint:'response',conversationId:h.cid,objective:'Discover retained original work',criteria:['No lost access during linkage diagnosis'],turnLimit:3});f.c.goalRecoveryWorkIds=()=>{throw Error('Controlled unavailable goal provenance');};
  const before=workLedger(f.c);await h.run('');assert.ok(h.shown[0].text.includes('Controlled unavailable goal provenance'));assert.ok(h.shown[1].text.includes('Owner request 0'));assert.deepEqual(workLedger(f.c),before);
 });
 test('result-read failure rolls back extension and reason together and reports original recovery identity',async t=>{
@@ -235,14 +236,17 @@ test('work menu discards an allowance selection when the displayed epoch changes
 
 test('work details follow current counters when the action routes stay stable', async t=>{
  const f=await registryWorld(t),id=f.works[0].workId;
+ let afterExtension;
  const h=command(f,[(_title,rows)=>{
   f.c.extendExecutionAllowance({workId:id,additional:2,reason:'Actual extension before details'});
+  afterExtension=workLedger(f.c);
   return rows.find(row=>row.startsWith('Inspect retained work'));
  }]);
  assert.equal(await h.run(id),'cancelled');
  const budget=f.c.inspectWorkAllowance(id).execution;
  assert.equal(h.shown.length,1);
  assert.ok(h.shown[0].text.includes(workAllowanceText('en','execution',budget)));
+ assert.deepEqual(workLedger(f.c),afterExtension,'Reading current details cannot spend allowance, dispatch or change retained work');
 });
 
 test('work registry shows state and intent at 80 columns and keeps exact selection identity',async t=>{
@@ -341,9 +345,12 @@ test('held managed work refreshes changed guidance before routing a selection',a
    assert.equal(rows[0],uiText(locale,'workRecovery.backToSource'));
    if(menus===1){
     assert.match(title,/Cannot verify the original check/);
-    assert.equal(title.split('\n').length,4);
+    const summary=developmentAllowanceSummary(f.c.inspectChangeDevelopmentAllowance(id).allowance,locale);
+    assert.ok(title.includes(summary));
+    const originalGuidance=title.replace(summary+'\n','');
+    assert.equal(originalGuidance.split('\n').length,4);
     assert.ok(!title.includes('\x1b[31m'));
-    assert.ok(title.length<420);
+    assert.ok(originalGuidance.length<420);
     const picker=new HostPicker(title,rows,()=>{},()=>{},()=>8,locale);
     const lines=picker.render(55);picker.dispose();
     assert.ok(lines.some(line=>line.includes(rows[0])));

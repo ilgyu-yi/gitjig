@@ -8,6 +8,9 @@ import { isWorkSettlementUnconfirmed } from './work-recovery.js';
 import { currentAssignmentResultId } from './assignment-result-attempt.js';
 import { readMergeWaitDiagnostic } from './merge-wait.js';
 import { readWaitAttempts } from './wait-input.js';
+import { acceptedWaitDirection } from './wait-direction.js';
+import { originalWaitRun, recoveredRoleRun, runSettlementRows } from './run-census.js';
+import { parseUniqueJson } from '../workflow/json.js';
 
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const clean = (value: unknown) => ['removed', 'not-allocated', 'unbound'].includes(value as string);
@@ -124,6 +127,49 @@ function ordinaryRequestLimit(s: Store, assignment: any, a: any, work: any, raw:
         status: 'unavailable', cleanup: view.cleanup, ...(view.failure ? {failure: view.failure} : {}), requestLimit: {limit: view.limit}});
 }
 
+/** Resource diagnosis only. The existing recovery collected received material;
+ * it did not turn the interrupted role into a successful producer. */
+function recoveredHistoricalDiagnostic(s: Store, work: any, launch: any, launches: any[]): string | undefined {
+    const exact = (raw: string) => { object(raw); return parseUniqueJson(raw) as Record<string,any>; };
+    if (launch.status !== 'INTERRUPTED' || launches.filter(row => row.run === launch.run).length !== 1 ||
+        !Number.isSafeInteger(launch.epoch) || launch.epoch < 1 || launch.epoch >= work.epoch ||
+        !['none','consumed','released'].includes(launch.resolution_reservation)) return;
+    const run = recoveredRoleRun(s,launch.run), rd = run && exact(run.data), ld = exact(launch.data);
+    if (!run || run.work !== work.id || run.epoch !== launch.epoch || run.phase !== 'INTERRUPTED' || run.reservation !== 'consumed' ||
+        !Number.isSafeInteger(run.generation) || run.generation < 1 || run.generation > work.generation ||
+        rd.kind !== 'governed-role' || rd.launchId !== launch.id || rd.role !== launch.role ||
+        !Number.isSafeInteger(rd.recoveredAt) || rd.recoveredAt < 1 || !['removed','not-allocated'].includes(rd.cleanup) ||
+        Object.hasOwn(ld,'cleanup') && ld.cleanup !== rd.cleanup) return;
+    const obligations = s.all(`SELECT id,data FROM obligations WHERE work=? AND
+        (id=? OR json_extract(data,'$.launchId')=? OR json_extract(data,'$.runId')=?) AND
+        json_extract(data,'$.kind')='interrupted-producer' LIMIT 2`,work.id,'interrupted-'+launch.id,launch.id,run.id);
+    if (obligations.length !== 1 || obligations[0].id !== 'interrupted-'+launch.id) return;
+    const proof = exact(obligations[0].data);
+    if (proof.kind !== 'interrupted-producer' || proof.state !== 'resolved' || proof.runId !== run.id || proof.launchId !== launch.id ||
+        Object.hasOwn(proof,'id') && proof.id !== obligations[0].id ||
+        !Array.isArray(proof.entryIds) || proof.entryIds.length > 100000 || new Set(proof.entryIds).size !== proof.entryIds.length || proof.entryIds.some((id: unknown) => typeof id !== 'string' || !id)) return;
+    // Project only recovery metadata, never the potentially large source manifest.
+    const native = s.one(`SELECT json_extract(data,'$.historyRef') historyRef,json_extract(data,'$.nativeSessionId') sessionId,
+        json_extract(data,'$.nativeCheckpoint') checkpoint,json_extract(data,'$.containerId') containerId,
+        json_extract(data,'$.allocatedNative') allocated,json_extract(data,'$.attainedNative') attained,
+        json_extract(data,'$.modelDispatchAttempted') dispatched FROM runs WHERE id=? AND NOT EXISTS
+        (SELECT 1 FROM json_each(data) GROUP BY key HAVING count(*)>1)`,run.id);
+    if (!native) return;
+    if (proof.method === 'observed-no-persisted-native-producer-before-dispatch') {
+        if (rd.cleanup !== 'not-allocated' || proof.checkpoint !== null || proof.entryIds.length ||
+            [native.historyRef,native.sessionId,native.checkpoint,native.containerId].some(value => value !== null) ||
+            [native.allocated,native.attained,native.dispatched].some(value => value !== null && value !== 0)) return;
+    } else if (proof.method === 'validated-native-entries-collected-before-replacement') {
+        const valid = (cp: any) => cp && cp.sessionId === native.sessionId && typeof cp.leafId === 'string' && !!cp.leafId &&
+            Number.isSafeInteger(cp.bytes) && cp.bytes > 0 && cp.bytes <= 32 * 1024 * 1024 && typeof cp.sha256 === 'string' && /^[a-f0-9]{64}$/.test(cp.sha256);
+        const dispatch = native.checkpoint && exact(native.checkpoint), collected = proof.checkpoint;
+        if (rd.cleanup !== 'removed' || typeof native.historyRef !== 'string' || !native.historyRef.startsWith('/') ||
+            typeof native.sessionId !== 'string' || !native.sessionId || !valid(dispatch) || !valid(collected) ||
+            collected.bytes < dispatch.bytes || collected.bytes === dispatch.bytes && hash(collected) !== hash(dispatch)) return;
+    } else return;
+    return run.id;
+}
+
 /** Read only a diagnostic already published for the direct task of this exact accepted WAIT.
  * This neither resolves its dependency nor grants child recovery, retry or successful standing.
  */
@@ -134,8 +180,8 @@ export function originalFailedWaitOutcome(s: Store, conversationId: string, assi
         const data = object(state.data), actor = data.sourceIdentity;
         if (!data.continuationAuthorized || !Array.isArray(data.waitHandles) || !data.waitHandles.includes(assignmentId) ||
             !actor || actor.conversationId !== conversationId || actor.workId !== state.work || actor.runId !== data.runId || actor.generation !== parent.generation ||
-            actor.directionRevision !== state.direction || data.lifecycle?.deleted) return { state: 'held' };
-        const owner = s.one('SELECT * FROM works WHERE id=?', state.work), waitRun = s.one('SELECT * FROM runs WHERE id=?', actor.runId);
+            acceptedWaitDirection(s, actor, data) !== state.direction || data.lifecycle?.deleted) return { state: 'held' };
+        const owner = s.one('SELECT * FROM works WHERE id=?', state.work), waitRun = originalWaitRun(s, actor.runId);
         if (!owner || isWorkSettlementUnconfirmed(owner.state) || ['CANCELLED', 'INTERRUPTED'].includes(owner.state) || !waitRun || waitRun.work !== owner.id || waitRun.epoch !== owner.epoch || waitRun.generation !== owner.generation)
             return { state: 'held' };
         const ownerData = object(owner.data), delegation = ownerData.delegation;
@@ -213,18 +259,25 @@ export function originalFailedWaitOutcome(s: Store, conversationId: string, assi
             hash(publication.result) !== hash(raw) || (ordinary ? publication.version !== 2 ||
                 typeof publication.publicationHash !== 'string' || !/^[a-f0-9]{64}$/.test(publication.publicationHash) : publication.publicationHash !== hash(raw))) return { state: 'held' };
         let pending = !['IDLE', 'WAITING'].includes(targetState.resource);
-        const runs = s.all('SELECT phase,reservation,data FROM runs WHERE work=? LIMIT 1025', work.id);
+        const runs = runSettlementRows(s, work.id);
         if (!runs.length || runs.length > 1024) return { state: 'held' };
+        const launches = s.all('SELECT id,run,role,epoch,status,resolution_reservation,data FROM role_launches WHERE work=? LIMIT 1025', work.id);
+        if (launches.length > 1024) return { state: 'held' };
+        const recovered = new Map<string,string>();
+        if (!ordinary) for (const launch of launches) {
+            const runId = recoveredHistoricalDiagnostic(s,work,launch,launches);
+            if (runId) recovered.set(runId,launch.id);
+        }
         for (const run of [waitRun, ...runs]) {
             const rd = object(run.data);
+            if (recovered.has(run.id) && run.work === work.id) continue;
             if (['UNKNOWN', 'INTERRUPTED'].includes(run.phase) || rd.cleanup && !clean(rd.cleanup)) return { state: 'held' };
             if (run.phase !== 'SETTLED' || run.reservation === 'reserved') pending = true;
             else if (!clean(rd.cleanup) || run.reservation !== 'consumed') return { state: 'held' };
         }
         if (waitRun.phase === 'SETTLED' && object(waitRun.data).outcome !== 'waiting') return { state: 'held' };
-        const launches = s.all('SELECT status,data FROM role_launches WHERE work=? LIMIT 1025', work.id);
-        if (launches.length > 1024) return { state: 'held' };
         for (const launch of launches) {
+            if (recovered.get(launch.run) === launch.id) continue;
             const metadata = object(launch.data);
             if (metadata.cleanup && !clean(metadata.cleanup)) return { state: 'held' };
             if (['RUNNING', 'STARTING', 'QUEUED'].includes(launch.status)) pending = true;
@@ -399,7 +452,7 @@ export function assertOrdinaryWaitDiagnosticCurrent(s: Store, conversation: stri
         throw Error('Original diagnostic supersession requires the selected current owner input');
     }
     if (selectedInputId !== receipt.inputId || state.resource !== 'IDLE' || state.archived || state.work !== actor?.workId || data.lifecycle?.deleted ||
-        state.direction !== receipt.directionRevision || receipt.directionRevision !== actor.directionRevision + 1 || input.generation !== actor.generation || input.state !== 'QUEUED' ||
+        state.direction !== receipt.directionRevision || receipt.directionRevision !== (acceptedWaitDirection(s, actor, receipt) ?? -2) + 1 || input.generation !== actor.generation || input.state !== 'QUEUED' ||
         ordinaryWaitDiagnosticInputDigest(s, input.id) !== receipt.ordinaryDiagnosticInputDigest ||
         ordinaryWaitDiagnosticDigest(s, conversation, actor, fence.assignmentIds, input.id, fence.requestLimitAssignmentIds) !== fence.digest)
         throw Error('Original diagnostic source or child evidence changed before reservation');

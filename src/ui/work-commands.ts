@@ -15,7 +15,8 @@ import { ownerActivationGuidance } from './startup-guidance.js';
 import { inspectWorkResumeEntry, workOriginLifecycle } from './work-resume-entry.js';
 import { escapeDisplayControls } from './inspection-text.js';
 import { chooseUiItem, type UiChoiceHost } from './choices.js';
-type WorkRecoveryAction = 'back' | 'more' | 'overview' | 'browse' | 'result' | 'inspect' | 'resume' | 'replan' | 'cancel-change' | 'criteria' | 'details' | 'obligations' | 'findings' | 'open' | 'restore' | 'cancel-work' | 'startup' | 'ordinary' | 'context' | 'execution' | 'resolution' | 'activation' | 'shared-work' | 'allowance-hold';
+import {developmentAllowanceSummary} from './development-allowance.js';
+type WorkRecoveryAction = 'back' | 'more' | 'overview' | 'browse' | 'result' | 'inspect' | 'resume' | 'replan' | 'cancel-change' | 'criteria' | 'details' | 'obligations' | 'findings' | 'open' | 'restore' | 'cancel-work' | 'startup' | 'ordinary' | 'context' | 'execution' | 'resolution' | 'activation' | 'shared-work' | 'allowance-hold' | 'development-policy';
 /** Bind the choice to the displayed subject and action routing; detailed evidence has its own guards. */
 const workMenuSource = (work: ReturnType<Controller['inspectWorkRecovery']>) => [
     work.workId, work.epoch, work.generation, work.sourceId, work.projectId, work.lineageRoot,
@@ -24,6 +25,13 @@ const workMenuSource = (work: ReturnType<Controller['inspectWorkRecovery']>) => 
 ];
 const workOriginScope = (work: ReturnType<Controller['inspectWorkRecovery']>) =>
     [work.workId, work.epoch, work.generation, work.sourceId, work.projectId, work.conversationId];
+// A technical-counter-only change can refresh a read-only detail view. Policy,
+// episode, diagnosis and action holds still bind the displayed choice.
+const developmentMenuSource = (view: ReturnType<Controller['inspectChangeDevelopmentAllowance']> | undefined, readOnly: boolean) => {
+    if (!view || !readOnly) return view;
+    const {fingerprint: _fingerprint, ...details} = view;
+    return details;
+};
 interface WorkHost extends ReviewPageHost, UiChoiceHost {
     controller: Controller;
     isCurrent(target: string): boolean;
@@ -135,13 +143,16 @@ export function workCommands(host: WorkHost): HostCommand[] {
                             return unavailable();
                         known = true;
                         let { work } = observed;
-                        const {origin, originOpen, originBlocked, originHeld, live, settlementHeld, allowanceHold, allowanceUnsettled, allowanceExtension, activationGuide, runtime, resumeAvailable} = observed.entry;
+                        const {origin, originOpen, originBlocked, originHeld, live, settlementHeld, allowanceHold, allowanceUnsettled, allowanceExtension, activationGuide, runtime, resumeAvailable,
+                            developmentAllowance, developmentHold} = observed.entry;
                         const routes = new Map<WorkRecoveryAction, {label:string;command:string}>();
                         if (host.execute && work.governed) {
                             if (work.recoveryHold?.kind !== 'unavailable')
                                 routes.set('inspect', {label:t('workRecovery.inspectRoute'), command:`/change inspect ${id}`});
-                            if (!live && !originHeld && work.replanKind && (!source.role || work.sourceConversationId && work.sourceConversationId !== target))
+                            if (!live && !originHeld && !developmentHold && work.replanKind && (!source.role || work.sourceConversationId && work.sourceConversationId !== target))
                                 routes.set('replan', {label:t(work.replanKind === 'verification' ? 'change.verificationReplanAction' : work.replanKind === 'scope' ? 'change.scopeReplanAction' : 'change.checkReplanAction'), command:`/change replan ${id}`});
+                            if (developmentAllowance)
+                                routes.set('development-policy', {label:locale === 'ko' ? '개발·수정 허용량 검토' : 'Review development and repair allowance', command:`/change allowance ${id}`});
                             if (resumeAvailable)
                                 routes.set('resume', {label:t('workRecovery.resumeRoute'), command:`/change resume ${id}`});
                             if (['ACTIVE', 'BLOCKED', 'INTERRUPTED', 'UNKNOWN', 'QUARANTINED'].includes(work.state))
@@ -182,6 +193,7 @@ export function workCommands(host: WorkHost): HostCommand[] {
                         else if (activationGuide && !runtime) primary = 'activation';
                         else if (work.recoveryHold?.workflowCriteriaBlocksResume) primary = available.has('criteria') ? 'criteria' : 'inspect';
                         else if (allowanceHold) primary = allowanceUnsettled ? relatedWork ? 'shared-work' : 'allowance-hold' : allowanceHold;
+                        else if (developmentHold) primary = available.has('development-policy') ? 'development-policy' : available.has('inspect') ? 'inspect' : 'details';
                         else if (work.replanKind === 'verification' && available.has('replan')) primary = 'replan';
                         else if (resumeAvailable) primary = 'resume';
                         else if (!work.governed && ['CANCELLED','INTERRUPTED'].includes(work.state) && !originBlocked)
@@ -199,6 +211,7 @@ export function workCommands(host: WorkHost): HostCommand[] {
                         const guidance = workRecoveryGuidance(work, locale, allowanceHold, live, 'work', allowanceUnsettled);
                         const originGuidance = workOriginGuidance(work, origin, originBlocked, locale);
                         const picked = await choose([title, moreOptions ? t('workRecovery.more') : request, ...(refreshMessage ? [refreshMessage] : []), ...guidance,
+                            ...(developmentAllowance ? [developmentAllowanceSummary(developmentAllowance.allowance,locale)] : developmentHold ? [developmentHold] : []),
                             ...(originGuidance ? [originGuidance] : []), t('workRecovery.nextStep',{action:available.get(primary)!})].join('\n'), visible.map(([,label])=>label));
                         refreshMessage = undefined;
                         const action = visible.find(([,label])=>label===picked)?.[0];
@@ -211,12 +224,15 @@ export function workCommands(host: WorkHost): HostCommand[] {
                         const refreshed = read();
                         if (!refreshed)
                             return unavailable();
-                        const { work: latest, entry: {origin: latestOrigin, live: latestLive, allowanceHold: latestAllowanceHold, allowanceUnsettled: latestAllowanceUnsettled, allowanceExtension: latestAllowanceExtension, runtime: latestRuntime} } = refreshed;
+                        const { work: latest, entry: {origin: latestOrigin, live: latestLive, allowanceHold: latestAllowanceHold, allowanceUnsettled: latestAllowanceUnsettled, allowanceExtension: latestAllowanceExtension, runtime: latestRuntime,
+                            developmentAllowance:latestDevelopmentAllowance,developmentHold:latestDevelopmentHold} } = refreshed;
                         if (!isDeepStrictEqual(workMenuSource(latest), workMenuSource(work)) ||
                             !isDeepStrictEqual(workOriginLifecycle(latestOrigin), workOriginLifecycle(origin)) ||
                             latestLive !== live || latestAllowanceHold !== allowanceHold ||
                             latestAllowanceUnsettled !== allowanceUnsettled ||
                             !isDeepStrictEqual(latestAllowanceExtension,allowanceExtension) ||
+                            !isDeepStrictEqual(developmentMenuSource(latestDevelopmentAllowance,['details','obligations','findings'].includes(action)),
+                                developmentMenuSource(developmentAllowance,['details','obligations','findings'].includes(action))) || latestDevelopmentHold !== developmentHold ||
                             latestRuntime !== runtime ||
                             !isDeepStrictEqual(workRecoveryGuidance(latest, locale, latestAllowanceHold, latestLive, 'work', latestAllowanceUnsettled), guidance)) {
                             refreshMessage = t('workRecovery.workChanged');
@@ -254,7 +270,9 @@ export function workCommands(host: WorkHost): HostCommand[] {
                         const route = routes.get(action);
                         if (route) {
                             const outcome = await host.execute!(route.command, target, context);
-                            if (action === 'inspect' || outcome === 'cancelled' && host.isCurrent(target)) {
+                            if (action === 'development-policy' && outcome === 'completed')
+                                showSave(locale === 'ko' ? '원본 정책을 저장했습니다. 현재 복구 동작을 별도로 검토하세요.' : 'Original policy saved. Review the current recovery action separately.');
+                            if (action === 'inspect' || action === 'development-policy' && host.isCurrent(target) || outcome === 'cancelled' && host.isCurrent(target)) {
                                 current();
                                 continue;
                             }
@@ -459,15 +477,15 @@ export function workCommands(host: WorkHost): HostCommand[] {
                             if (!isDeepStrictEqual(c.inspectWorkAllowance(id),expected)) throw Error(t('workRecovery.allowanceChanged'));
                         };
                         const allowance = expected[kind], kindLabel = t(kind === 'execution' ? 'workRecovery.executionKind' : 'workRecovery.resolutionKind');
-                        const defaultUnits = '4';
+                        const defaultUnits = '1000';
                         const entered = await host.input(
                             t('workRecovery.additional', { kind: kindLabel, available: availableWorkAllowance(allowance) }),
-                            '', t('allowance.default', { value: defaultUnits, maximum: 100 }));
+                            '', t('allowance.default', { value: defaultUnits, maximum: Number.MAX_SAFE_INTEGER - allowance.limit }));
                         fresh();
                         if (entered === undefined)
                             continue;
                         const raw = entered || defaultUnits;
-                        if (!/^(?:[1-9]|[1-9][0-9]|100)$/u.test(raw))
+                        if (!/^[1-9][0-9]*$/u.test(raw) || !Number.isSafeInteger(Number(raw)))
                             throw Error(t('workRecovery.unitsInvalid'));
                         const additional = Number(raw), limit = allowance.limit + additional;
                         if (!Number.isSafeInteger(limit)) throw Error(t('workRecovery.limitInvalid'));

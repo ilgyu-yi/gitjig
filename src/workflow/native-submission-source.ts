@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {parseUniqueJson} from './json.js';
+import {nativeRolePromptMaximum} from './role-prompt-admission.js';
 import type {NativeRoleEntry, NativeRoleMaterial, SettledNativeRole, NativeRoleSourceBinding} from './native-role-output.js';
 
 /** Explicit source proof; a provisional receipt never grants procedure standing. */
@@ -47,7 +48,7 @@ export function proveNativeSubmissionSource(entries: NativeRoleEntry[], original
     if (typeof content !== 'string' && (!Array.isArray(content) || content.some((block:any)=>block?.type !== 'text' || typeof block.text !== 'string')))
         unavailable('original input is not text-only');
     const input = typeof content === 'string' ? content : content.map((block:any)=>block.text).join('');
-    if (Buffer.byteLength(input) > 2 * 1024 * 1024 || sha(input) !== request.binding.inputDigest) unavailable('original input changed');
+    if (Buffer.byteLength(input) > nativeRolePromptMaximum(request.binding) || sha(input) !== request.binding.inputDigest) unavailable('original input changed');
     const init = initial.data.message;
     if (!Array.isArray(init.tools) || init.tools.filter((name:unknown)=>name === nativeSubmissionToolName).length !== 1 ||
         !Array.isArray(init.mcp_servers) || init.mcp_servers.filter((server:any)=>server?.name === 'custom-tools' && server.status === 'connected').length !== 1)

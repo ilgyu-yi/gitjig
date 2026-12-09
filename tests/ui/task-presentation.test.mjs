@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {activeOrdinaryWaitBranches,managedChangeCompletionNotice,taskPresentation} from '../../dist/ui/task-presentation.js';
+import {delegatedWaitStatus} from '../../dist/ui/recorded-delegated-result.js';
 
 function conversation(extra = {}) {
     return {conversationId: 'owner', label: 'Owner request', projectId: 'project', generation: 1, state: 'IDLE',
@@ -11,6 +12,49 @@ function conversation(extra = {}) {
 const present = (view, extra = {}) => taskPresentation({view, roster: [view], locale: 'en', ...extra});
 const goal = (view, state) => ({conversationId: view.conversationId, state, startedAttempts: 2, turnLimit: 8,
     nextAction: 'Wait for the owner to provide the deployment result', reason: '\x1b[31mOriginal work execution allowance exhausted\x1b[0m'});
+
+test('a current original stopped dependency shows interruption and unresolved cleanup without replacing its WAIT',()=>{
+    const owner=conversation({state:'WAITING',workId:'owner-work'}),child=conversation({conversationId:'child',workId:'child-work',parentId:'owner'});
+    const target={assignmentId:'original',conversationId:'child',workId:'child-work',state:'UNAVAILABLE',cleanupUnconfirmed:true};
+    const wait={conversationId:'owner',workId:'owner-work',generation:1,directionRevision:0,omitted:0,targets:[target]};
+    const recorded={entries:[],omitted:false,unavailable:false,directAssignmentStops:[{...target,direct:true,candidate:'present'}]};
+    const input={roster:[child],wait,recordedDelegatedResults:recorded};
+    const before=structuredClone({owner,input});
+    for(const locale of ['en','ko']){
+        const result=present(owner,{...input,locale});
+        assert.match(result.waitingStatus,locale==='en'?/Execution stopped.*cleanup unconfirmed/:/실행 중단.*정리 확인 필요/);
+        assert.equal(result.stoppedWaitStatus,result.waitingStatus);
+        assert.ok(result.navigatorSummary.startsWith(result.stoppedWaitStatus));
+        assert.ok(result.lines.some(line=>line.includes('#child')&&line.includes(result.stoppedWaitStatus)));
+        assert.equal(result.attention,true);
+    }
+    assert.deepEqual({owner,input},before,'Presentation cannot settle cleanup, clear WAIT, consume input or grant recovery');
+    assert.equal(present({...owner,inputNeeded:true},input).stoppedWaitStatus,undefined,'Owner input keeps its stronger current priority');
+    const changed=[
+        {recordedDelegatedResults:undefined},
+        {recordedDelegatedResults:{...recorded,directAssignmentStops:[]}},
+        ...['assignmentId','conversationId','workId'].map(key=>({recordedDelegatedResults:{...recorded,directAssignmentStops:[{...recorded.directAssignmentStops[0],[key]:'foreign'}]}})),
+        {wait:{...wait,generation:2}}, {wait:{...wait,directionRevision:1}}, {wait:{...wait,workId:'other'}},
+        {wait:{...wait,settlementUnconfirmed:true}}, {wait:{...wait,omitted:1}},
+        {wait:{...wait,targets:[{...target,state:'RUNNING'}]}},
+        ...['RUNNING','QUEUED','SETTLING','UNKNOWN'].map(state=>({roster:[{...child,state}]})),
+        {roster:[{...child,inputNeeded:true}]},
+        {activeChildWorks:new Set(['child-work'])},
+        {roster:[child,conversation({conversationId:'live-role',workId:'child-work',role:'challenger',state:'RUNNING'})]},
+        {waitActivities:[{workId:'child-work',state:'ACTIVE',recordedPhase:'CHECKING',activeCheck:{id:'check',phase:'running'}}]},
+    ];
+    for(const update of changed)assert.equal(present(owner,{...input,...update}).stoppedWaitStatus,undefined,JSON.stringify(update));
+    const live=conversation({conversationId:'live',workId:'live-work',state:'RUNNING'});
+    const mixed=present(owner,{...input,roster:[child,live],wait:{...wait,targets:[target,{assignmentId:'live-assignment',conversationId:'live',workId:'live-work',state:'RUNNING'}]}});
+    assert.equal(mixed.stoppedWaitStatus,undefined);
+    assert.match(mixed.waitingStatus,/1 active.*1 stopped/);
+    assert.doesNotMatch(mixed.waitingStatus,/Execution stopped/);
+    for(const workId of [null,undefined,'']){
+        const unavailable=delegatedWaitStatus({...target,workId,direct:true},'en');
+        assert.match(unavailable,/unconfirmed/i);
+        assert.doesNotMatch(unavailable,/stopped/i,'An unavailable custody fallback proves uncertainty, not stopped execution');
+    }
+});
 
 test('nested wait activity requires a current accepted branch and corroborated execution',()=>{
     const root=conversation({state:'WAITING',workId:'root-work',projectId:null});

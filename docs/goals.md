@@ -1,10 +1,10 @@
 # Goals
 
-A goal keeps an objective, observable completion criteria and a finite turn allowance on one conversation. It survives restart and compaction. It does not grant access, extend delegated work budgets or bypass repository rules. A conversation can have one unfinished goal. Creation requires an idle conversation without pending input, one to 16 criteria and a turn allowance of 1 to 1000 (default 8). Completed and cancelled goals remain inspectable.
+A goal keeps an objective, an explicit completion endpoint, observable completion criteria and a finite turn allowance on one conversation. It survives restart and compaction. It does not grant access, extend delegated work budgets or bypass repository rules. A conversation can have one unfinished goal. Creation requires an idle conversation without pending input, one to 16 criteria and a positive safe whole-number turn allowance (default 256, configurable at startup). Completed and cancelled goals remain inspectable.
 
 If starting a goal is your first request in an unnamed conversation, the conversation title uses its original accepted objective. New goal start and automatic continuation entries show a short localized line rather than internal model instructions. Your answers and the original model history are preserved. Existing names and earlier requests keep their titles. You can give the conversation a different name with `/name`.
 
-In the conversation UI, use `/goal create`. Enter the objective and one or more criteria. Choose **Save goal · 8 turns**, or **Set a custom turn allowance** to use another limit. Creation saves the goal without running a model. Select the conversation model with `/model`, then use `/goal start`. The goal runs in the background. You can switch to children, use split view and continue to read or give instructions. Each pane shows its own goal state, consumed turns and next action.
+In the conversation UI, use `/goal create`. Enter the objective and one or more criteria. Choose **Save goal · 256 turns**, or **Set a custom turn allowance** to use another limit. Before saving, explicitly choose its completion endpoint: **Response**, **Reviewed software change**, or **Landed software change**. A project conversation suggests a reviewed change; the selection remains yours. Creation saves the goal without running a model. Select the conversation model with `/model`, then use `/goal start`. The goal runs in the background. You can switch to children, use split view and continue to read or give instructions. Each pane shows its own goal state, consumed turns and next action.
 
 If the conversation cannot accept a new goal, gitjig explains why before asking for its definition. Open the existing unfinished goal, inspect retained requests or review conversation setup as offered. Back preserves the draft. Recovery does not create a goal or submit the creation command; choose creation again when ready. Completed and cancelled goals keep their details and linked work accessible during recovery.
 
@@ -24,13 +24,17 @@ For a goal that has stopped with no turns left, `/goal` shows the used and allow
 
 When an author turn or independent completion review stops, use **Inspect goal and completion evidence** to see the last recorded run diagnostic if one is available. If exactly one linked work has a pending request, choose **Open work with a pending request** directly from the goal menu. The same action remains available from its details. For several linked works, use **Inspect linked work** from the goal menu.
 
-Goal creation offers **Save goal · 8 turns**. Choose **Set a custom turn allowance** to enter a different limit. Saving keeps the goal ready for a separate Start. The optional allowance field starts empty: press Enter to use its displayed default, or type the entire number you want. It does not append your input to a prefilled default. Goal turn allowance uses whole numbers and counts admitted author and completion-review turns separately from original work/child allowances. If you enter an invalid number, correct that field without re-entering the objective or criteria; Cancel saves nothing. Extensions retain prior use and cannot take the goal above its hard total of 1000 turns. Changing the goal while a form is open requires reopening its current controls.
+Goal creation offers **Save goal · 256 turns** with the standard default. A startup override changes the displayed value. Choose **Set a custom turn allowance** to enter a different limit. Saving keeps the goal ready for a separate Start. The optional allowance field starts empty: press Enter to use its displayed default, or type the entire number you want. It does not append your input to a prefilled default. Goal turn allowance uses whole numbers and counts admitted author and completion-review turns separately from original work/child allowances. If you enter an invalid number, correct that field without re-entering the objective or criteria; Cancel saves nothing. Extensions retain prior use and must keep the resulting total within the supported safe-integer range. Changing the goal while a form is open requires reopening its current controls.
 
 If an objective, criterion or owner reason is empty or too long, correct that field without re-entering earlier answers. The field explains the problem and preserves the rejected text. Goal text fields take one line. A paste containing line breaks or tabs is refused without changing the current field; edit it or paste a valid line before submitting. Cancellation saves nothing. To revise an existing multiline definition, use `gitjig goal revise` in the command line; the one-line editor leaves that definition intact.
 
 When a settled goal asks for your input, type your answer in the same composer. **Enter answer and continue goal** saves that answer and continues the same goal within its remaining turns. It does not start a separate ordinary response or ask you to confirm that same answer again. If setup or the allowance prevents continuation, **Enter save this goal answer** preserves it and opens the goal controls. Repair or add turns separately, then use `/goal resume` to review and confirm the saved answer. Back keeps it queued. The composer shows **Goal request saved · /goal** while that sole saved request waits. Open those controls to check setup or allowance before resuming; the earlier question remains in the conversation. A changed or unavailable question keeps your draft for goal inspection. If you type more, switch conversations or close the application while the answer is being saved, the queued answer remains available through `/goal resume`; it does not interrupt the newer draft or continue automatically on reopening.
 
 ## Execution and completion
+
+The `response` endpoint uses the criteria and independent completion review. `review-ready-change` also requires an attributed current governed change with a candidate that differs from its base, passing candidate checks and a separate usable software review. `landed-change` additionally requires confirmed merged-candidate correspondence for that same current candidate; preparing a PR handoff does not satisfy it. These are minimum evidence gates; a reviewed change alone does not establish an operating application. The independent reviewer still decides whether the criteria and meaningful intended outcome were met. An endpoint choice grants no action or merge authority.
+
+Older goals without a declared endpoint keep their original evidence and results. Before another Start or Resume, choose **Choose completion endpoint** in `/goal`, or use `goal revise --endpoint` with the retained objective and criteria. Selecting only the endpoint revises the definition, preserves pending findings and consumed turns, and starts nothing. An unadmitted queued start for the previous definition remains retained as withdrawn; a separate Start admits the revised definition. Admitted original work and input retain their existing recovery path. Historical completion records are not reinterpreted as software delivery.
 
 An author turn can plan, act through existing tools, verify, ask for input or propose completion. A prose progress reply continues within the allowance. If a turn depends on a child result, the goal waits for that result before continuing. If the author finishes its turn and reports that it is waiting for an external result, check the recorded reason in `/goal` and choose **Resume this goal explicitly** when ready.
 
@@ -40,7 +44,7 @@ For a direct managed change, an existing authorized wait can deliver a recorded 
 
 Completion requires a fresh, distinct reviewer conversation with read-only tools. Application-managed goals use the reviewer override, or the originating author baseline when no override is set. Explicit external profiles keep their original model route; see [role settings](usage.md#models-and-credentials). It receives current criteria and attributed evidence. It does not receive the author's full conversation. A rejected review creates retained findings. A later clean review must explicitly account for those findings. Pending or unavailable child work, stale evidence, unresolved governed checks/reviews and owner direction changes prevent completion. Goal review does not establish merge or publication authority.
 
-The default allowance is eight admitted turns. Both author and completion-review turns count, including original WAIT continuations. An admitted turn is never refunded after cancellation, failure or restart. Each ordinary turn also has its existing provider-request bound. Child/work allowances are separate. A final author proposal without a remaining review turn produces budget exhaustion, not completion.
+The [default allowance](limits.md) can be changed at startup. Both author and completion-review turns count, including original WAIT continuations. An admitted turn is never refunded after cancellation, failure or restart. Each ordinary turn also has its existing provider-request bound. Child/work allowances are separate. A final author proposal without a remaining review turn produces budget exhaustion, not completion.
 
 | State | Meaning |
 | --- | --- |
@@ -55,6 +59,8 @@ The default allowance is eight admitted turns. Both author and completion-review
 | COMPLETED | Current evidence and a distinct settled review satisfied the criteria. |
 | CANCELLED | Goal coordination ended without a completion claim. |
 
+Cold management inspection reports a Goal left on an exited host as interrupted without changing its saved state or attempts. Normal execution startup records the valid interruption and its event together. If a Goal record or one of its retained attempts or events is unreadable, the CLI Goal list identifies the affected Goal as unavailable. Restore the original record before continuing that Goal.
+
 Normal close and crash recovery retain attempts, input, findings and consumed turns. Inspect the goal, repair any original cleanup/input problem, then explicitly resume. A project change requires finishing or cancelling the existing goal first.
 
 The conversation pane shows the recorded reason for a blocked goal. When the original work has no execution allowance left and gitjig can verify the queued goal continuation or explicitly accepted owner input, use **Review original execution allowance** in `/goal` or in the request review in `/inputs`. The work menu shows the current shared allowance and offers an explicit extension. Return to `/goal` to check whether the original request can continue.
@@ -64,7 +70,7 @@ The conversation pane shows the recorded reason for a blocked goal. When the ori
 Use an existing conversation ID. A conversation created with the low-level `conversation create` command has no selected model; select one in its UI or supply its explicit `--model-profile` for execution.
 
 ```sh
-gitjig goal create --conversation ID --objective 'Explain the observed failure' \
+gitjig goal create --endpoint response --conversation ID --objective 'Explain the observed failure' \
   --criteria '["Cause is supported by retained observations","Remedy is verified"]' \
   --turn-limit 8
 gitjig goal inspect --goal GOAL_ID
@@ -74,4 +80,18 @@ gitjig goal list
 
 Use the revision returned by inspection for run/resume, pause/cancel, revise and extend. Run/resume uses the conversation's saved application model, including reviewer preferences. An explicitly selected external profile keeps its originating route. Project execution also requires the existing explicit runtime profile. For a fresh owner goal that assigns project work and integrates to an already registered local target, run/resume accepts `--delegate-projects P --max-assignments 2 --delegate-integrations P:TARGET_ID:1 --git-binary /absolute/trusted/git`. These remain finite original owner-entry permissions, not a grant issued by goal completion.
 
-`goal resume --input INPUT_ID` acknowledges an exact pending owner input. `goal revise` takes `--objective`, `--criteria` and `--reason`. `goal extend` takes `--units` and `--reason`. `goal pause` and `goal cancel` take `--reason`. Management commands need no model or runtime and do not run pending work. Run/resume prints the final observed goal view: exit 0 means COMPLETED, exit 130 means interrupted by a signal, and exit 2 means another state, including a wait. Management commands return 0 when their requested operation succeeds.
+`goal resume --input INPUT_ID` acknowledges an exact pending owner input. `goal create` and `goal revise` require `--endpoint response|review-ready-change|landed-change`. `goal revise` also takes `--objective`, `--criteria` and `--reason`. `goal extend` takes `--units` and `--reason`. `goal pause` and `goal cancel` take `--reason`. Management commands need no model or runtime and do not run pending work. Run/resume prints the final observed goal view: exit 0 means COMPLETED, exit 130 means interrupted by a signal, and exit 2 means another state, including a wait. Management commands return 0 when their requested operation succeeds.
+
+## Continue a completed goal
+
+Use `/goal reopen` or **Reopen this completed goal** under More on the latest
+completed goal. Review its original definition, spent turns, completion reference
+and your reason, then confirm. Reopening retains that same goal and all earlier
+completion evidence. It starts no work and adds no allowance. Inspect its original
+work and choose Start separately; a new independent completion review is required.
+Reconcile pending input or unsettled original execution first. Cancelled goals and
+older goals superseded by a newer goal cannot use this action.
+
+The equivalent model-free CLI is `gitjig goal reopen --home PATH --goal ID
+--revision N --reason TEXT`. Inspect the current revision first. Existing work and
+its own governed recovery, updated-rules review and allowances remain separate.

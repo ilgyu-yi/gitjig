@@ -54,7 +54,7 @@ async function world(t, {resultDependency=false,goalTurnLimit,paused=false,inspe
         }catch(error){const message={role:'assistant',content:[],api:selected.api,provider:selected.provider,model:selected.id,usage,stopReason:'error',errorMessage:String(error),timestamp:Date.now()};stream.push({type:'error',reason:'error',error:message});stream.end(message);}})();return stream;
     }}};
     let goal;
-    if(goalTurnLimit){goal=c.createGoal({conversationId:parent,objective:'Inspect the assigned observation without inventing a report',criteria:['Keep missing report unavailable'],turnLimit:goalTurnLimit});c.startGoal({goalId:goal.goalId,expectedRevision:goal.revision,model});}
+    if(goalTurnLimit){goal=c.createGoal({endpoint:'response',conversationId:parent,objective:'Inspect the assigned observation without inventing a report',criteria:['Keep missing report unavailable'],turnLimit:goalTurnLimit});c.startGoal({goalId:goal.goalId,expectedRevision:goal.revision,model});}
     else {await c.queueConversationInput({conversationId:parent,expectedGeneration:0,text:'조사를 하나 위임하고 결과를 기다려줘.',mode:'idle'});assert.equal((await c.runConversation({conversationId:parent,model})).status,'waiting');}
     for(let n=0;n<1000&&(!childEntered||c.inspectConversation(parent).state!=='WAITING');n++)await new Promise(resolve=>setTimeout(resolve,5));
     assert.equal(childEntered,true);assert.equal(c.inspectConversation(parent).state,'WAITING');

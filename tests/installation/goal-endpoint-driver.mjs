@@ -38,7 +38,7 @@ try{
         if(commandError)throw commandError;
     }else{
     const conversation=await models.newConversation({projectId:null,choice:{kind:'managed',provider:'installed-managed',modelId:'original',thinkingLevel:'off'}});
-    const goal=c.createGoal({conversationId:conversation.conversationId,objective:'Make consumer export3 through actual governed procedures and integrate only reviewed agent delta',criteria:['Exactly one current reviewed candidate is confirmed on registered local target '+targetId,'The source project and user local edit remain unchanged; the native receiver contains only the reviewed export3 delta'],turnLimit:4});
+    const goal=c.createGoal({endpoint:'review-ready-change',conversationId:conversation.conversationId,objective:'Make consumer export3 through actual governed procedures and integrate only reviewed agent delta',criteria:['Exactly one current reviewed candidate is confirmed on registered local target '+targetId,'The source project and user local edit remain unchanged; the native receiver contains only the reviewed export3 delta'],turnLimit:4});
     assert.equal(goal.state,'READY');assert.equal(goal.startedAttempts,0);assert.equal(c.store.one('SELECT COUNT(*) n FROM runs').n,0);assert.equal(c.store.one('SELECT COUNT(*) n FROM effect_delegations').n,0);
     await fs.writeFile(output,JSON.stringify({conversation,goal,pid:process.pid,node:process.execPath},null,2),{mode:0o600});
     }

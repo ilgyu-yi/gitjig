@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import Ajv2020 from 'ajv/dist/2020.js';
-import {roleOutputSchema} from '../../dist/workflow/role-output-shape.js';
+import {legacyCheckTimeoutSchema,roleOutputSchema} from '../../dist/workflow/role-output-shape.js';
 import {roleFraming, nativeRoleFraming} from '../../dist/workflow/role-framing.js';
 import {assertDispositionEvidence, dispositionAccountingState, parseRoleOutput} from '../../dist/workflow/protocol.js';
 import {reviewResolutionInput, captureReviewResolution} from '../../dist/workflow/role-input.js';
@@ -47,8 +47,11 @@ test('undeclared review generation keeps its schema and role guidance with curre
         inactive: 'c707decdb11681ede1c64cb029d055a978084748ee5567191e63fd8119a6c778',
         active: 'a9253a033c60df728c3c0c30be4e5449f18ba2f364203035f3b571f382e9561f',
     };
-    for (const [name, input] of Object.entries({base: {}, inactive: {decisionReferences: refs, diagnosisEligibility: empty}, active: {decisionReferences: refs, diagnosisEligibility: active}}))
-        assert.equal(hash(roleOutputSchema('adjudicator', 'review-adjudication', [], input)), hashes[name]);
+    for (const [name, input] of Object.entries({base: {}, inactive: {decisionReferences: refs, diagnosisEligibility: empty}, active: {decisionReferences: refs, diagnosisEligibility: active}})) {
+        const schema=roleOutputSchema('adjudicator', 'review-adjudication', [], input);
+        assert.equal(schema.properties.acceptedPlan.properties.verification.properties.checks.items.properties.timeoutMs.maximum,2147483647);
+        assert.equal(hash(legacyCheckTimeoutSchema(schema)),hashes[name]);
+    }
     const framing = roleFraming('adjudicator', {requirements: [], contracts: 'Actual requirements', sources: [], context: {stage: 'review-adjudication'}}, true);
     assert.equal(hash(roleRecipeGuidance(framing.systemPrompt)), '72b8e39241f65be66a1a7e579388ef67d27b5e9425b44033e9011b43cbc3167a');
     assert.equal(hash(framing.prompt), 'fcbeb200b1faca9264f19bf4411ed397be74efcfcfc830d35209a3b0a90d70c6');

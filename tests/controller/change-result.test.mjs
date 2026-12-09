@@ -219,6 +219,32 @@ test('healthy active inspection keeps ordinary stage and next action', async t =
     assert.deepEqual(ledger(f.c), before);
 });
 
+test('retained implementation allowance hold separates recorded stage and current next action', async t => {
+    const f = await registryWorld(t, 'change-implementation-allowance-'), workId = f.works[0].workId;
+    const work = f.c.store.one('SELECT * FROM works WHERE id=?', workId);
+    const recorded = 'Extend retained execution allowance; explicit resume implementChange';
+    f.c.store.run("UPDATE change_state SET phase='PLAN_READY',data=json_set(data,'$.nextAction',?,'$.blocked',json(?)) WHERE work=?",
+        recorded, JSON.stringify(['Execution allowance exhausted']), workId);
+    f.c.store.run("UPDATE budgets SET consumed=lim WHERE lineage=? AND kind='execution'", work.lineage);
+    const before = ledger(f.c);
+    const exhausted = f.c.inspectChange(workId);
+    assert.equal(exhausted.recordedNextAction, recorded);
+    assert.ok(exhausted.nextAction.includes('/work '+workId));
+    assert.match(exhausted.nextAction, /Extend shared execution allowance/);
+    assert.ok(exhausted.nextAction.includes('change resume --work '+workId));
+    assert.doesNotMatch(exhausted.nextAction, /implementChange/);
+    assert.equal(f.c.inspectChangeResult(workId).nextAction, exhausted.nextAction);
+    assert.equal(f.c.inspectWorkRecovery(workId).nextAction, exhausted.nextAction);
+    assert.deepEqual(ledger(f.c), before);
+    await f.c.extendExecutionAllowance({workId,additional:4,reason:'Continue original controlled work'});
+    const available = f.c.inspectChange(workId);
+    assert.equal(available.recordedNextAction, recorded);
+    assert.equal(available.execution.consumed, exhausted.execution.consumed);
+    assert.equal(available.execution.limit, exhausted.execution.limit + 4);
+    assert.ok(available.nextAction.includes('change resume --work '+workId));
+    assert.doesNotMatch(available.nextAction, /Extend shared execution allowance|implementChange/);
+});
+
 async function failedPlanning(t,role='planner') {
     const f=await registryWorld(t,'planning-producer-guidance-'),workId=f.works[0].workId;
     return {...f,...seedPlanningFailure(f.c,workId,role)};
@@ -268,7 +294,9 @@ for(const [label,change]of[
     ['later complete producer',f=>{f.c.store.run('INSERT INTO role_launches VALUES(?,?,?,?,?,?,?,?)','later-role',f.workId,f.run,'adjudicator',1,'COMPLETE','none',JSON.stringify({stage:'planning-adjudication'}));}],
 ])test('planning inspection does not borrow '+label,async t=>{
     const f=await failedPlanning(t);change(f);const before=ledger(f.c),view=f.c.inspectChange(f.workId);
-    assert.match(view.nextAction,/Inspect original planning blockers/);assert.doesNotMatch(view.nextAction,/original planning role failed-planner|corrected verification cases|owner clarification/);
+    assert.match(view.nextAction,/inspect (?:the )?original planning blockers/i);
+    assert.ok(view.nextAction.includes('change inspect --work ' + f.workId));
+    assert.doesNotMatch(view.nextAction,/original planning role failed-planner|corrected verification cases|owner clarification/);
     assert.equal(view.planningFailure,undefined);assert.equal(f.c.inspectChangeActivity(f.workId).recordedPlanningFailure,undefined);
     assert.deepEqual(ledger(f.c),before);
 });

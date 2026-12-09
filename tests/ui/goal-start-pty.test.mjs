@@ -36,7 +36,7 @@ async function setup(t, locale, action) {
         conversation = controller.createConversation().conversationId;
         controller.setConversationView({selectedId: conversation});
         controller.setConversationLanguage({conversationId: conversation, expectedGeneration: 0, expectedRevision: 0, replyLanguage: locale});
-        const goal = controller.createGoal({conversationId: conversation, objective, criteria: ['Verify the retained owner outcome'], turnLimit: 5});
+        const goal = controller.createGoal({endpoint:'response',conversationId: conversation, objective, criteria: ['Verify the retained owner outcome'], turnLimit: 5});
         if (action === 'resume') {
             await controller.pauseGoal({goalId: goal.goalId, expectedRevision: goal.revision, reason: 'Held by original owner'});
             const input = await controller.queueConversationInput({conversationId: conversation, expectedGeneration: 0, text: originalRequest, mode: 'idle'});

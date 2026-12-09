@@ -1,0 +1,157 @@
+import {createHash} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
+import type {SessionManager} from '@earendil-works/pi-coding-agent';
+import type {SourceExposure, RoleObservation} from './types.js';
+
+const profileType='gitjig.source-read-observation-profile/v1';
+const censusType='gitjig.source-read-observation-census/v1';
+const referenceKind='authenticated-native-source-read/v1';
+const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const textHash=(value:string)=>createHash('sha256').update(value).digest('hex');
+const object=(value:any)=>!!value&&typeof value==='object'&&!Array.isArray(value);
+const exact=(value:any,keys:readonly string[])=>object(value)&&Object.keys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
+const identity=(value:any)=>typeof value==='string'&&value.length>0&&value.length<=4096;
+const sha=(value:any)=>typeof value==='string'&&/^[a-f0-9]{64}$/u.test(value);
+function fail():never {throw Error('SOURCE_READ_OBSERVATION_UNAVAILABLE: original authenticated Read correspondence unavailable');}
+type Entry={id:string;parentId?:string|null;type:string;customType?:string;data?:any;message?:any};
+type Args={path:string;offset?:number;limit?:number};
+export type SourceReadProof={kind:'registered-input';receiptEntryId:string;receipt:any}|{kind:'project-source';exposures:SourceExposure[]};
+type Reference={version:1;id:string;launchId:string;sessionId:string;callEntryId:string;toolCallId:string;args:Args;resultSha256:string;resultBytes:number;renderedSha256:string;renderedBytes:number;proof:SourceReadProof};
+const custom=(entry:Entry|undefined,type:string)=>entry?.type==='custom'&&entry.customType===type;
+function readArgs(value:any):Args|null {
+    if(!object(value)||Object.keys(value).some(key=>!['path','offset','limit'].includes(key))||!identity(value.path))return null;
+    for(const key of ['offset','limit'])if(Object.hasOwn(value,key)&&(!Number.isSafeInteger(value[key])||value[key]<1))return null;
+    return {path:value.path,...(Object.hasOwn(value,'offset')?{offset:value.offset}:{}),...(Object.hasOwn(value,'limit')?{limit:value.limit}:{})};
+}
+/** This is an exact public SDK transport shape, not a regenerated renderer. */
+function rendered(value:any):{text:string;hash:string;bytes:number}|null {
+    if(!(exact(value,['content','structuredContent'])||exact(value,['content','structuredContent','details'])&&value.details===undefined)||!Array.isArray(value.content)||value.content.length!==1||
+        !exact(value.content[0],['type','text'])||value.content[0].type!=='text'||typeof value.content[0].text!=='string'||
+        value.structuredContent!==value.content[0].text)return null;
+    return {text:value.structuredContent,hash:digest({content:value.content,structuredContent:value.structuredContent}),bytes:Buffer.byteLength(JSON.stringify(value))};
+}
+function bindings(proof:SourceReadProof,launch:string,call:string):boolean {
+    const range=(value:any)=>object(value)&&value.launchId===launch&&value.toolCallId===call&&Number.isSafeInteger(value.startLine)&&value.startLine>=1&&Number.isSafeInteger(value.endLine)&&value.endLine>=value.startLine&&sha(value.rangeSha256);
+    if(proof?.kind==='registered-input')return exact(proof,['kind','receiptEntryId','receipt'])&&identity(proof.receiptEntryId)&&range(proof.receipt)&&proof.receipt.boundary==='host-rendered'&&identity(proof.receipt.manifestId)&&sha(proof.receipt.sha256);
+    return proof?.kind==='project-source'&&exact(proof,['kind','exposures'])&&Array.isArray(proof.exposures)&&proof.exposures.length>0&&proof.exposures.length<=64&&proof.exposures.every(value=>range(value)&&value.producer==='read'&&['base','candidate'].includes(value.side)&&identity(value.sourceId)&&identity(value.version)&&identity(value.path)&&sha(value.sourceSha256));
+}
+function activeEntries(entries:Entry[],leaf:string):Set<string> {
+    const map=new Map(entries.filter(entry=>entry.type!=='session').map(entry=>[entry.id,entry]));
+    if(map.size!==entries.filter(entry=>entry.type!=='session').length)fail();
+    const active=new Set<string>();let cursor:string|null|undefined=leaf;
+    while(cursor){if(active.has(cursor))fail();const entry=map.get(cursor);if(!entry)fail();active.add(cursor);cursor=entry.parentId;}
+    return active;
+}
+function resolve(entries:Entry[],reference:Reference,expected:{launchId:string;sessionId:string},leaf:string):string {
+    if(!exact(reference,['version','id','launchId','sessionId','callEntryId','toolCallId','args','resultSha256','resultBytes','renderedSha256','renderedBytes','proof'])||reference.version!==1||reference.launchId!==expected.launchId||reference.sessionId!==expected.sessionId||!identity(reference.id)||!identity(reference.callEntryId)||!identity(reference.toolCallId)||!readArgs(reference.args)||!sha(reference.resultSha256)||!sha(reference.renderedSha256)||!Number.isSafeInteger(reference.resultBytes)||reference.resultBytes<0||reference.resultBytes>2*1024*1024||!Number.isSafeInteger(reference.renderedBytes)||reference.renderedBytes<0||!bindings(reference.proof,expected.launchId,reference.toolCallId))fail();
+    const {id,...record}=reference;if(id!==digest(record))fail();
+    const active=activeEntries(entries,leaf),callIndex=entries.findIndex(entry=>entry.id===reference.callEntryId),call=entries[callIndex];
+    const calls=(entry:Entry)=>entry.type==='message'&&entry.message?.role==='assistant'&&Array.isArray(entry.message.content)?entry.message.content.filter((part:any)=>part?.type==='toolCall'&&part.id===reference.toolCallId):[];
+    if(callIndex<0||!call||call.message?.stopReason!=='toolUse'||!active.has(call.id)||calls(call).length!==1||calls(call)[0].name!=='read'||!isDeepStrictEqual(readArgs(calls(call)[0].arguments),reference.args))fail();
+    const next=entries.findIndex((entry,index)=>index>callIndex&&calls(entry).length>0),end=next<0?entries.length:next;
+    const results=entries.slice(callIndex+1,end).filter(entry=>entry.type==='message'&&entry.message?.role==='toolResult'&&entry.message.toolCallId===reference.toolCallId);
+    if(results.length!==1||!active.has(results[0]!.id))fail();
+    const result=results[0]!,message=result.message;
+    if(message.toolName!=='read'||message.isError!==false||!Array.isArray(message.content)||message.content.length!==1||!exact(message.content[0],['type','text'])||message.content[0].type!=='text'||typeof message.content[0].text!=='string')fail();
+    const text=message.content[0].text;
+    if(textHash(text)!==reference.renderedSha256||Buffer.byteLength(text)!==reference.renderedBytes||digest({content:message.content,structuredContent:text})!==reference.resultSha256||Buffer.byteLength(JSON.stringify({content:message.content,structuredContent:text}))!==reference.resultBytes)fail();
+    const proof=reference.proof;
+    if(proof.kind==='registered-input'){
+        const receipt=entries.find(entry=>entry.id===proof.receiptEntryId);
+        if(!custom(receipt,'gitjig.role-input-evidence-read')||!isDeepStrictEqual(receipt!.data,proof.receipt)||!active.has(receipt!.id)||entries.indexOf(receipt!)<=callIndex||entries.indexOf(receipt!)>=entries.indexOf(result))fail();
+    }
+    return result.id;
+}
+
+/** Validate original persisted bodies and the complete host-sealed reference census.
+ * Old histories without this profile retain their original interpretation. */
+export function assertSourceReadObservations(entries:Entry[],expected:{launchId:string;sessionId:string;checkpointLeafId:string}):void {
+    const profiles=entries.filter(entry=>custom(entry,profileType)),seals=entries.filter(entry=>custom(entry,censusType));
+    if(!profiles.length&&!seals.length)return;
+    const headers=entries.filter(entry=>entry.type==='session');
+    if(headers.length!==1||headers[0]!.id!==expected.sessionId||profiles.length!==1||seals.length!==1)fail();
+    const profile=profiles[0]!,seal=seals[0]!,data=seal.data,active=activeEntries(entries,expected.checkpointLeafId);
+    if(!exact(profile.data,['version','launchId','sessionId'])||profile.data.version!==1||profile.data.launchId!==expected.launchId||profile.data.sessionId!==expected.sessionId||
+        !exact(data,['version','launchId','sessionId','profileEntryId','selectedFinalEntryId','references','sha256'])||data.version!==1||data.launchId!==expected.launchId||data.sessionId!==expected.sessionId||data.profileEntryId!==profile.id||!Array.isArray(data.references)||data.references.length>1024||digest(data.references)!==data.sha256||!active.has(profile.id)||!active.has(seal.id)||entries.indexOf(profile)>=entries.indexOf(seal))fail();
+    if(data.selectedFinalEntryId!==null){
+        const selected=entries.find(entry=>entry.id===data.selectedFinalEntryId);
+        if(!identity(data.selectedFinalEntryId)||selected?.type!=='message'||selected.message?.role!=='assistant'||selected.message.stopReason!=='stop'||seal.parentId!==selected.id||entries.indexOf(seal)!==entries.indexOf(selected)+1)fail();
+    }
+    const ids=new Set<string>(),tools=new Set<string>();
+    for(const item of data.references){
+        if(!exact(item,['reference','toolResultEntryId'])||ids.has(item.reference?.id)||tools.has(item.toolResultEntryId)||!identity(item.toolResultEntryId)||entries.findIndex(entry=>entry.id===item.reference?.callEntryId)<=entries.indexOf(profile))fail();
+        if(resolve(entries,item.reference,expected,expected.checkpointLeafId)!==item.toolResultEntryId||entries.findIndex(entry=>entry.id===item.toolResultEntryId)>=entries.indexOf(seal))fail();
+        ids.add(item.reference.id);tools.add(item.toolResultEntryId);
+    }
+}
+
+/** Only diagnostics are projected. Original tool/model/history bytes and exposure
+ * receipts are left untouched. No per-read native entry or second store is added. */
+export class SourceReadObservations {
+    private readonly profileEntryId:string;
+    private readonly sessionId:string;
+    private readonly pending:{reference:Reference;projected:boolean}[]=[];
+    private attempted=false;
+    private referenceBytes=0;
+    constructor(private readonly manager:SessionManager,private readonly launchId:string){
+        this.sessionId=manager.getSessionId();this.profileEntryId=manager.appendCustomEntry(profileType,{version:1,launchId,sessionId:this.sessionId});
+    }
+    capture(observation:{toolCallId:string;args:Args;result:unknown},proof:SourceReadProof):void {
+        const actual=rendered(observation.result),args=readArgs(observation.args),branch=this.manager.getBranch() as Entry[],call=branch.findLast(entry=>entry.type==='message'&&entry.message?.role==='assistant');
+        if(!actual||!args||!bindings(proof,this.launchId,observation.toolCallId)||!call||!Array.isArray(call.message.content))return;
+        const blocks=call.message.content.filter((part:any)=>part?.type==='toolCall'&&part.id===observation.toolCallId);
+        if(blocks.length!==1||blocks[0].name!=='read'||!isDeepStrictEqual(readArgs(blocks[0].arguments),args))return;
+        const record={version:1 as const,launchId:this.launchId,sessionId:this.sessionId,callEntryId:call.id,toolCallId:observation.toolCallId,args,resultSha256:actual.hash,resultBytes:actual.bytes,renderedSha256:textHash(actual.text),renderedBytes:Buffer.byteLength(actual.text),proof:structuredClone(proof)};
+        const reference={...record,id:digest(record)};
+        const bytes=Buffer.byteLength(JSON.stringify(reference));
+        if(this.pending.length>=1024||bytes>64*1024||this.referenceBytes+bytes+128>2*1024*1024)return;
+        this.referenceBytes+=bytes+128;
+        this.pending.push({reference,projected:false});
+    }
+    project(event:RoleObservation):RoleObservation {
+        if(event.type!=='tool_execution_end'||event.toolName!=='read'||event.isError!==false)return event;
+        const actual=rendered(event.result);if(!actual)return event;
+        const pending=this.pending.filter(value=>!value.projected&&value.reference.toolCallId===event.toolCallId&&value.reference.resultSha256===actual.hash);
+        if(pending.length!==1)return event;
+        pending[0]!.projected=true;const reference=pending[0]!.reference;
+        return {...event,result:{kind:referenceKind,referenceId:reference.id,launchId:this.launchId,sessionId:this.sessionId,toolCallId:reference.toolCallId,renderedSha256:reference.renderedSha256,renderedBytes:reference.renderedBytes}};
+    }
+    validatePersisted():void {
+        const entries=this.manager.getEntries() as Entry[],leaf=this.manager.getLeafId();
+        if(!leaf)fail();
+        for(const {reference,projected} of this.pending)if(projected)resolve(entries,reference,{launchId:this.launchId,sessionId:this.sessionId},leaf);
+    }
+    seal():void {
+        if(this.attempted)return;this.attempted=true;
+        const entries=this.manager.getEntries() as Entry[],leaf=this.manager.getLeafId();if(!leaf)fail();
+        const expected={launchId:this.launchId,sessionId:this.sessionId},references=this.pending.filter(value=>value.projected).map(({reference})=>({reference,toolResultEntryId:resolve(entries,reference,expected,leaf)}));
+        if(Buffer.byteLength(JSON.stringify(references))>2*1024*1024)fail();
+        const last=entries.at(-1);
+        const selectedFinalEntryId=last?.type==='message'&&last.message?.role==='assistant'&&last.message.stopReason==='stop'?last.id:null;
+        this.manager.appendCustomEntry(censusType,{version:1,...expected,profileEntryId:this.profileEntryId,selectedFinalEntryId,references,sha256:digest(references)});
+        assertSourceReadObservations([this.manager.getHeader()!,...this.manager.getEntries()] as Entry[],{...expected,checkpointLeafId:this.manager.getLeafId()!});
+    }
+}
+
+/** A successful new-profile role permits precisely its authenticated census tail. */
+export function assertSourceReadSelectedFinal(entries:Entry[],expected:{launchId:string;sessionId:string;checkpointLeafId:string;entryId:string}):void {
+    assertSourceReadObservations(entries,expected);
+    assertSourceReadSelectedFinalTail(entries,expected);
+}
+/** Only the final-tail relation. Callers must first authenticate the complete
+ * census for the exact launch/session/leaf; this function grants no such proof. */
+export function assertSourceReadSelectedFinalTail(entries:Entry[],expected:{checkpointLeafId:string;entryId:string}):void {
+    const profiles=entries.filter(entry=>custom(entry,profileType));
+    if(!profiles.length)return;
+    const seal=entries.find(entry=>custom(entry,censusType));
+    if(!seal||seal.id!==expected.checkpointLeafId||seal.parentId!==expected.entryId||seal.data.selectedFinalEntryId!==expected.entryId)fail();
+}
+/** Reopen the exact original public result wrapper for diagnostics. */
+export function readSourceReadObservationResult(entries:Entry[],referenceId:string,expected:{launchId:string;sessionId:string;checkpointLeafId:string}):unknown {
+    assertSourceReadObservations(entries,expected);
+    const seal=entries.find(entry=>custom(entry,censusType));
+    const items=seal?.data.references.filter((item:any)=>item.reference.id===referenceId);
+    if(items?.length!==1)fail();
+    const original=entries.find(entry=>entry.id===items[0].toolResultEntryId)!;
+    return {content:structuredClone(original.message.content),structuredContent:original.message.content[0].text};
+}

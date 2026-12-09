@@ -1,9 +1,9 @@
-import { defaultGoalTurns, goalAllowance, maximumGoalTurns } from '../controller/goal-allowance.js';
+import { configuredGoalTurns, defaultGoalTurns, goalAllowance, maximumGoalTurns } from '../controller/goal-allowance.js';
 import { goalTextIssue, goalTextLimits } from '../controller/goal-definition.js';
 import type { Controller } from '../controller/controller.js';
 import type { ConversationModelRequest, ConversationTurnResult } from '../controller/interaction-types.js';
 import { uiText, translator, type UiLocale } from './i18n.js';
-import type { GoalProgress, GoalSummary } from '../controller/goal-types.js';
+import type { GoalProgress, GoalSummary, GoalEndpoint } from '../controller/goal-types.js';
 import type { HostCommand, HostCommandOutcome, HostCommandContext } from './host-commands.js';
 import { showReviewAction, showReviewText, type ReviewPageHost } from './exact-review.js';
 import { quoteText } from './inspection-text.js';
@@ -39,7 +39,7 @@ function goalActivity(view: GoalView, conversation: ReturnType<Controller['inspe
     const terminal = ['COMPLETED', 'CANCELLED'].includes(view.state);
     // Dependency continuation can own a live runner without a RUNNING attempt.
     const coordinating = !terminal && (['ACTIVE', 'REVIEWING'].includes(view.state) || view.state === 'WAITING_DEPENDENCY' && !view.externalWait || view.attempts.some(a => a.state === 'RUNNING'));
-    const canStart = !terminal && !coordinating && view.startedAttempts < view.turnLimit && !['RUNNING', 'SETTLING', 'UNKNOWN'].includes(conversation.state);
+    const canStart = view.endpoint !== null && !terminal && !coordinating && view.startedAttempts < view.turnLimit && !['RUNNING', 'SETTLING', 'UNKNOWN'].includes(conversation.state);
     return { terminal, coordinating, canStart };
 }
 
@@ -106,6 +106,15 @@ export function goalCommands(host: GoalCommandHost): HostCommand[] {
                 currentForm();
                 return entered;
             }, initial, t('goal.textSingleLine'), value => textIssue(value,limit));
+        const endpointLabel = (endpoint: GoalEndpoint | null) => t(endpoint === 'response' ? 'goal.endpoint.response'
+            : endpoint === 'review-ready-change' ? 'goal.endpoint.reviewed' : endpoint === 'landed-change' ? 'goal.endpoint.landed' : 'goal.endpoint.undeclared');
+        const chooseEndpoint = async (old?: GoalEndpoint | null): Promise<GoalEndpoint | undefined> => {
+            const suggested = old ?? (before.projectId ? 'review-ready-change' : 'response');
+            const endpoints: GoalEndpoint[] = [suggested, ...(['response','review-ready-change','landed-change'] as const).filter(value=>value!==suggested)];
+            const chosen = await choose(t('goal.endpoint.choose'),[...endpoints.map(endpointLabel),t('goal.back')]);
+            if (!chosen || chosen === t('goal.back')) return;
+            return endpoints.find(value=>endpointLabel(value)===chosen);
+        };
         const definition = async (old?: GoalSummary, initial?: string) => {
             currentForm();
             if (old && [old.objective,...old.criteria].some(value => !acceptsSingleLineInput(value)))
@@ -133,15 +142,20 @@ export function goalCommands(host: GoalCommandHost): HostCommand[] {
                 if (action === save) break;
                 if (action !== t('goal.criteriaAdd')) throw Error(t('goal.unknownChoice'));
             } while (index < 16);
-            return {value:{objective,criteria:values},customizeAllowance};
+            const endpoint = await chooseEndpoint(old?.endpoint);
+            if (!endpoint) return;
+            return {value:{objective,criteria:values,endpoint},customizeAllowance};
         };
-        const allowanceInput = async (title: string, initial: string, maximum: number, validate: (value: number) => number) => {
+        const allowanceInput = async (title: string, initial: string, maximum: number, validate: (value: number) => number, selectedDefault?: () => number) => {
             let staged = '';
             while (true) {
                 currentForm('goal.allowanceChanged');
                 const raw = await input(title, staged, t('allowance.default', { value: initial, maximum }));
                 currentForm('goal.allowanceChanged');
                 if (raw === undefined) return;
+                // Blank means the configured default, including its validation.
+                // An explicit number can override an invalid ambient default.
+                if (!raw.trim() && selectedDefault) return validate(selectedDefault());
                 staged = raw;
                 try {
                     const selected = raw.trim() || initial;
@@ -161,7 +175,7 @@ export function goalCommands(host: GoalCommandHost): HostCommand[] {
             if (!draft)
                 return 'cancelled';
             const limit = draft.customizeAllowance
-                ? await allowanceInput(t('goal.allowanceInput'), String(defaultGoalTurns), maximumGoalTurns, goalAllowance) : defaultGoalTurns;
+                ? await allowanceInput(t('goal.allowanceInput'), String(defaultGoalTurns), maximumGoalTurns, goalAllowance, configuredGoalTurns) : configuredGoalTurns();
             if (limit === undefined)
                 return 'cancelled';
             currentForm();
@@ -268,7 +282,16 @@ export function goalCommands(host: GoalCommandHost): HostCommand[] {
             if (!setupCurrent()) throw Error(t('goal.sourceChanged'));
             return outcome;
         };
+        if (action === 'endpoint') {
+            const endpoint = await chooseEndpoint(goal.endpoint);
+            if (!endpoint) return 'cancelled';
+            unchanged();
+            controller.reviseGoal({...control,objective:goal.objective,criteria:goal.criteria,endpoint,reason:'Owner selected the explicit goal completion endpoint'});
+            host.notice(t('goal.endpoint.saved'));
+            return 'completed';
+        }
         if (action === 'start' || action === 'resume') {
+            if (goal.endpoint === null) return act('endpoint',target,'',context);
             const view = controller.inspectGoal(goal.goalId);
             const answer = action === 'resume' ? context?.submittedGoalAnswer : undefined;
             const {original, blocked} = pendingInput();
@@ -349,6 +372,30 @@ export function goalCommands(host: GoalCommandHost): HostCommand[] {
             host.notice('');
             return 'completed';
         }
+        if (action === 'reopen') {
+            const eligible = () => {
+                unchanged();
+                const now = controller.inspectGoalReopen(goal.goalId);
+                if (!now.eligible) throw Error(now.hold!);
+            };
+            eligible();
+            const reason = await textInput(t('goal.reopenReason'),'',goalTextLimits.reason);
+            if (reason === undefined) return 'cancelled';
+            eligible();
+            if (!host.show) throw Error(t('goal.reopenReviewUnavailable'));
+            const review = JSON.stringify({goalId:goal.goalId,revision:goal.revision,objective:goal.objective,
+                criteria:goal.criteria,endpoint:goal.endpoint,turnLimit:goal.turnLimit,startedAttempts:goal.startedAttempts,
+                acceptedReview:goal.acceptedReview ?? null,reason,meaning:t('goal.reopenMeaning')},null,2);
+            if (!await showReviewText({show:host.show.bind(host)},t('goal.reopen'),review,eligible,t('goal.back'),locale,
+                {next:t('review.nextPage'),finish:t('review.openConfirmation')})) return 'cancelled';
+            eligible();
+            const selected = await choose(t('goal.reopenMeaning'),[t('goal.back'),t('goal.reopenConfirm')]);
+            eligible();
+            if (selected !== t('goal.reopenConfirm')) return 'cancelled';
+            controller.reopenGoal({...control,reason});
+            host.notice(t('goal.reopenedNotice'));
+            return 'completed';
+        }
         if (action === 'pause' || action === 'cancel') {
             const stopped = await controller.pauseGoal({
                 ...control,
@@ -377,11 +424,11 @@ export function goalCommands(host: GoalCommandHost): HostCommand[] {
         if (action === 'extend') {
             const maximum = maximumGoalTurns - goal.turnLimit;
             if (maximum < 1) throw Error(t('goal.allowanceMaximum'));
-            const units = await allowanceInput(t('goal.additionalTurnsInput'), String(Math.min(4, maximum)), maximum, value => {
+            const units = await allowanceInput(t('goal.additionalTurnsInput'), String(Math.min(defaultGoalTurns, maximum)), maximum, value => {
                 const units = goalAllowance(value);
                 goalAllowance(goal.turnLimit + units);
                 return units;
-            });
+            }, () => Math.min(configuredGoalTurns(), maximum));
             if (units === undefined)
                 return 'cancelled';
             const reason = await textInput(t('goal.extensionReason'), '', goalTextLimits.reason);
@@ -422,6 +469,7 @@ export function goalCommands(host: GoalCommandHost): HostCommand[] {
                 const text = [
                     status,
                     uiText(locale, 'goal.objective', {value:view.objective}),
+                    t('goal.endpoint.current',{value:endpointLabel(view.endpoint)}),
                     t('goal.criteria'), ...view.criteria.map((value, index) => `${index + 1}. ${value}`),
                     uiText(locale, 'goal.recordedNext', {value:view.nextAction}),
                     uiText(locale, 'goal.reason', {value:view.reason}),
@@ -480,6 +528,8 @@ export function goalCommands(host: GoalCommandHost): HostCommand[] {
             if (blockedWork) routes.set(t('goal.openPendingWork'), 'pending-work');
             routes.set(t('goal.details'), 'details');
             if (terminal) {
+                if (view.state === 'COMPLETED' && observeRecovery(()=>controller.inspectGoalReopen(goal.goalId).eligible) === true)
+                    routes.set(t('goal.reopen'),'reopen');
                 if (create?.hold === null)
                     routes.set(t('goal.new'), 'create');
                 else if (create?.hold?.kind === 'inputs' && host.inputs)
@@ -490,6 +540,7 @@ export function goalCommands(host: GoalCommandHost): HostCommand[] {
                 routes.set(t('goal.pause'), 'pause');
                 routes.set(t('goal.cancel'), 'cancel');
             } else {
+                if (view.endpoint === null) routes.set(t('goal.endpoint.select'),'endpoint');
                 if (blockedInput && host.inputs) {
                     routes.set(t('goal.inspectInputs'), 'inputs');
                 } else if (canStart && !blockedInput && !exhaustedWork) {
@@ -508,7 +559,7 @@ export function goalCommands(host: GoalCommandHost): HostCommand[] {
             const exhausted = !terminal && !coordinating && view.startedAttempts >= view.turnLimit;
             const actions = new Map([...routes].map(([label,action]) => [action,label]));
             const priority = terminal ? ['inputs','work','create','creation-setup','details'] : coordinating ? ['pause','details']
-                : ['inputs','allowance','pending-work',...(exhausted ? ['extend'] : []),'runtime',
+                : ['inputs','endpoint','allowance','pending-work',...(exhausted ? ['extend'] : []),'runtime',
                     ...(needsSetup ? ['setup'] : []),'start','resume','details'];
             const primary = priority.find(action => actions.has(action))!;
             const main = [...new Set(['close',primary,'details'])];
@@ -519,6 +570,7 @@ export function goalCommands(host: GoalCommandHost): HostCommand[] {
                 : [...main,...(optional ? ['more'] : [])];
             const explain = !savedRequest && ['WAITING_DEPENDENCY', 'WAITING_INPUT', 'BLOCKED'].includes(view.state);
             const guidance = [
+                ...(view.endpoint === null ? [t('goal.endpoint.undeclared')] : []),
                 ...(terminal && create?.hold?.kind === 'inputs' ? [t('goal.createBlockedInputs')] : []),
                 ...(terminal && !create ? [t('goal.createUnavailable')] :
                     terminal && create?.hold?.kind === 'conversation' ? [t('goal.createBlockedConversation')] : []),
@@ -610,7 +662,7 @@ export function goalCommands(host: GoalCommandHost): HostCommand[] {
     return [{
             name: 'goal',
             descriptionId: 'command.description.goal',
-            argumentHint: '[create|start|resume|pause|inspect|revise|extend|cancel]',
+            argumentHint: '[create|start|resume|pause|inspect|revise|extend|reopen|cancel]',
             run: async (argument, target, context) => {
                 const match = /^\s*(\S+)(?:\s+([\s\S]*))?$/u.exec(argument);
                 return act(match?.[1] || 'inspect', target, match?.[2] ?? '', context);

@@ -38,6 +38,35 @@ test('Korean picker filters displayed text and selects stable values even with d
  for(const line of filtered.render(12))assert.ok(visibleWidth(line)<=12);
  assert.throws(()=>new HostPicker('bad',[{value:'same',label:'A'},{value:'same',label:'B'}],()=>{},()=>{},()=>8),/Duplicate picker value/);
 });
+test('long status context preserves Back and its primary action without breaking small or filtered pickers',()=>{
+ initTheme('dark',false);createNativeEditorFactory();
+ for(const locale of ['en','ko']){
+  const back=uiText(locale,'workRecovery.backToSource'),result=uiText(locale,'result.view');
+  const title='Original stopped work\n'+('Bounded original diagnostic 한국어 '.repeat(12)+'\n').repeat(8);
+  let selected;
+  const picker=new HostPicker(title,[back,'Review original recovery',result,'Other'],value=>selected=value,()=>{},()=>8,locale);
+  const shown=picker.render(55).map(stripTerminalSequences);
+  assert.ok(shown.some(line=>line.includes(back)));
+  assert.ok(shown.some(line=>line.includes(result)));
+  assert.ok(shown.some(line=>line.includes('Review original recovery')));
+  assert.ok(shown.some(line=>line.includes('…')));
+  for(const line of shown)assert.ok(visibleWidth(line)<=55);
+  picker.handleInput('\x1b[B');picker.handleInput('\x1b[B');picker.render(55);picker.handleInput('\r');assert.equal(selected,result);picker.dispose();
+  for(const rows of [1,2]){
+   const small=new HostPicker(title,[back,result],value=>selected=value,()=>{},()=>rows,locale);
+   assert.ok(small.render(55).map(stripTerminalSequences).some(line=>line.includes(back)));
+   small.handleInput('\x1b[B');
+   assert.ok(small.render(55).map(stripTerminalSequences).some(line=>line.includes(result)));
+   small.handleInput('\r');assert.equal(selected,result);small.dispose();
+  }
+  const filtered=new HostPicker(title,[back,'Exact target'],value=>selected=value,()=>{},()=>8,locale);
+  filtered.handleInput('Exact target');
+  assert.ok(filtered.render(55).map(stripTerminalSequences).some(line=>line.includes('Exact target')));
+  filtered.handleInput('\r');assert.equal(selected,'Exact target');filtered.dispose();
+  const empty=new HostPicker(title,[],()=>assert.fail('Empty picker selected a value'),()=>{},()=>1,locale);
+  assert.ok(empty.render(55).map(stripTerminalSequences).some(line=>line.includes(uiText(locale,'common.noItems'))));empty.dispose();
+ }
+});
 test('resume review displays both large available allowances in an 80-column inspection',async()=>{
  initTheme('dark',false);
  const execution=Number.MAX_SAFE_INTEGER,resolution=execution-1;

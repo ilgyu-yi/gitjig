@@ -46,7 +46,7 @@ function observer(c, goalId, { proseFirst = false, beforeStatus, afterStatus } =
 
 test('public author attempts bind one exact owner continuation event across automatic turns and a distinct public resume', { timeout: 20000 }, async t => {
     const f = await structuredAssignmentWorld(t), c = f.c;
-    const g = c.createGoal({ conversationId: f.parent, objective: 'Continue the original finite owner objective', criteria: ['Preserve source and accounting'], turnLimit: 6 });
+    const g = c.createGoal({endpoint:'response', conversationId: f.parent, objective: 'Continue the original finite owner objective', criteria: ['Preserve source and accounting'], turnLimit: 6 });
     const seen = observer(c, g.goalId, { proseFirst: true });
     c.startGoal({ goalId: g.goalId, expectedRevision: g.revision, model: seen.model });
     const first = await c.waitGoal(g.goalId);
@@ -116,7 +116,7 @@ test('current linked metadata stays distinct from its scoped original historical
 
 test('public finite extension and definition revision obtain fresh attribution only on separate Start', { timeout: 20000 }, async t => {
     const f = await structuredAssignmentWorld(t), c = f.c;
-    const g = c.createGoal({ conversationId: f.parent, objective: 'Original objective', criteria: ['Keep original accounting'], turnLimit: 3 });
+    const g = c.createGoal({endpoint:'response', conversationId: f.parent, objective: 'Original objective', criteria: ['Keep original accounting'], turnLimit: 3 });
     const seen = observer(c, g.goalId);
     const start = async goal => { c.startGoal({ goalId: goal.goalId, expectedRevision: goal.revision, model: seen.model }); return c.waitGoal(goal.goalId); };
     const first = await start(g), original = seen.records.at(-1).status.ownerContinuation;
@@ -126,7 +126,7 @@ test('public finite extension and definition revision obtain fresh attribution o
     const second = await start(extended), extensionProof = seen.records.at(-1).status.ownerContinuation;
     assert.equal(second.state, 'WAITING_INPUT', second.reason); assert.equal(extensionProof.turnLimit, 5);
     assert.notEqual(extensionProof.eventId, original.eventId); assert.equal(extensionProof.definitionHash, original.definitionHash);
-    const revised = c.reviseGoal({ goalId: g.goalId, expectedRevision: second.revision, objective: 'Separately revised objective', criteria: ['Retain spent turns and review new intent'], reason: 'Owner revised the objective explicitly' });
+    const revised = c.reviseGoal({endpoint:'response', goalId: g.goalId, expectedRevision: second.revision, objective: 'Separately revised objective', criteria: ['Retain spent turns and review new intent'], reason: 'Owner revised the objective explicitly' });
     assert.equal(revised.startedAttempts, 2);
     const third = await start(revised), revisedProof = seen.records.at(-1).status.ownerContinuation;
     assert.equal(third.state, 'WAITING_INPUT', third.reason); assert.equal(third.startedAttempts, 3);
@@ -136,7 +136,7 @@ test('public finite extension and definition revision obtain fresh attribution o
 
 test('original-format owner event remains explicitly unattributed rather than becoming a new grant', { timeout: 20000 }, async t => {
     const f = await structuredAssignmentWorld(t), c = f.c;
-    const g = c.createGoal({ conversationId: f.parent, objective: 'Retained legacy definition', criteria: ['Do not invent a historical owner proof'], turnLimit: 3 });
+    const g = c.createGoal({endpoint:'response', conversationId: f.parent, objective: 'Retained legacy definition', criteria: ['Do not invent a historical owner proof'], turnLimit: 3 });
     const originalRun = c.goalCore.h.run;
     // Controlled old-writer journal premise before native admission. No qualification app is changed.
     c.goalCore.h.run = input => {
@@ -163,7 +163,7 @@ test('original-format owner event remains explicitly unattributed rather than be
 for (const fault of ['missing-attempt-proof', 'changed-event', 'foreign-pointer', 'deleted-new-proof', 'deleted-proof-version2', 'deleted-proof-version-null', 'deleted-proof-version-missing']) {
     test('original public status refuses ' + fault + ' without admitting a replacement operation', { timeout: 20000 }, async t => {
         const f = await structuredAssignmentWorld(t), c = f.c;
-        const g = c.createGoal({ conversationId: f.parent, objective: 'Keep exact owner event provenance', criteria: ['No inferred replacement authority'], turnLimit: 3 });
+        const g = c.createGoal({endpoint:'response', conversationId: f.parent, objective: 'Keep exact owner event provenance', criteria: ['No inferred replacement authority'], turnLimit: 3 });
         let originalGoal, originalAttempt, originalEvent, before;
         const seen = observer(c, g.goalId, { beforeStatus(attempt) {
             originalGoal = c.store.one('SELECT * FROM goals WHERE id=?', g.goalId);
@@ -211,7 +211,7 @@ for (const fault of ['missing-attempt-proof', 'changed-event', 'foreign-pointer'
 test('native status bounds escaped definitions and all pending findings without a stale author-context pointer', { timeout: 20000 }, async t => {
     const f = await structuredAssignmentWorld(t), c = f.c;
     const criteria = Array.from({ length: 16 }, (_, i) => 'Criterion ' + i + ' "한\\'.repeat(240));
-    const g = c.createGoal({ conversationId: f.parent, objective: 'Inspect exact large retained definition', criteria, turnLimit: 6 });
+    const g = c.createGoal({endpoint:'response', conversationId: f.parent, objective: 'Inspect exact large retained definition', criteria, turnLimit: 6 });
     const turns = new Map(), records = []; let restoredFindings;
     const model = scripted(context => {
         const goal = c.inspectGoal(g.goalId), attempt = goal.attempts.at(-1), turn = turns.get(attempt.attemptId) ?? 0;

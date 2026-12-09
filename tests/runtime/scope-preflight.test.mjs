@@ -48,7 +48,7 @@ test('journal attempt is reported before journal open failure and keeps native u
     finally {await fs.chmod(f.options.stateRoot,0o700);}
 });
 
-for (const limits of [{}, {uid:1234, gid:2345, memoryMiB:256, cpus:1.5, pidsLimit:64, scratchMiB:32}])
+for (const limits of [{}, {uid:1234, gid:2345, memoryMiB:256, cpus:1.5, pidsLimit:64, scratchMiB:32}, {uid:1234,gid:2345,memoryMiB:131072,cpus:128,pidsLimit:8192,scratchMiB:8192}])
 test('scope uses checked runtime limits and retains post-journal failure · ' + (limits.uid ? 'explicit' : 'defaults'), async t => {
     const f = await world(t);let attempts = 0;
     await assert.rejects(createScope({...f.options,...limits}, () => {attempts++;}));
@@ -62,9 +62,9 @@ test('scope uses checked runtime limits and retains post-journal failure · ' + 
     assert.ok(create);
     for (const [flag, expected] of [
         ['--user', `${limits.uid ?? 1000}:${limits.gid ?? 1000}`],
-        ['--memory', `${limits.memoryMiB ?? 512}m`],
-        ['--cpus', String(limits.cpus ?? 1)],
-        ['--pids-limit', String(limits.pidsLimit ?? 128)],
-        ['--tmpfs', `/scratch:rw,nosuid,nodev,size=${limits.scratchMiB ?? 64}m,mode=1777`],
+        ['--memory', `${limits.memoryMiB ?? 2048}m`],
+        ['--cpus', String(limits.cpus ?? 2)],
+        ['--pids-limit', String(limits.pidsLimit ?? 1024)],
+        ['--tmpfs', `/scratch:rw,nosuid,nodev,size=${limits.scratchMiB ?? 1024}m,mode=1777`],
     ]) assert.equal(create[create.indexOf(flag) + 1], expected);
 });

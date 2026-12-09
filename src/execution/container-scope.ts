@@ -1,3 +1,4 @@
+import {maximumReadBytes, maximumTimerMs} from '../app/operational-limits.js';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -6,7 +7,7 @@ import os from 'node:os';
 import { captureProjectExecutionContext, type ProjectExecutionContext } from './project-context.js';
 import { dockerEnvironment } from './docker-environment.js';
 import { classifyCreateRejection, MissingDockerContextError, validCreateRejectionEvidence, type CreateRejectionEvidence } from './create-rejection.js';
-import { finiteRuntimeNumber as finite, resolveRuntimeProfile, trustedDockerBinary, trustedDockerConfiguration, type RuntimeProfile } from './runtime-profile.js';
+import { runtimeDefaults, maximumRuntimeOutputBytes, finiteRuntimeNumber as finite, resolveRuntimeProfile, trustedDockerBinary, trustedDockerConfiguration, type RuntimeProfile } from './runtime-profile.js';
 export { trustedDockerBinary, trustedDockerConfiguration, validateRuntimeProfile } from './runtime-profile.js';
 export interface ScopeConfig extends RuntimeProfile {
     workRoot: string;
@@ -232,8 +233,8 @@ class NativeExecutableNotStartedError extends Error {
     }
 }
 async function processRun(binary: string, args: string[], options: RunOptions = {}): Promise<ExecutionResult> {
-    const timeout = finite(options.timeoutMs ?? 15000, 1, 3600000, 'timeout');
-    const limit = finite(options.limit ?? 2 * 1024 * 1024, 1024, 32 * 1024 * 1024, 'output limit');
+    const timeout = finite(options.timeoutMs ?? 15000, 1, maximumTimerMs, 'timeout');
+    const limit = finite(options.limit ?? runtimeDefaults.maxOutputBytes, 1024, maximumRuntimeOutputBytes, 'output limit');
     if (process.platform === 'win32')
         throw Error('Native Windows process-group ownership unavailable');
     return new Promise((resolve, reject) => {
@@ -409,8 +410,8 @@ export class ContainerScope {
         if (typeof command !== 'string')
             throw new Error('Shell command must be a string');
         const opts: RunOptions = {
-            timeoutMs: finite(options.timeoutMs ?? this.config.defaultTimeoutMs ?? 60000, 1, 3600000, 'timeout (milliseconds; expected 1..3600000)'),
-            limit: finite(this.config.maxOutputBytes ?? 2 * 1024 * 1024, 1024, 32 * 1024 * 1024, 'output limit'),
+            timeoutMs: finite(options.timeoutMs ?? this.config.defaultTimeoutMs ?? runtimeDefaults.defaultTimeoutMs, 1, maximumTimerMs, 'timeout (milliseconds)'),
+            limit: finite(this.config.maxOutputBytes ?? runtimeDefaults.maxOutputBytes, 1024, maximumRuntimeOutputBytes, 'output limit'),
         };
         const args = ['exec', '--env', 'GIT_OPTIONAL_LOCKS=0',
             '--env', 'GIT_CONFIG_COUNT=1', '--env', 'GIT_CONFIG_KEY_0=diff.autoRefreshIndex', '--env', 'GIT_CONFIG_VALUE_0=false',
@@ -473,7 +474,7 @@ export class ContainerScope {
             onData: (data: Buffer) => void;
         } = { cwd, onData: options.onData };
         if (options.timeout !== undefined)
-            opts.timeoutMs = finite(options.timeout * 1000, 1, 3600000, 'bash timeout (seconds; expected 0.001..3600)');
+            opts.timeoutMs = finite(options.timeout * 1000, 1, maximumTimerMs, 'bash timeout (seconds)');
         if (options.signal)
             opts.signal = options.signal;
         return { exitCode: (await this.execute(command, opts)).exitCode };
@@ -508,7 +509,7 @@ export class ContainerScope {
     async readFile(file: string, options: {
         maxBytes: number;
         signal?: AbortSignal;
-    }) { const max = finite(options.maxBytes, 1, 16 * 1024 * 1024, 'read limit'); const result = await this.io({ op: 'read', path: this.mapped(file), maxBytes: max }, options.signal, Math.max(1024, Math.ceil(max * 4 / 3) + 1024)); return Buffer.from(result.data, 'base64'); }
+    }) { const max = finite(options.maxBytes, 1, maximumReadBytes, 'read limit'); const result = await this.io({ op: 'read', path: this.mapped(file), maxBytes: max }, options.signal, Math.max(1024, Math.ceil(max * 4 / 3) + 1024)); return Buffer.from(result.data, 'base64'); }
     async access(file: string, mode: 'read' | 'read-write', signal?: AbortSignal) { await this.io({ op: 'access', path: this.mapped(file), mode }, signal); }
     async writeFile(file: string, content: Buffer | string, signal?: AbortSignal) { const data = Buffer.from(content); if (data.length > 16 * 1024 * 1024)
         throw new Error('write exceeds limit'); await this.io({ op: 'write', path: this.mapped(file), data: data.toString('base64') }, signal); }
@@ -602,12 +603,11 @@ export async function createScope(config: ScopeConfig, onCreationJournalAttempt?
     const { uid, gid, memoryMiB: memory, cpus, pidsLimit: pids, scratchMiB: scratch } = limits;
     // A bind carries existing socket/device inodes too: network-none alone does not
     // prevent an AF_UNIX relay through an ordinary project directory.
-    let scanned = 0;
     async function validateBindTree(root: string): Promise<void> {
+        config.signal?.throwIfAborted();
         const directory = await fs.opendir(root);
         for await (const entry of directory) {
-            if (++scanned > 100000)
-                throw new Error('bound input population exceeds initial profile');
+            config.signal?.throwIfAborted();
             const candidate = path.join(root, entry.name), stat = await fs.lstat(candidate);
             if (stat.isSymbolicLink() || stat.isFile())
                 continue;
@@ -627,9 +627,8 @@ export async function createScope(config: ScopeConfig, onCreationJournalAttempt?
     mount(workRoot, '/work', projectReadOnly);
     if (inputRoot)
         mount(inputRoot, '/input', true);
-    let entries = 0;
-    async function validateProtected(target: string, root: string): Promise<void> { if (++entries > 10000)
-        throw new Error('protected population exceeds initial profile'); const stat = await fs.lstat(target); if (stat.isSymbolicLink()) {
+    async function validateProtected(target: string, root: string): Promise<void> {
+        config.signal?.throwIfAborted(); const stat = await fs.lstat(target); if (stat.isSymbolicLink()) {
         const resolved = await fs.realpath(target);
         if (!inside(resolved, root))
             throw new Error('protected subtree outward symlink unsupported');

@@ -8,6 +8,8 @@ import { wireResponse } from '../pi/provider-wire-fixture.mjs';
 import { goalCommands } from '../../dist/ui/goal-commands.js';
 import { uiText } from '../../dist/ui/i18n.js';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
 
 // Real original SDK codec, tool dispatch, ordinary admission and cleanup. No service.
 test('durable goals use original turns, fresh strict review and finite owner controls', { timeout: 60000 }, async t => {
@@ -21,7 +23,7 @@ test('durable goals use original turns, fresh strict review and finite owner con
     assert.equal(String(url), 'https://openrouter.ai/api/v1/chat/completions');
     assert.equal(new Headers(init.headers).get('authorization'), 'Bearer DUMMY-GOAL-ONLY');
     const body = JSON.parse(init.body); requests.push(body);
-    assert.ok(requests.length <= 50, 'finite total request cap');
+    assert.ok(requests.length <= 64, 'finite total request cap for the declared original and reopened turns');
     assert.ok(script.length, 'no undeclared provider request');
     const response = script.shift();
     if (typeof response === 'function') return response(body, init);
@@ -30,12 +32,12 @@ test('durable goals use original turns, fresh strict review and finite owner con
   const progress = (disposition = 'propose-completion', resultIds = []) => ({ tool: { name: 'goal_progress', arguments: { disposition, plan: 'Verify the answer', nextAction: 'Assess evidence', reason: 'Synthetic observable result', resultIds } } });
   const verdict = (value = 'pass', findings = [], resolvedFindingIds = []) => ({ tool: { name: 'goal_review', arguments: { verdict: value, reason: 'Independent criterion assessment', findings, resolvedFindingIds } } });
   const reply = { text: 'SYNTHETIC settled answer' };
-  const goal = (limit = 8) => c.createGoal({ conversationId: c.createConversation().conversationId, objective: 'Explain a fixture result', criteria: ['Answer explains the observed fixture result'], turnLimit: limit });
+  const goal = (limit = 8) => c.createGoal({endpoint:'response', conversationId: c.createConversation().conversationId, objective: 'Explain a fixture result', criteria: ['Answer explains the observed fixture result'], turnLimit: limit });
   const run = async g => { c.startGoal({ goalId: g.goalId, expectedRevision: g.revision, model: await selectControllerModel(profile, c) }); return c.waitGoal(g.goalId); };
   try {
     c = await openController({ installationHome: home }); process.env.TMPDIR = path.join(home, 'artifacts');
     await t.test('Korean goal retains human language across English automatic continuation while strict review stays internal English',async()=>{
-      const objective='검증된 결과를 한국어로 설명해줘.',g=c.createGoal({conversationId:c.createConversation().conversationId,objective,criteria:['Answer describes the observed result'],turnLimit:6});
+      const objective='검증된 결과를 한국어로 설명해줘.',g=c.createGoal({endpoint:'response',conversationId:c.createConversation().conversationId,objective,criteria:['Answer describes the observed result'],turnLimit:6});
       const ownerPolicy=body=>{const system=body.messages.filter(m=>m.role==='system').map(m=>m.content).join('\n');assert.match(system,/English is mandatory/);assert.match(system,/Conversation language:/);assert.match(system,/Generated English goal\/dependency continuations/);assert.ok(system.includes(objective));};
       script=[body=>{ownerPolicy(body);assert.deepEqual(c.inspectGoalCreation(g.conversationId),{hold:{kind:'goal',goalId:g.goalId}});return wireResponse('openai-completions',body.model,{text:'진행 상황을 확인하고 있습니다.'});},body=>{ownerPolicy(body);return wireResponse('openai-completions',body.model,progress());},{text:'검증된 결과를 설명합니다.'},body=>{
         const system=body.messages.filter(m=>m.role==='system').map(m=>m.content).join('\n');assert.match(system,/Internal audience:/);assert.ok(!system.includes('Conversation language:'));return wireResponse('openai-completions',body.model,verdict());
@@ -116,7 +118,7 @@ test('durable goals use original turns, fresh strict review and finite owner con
       // Controlled scheduling seam only: retain the exact result of original evidence().
       // No source, evidence or verdict is supplied by this wrapper.
       const core = c.goalCore, evidence = core.evidence.bind(core);
-      core.evidence = async a => { const value = await evidence(a); const view = c.inspectGoal(g.goalId); if (view.state === 'REVIEWING' && view.attempts.at(-1)?.state === 'SETTLED') { entered(); await held; } return value; };
+      core.evidence = async (...args) => { const value = await evidence(...args); const view = c.inspectGoal(g.goalId); if (view.state === 'REVIEWING' && view.attempts.at(-1)?.state === 'SETTLED') { entered(); await held; } return value; };
       try {
         script = [progress(), reply, verdict(), reply]; c.startGoal({ goalId: g.goalId, expectedRevision: g.revision, model: await selectControllerModel(profile, c) }); await ready;
         const view = c.inspectGoal(g.goalId), reviewer = c.inspectConversation(view.reviewConversationId), ownerDirection = c.inspectConversation(g.conversationId).directionRevision;
@@ -179,12 +181,34 @@ test('durable goals use original turns, fresh strict review and finite owner con
       const after=await c.waitGoal(g.goalId);assert.equal(after.state,'COMPLETED',after.reason);assert.equal(after.startedAttempts,3);
       assert.equal(after.attempts[0].runId,attempt.runId);assert.equal(script.length,0);passed++;
     });
+    await t.test('explicit reopening retains actual completion history and requires a new author and distinct review on the same Goal',async()=>{
+      const g=goal();script=[progress(),reply,verdict(),reply];
+      const completed=await run(g);assert.equal(completed.state,'COMPLETED',completed.reason);
+      const beforeRow=c.store.one('SELECT * FROM goals WHERE id=?',g.goalId),previousEvents=completed.events,
+        preserved=Object.fromEntries(['goal_attempts','goal_reviews','runs','sources','conversation_results'].map(table=>[table,c.store.all('SELECT * FROM '+table+' ORDER BY rowid')])),count=requests.length;
+      await c.close();
+      const entry=process.env.GITJIG_TEST_CLI_ENTRY??path.resolve('dist/cli/entry.js');
+      const reopened=JSON.parse((await promisify(execFile)(process.execPath,['--import',path.resolve('tests/cli/no-sdk-loader.mjs'),entry,'goal','reopen','--home',home,'--goal',g.goalId,'--revision',String(completed.revision),'--reason','Owner continues the same original objective after additional development'],{timeout:5000,env:{...process.env,HOME:root,TMPDIR:root,NODE_OPTIONS:'',NODE_PATH:''}})).stdout);
+      c=await openController({installationHome:home});
+      assert.equal(reopened.state,'READY');assert.equal(reopened.goalId,g.goalId);assert.equal(reopened.revision,completed.revision+1);
+      assert.equal(reopened.startedAttempts,completed.startedAttempts);assert.equal(reopened.turnLimit,completed.turnLimit);
+      assert.equal(reopened.objective,completed.objective);assert.deepEqual(reopened.criteria,completed.criteria);assert.deepEqual(reopened.findings,completed.findings);
+      assert.deepEqual(reopened.attempts,completed.attempts);assert.deepEqual(reopened.events.slice(0,previousEvents.length),previousEvents);assert.equal(reopened.acceptedReview,undefined);
+      const event=reopened.events.find(e=>e.kind==='owner-reopen');assert.equal(event.data.previousData,beforeRow.data);assert.equal(JSON.parse(event.data.previousData).acceptedReview.runId,completed.acceptedReview.runId);
+      for(const [table,rows]of Object.entries(preserved))assert.deepEqual(c.store.all('SELECT * FROM '+table+' ORDER BY rowid'),rows);
+      assert.equal(requests.length,count,'Reopening starts no execution');
+      await c.close();c=await openController({installationHome:home});assert.equal(c.inspectGoal(g.goalId).state,'READY');
+      script=[progress(),reply,verdict(),reply];const fresh=await run(c.inspectGoal(g.goalId));assert.equal(fresh.state,'COMPLETED',fresh.reason);
+      assert.equal(fresh.startedAttempts,completed.startedAttempts+2);assert.deepEqual(fresh.attempts.slice(0,completed.attempts.length),completed.attempts);
+      assert.notEqual(fresh.acceptedReview.runId,completed.acceptedReview.runId);assert.notEqual(fresh.reviewConversationId,completed.reviewConversationId);
+      assert.equal(script.length,0);passed++;
+    });
     await t.test('normal close retains unstarted goals; management reopening does not dispatch', async () => {
       const g = goal(); await c.close(); c = await openController({ installationHome: home, managementOnly: true });
       const result = c.inspectGoal(g.goalId); assert.equal(result.state, 'READY'); assert.equal(result.startedAttempts, 0);
-      assert.throws(() => c.createGoal({ conversationId: g.conversationId, objective: 'duplicate', criteria: ['duplicate'] }), /without an unfinished goal/); passed++;
+      assert.throws(() => c.createGoal({endpoint:'response', conversationId: g.conversationId, objective: 'duplicate', criteria: ['duplicate'] }), /without an unfinished goal/); passed++;
     });
-    assert.equal(passed, 11, 'all selected causal cases passed');
+    assert.equal(passed, 12, 'all selected causal cases passed');
     success = true;
   } finally {
     await c?.close(); globalThis.fetch = oldFetch;

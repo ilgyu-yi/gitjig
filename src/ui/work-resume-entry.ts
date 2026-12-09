@@ -17,7 +17,18 @@ export function inspectWorkResumeEntry(controller: Controller, work: ReturnType<
     const originBlocked = !!work.conversationId && !originOpen;
     const originHeld = !!work.sourceConversationId && originBlocked;
     const live = work.governed && controller.hasLiveChangeOperation(work.workId);
-    const settlementHeld = isWorkSettlementUnconfirmed(work.state) || work.recoveryHold?.kind === 'settlement';
+    let developmentAllowance: ReturnType<Controller['inspectChangeDevelopmentAllowance']> | undefined;
+    let developmentHold: string | undefined;
+    if (work.governed) {
+        try {
+            developmentAllowance = controller.inspectChangeDevelopmentAllowance(work.workId);
+            developmentHold = developmentAllowance.allowance.hold ?? undefined;
+        } catch {
+            developmentHold = 'Original development allowance is unavailable; inspect this original work before execution';
+        }
+    }
+    const settlementHeld = isWorkSettlementUnconfirmed(work.state) || work.recoveryHold?.kind === 'settlement' ||
+        developmentAllowance?.allowance.activity === 'unconfirmed';
     const eligible = canExecute && work.governed && !settlementHeld && work.recoveryHold?.kind !== 'unavailable' &&
         !work.recoveryHold?.workflowCriteriaBlocksResume &&
         (['ACTIVE', 'BLOCKED', 'INTERRUPTED', 'CANCELLED'].includes(work.state) ||
@@ -31,6 +42,7 @@ export function inspectWorkResumeEntry(controller: Controller, work: ReturnType<
     const allowanceUnsettled = !!allowanceExtension?.unsettled;
     const activationGuide = !live && !settlementHeld && work.activationPending && ['ACTIVE', 'INTERRUPTED', 'CANCELLED'].includes(work.state);
     const runtime = activationGuide ? controller.options.runtimeProfile : undefined;
-    const resumeAvailable = eligible && !live && !originHeld && !allowanceHold && (!activationGuide || !!runtime);
-    return { origin, originOpen, originBlocked, originHeld, live, settlementHeld, allowanceHold, allowanceUnsettled, allowanceExtension, activationGuide, runtime, resumeAvailable };
+    const resumeAvailable = eligible && !live && !originHeld && !allowanceHold && !developmentHold && (!activationGuide || !!runtime);
+    return { origin, originOpen, originBlocked, originHeld, live, settlementHeld, allowanceHold, allowanceUnsettled, allowanceExtension,
+        activationGuide, runtime, resumeAvailable, developmentAllowance, developmentHold };
 }

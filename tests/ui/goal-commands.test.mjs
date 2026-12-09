@@ -7,6 +7,7 @@ import path from 'node:path';
 import {openController} from '../../dist/controller/index.js';
 import {goalCommands} from '../../dist/ui/goal-commands.js';
 import {uiText} from '../../dist/ui/i18n.js';
+import {defaultGoalTurns,maximumGoalTurns} from '../../dist/controller/goal-allowance.js';
 
 async function world(t, state = 'READY', used = 0, projectId) {
     const root = await temporaryDirectory('goal-command');
@@ -17,7 +18,7 @@ async function world(t, state = 'READY', used = 0, projectId) {
         await c.registerProject({id:projectId,sourceRoot:project});
     }
     const cid = c.createConversation({projectId}).conversationId;
-    const goal = c.createGoal({conversationId:cid, objective:'Preserve the owner objective 한국어', criteria:['Output is recoverable','Completion is independently checked'], turnLimit:4});
+    const goal = c.createGoal({endpoint:'response',conversationId:cid, objective:'Preserve the owner objective 한국어', criteria:['Output is recoverable','Completion is independently checked'], turnLimit:4});
     const row = c.store.one('SELECT data FROM goals WHERE id=?',goal.goalId);
     c.store.run('UPDATE goals SET state=?,data=? WHERE id=?',state,JSON.stringify({...JSON.parse(row.data),startedAttempts:used}),goal.goalId);
     c.setDraft({conversationId:cid,expectedRevision:0,text:'Keep this unsent draft 한국어'});
@@ -57,7 +58,7 @@ for (const change of ['draft','goal','pending input']) test('goal setup refuses 
     const f=await world(t,'PAUSED',1);let menus=0;
     await assert.rejects(command(f,{optional:true,choose:async()=>{menus++;return uiText('en','goal.setup');},readiness:async(_target,context)=>{
         if(change==='draft') f.c.setDraft({conversationId:f.cid,expectedRevision:1,text:'Newer owner draft'});
-        else if(change==='goal') f.c.reviseGoal({goalId:f.goal.goalId,expectedRevision:f.goal.revision,
+        else if(change==='goal') f.c.reviseGoal({endpoint:'response',goalId:f.goal.goalId,expectedRevision:f.goal.revision,
             objective:'New owner objective',criteria:['Preserve current decision'],reason:'Changed during setup'});
         else await f.c.queueConversationInput({conversationId:f.cid,expectedGeneration:0,text:'New pending direction',mode:'idle'});
         assert.equal(context.goalSetupCurrent(),false);return 'completed';
@@ -137,7 +138,7 @@ test('runtime setup does not reuse a changed goal after returning',async t=>{
     const f=await world(t,'READY',0,'P');let configured=0;
     const h=command(f,{choose:async()=> 'Configure execution runtime',configureRuntime:async()=>{
         configured++;
-        f.c.reviseGoal({goalId:f.goal.goalId,expectedRevision:f.goal.revision,objective:'Changed owner goal',
+        f.c.reviseGoal({endpoint:'response',goalId:f.goal.goalId,expectedRevision:f.goal.revision,objective:'Changed owner goal',
             criteria:['Observe new result'],reason:'Changed during setup'});
         return false;
     }});
@@ -175,7 +176,7 @@ for (const state of ['ACTIVE','REVIEWING','WAITING_DEPENDENCY']) test(state+' of
 for (const state of ['COMPLETED','CANCELLED']) test(state+' retains inspection and a new-goal entry without ineligible owner controls',async t=>{
     const f=await world(t,state,2), before=ledger(f.c);
     await command(f,{work:async()=>assert.fail('Terminal menu opened work'),choose:async(_title,rows)=>{
-        assert.deepEqual(rows,['Return without action','Create a new goal','Inspect goal and completion evidence']);
+        assert.deepEqual(rows,['Return without action','Create a new goal','Inspect goal and completion evidence',...(state==='COMPLETED'?['More goal options']:[])]);
         return undefined;
     }}).run('',f.cid);
     assert.deepEqual(ledger(f.c),before);
@@ -270,8 +271,8 @@ for (const locale of ['en', 'ko']) test(`blocked goal with no turns shows availa
 });
 
 test('goal at the hard limit shows evidence without offering additional turns', async t => {
-    const f = await world(t, 'BLOCKED', 1000);
-    f.c.extendGoal({goalId: f.goal.goalId, expectedRevision: f.goal.revision, units: 996, reason: 'Fixture total'});
+    const f = await world(t, 'BLOCKED', maximumGoalTurns);
+    f.c.extendGoal({goalId: f.goal.goalId, expectedRevision: f.goal.revision, units: maximumGoalTurns - 4, reason: 'Fixture total'});
     await command(f, {choose: async (title, rows) => {
         assert.match(title, /reached the maximum turn allowance/);
         assert.ok(!rows.some(row => /^(Add goal turns|Resume)/.test(row)));
@@ -382,7 +383,7 @@ for (const mode of ['open', 'close', 'changed', 'ambiguous', 'refreshed', 'revis
                 workId = undefined;
                 f.c.store.run("UPDATE goals SET state='WAITING_INPUT',data=json_set(data,'$.reason','A new current reason') WHERE id=?",f.goal.goalId);
             }
-            if (mode === 'revised') f.c.reviseGoal({goalId:f.goal.goalId,expectedRevision:f.goal.revision,objective:'New approved definition',criteria:['Keep the new owner direction'],reason:'An independent owner change'});
+            if (mode === 'revised') f.c.reviseGoal({endpoint:'response',goalId:f.goal.goalId,expectedRevision:f.goal.revision,objective:'New approved definition',criteria:['Keep the new owner direction'],reason:'An independent owner change'});
             if (mode === 'other owner') current = false;
             return 'cancelled';
         },
@@ -446,7 +447,7 @@ for(const mode of ['typed','new goal'])test('cancelled creation respects its cal
         return menus===1?rows[1]:rows[0];
     },input:async()=>{
         inputs++;
-        if(mode==='new goal') f.c.createGoal({conversationId:cid,objective:'A separately created goal',criteria:['Keep its own definition']});
+        if(mode==='new goal') f.c.createGoal({endpoint:'response',conversationId:cid,objective:'A separately created goal',criteria:['Keep its own definition']});
         return undefined;
     }}).run(mode==='typed'?'create':'',cid);
     if(mode==='new goal') {
@@ -473,7 +474,7 @@ test('source and goal revisions are rechecked after readable inspection',async t
     const f=await world(t);
     const before=f.c.inspectGoal(f.goal.goalId);
     await assert.rejects(command(f,{choose:async()=> 'Inspect goal and completion evidence',show:async()=>{
-        f.c.reviseGoal({goalId:f.goal.goalId,expectedRevision:before.revision,objective:'New owner definition',criteria:['New criterion'],reason:'Independent revision while viewing'});
+        f.c.reviseGoal({endpoint:'response',goalId:f.goal.goalId,expectedRevision:before.revision,objective:'New owner definition',criteria:['New criterion'],reason:'Independent revision while viewing'});
     }}).run('',f.cid),/Goal changed; reopen/);
     assert.equal(f.c.inspectGoal(f.goal.goalId).objective,'New owner definition');
     assert.equal(f.c.inspectGoal(f.goal.goalId).startedAttempts,0);
@@ -652,7 +653,7 @@ for(const cancel of [false,true])test('invalid goal allowance preserves the stag
  const f=await world(t);f.cid=f.c.createConversation().conversationId;
  const before=ledger(f.c),values=['Keep the exact owner objective','Observe the unchanged acceptance outcome','1.5',cancel?undefined:'6'];
  const defaults=[],notices=[];
- const outcome=await command(f,{input:async(title,value)=>{defaults.push([title,value]);return values.shift();},choose:async()=> 'Set a custom turn allowance',notice:text=>notices.push(text)}).run('create',f.cid);
+ const outcome=await command(f,{input:async(title,value)=>{defaults.push([title,value]);return values.shift();},choose:async(title)=>title===uiText('en','goal.endpoint.choose')?uiText('en','goal.endpoint.response'):'Set a custom turn allowance',notice:text=>notices.push(text)}).run('create',f.cid);
  assert.equal(outcome,cancel?'cancelled':'completed');
  assert.equal(defaults.at(-1)[1],'1.5');
  assert.ok(notices.some(text=>text.includes('whole number')));
@@ -661,11 +662,11 @@ for(const cancel of [false,true])test('invalid goal allowance preserves the stag
 });
 
 test('goal extension corrects total overflow before asking for its reason',async t=>{
- const f=await world(t);f.c.extendGoal({goalId:f.goal.goalId,expectedRevision:f.goal.revision,units:995,reason:'Bounded owner allowance'});
+ const f=await world(t);f.c.extendGoal({goalId:f.goal.goalId,expectedRevision:f.goal.revision,units:maximumGoalTurns-5,reason:'Bounded owner allowance'});
  const values=['2','1','One final completion review'],defaults=[];
  const outcome=await command(f,{input:async(title,value)=>{defaults.push([title,value]);return values.shift();}}).run('extend',f.cid);
  assert.equal(outcome,'completed');assert.equal(defaults[1][1],'2');
- assert.equal(f.c.inspectGoal(f.goal.goalId).turnLimit,1000);
+ assert.equal(f.c.inspectGoal(f.goal.goalId).turnLimit,maximumGoalTurns);
  assert.equal(f.c.inspectGoal(f.goal.goalId).startedAttempts,0);
  await command(f,{choose:async(_title,rows)=>{assert.ok(!rows.some(row=>row.startsWith('Add goal turns')));return undefined;}}).run('',f.cid);
  await assert.rejects(command(f,{input:async()=>assert.fail('Maximum allowance must not open an input')}).run('extend',f.cid),/maximum turn allowance/);
@@ -685,22 +686,23 @@ test('goal change during invalid allowance correction refuses before another for
 for(const value of ['12',''])test('numeric goal input starts empty and interprets '+JSON.stringify(value)+' independently of its default',async t=>{
  const f=await world(t);f.cid=f.c.createConversation().conversationId;
  const values=['Keep numeric owner intent','Keep the original completion criterion',value];let numeric=false;
- const result=await command(f,{choose:async()=> 'Set a custom turn allowance',input:async(title,initial,description)=>{
-  if(title.startsWith('Goal turn allowance')){numeric=true;assert.equal(initial,'');assert.match(description,/empty to use 8/);}
+ const result=await command(f,{choose:async(title)=>title===uiText('en','goal.endpoint.choose')?uiText('en','goal.endpoint.response'):'Set a custom turn allowance',input:async(title,initial,description)=>{
+  if(title.startsWith('Goal turn allowance')){numeric=true;assert.equal(initial,'');assert.match(description,new RegExp('empty to use '+defaultGoalTurns));}
   return values.shift();
  }}).run('create',f.cid);
  assert.equal(result,'completed');assert.equal(numeric,true);
- assert.equal(f.c.conversationGoal(f.cid).turnLimit,value?12:8);
+ assert.equal(f.c.conversationGoal(f.cid).turnLimit,value?12:defaultGoalTurns);
 });
 
 for(const changed of [false,true])test(`default goal save accepts its visible finite allowance without a numeric form · changed=${changed}`,async t=>{
  const f=await world(t);f.cid=f.c.createConversation().conversationId;
  const values=['Owner objective','Observable criterion'];let inputs=0;
  const run=command(f,{input:async()=>{inputs++;assert.ok(values.length,'Default save must not open a numeric input');return values.shift();},
-  choose:async(_title,rows)=>{
-   assert.equal(rows[0],'Save goal · 8 turns');
+  choose:async(title,rows)=>{
+   if(title===uiText('en','goal.endpoint.choose')){assert.ok(rows.includes(uiText('en','goal.endpoint.reviewed')));return uiText('en','goal.endpoint.response');}
+   assert.equal(rows[0],`Save goal · ${defaultGoalTurns} turns`);
    assert.ok(rows.includes('Set a custom turn allowance'));
-   if(changed)f.c.createGoal({conversationId:f.cid,objective:'Concurrent objective',criteria:['Keep concurrent intent']});
+   if(changed)f.c.createGoal({endpoint:'response',conversationId:f.cid,objective:'Concurrent objective',criteria:['Keep concurrent intent']});
    return rows[0];
   },
  }).run('create',f.cid);
@@ -708,7 +710,7 @@ for(const changed of [false,true])test(`default goal save accepts its visible fi
  else assert.equal(await run,'completed');
  assert.equal(inputs,2);
  const result=f.c.conversationGoal(f.cid);
- assert.equal(result.turnLimit,8);assert.equal(result.startedAttempts,0);assert.equal(result.state,'READY');
+ assert.equal(result.turnLimit,defaultGoalTurns);assert.equal(result.startedAttempts,0);assert.equal(result.state,'READY');
  assert.equal(result.objective,changed?'Concurrent objective':'Owner objective');
  assert.equal(f.c.store.one('SELECT COUNT(*) n FROM runs').n,0);
 });
@@ -716,8 +718,8 @@ for(const changed of [false,true])test(`default goal save accepts its visible fi
 for(const invalid of ['1e2','0x10','+12','12.0'])test('goal numeric field preserves unsupported numeric notation '+invalid,async t=>{
  const f=await world(t);f.cid=f.c.createConversation().conversationId;
  const before=ledger(f.c),values=['Owner','Observable criterion',invalid,undefined];let numericCalls=0;
- assert.equal(await command(f,{choose:async()=> 'Set a custom turn allowance',input:async(title,value)=>{
+ assert.equal(await command(f,{choose:async(title)=>title===uiText('en','goal.endpoint.choose')?uiText('en','goal.endpoint.response'):'Set a custom turn allowance',input:async(title,value)=>{
   if(title.startsWith('Goal turn allowance')&&++numericCalls===2)assert.equal(value,invalid);
   return values.shift();
- }}).run('create',f.cid),'cancelled');assert.deepEqual(ledger(f.c),before);
+ }}).run('create',f.cid),'cancelled');assert.equal(numericCalls,2,'Invalid numeric entry reaches its exact editable correction before cancellation');assert.deepEqual(ledger(f.c),before);
 });

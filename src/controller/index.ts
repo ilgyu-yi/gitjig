@@ -1,6 +1,7 @@
 export { openController, Controller } from './controller.js';
 export * from './types.js';
 export * from './change-types.js';
+export type {DevelopmentPolicy,DevelopmentAllowanceView} from './development-allowance.js';
 export type * from './interaction-types.js';
 export type * from './effect-types.js';
 export type * from './merge-types.js';

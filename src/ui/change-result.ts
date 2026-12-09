@@ -7,6 +7,7 @@ import { quoteText } from './inspection-text.js';
 import { plainTerminalText } from './chrome.js';
 import { limitedSharedAllowanceText, type ContinuationAllowanceHold } from './work-allowance-presentation.js';
 import { workflowCriteriaNextAction } from './criteria-refresh.js';
+import { changeBlockerText, changeNextAction } from '../controller/change-next-action.js';
 
 const failedChecks = (result: ChangeResultView) => [
     ...result.checks.entries.filter(check => check.status === 'fail'),
@@ -195,8 +196,8 @@ export function changeResultText(result: ChangeResultView, locale: UiLocale, fro
     const showRecovery = cancelled || !result.reviewReady && (result.blocked.length > 0 || result.blockedOmitted > 0 || !!result.modelContextFailure || !!historicalCriteriaHold);
     const criteriaHold = showRecovery ? result.workflowCriteriaHold : undefined;
     const nextAction = historicalCriteriaHold ? '' : criteriaHold ? workflowCriteriaNextAction(locale, criteriaHold, result.workId)
-        : live || cancelled || acceptedPlan && allowanceHint ? '' : plainTerminalText(result.nextAction);
-    const [recordedBlocker, ...otherBlockers] = result.blocked.map(plainTerminalText);
+        : live || cancelled || acceptedPlan && allowanceHint ? '' : plainTerminalText(changeNextAction(result.workId,result.state,result.recordedPhase,result.nextAction));
+    const [recordedBlocker, ...otherBlockers] = result.blocked.map(changeBlockerText).map(plainTerminalText);
     const firstBlocker = historicalCriteriaHold ? undefined
         : criteriaHold ? uiText(locale,`criteria.recovery.${criteriaHold}`) : recordedBlocker;
     if (criteriaHold === 'unavailable' && recordedBlocker !== undefined) otherBlockers.unshift(recordedBlocker);

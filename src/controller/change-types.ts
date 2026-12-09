@@ -10,6 +10,7 @@ import type { CheckOutputProblemCounts } from './check-cases.js';
 import type { BudgetView } from './work-recovery.js';
 import type { RolePresentationStage } from './interaction-types.js';
 import type { RuntimeProfile } from './types.js';
+import type { DevelopmentAllowanceView } from './development-allowance.js';
 type RecordedCheckOutputIssue = Exclude<keyof CheckOutputProblemCounts, 'assertion-roster-size' | 'case-roster-size'>;
 export type WorkflowCriteriaHold = 'changed' | 'unavailable';
 /** Controller-linked display attribution, never permission to resume. */
@@ -117,11 +118,16 @@ export interface VerificationEvidenceView {
     }[];
 }
 export interface ChangeView {
+    developmentAllowance: DevelopmentAllowanceView;
     ownerActivation: 'pending' | 'complete' | 'not-recorded';
     workId: string;
     /** Current work state, separate from the retained procedure stage. */
     state: string;
     recordedPhase: string;
+    /** Original stored diagnostic; internal selectors are not executable CLI actions. */
+    recordedNextAction?: string;
+    /** Exact historical blockers when current guidance uses a supported projection. */
+    recordedBlocked?: string[];
     phase: string;
     epoch: number;
     baseVersion: string | null;
@@ -230,6 +236,7 @@ export interface ChangeResultOptions {
 }
 
 export interface ChangeResultView {
+    developmentAllowance?: DevelopmentAllowanceView;
     workId: string;
     projectId: string;
     request: string;
@@ -254,6 +261,8 @@ export interface ChangeResultView {
     replanKind?: 'scope' | 'check' | 'verification';
     blocked: string[];
     blockedOmitted: number;
+    /** Historical diagnostic evidence, never the current action instructions. */
+    recordedBlocked?: string[];
     sharedAllowance?: { execution: BudgetView; resolution: BudgetView };
     pendingFindings?: number;
     nextAction: string;

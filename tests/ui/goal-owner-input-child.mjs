@@ -11,7 +11,7 @@ const authPath=path.join(cfg.root,'auth.json'),profile=path.join(cfg.root,'model
 fs.writeFileSync(authPath,JSON.stringify({openrouter:{type:'api_key',key:'DUMMY-GOAL-ANSWER'}}),{mode:0o600});
 fs.writeFileSync(profile,JSON.stringify({provider:'openrouter',modelId:'openai/gpt-4.1-mini',native:{kind:'pi-stored',credentialType:'api_key',authPath}}),{mode:0o600});
 const c=await openController({installationHome:home});process.env.TMPDIR=path.join(home,'artifacts');
-const cid=c.createConversation().conversationId,g=c.createGoal({conversationId:cid,objective:'Choose dark or light',criteria:['Retain the owner design choice'],turnLimit:cfg.exhausted?1:8});
+const cid=c.createConversation().conversationId,g=c.createGoal({endpoint:'response',conversationId:cid,objective:'Choose dark or light',criteria:['Retain the owner design choice'],turnLimit:cfg.exhausted?1:8});
 c.setConversationLanguage({conversationId:cid,expectedGeneration:0,expectedRevision:0,replyLanguage:cfg.locale});
 const model=await selectControllerModel(profile,c),calls=[];
 let workLimited=false;

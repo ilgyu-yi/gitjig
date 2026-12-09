@@ -9,6 +9,8 @@ import {roleOutputSchema} from '../../dist/workflow/role-output-shape.js';
 import {sourceFitRequirements,planningCriteriaRefreshRequirement,roleInputPrefix,historicalRoleInputBody} from '../../dist/workflow/role-input.js';
 import {initializePiHost} from '../../dist/pi/index.js';
 import {runRole,hashText,parseRoleOutput,parseCheckOutput} from '../../dist/workflow/index.js';
+import {openController} from '../../dist/controller/index.js';
+import {readExpandedNativeCheckpointEntries,readSelectedRoleOutput} from '../../dist/controller/history.js';
 const root=await fs.realpath(await fs.mkdtemp(path.join(tmpdir(),'workflow-adapter-')));
 const stateRoot=path.join(root,'state'),artifactRoot=path.join(root,'artifacts'),workRoot=path.join(root,'work');
 for(const p of [stateRoot,artifactRoot,workRoot])await fs.mkdir(p,{mode:0o700});
@@ -27,7 +29,7 @@ function operations(files=new Map()){
 }
 function model(final,steps=[],onProvider=()=>{},stopReason='stop',finalContent){
  let turn=0;return {provider:'adapter-fixture-'+(++serial),modelId:'fixture',definition:{baseUrl:'http://unused.invalid',apiKey:'fixture-only',api:'fixture-api',models:[{id:'fixture',name:'fixture',reasoning:false,input:['text'],cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow:32000,maxTokens:1000}],streamSimple(selected,context,options){
- onProvider(context,options);const stream=createAssistantMessageEventStream();const step=steps[turn++];queueMicrotask(()=>{const msg={role:'assistant',content:step?(Array.isArray(step)?step.map((item,index)=>({type:'toolCall',id:'call-'+turn+'-'+index,name:item.name,arguments:item.args})):[{type:'toolCall',id:'call-'+turn,name:step.name,arguments:step.args}]):(finalContent?structuredClone(finalContent):[{type:'text',text:final}]),api:selected.api,provider:selected.provider,model:selected.id,usage,stopReason:step?'toolUse':stopReason,...(stopReason==='error'?{errorMessage:'actual-scripted-provider-error'}:{}),timestamp:Date.now()};stream.push({type:'done',reason:msg.stopReason,message:msg});stream.end(msg);});return stream;
+ onProvider(context,options);const stream=createAssistantMessageEventStream();const step=steps[turn++];queueMicrotask(()=>{const msg={role:'assistant',content:step?(Array.isArray(step)?step.map((item,index)=>({type:'toolCall',id:'call-'+turn+'-'+index,name:item.name,arguments:item.args})):[{type:'toolCall',id:'call-'+turn,name:step.name,arguments:step.args}]):(finalContent?structuredClone(finalContent):[{type:'text',text:typeof final==='function'?final(context,turn):final}]),api:selected.api,provider:selected.provider,model:selected.id,usage,stopReason:step?'toolUse':stopReason,...(stopReason==='error'?{errorMessage:'actual-scripted-provider-error'}:{}),timestamp:Date.now()};stream.push({type:'done',reason:msg.stopReason,message:msg});stream.end(msg);});return stream;
  }}};
 }
 function options(sources=[],requiredScope=[],override={}){
@@ -68,7 +70,7 @@ test('claimed path or shell scan is not source exposure; actual controlled nativ
  const missing=await runRole(options([s],[need]));assert.equal(missing.usable,false);assert.match(missing.issues.join(),/UNEXPOSED_SCOPE/);
  const empty=await runRole(options([s],[need],{model:model(result([]))}));assert.equal(empty.usable,false);assert.match(empty.issues.join(),/MISSING_REQUIRED_SCOPE/);
  const shell=await runRole(options([s],[need],{model:model(result([need]),[{name:'bash',args:{command:'cat consumer.ts'}}])}));assert.equal(shell.usable,false);assert.equal(shell.exposures.length,0);assert.ok(shell.events.some(e=>e.type==='tool_execution_end'&&e.toolName==='bash'));
- const read=await runRole(options([s],[need],{model:model(result([need]),[{name:'read',args:{path:'consumer.ts',offset:2,limit:1}}])}));assert.equal(read.usable,true,read.issues.join('\n'));assert.equal(read.exposures[0].producer,'read');assert.equal(read.exposures[0].startLine,2);assert.equal(read.exposures[0].endLine,2);assert.equal(read.exposures[0].rangeSha256,hashText('beta'));assert.match(read.events.find(e=>e.type==='tool_execution_end').result.content[0].text,/1 more lines/);
+ const read=await runRole(options([s],[need],{model:model(result([need]),[{name:'read',args:{path:'consumer.ts',offset:2,limit:1}}])}));assert.equal(read.usable,true,read.issues.join('\n'));assert.equal(read.exposures[0].producer,'read');assert.equal(read.exposures[0].startLine,2);assert.equal(read.exposures[0].endLine,2);assert.equal(read.exposures[0].rangeSha256,hashText('beta'));const {readSourceReadObservationResult}=await import('../../dist/workflow/source-read-observations.js');const entries=(await import('../../dist/controller/history.js')).readNativeHistorySnapshot;const snapshot=await entries(read.historyRef,read.nativeCheckpoint);assert.match(readSourceReadObservationResult(snapshot.entries,read.events.find(e=>e.type==='tool_execution_end').result.referenceId,{launchId:read.launchId,sessionId:read.nativeSessionId,checkpointLeafId:read.nativeCheckpoint.leafId}).content[0].text,/1 more lines/);
 });
 test('wrong content, failed read and native truncation cannot certify omitted source',async()=>{
  const s=source('expected',false),need=scope(s);
@@ -120,10 +122,13 @@ test('whole-role deadline aborts an actual active native provider stream',{timeo
  const r=await runRole(options([],[],{model:pending,timeoutMs:100}));assert.equal(calls,1);assert.equal(abortObserved,true);assert.equal(r.usable,false);assert.equal(r.terminal,'aborted');
 });
 
+test('owner-selected larger role request and elapsed bounds reach the provider',async()=>{
+ let calls=0;const r=await runRole(options([],[],{maxProviderRequests:5000,timeoutMs:7200000,model:model(result([]),[],()=>calls++)}));assert.equal(calls,1);assert.equal(r.usable,true,r.issues.join());
+});
 test('invalid explicit role deadlines refuse before provider birth',async()=>{
- for(const timeoutMs of [0,-1,600001,NaN,Infinity,'50',false]){
+ for(const timeoutMs of [0,-1,2147483648,NaN,Infinity,'50',false]){
   let calls=0;const r=await runRole(options([],[],{timeoutMs,model:model(result([]),[],()=>calls++)}));
-  assert.equal(calls,0);assert.equal(r.usable,false);assert.match(r.issues.join(' '),/Role timeout must be null or1\.\.600000ms/);
+  assert.equal(calls,0);assert.equal(r.usable,false);assert.match(r.issues.join(' '),/Role timeout must be null or1\.\.2147483647ms/);
  }
 });
 test('reproduction claim preserves actual native start/end operands and known/unknown expectation input scope',async()=>{
@@ -323,7 +328,8 @@ test('native producer receives exact source line counts while over-range claims 
   assert.deepEqual(header,{id:s.id});assert.equal(body.sources[0].lineCount,3);assert.equal(body.sources[0].sha256,hashText(s.content));
   assert.ok(prompt.includes('\n'+s.content+'\nEND SOURCE\n'));assert.equal(body.requiredScope.length,0);observations++;};
  const valid=await runRole(options([s],[],{model:model(result([scope(s,1,3)]),[],inspect)}));assert.equal(valid.usable,true,valid.issues.join());assert.equal(valid.exposures[0].endLine,3);
- const invalid=await runRole(options([s],[],{model:model(result([scope(s,1,4)]),[],inspect)}));assert.equal(invalid.usable,false);assert.ok(invalid.issues.includes('UNEXPOSED_SCOPE:'+s.id+':1-4'));assert.equal(observations,2);
+ const invalid=await runRole(options([s],[],{model:model(result([scope(s,1,4)]),[],inspect)}));assert.equal(invalid.usable,false);assert.ok(invalid.issues.includes('UNEXPOSED_SCOPE:'+s.id+':1-4'));assert.equal(observations,3);
+ assert.equal(invalid.events.filter(event=>event.type==='source-exposure-correction').length,1);assert.equal(invalid.providerRequests,2);
 });
 
 const heldSourceContext = () => ({stage:'planning-adjudication',sourceInputChain:[
@@ -598,6 +604,37 @@ test('a truly overbound role prompt still refuses before any provider dispatch',
  const actual=await runRole(o);assert.equal(actual.usable,false);assert.ok(actual.issues.some(issue=>issue.includes('Role prompt exceeds2MiB profile')));assert.equal(requests,0);assert.equal(actual.providerRequests,0);assert.equal(actual.nativeSessionId,null);assert.deepEqual(actual.exposures,[]);
 });
 
+test('a captured larger role prompt reaches actual Pi input intact while smaller and model bounds refuse',async()=>{
+ const payload='begin retained input\n'+'x'.repeat(2097243)+'\nend retained input';
+ const exercise=async (maximumBytes,contextWindow)=>{
+  let delivered=0;
+  const selected=model(result([]),[],context=>{
+   const message=context.messages.find(entry=>entry.role==='user');
+   const text=typeof message.content==='string'?message.content:message.content.map(block=>block.text).join('');
+   assert.equal(JSON.parse(text.split('\n')[1]).context.retained,payload);
+   assert.ok(Buffer.byteLength(text)>2097152);
+   delivered++;
+  });
+  selected.definition.models[0].contextWindow=contextWindow;
+  const o=options([],[],{beforeModelRequest:async()=>{},model:selected});
+  o.inputBundle.context={retained:payload,rolePromptAdmission:{version:1,maximumBytes}};
+  return {actual:await runRole(o),delivered,launchId:o.launchId};
+ };
+ const restored=await exercise(4*1024**2,2000000);
+ assert.equal(restored.actual.usable,true,restored.actual.issues.join('\n'));
+ assert.equal(restored.delivered,1);
+ const {historyRef,nativeCheckpoint,nativeSessionId,selectedFinalEntryId,rawFinal}=restored.actual;
+ const entries=readExpandedNativeCheckpointEntries(historyRef,nativeCheckpoint);
+ const initial=entries.find(entry=>entry.message?.role==='user').message.content;
+ const text=typeof initial==='string'?initial:initial.map(block=>block.text).join('');
+ assert.equal(JSON.parse(text.split('\n')[1]).context.retained,payload);
+ assert.equal(readSelectedRoleOutput(entries,{entryId:selectedFinalEntryId,sessionId:nativeSessionId,launchId:restored.launchId,role:'reviewer',checkpointLeafId:nativeCheckpoint.leafId}),rawFinal);
+ for(const [maximum,contextWindow] of [[2*1024**2,2000000],[8*1024**2,32000]]){
+  const refused=await exercise(maximum,contextWindow);
+  assert.equal(refused.actual.usable,false);assert.equal(refused.delivered,0);assert.equal(refused.actual.providerRequests,0);
+ }
+});
+
 
 test('source delimiter framing retains exact historical host inputs and rejects arbitrary user prefixes',()=>{
  const body=JSON.stringify({sources:[],context:{stage:'planning'}});
@@ -621,7 +658,7 @@ test('parallel native reads of two paths with identical visible lines attest onl
  ]])}));
  assert.equal(calls,2);assert.equal(r.usable,true,r.issues.join('\n'));
  const ends=r.events.filter(e=>e.type==='tool_execution_end');assert.equal(ends.length,2);
- assert.equal(ends.every(e=>!e.isError),true);assert.deepEqual(ends[0].result,ends[1].result);
+ assert.equal(ends.every(e=>!e.isError),true);const {readNativeHistorySnapshot}=await import('../../dist/controller/history.js'),{readSourceReadObservationResult}=await import('../../dist/workflow/source-read-observations.js');const snapshot=await readNativeHistorySnapshot(r.historyRef,r.nativeCheckpoint);const original=event=>event.result.kind==='authenticated-native-source-read/v1'?readSourceReadObservationResult(snapshot.entries,event.result.referenceId,{launchId:r.launchId,sessionId:r.nativeSessionId,checkpointLeafId:r.nativeCheckpoint.leafId}):event.result;assert.deepEqual(JSON.parse(JSON.stringify(original(ends[0]))),JSON.parse(JSON.stringify(original(ends[1]))));
  assert.deepEqual(r.exposures.map(e=>[e.toolCallId,e.sourceId]),[['call-1-1',s.id]]);
 });
 
@@ -739,6 +776,107 @@ test('physical discovered scope uses authenticated full bytes and partial reads 
  const invalid=options([],[],{model:model(result([scope(s,1,5)]),[{name:'read',args:{path:s.path}}]),operations:o.operations});
  invalid.inputBundle=structuredClone(o.inputBundle);
  const refused=await runRole(invalid);assert.equal(refused.usable,false);assert.match(refused.issues.join(),/UNEXPOSED_SCOPE/);
+});
+
+test('same original SDK role corrects physical EOF overclaim and retains its earlier finding at controller intake',async()=>{
+ const s=source('first\nsecond\n',false),valid=scope(s,1,2),invalid=scope(s,1,3);
+ const finding={requirementId:'R1',severity:'blocking',repair:'substantive',description:'Retain this independently accountable code defect.',evidence:['Original inspected source']};
+ let finals=0,sawFeedback=false;
+ const initial=result([invalid],{findings:[finding]}),corrected=result([valid]);
+ const o=options([s],[valid],{model:model(context=>{
+  if(++finals===1)return initial;
+  const text=JSON.stringify(context.messages);sawFeedback=text.includes('assessmentLineCount')&&text.includes('authenticatedRanges');
+  assert.equal(sawFeedback,true,'The original provider receives measured correction operands before another dispatch');
+  return corrected;
+ },[{name:'read',args:{path:s.path}}])});
+ o.inputBundle.context.sourceScopeInput={version:2};
+ const actual=await runRole(o);
+ assert.equal(actual.usable,true,actual.issues.join());assert.equal(finals,2);assert.equal(actual.providerRequests,3);
+ assert.equal(actual.exposures.length,1);assert.equal(actual.exposures[0].endLine,3,'Lossless native receipt is retained unchanged');
+ assert.equal(actual.events.filter(event=>event.type==='source-exposure-correction').length,1);
+ const entries=(await fs.readFile(actual.historyRef,'utf8')).trim().split('\n').map(line=>JSON.parse(line));
+ const feedback=entries.find(entry=>entry.type==='custom_message'&&entry.customType==='gitjig.source-scope-feedback');
+ assert.ok(feedback);assert.equal(feedback.display,false);
+ const details=JSON.parse(feedback.content.slice(feedback.content.indexOf('{'))).diagnostics[0];
+ assert.equal(details.assessmentLineCount,2);assert.deepEqual(details.authenticatedRanges,[{startLine:1,endLine:2}]);
+ assert.equal(entries.filter(entry=>entry.type==='message'&&entry.message.role==='assistant'&&entry.message.content.some(block=>block.type==='text'&&[initial,corrected].includes(block.text))).length,2);
+ const c=await openController({installationHome:path.join(root,'correction-controller')});
+ try {
+  await c.registerProject({id:'correction',sourceRoot:workRoot});
+  const work=await c.beginChange({projectId:'correction',request:'Preserve all findings while repairing source coordinates'}),run=c.inspectWork(work.workId).runs[0];
+  c.store.run('INSERT INTO role_launches VALUES(?,?,?,?,?,?,?,?)',o.launchId,work.workId,run.id,'reviewer',work.epoch,'COMPLETE','none',JSON.stringify({inputVersions:{candidate:null}}));
+  assert.equal(c.changeCore.harvestEntries(work.workId,o.launchId,'reviewer',entries,actual,actual.selectedFinalEntryId),true);
+  c.changeCore.collect(work.workId,o.launchId,{...actual,nativeEntryId:actual.selectedFinalEntryId},actual.usable);
+  const occurrences=c.inspectChange(work.workId).occurrences;
+  assert.equal(occurrences.length,1);assert.deepEqual(occurrences[0].data.finding,finding);
+  assert.ok(c.changeCore.pending(work.workId).some(item=>item.occurrence===occurrences[0].id));
+ } finally {await c.close();}
+});
+
+test('scope correction is finite and cannot accept missing, changed, truncated or still out-of-bounds evidence',async()=>{
+ for(const kind of ['missing','changed','truncated','out-of-bounds']){
+  const s=source(kind==='truncated'?'x'.repeat(60000):'one\ntwo\n',false),need=scope(s,1,kind==='truncated'?1:2);
+  const claim=kind==='out-of-bounds'?scope(s,1,3):need;
+  const steps=kind==='missing'?[]:[{name:'read',args:{path:s.path}}];
+  const o=options([s],[need],{model:model(result([claim]),steps)});o.inputBundle.context.sourceScopeInput={version:2};
+  if(kind==='changed')o.operations.files.set(path.join(workRoot,s.path),'changed bytes');
+  const actual=await runRole(o);
+  assert.equal(actual.usable,false,kind);assert.match(actual.issues.join(),/UNEXPOSED_SCOPE/);
+  assert.equal(actual.events.filter(event=>event.type==='source-exposure-correction').length,1,kind);
+  assert.equal(actual.providerRequests,steps.length+2,kind);
+ }
+ const s=source('line\n',false),need=scope(s,1,1);
+ const capped=options([s],[need],{maxProviderRequests:1,model:model(result([need]))});capped.inputBundle.context.sourceScopeInput={version:2};
+ const actual=await runRole(capped);assert.equal(actual.usable,false);assert.equal(actual.providerRequests,1);
+ assert.equal(actual.events.some(event=>event.type==='source-exposure-correction'),false,'No unbudgeted corrective request');
+ const malformed=await runRole(options([] ,[],{model:model('not JSON')}));
+ assert.equal(malformed.providerRequests,1);assert.equal(malformed.events.some(event=>event.type==='source-exposure-correction'),false);
+});
+
+test('a misplaced implementation carry plus exposure failure cannot spend an automatic correction request',async()=>{
+ const s=source('one\n',true),raw=result([scope(s,1,3)],{decisions:[],implementationCarries:[{occurrenceId:'prior-finding',baselineVersion:'B1',requirementIds:['R1'],reason:'Original carried finding'}]});
+ const actual=await runRole(options([s],[],{role:'adjudicator',model:model(raw)}));
+ assert.equal(actual.usable,false);assert.equal(actual.providerRequests,1);
+ assert.ok(actual.issues.includes('PROTOCOL: implementation carry is only valid in planning-adjudication'));
+ assert.ok(actual.issues.some(issue=>issue.startsWith('UNEXPOSED_SCOPE:')));
+ assert.equal(actual.events.some(event=>event.type==='source-exposure-correction'),false);
+});
+
+test('shell-only JSON source assessment recovers through an original native partial read within the same SDK role',async()=>{
+ const s={...source('{\n  "enabled": true\n}\n',false),id:'candidate:settings.json',path:'settings.json'};
+ const need=scope(s,2,2),finding={requirementId:'R1',severity:'blocking',repair:'substantive',description:'Preserve this original controlled finding during source correction.',evidence:['Original role inspection']};
+ const raw=result([need],{findings:[finding]}),fixture=model('unused');let requests=0,sawMeasuredFeedback=false;
+ fixture.definition.streamSimple=(selected,context)=>{
+  const turn=++requests,stream=createAssistantMessageEventStream();
+  assert.ok(turn<=4,'One original correction must not create a retry loop');
+  if(turn===3){
+   const messages=JSON.stringify(context.messages);
+   sawMeasuredFeedback=messages.includes('missingExposureRanges')&&messages.includes('settings.json')&&messages.includes('assessmentLineCount');
+   assert.equal(sawMeasuredFeedback,true,'Read the genuinely missing evidence after receiving measured coverage feedback');
+  }
+  const tool=turn===1?{name:'bash',arguments:{command:'cat settings.json'}}:turn===3?{name:'read',arguments:{path:s.path,offset:2,limit:1}}:null;
+  queueMicrotask(()=>{
+   const message={role:'assistant',content:tool?[{type:'toolCall',id:'source-recovery-'+turn,...tool}]:[{type:'text',text:raw}],api:selected.api,provider:selected.provider,model:selected.id,usage,stopReason:tool?'toolUse':'stop',timestamp:Date.now()};
+   stream.push({type:'done',reason:message.stopReason,message});stream.end(message);
+  });return stream;
+ };
+ const o=options([s],[need],{model:fixture,maxProviderRequests:4});o.inputBundle.context.sourceScopeInput={version:2};
+ const actual=await runRole(o);
+ assert.equal(actual.usable,true,actual.issues.join());assert.equal(actual.providerRequests,4);assert.equal(requests,4);
+ assert.equal(actual.events.filter(event=>event.type==='source-exposure-correction').length,1);
+ assert.deepEqual(actual.protocol.findings,[finding]);assert.equal(actual.rawFinal,raw);
+ assert.deepEqual(actual.exposures.map(({sourceId,producer,startLine,endLine,rangeSha256})=>({sourceId,producer,startLine,endLine,rangeSha256})),
+  [{sourceId:s.id,producer:'read',startLine:2,endLine:2,rangeSha256:hashText('  "enabled": true')}]);
+ const entries=(await fs.readFile(actual.historyRef,'utf8')).trim().split('\n').map(line=>JSON.parse(line));
+ const feedbackEntries=entries.filter(entry=>entry.type==='custom_message'&&entry.customType==='gitjig.source-scope-feedback');
+ assert.equal(feedbackEntries.length,1);
+ const measurement=JSON.parse(feedbackEntries[0].content.slice(feedbackEntries[0].content.indexOf('{'))).diagnostics[0];
+ assert.equal(measurement.assessmentLineCount,3);assert.deepEqual(measurement.authenticatedRanges,[]);
+ assert.deepEqual(measurement.missingExposureRanges,[{startLine:2,endLine:2}]);
+ const responses=entries.filter(entry=>entry.type==='message'&&entry.message.role==='assistant'&&entry.message.content.some(block=>block.type==='text'&&block.text===raw));
+ assert.equal(responses.length,2,'The initial source failure and corrected complete result remain in the original history');
+ assert.equal(actual.nativeSessionId,entries.find(entry=>entry.type==='session').id);
+ assert.equal(actual.events.find(event=>event.type==='source-exposure-correction').providerRequests,2,'Shell output supplied no receipt before the correction');
 });
 
 test('source scope policy is captured before provider await and malformed explicit policy never dispatches',async()=>{

@@ -24,7 +24,7 @@ async function settledAnswer(t) {
         else process.env.TMPDIR = originalTmp;
     });
     const id = controller.createConversation().conversationId;
-    const goal = controller.createGoal({conversationId:id,objective:'Choose a design',criteria:['Keep the exact owner choice']});
+    const goal = controller.createGoal({endpoint:'response',conversationId:id,objective:'Choose a design',criteria:['Keep the exact owner choice']});
     let calls = 0;
     const model = scripted(() => ++calls === 1 ? {
         tool:{name:'goal_progress',arguments:{disposition:'need-owner',plan:'Use the chosen design',

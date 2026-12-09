@@ -1,10 +1,11 @@
+import { captureHistoricalBaselineInput, captureHistoricalBaselineDecision } from './historical-baseline.js';
 import { isPlanningGrammar, type PlanningGrammar } from './types.js';
 import { assertPlanningRepairSubjects, capturePlanningRepair, isVerificationPlanRepair } from './planning-repair.js';
 import { captureScopeAmendment, validateScopeAmendmentDecisions } from './scope-amendment.js';
 import {hasCompleteStrategyAccounting,verificationStrategyLeaves,verificationStrategySupported} from './verification-strategy.js';
 import { optionalReviewSubjects, assertSupportedRoleProfile, captureDecisionCarry, captureDiagnosisEligibility, captureDecisionReferences, captureProposalApproval, captureReviewResolution, captureSourceFitReferences, assertSourceFitTuples, sourceFitRequirementDomain } from './role-input.js';
 import { isOwnedRelativeInputPath } from './owned-input-path.js';
-import { roleOutputSchema, checkShape, checkAmendmentShape, protocolShapes as shapes, roleShapes, protocolEnums, scopeAmendmentShape, sourceQualifiedImplementationShape, type Shape } from './role-output-shape.js';
+import { roleOutputSchema, withHistoricalBaselineDecision, checkShape, checkAmendmentShape, protocolShapes as shapes, roleShapes, protocolEnums, scopeAmendmentShape, sourceQualifiedImplementationShape, type Shape } from './role-output-shape.js';
 import { parseUniqueJson, wholeJsonFence } from './json.js';
 import { captureSubjectActionProfile, decodeSubjectActionOutput } from './subject-actions.js';
 import { assertImplementationAccounting, retainedDispositionRequests } from './adjudication-accounting.js';
@@ -153,7 +154,7 @@ function check(value: unknown, grammar: PlanningGrammar = 1) {
     texts(r.guaranteeIds);
     text(r.command);
     uniqueTexts(r.assertions, 'check assertion ID');
-    integer(r.timeoutMs, 300000);
+    integer(r.timeoutMs, 2147483647);
     texts(r.fixturePaths);
     if ('baselineExpectedFailures' in r) {
         uniqueTexts(r.baselineExpectedFailures, 'expected BASE failure assertion ID');
@@ -484,7 +485,7 @@ export function implementationCarryProposals(result: Pick<RoleResult, 'implement
 export function assertApprovedProposal(approval: NonNullable<RoleOutputConstraints['proposalApproval']>, constraints: RoleOutputConstraints): void {
     plan(approval.proposal,constraints.planningProfile?.version??constraints.strategyGrammarVersion??1,'bound proposal');
     const proposal = approval.proposal, profile = constraints.planningProfile, strategies = proposal.verification.strategies;
-    if (!profile?.supported || profile.baseline.priorDuty && !profile.baseline.newObservation || proposal.ambiguities.length ||
+    if (!profile?.supported || profile.baseline.priorDuty && !profile.baseline.newObservation && !profile.baseline.crossPlanReuse || proposal.ambiguities.length ||
         !strategies || strategies.length !== proposal.requirements.length || new Set(strategies.map(s => s.requirementId)).size !== proposal.requirements.length ||
         proposal.requirements.some(r => !strategies.some(s => s.requirementId === r.id)) || strategies.some(s => !verificationStrategySupported(s,profile)) ||
         constraints.sourceIds && proposal.requirements.some(r => !constraints.sourceIds!.includes(r.source)))
@@ -503,6 +504,10 @@ export function parseRoleOutput(raw: string, role: Role, sourceFit: readonly Sou
             sourceFit = sourceFitReferences.inputs;
         }
         const grammar=planningProfile?.version??constraints.strategyGrammarVersion??1;
+        const historicalBaseline = constraints.historicalBaselineInput === undefined ? undefined : captureHistoricalBaselineInput(constraints.historicalBaselineInput);
+        if (([14,15].includes(grammar)) !== Boolean(historicalBaseline)) fail('Historical BASE declaration requires its original grammar14 capture');
+        if(historicalBaseline&&historicalBaseline.version!==(grammar===14?1:2))fail('Historical BASE declaration version differs from its captured grammar');
+        if (historicalBaseline && (!planningProfile || !['planner','challenger','adjudicator'].includes(role))) fail('Historical BASE declaration requires planning');
         if(!isPlanningGrammar(grammar)||constraints.strategyGrammarVersion!==undefined&&constraints.strategyGrammarVersion!==grammar)fail('Strategy grammar capture unavailable or conflicting');
         const planningRepair = constraints.planningRepair === undefined ? undefined : capturePlanningRepair(constraints.planningRepair);
         if (planningRepair && role !== 'adjudicator') fail('Planning repair requires adjudication');
@@ -533,8 +538,9 @@ export function parseRoleOutput(raw: string, role: Role, sourceFit: readonly Sou
         const decoded = subjectActions ? decodeSubjectActionOutput(body, subjectActions, decisionReferences!, MAX_FINAL_BYTES) : parseUniqueJson(body);
         const validateDecision = (value: unknown, index: number) => decision(value, decisionCarry, planningRepair, reviewResolution, decisionField(index));
         let checkedPlanningDecisions = false;
-        const rootShape = constraints.consumerControlProposal ? roleOutputSchema(role, 'consumer-control-proposal', [], constraints)
+        let rootShape = constraints.consumerControlProposal ? roleOutputSchema(role, 'consumer-control-proposal', [], constraints)
             : scopeAmendment ? scopeAmendmentShape(roleShapes[role], scopeAmendment) : roleShapes[role];
+        if (historicalBaseline && role === 'adjudicator') rootShape = withHistoricalBaselineDecision(rootShape, historicalBaseline);
         if (grammar >= 6 && decoded && typeof decoded === 'object' && !Array.isArray(decoded)) {
             const root = decoded as ObjectValue;
             const plans = (['plan', 'acceptedPlan'] as const)
@@ -566,7 +572,7 @@ export function parseRoleOutput(raw: string, role: Role, sourceFit: readonly Sou
         }
         if (reviewResolution) {
             const wire = object(decoded, roleShapes[role]);
-            if (['acceptedPlan', 'planAccepted', 'criteriaDecision', 'payloadDecision', 'implementationCarries', 'implementationCarryGroups'].some(key => Object.hasOwn(wire, key)))
+            if (['acceptedPlan', 'planAccepted', 'criteriaDecision', 'historicalBaselineDecision', 'payloadDecision', 'implementationCarries', 'implementationCarryGroups'].some(key => Object.hasOwn(wire, key)))
                 fail('Review resolution output contains another stage field');
             if (!Array.isArray(wire.decisions)) fail('Review resolution requires decisions');
             for (const [index, value] of wire.decisions.entries()) {
@@ -623,7 +629,7 @@ export function parseRoleOutput(raw: string, role: Role, sourceFit: readonly Sou
                 if (!proposal || !Object.hasOwn(proposal.verification ?? {}, 'strategies')) fail('Current supported planning requires explicit strategy accounting');
                 const strategies = proposal.verification.strategies;
                 if (Array.isArray(strategies) && strategies.some(strategy => !verificationStrategySupported(strategy,planningProfile))) fail('Verification strategy kind is unavailable in this current capability');
-                if (role === 'adjudicator' && planningProfile.baseline.priorDuty && !planningProfile.baseline.newObservation) fail('Original before-edit duty lacks supported historical mapping; acceptance unavailable');
+                if (role === 'adjudicator' && planningProfile.baseline.priorDuty && !planningProfile.baseline.newObservation && !planningProfile.baseline.crossPlanReuse) fail('Original before-edit duty lacks supported historical mapping; acceptance unavailable');
                 const complete = hasCompleteStrategyAccounting(proposal);
                 if (!complete && (role !== 'planner' || !(r.findings as RoleResult['findings']).some(finding => finding.severity === 'blocking'))) {
                     const collection = role === 'planner' ? `plan.${grammar >= 6 ? 'verificationRequirements' : 'requirements'}`
@@ -672,6 +678,10 @@ export function parseRoleOutput(raw: string, role: Role, sourceFit: readonly Sou
                 payloadDecision(r.payloadDecision);
             if ('criteriaDecision' in r)
                 criteriaDecision(r.criteriaDecision);
+            if ('historicalBaselineDecision' in r) {
+                if (!historicalBaseline) fail('Historical BASE compatibility lacks its captured input');
+                captureHistoricalBaselineDecision(r.historicalBaselineDecision, historicalBaseline);
+            }
             if ('checkResolutions' in r) {
                 const seen = new Set<string>();
                 array(r.checkResolutions, item => {
@@ -718,6 +728,11 @@ export function parseRoleOutput(raw: string, role: Role, sourceFit: readonly Sou
                     fail('Criteria decision does not match the captured refresh identities');
                 if (r.planAccepted === true && !(r.ownerDecisionRequired as string[] | undefined)?.length && !decision)
                     fail('Accepting planning output omitted the captured criteria refresh decision');
+            }
+            if (historicalBaseline && r.planAccepted === true && !(r.ownerDecisionRequired as string[] | undefined)?.length) {
+                const decision = r.historicalBaselineDecision as RoleResult['historicalBaselineDecision'];
+                if (!criteriaRefresh || (r.criteriaDecision as RoleResult['criteriaDecision'])?.verdict !== 'adopt' || decision?.verdict !== 'compatible')
+                    fail('Accepting grammar14 planning requires current criteria adoption and compatible historical BASE judgment');
             }
             if ('nitAuthorization' in r)
                 nit(r.nitAuthorization);

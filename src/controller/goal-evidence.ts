@@ -1,11 +1,69 @@
 import type { Store } from './store.js';
 import type { CurrentEvidence } from './effect-types.js';
 import { createHash } from 'node:crypto';
+import path from 'node:path';
+import { maximumGoalEvidenceBytes, operationalDefaults, wholeNumber } from '../app/operational-limits.js';
 
 const parse = (value: string) => JSON.parse(value);
+export type GoalEvidenceVersion=2|3|4;
+export type GoalEvidenceAdmission = Readonly<{version: 1; maximumBytes: number}>;
+export type GoalCompletionReviewInput = Readonly<{version: 1; admission: GoalEvidenceAdmission; capsuleSha256: string}>;
+export const legacyGoalEvidenceBytes = 256 * 1024;
+export const goalCompletionReviewHeader = 'Independently assess this frozen goal completion proposal. Use only actual supplied/current evidence. Report pass only when every criterion is met and every pending finding is explicitly resolved. ' +
+    'Candidate checks, original-base observations and complete-manifest scope witnesses have distinct purposes. A baseline-observed receipt records the declared original-base observation, not candidate success. Assess the actual expected/observed evidence and distinct selected review/adjudication decisions against each criterion. A RESERVED GitHub PR handoff records preparation only. Follow any recorded handoff successor to its current outcome; a predecessor is historical. A landing criterion needs matching external merge evidence. Missing or omitted necessary evidence and references alone are not a pass. Evidence capsule:\n';
+
+export function goalEvidenceAdmission(maximumBytes = operationalDefaults.goalEvidenceBytes): GoalEvidenceAdmission {
+    return validateGoalEvidenceAdmission({version: 1, maximumBytes});
+}
+export function validateGoalEvidenceAdmission(value: unknown): GoalEvidenceAdmission {
+    if (!value || typeof value !== 'object' || Array.isArray(value) ||
+        Object.keys(value).sort().join(',') !== 'maximumBytes,version' ||
+        (value as GoalEvidenceAdmission).version !== 1 ||
+        !wholeNumber((value as GoalEvidenceAdmission).maximumBytes, 1, maximumGoalEvidenceBytes))
+        throw Error('Goal evidence resource declaration unavailable or invalid');
+    return Object.freeze({version: 1, maximumBytes: (value as GoalEvidenceAdmission).maximumBytes});
+}
+export function assertGoalEvidenceSize(value: unknown, admission?: GoalEvidenceAdmission): number {
+    const bytes = Buffer.byteLength(JSON.stringify(value)), maximum = admission === undefined
+        ? legacyGoalEvidenceBytes : validateGoalEvidenceAdmission(admission).maximumBytes;
+    if (bytes > maximum) {
+        if (admission === undefined) throw Error('Goal evidence capsule exceeds256KiB; retain evidence and refine scope explicitly');
+        throw Error(`Goal evidence capsule has ${bytes} bytes, exceeding the captured ${maximum}-byte resource selection; retain all evidence and select GITJIG_GOAL_EVIDENCE_MAX_BYTES before explicitly continuing the same Goal`);
+    }
+    return bytes;
+}
+export function goalCompletionReviewInput(value: unknown, admission: GoalEvidenceAdmission) {
+    const captured = validateGoalEvidenceAdmission(admission);
+    assertGoalEvidenceSize(value, captured);
+    const capsule = JSON.stringify(value), text = goalCompletionReviewHeader + capsule;
+    const completionReview: GoalCompletionReviewInput = Object.freeze({version: 1, admission: captured,
+        capsuleSha256: createHash('sha256').update(capsule).digest('hex')});
+    return {text, completionReview};
+}
+/** Only the host-created completion-review input has this generated delivery
+ * allowance. It does not change owner/agent text or confer review standing. */
+export function assertGoalCompletionReviewInput(text: string, value: unknown, expected?: {goalId: string; revision: number}): asserts value is GoalCompletionReviewInput {
+    if (!value || typeof value !== 'object' || Array.isArray(value) ||
+        Object.keys(value).sort().join(',') !== 'admission,capsuleSha256,version')
+        throw Error('Goal completion review delivery declaration unavailable');
+    const input = value as GoalCompletionReviewInput, admission = validateGoalEvidenceAdmission(input.admission);
+    if (input.version !== 1 || !/^[a-f0-9]{64}$/u.test(input.capsuleSha256) || !text.startsWith(goalCompletionReviewHeader))
+        throw Error('Goal completion review header or resource binding changed');
+    const capsule = text.slice(goalCompletionReviewHeader.length);
+    if (Buffer.byteLength(capsule) > admission.maximumBytes)
+        throw Error('Goal completion review capsule exceeds its captured resource selection');
+    const parsed = JSON.parse(capsule);
+    if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object' || parsed.evidencePresentation?.version !== 4 ||
+        JSON.stringify(parsed) !== capsule || createHash('sha256').update(capsule).digest('hex') !== input.capsuleSha256)
+        throw Error('Goal completion review capsule differs from its captured delivery');
+    if (expected && (parsed.goal !== expected.goalId || parsed.revision !== expected.revision))
+        throw Error('Goal completion review capsule differs from its generated Goal and revision');
+    assertGoalEvidenceSize(parsed, admission);
+}
 type SelectedVerification = NonNullable<ReturnType<import('./change-core.js').ChangeCore['inspectVerificationEvidence']>>;
 /** Presentation only. Goals retains the complete private source fingerprint and current-evidence gates. */
-export function goalEvidenceProjection(store: Store, source: any, governed: readonly CurrentEvidence[], verification: ReadonlyMap<string, SelectedVerification> = new Map(), capture: (value: unknown) => void = () => {}) {
+export function goalEvidenceProjection(store: Store, source: any, governed: readonly CurrentEvidence[], verification: ReadonlyMap<string, SelectedVerification> = new Map(), capture: (value: unknown) => void = () => {}, presentation:GoalEvidenceVersion=2) {
+    if(presentation!==2&&presentation!==3&&presentation!==4)throw Error('Goal evidence presentation version unavailable');
     const retained = <T>(kind: string, rows: T): T => {capture([kind, rows]); return rows;};
     const observed = (value: any) => {
         if (!value || typeof value !== 'object' || !value.workId || !Object.hasOwn(value, 'reviewReady')) return value;
@@ -14,16 +72,49 @@ export function goalEvidenceProjection(store: Store, source: any, governed: read
             historicalDetail: 'Original complete publication remains available under its captured audience',
             counts: {launches: launches?.length ?? 0, checks: checks?.length ?? 0, occurrences: occurrences?.length ?? 0, dispositions: dispositions?.length ?? 0, versions: versions?.length ?? 0}})};
     };
-    const version = (id: string, work: string) => {
+    const directoryChanges=(delta:any,candidate:any,work:string,baseId:string,candidateId:string)=>{
+        if(!delta||!Object.hasOwn(delta,'directories'))return delta;
+        const value=delta.directories;
+        if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).sort().join(',')!=='after,before')throw Error('Selected goal directory inventory unavailable');
+        const names=(rows:any,manifest=false):string[]=>{
+            if(!Array.isArray(rows))throw Error('Selected goal directory inventory unavailable');
+            const paths:any[]=rows.map((row:any)=>manifest?row?.path:row);
+            if(paths.some(name=>typeof name!=='string'||!name||path.posix.isAbsolute(name)||name.split('/').some((part:string)=>!part||part==='.'||part==='..')||name.includes('\\')||name.includes('\0'))||new Set(paths).size!==paths.length)throw Error('Selected goal directory inventory unavailable');
+            return paths;
+        };
+        const base=store.one('SELECT * FROM change_versions WHERE id=? AND work=?',baseId,work);
+        if(!base||base.kind!=='base'||candidate.kind!=='candidate'||candidate.id!==candidateId)throw Error('Selected goal BASE/candidate directory correspondence unavailable');
+        const before=names(value.before),after=names(value.after),baseNames=names(parse(base.data).manifest?.directories,true),candidateNames=names(parse(candidate.data).manifest?.directories,true);
+        if(JSON.stringify(before)!==JSON.stringify(baseNames)||JSON.stringify(after)!==JSON.stringify(candidateNames))throw Error('Selected goal directory inventory differs from immutable BASE/candidate');
+        const old=new Set(before),next=new Set(after),sha=(value:string[])=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+        return {...delta,directories:{kind:'complete-directory-changes/v1',
+            before:{count:before.length,sha256:sha(before)},after:{count:after.length,sha256:sha(after)},
+            added:after.filter(name=>!old.has(name)),removed:before.filter(name=>!next.has(name))}};
+    };
+    const version = (id: string, work: string, selected?:{base:string;candidate:string;plan:string;verification:string}) => {
         const row = store.one('SELECT * FROM change_versions WHERE id=? AND work=?', id, work);
         if (!row) throw Error('Selected goal evidence version unavailable');
         retained('version', row);
         const data = parse(row.data);
+        let verification:Record<string,unknown>=data.verification?{verification:data.verification}:{};
+        if(presentation===4&&row.kind==='verification'&&data.verification&&selected?.plan&&selected.verification===row.id){
+            // The selected plan is already included in this same capsule and in
+            // the unchanged private capture order. Share only its exact body.
+            const plan=store.one("SELECT * FROM change_versions WHERE id=? AND work=? AND kind='plan'",selected.plan,work);
+            if(!plan)throw Error('Selected goal canonical verification correspondence unavailable');
+            const declaration=parse(plan.data).plan,canonical=declaration?.verification,
+                encoded=JSON.stringify(data.verification),canonicalEncoded=JSON.stringify(canonical),
+                digest=(value:string)=>createHash('sha256').update(value).digest('hex');
+            if(!declaration||plan.hash!==digest(JSON.stringify(declaration))||row.hash!==digest(encoded))
+                throw Error('Selected goal canonical verification hash changed');
+            if(encoded===canonicalEncoded)verification={verificationReference:{kind:'same-capsule-verification/v1',
+                planVersionId:plan.id,planHash:plan.hash,field:'plan.verification',sha256:row.hash,bytes:Buffer.byteLength(encoded)}};
+        }
         // Whole inventories and producer history remain retained. Selected declarations/deltas are actual review evidence.
         return {id: row.id, kind: row.kind, predecessor: row.predecessor, hash: row.hash,
-            ...(data.plan ? {plan: data.plan} : {}), ...(data.verification ? {verification: data.verification} : {}),
+            ...(data.plan ? {plan: data.plan} : {}), ...verification,
             ...(data.requirements ? {requirements: data.requirements, intent: data.intent, source: data.source} : {}),
-            ...(data.delta ? {delta: data.delta} : {}),
+            ...(data.delta ? {delta:presentation>=3&&row.kind==='candidate'&&selected?directoryChanges(data.delta,row,work,selected.base,selected.candidate):data.delta} : {}),
             ...(row.kind === 'scope-evidence' ? {evidence: data.evidence} : {}),
             ...(data.manifest ? {inventory: {digest: data.manifest.digest, entries: data.manifest.entries, bytes: data.manifest.bytes}} : {})};
     };
@@ -51,6 +142,7 @@ export function goalEvidenceProjection(store: Store, source: any, governed: read
     };
     return {
         ...source,
+        ...(presentation>=3?{evidencePresentation:{version:presentation,meaning:'Complete selected current evidence. Directory changes list every added and removed path relative to the immutable BASE; unchanged directory inventories remain bound by exact ordered-array hashes/counts and the retained original version rows. File, mode, link and witness facts are unchanged. Inventory references alone do not establish completion.'+(presentation===4?' An exact verificationReference resolves to the complete plan.verification body in the selected plan version within THIS capsule; its selected version identity, hashes, byte equality and original private source proof are checked. No declaration or review duty is omitted.':'')}}:{}),
         links: source.links.map((row: any) => {
             const {result, ...task} = parse(row.data);
             const ordinary = (!task.operation || task.operation === 'investigate') && result && typeof result === 'object' &&
@@ -85,7 +177,7 @@ export function goalEvidenceProjection(store: Store, source: any, governed: read
             const reviewIds = [...new Set([...evidence.reviewLaunchIds, ...(selected?.requirements.flatMap(item => item.reviews.map(review => review.launchId)) ?? []), ...(selected ? [selected.adjudication.launchId] : [])])];
             return {...evidence,
             ownerRequest: retained('owner-source', store.one('SELECT s.* FROM sources s JOIN works w ON w.source=s.id WHERE w.id=?', evidence.workId))?.raw ?? null,
-            selectedVersions: [...new Set(Object.values(evidence.versions).filter((id): id is string => !!id))].map(id => version(id, evidence.workId)),
+            selectedVersions: [...new Set(Object.values(evidence.versions).filter((id): id is string => !!id))].map(id => version(id, evidence.workId,{base:evidence.versions.base,candidate:evidence.versions.candidate,plan:evidence.versions.plan,verification:evidence.versions.verification})),
             checks: checkIds.map(id => check(id, evidence.workId)),
             reviews: reviewIds.map(id => review(id, evidence.workId)),
             ...(selected ? {verificationEvidence: {...selected, scopeWitnesses}} : {}),
@@ -96,8 +188,8 @@ export function goalEvidenceProjection(store: Store, source: any, governed: read
 }
 
 /** Capture exactly the selected raw inputs used above, including empty collection membership. */
-export function captureGoalEvidence(store: Store, source: any, governed: readonly CurrentEvidence[], verification: ReadonlyMap<string, SelectedVerification> = new Map()) {
+export function captureGoalEvidence(store: Store, source: any, governed: readonly CurrentEvidence[], verification: ReadonlyMap<string, SelectedVerification> = new Map(), presentation:GoalEvidenceVersion=2) {
     const digest = createHash('sha256');
-    const value = goalEvidenceProjection(store, source, governed, verification, input => {digest.update(JSON.stringify(input)).update('\n');});
+    const value = goalEvidenceProjection(store, source, governed, verification, input => {digest.update(JSON.stringify(input)).update('\n');},presentation);
     return {value, selectedSourceHash: digest.digest('hex')};
 }

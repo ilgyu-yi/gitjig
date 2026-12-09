@@ -81,6 +81,40 @@ export interface CriteriaDecision {
     reason: string;
 }
 export type CriteriaRefreshRequirement = Readonly<Pick<CriteriaDecision, 'sourceId' | 'fromContractsVersion' | 'toContractsVersion'>>;
+/** Prospective grammar14 custody. Historical observations retain their old rules. */
+export interface HistoricalBaselinePlanningTuple {
+    planVersion: string;
+    verificationVersion: string;
+    requirementsVersion: string;
+    contractsVersion: string;
+    planHash: string;
+    planningLaunchId: string;
+    planningOutputId: string;
+    planningOutputHash: string;
+}
+interface HistoricalBaselineFacts {
+    workId: string;
+    taskSourceId: string;
+    base: { versionId: string; digest: string };
+    refresh: { sourceId: string; fromContractsVersion: string; fromContractsHash: string; toContractsVersion: string; toContractsHash: string };
+    original: HistoricalBaselinePlanningTuple;
+    previous: HistoricalBaselinePlanningTuple;
+    duties: { requirementId: string; checkId: string; caseIds: string[]; reviewKey: string; receiptId: string }[];
+    witnesses: { checkId: string; receiptId: string; receiptHash: string; runId: string; runHash: string; observation: CheckOutput; stdoutSha256: string; stdoutBytes: number }[];
+    dutyProjectionHash: string;
+    inputHash: string;
+}
+export type HistoricalBaselineInput = HistoricalBaselineFacts & ({version:1} | {
+    version:2;
+    originalCriteria:{versionId:string;digest:string};
+    previousCarry:{sourceId:string;sourceHash:string;inputHash:string;carryHash:string};
+});
+export interface HistoricalBaselineDecision {
+    version: 1 | 2;
+    inputHash: string;
+    verdict: 'compatible' | 'incompatible' | 'needs-owner';
+    reason: string;
+}
 export interface CheckOutput {
     version: 1;
     cases?: CheckOutputCase[];
@@ -108,7 +142,7 @@ export interface VerificationDecision {
     verdict: 'satisfied' | 'unavailable';
     reason: string;
 }
-const planningGrammars = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
+const planningGrammars = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] as const;
 export type PlanningGrammar = typeof planningGrammars[number];
 export function isPlanningGrammar(value: unknown): value is PlanningGrammar {
     return planningGrammars.some(version => value === version);
@@ -117,7 +151,7 @@ export interface PlanningVerificationProfile {
     version: PlanningGrammar;
     supported: boolean;
     allowedKinds: readonly VerificationStrategy['kind'][];
-    baseline: { newObservation: boolean; crossPlanReuse: false; priorDuty: boolean };
+    baseline: { newObservation: boolean; crossPlanReuse: boolean; priorDuty: boolean };
     reason?: string;
 }
 export interface ProposalApproval {
@@ -139,6 +173,7 @@ export interface RoleOutputConstraints {
     sourceIds?: readonly string[];
     planningProfile?: PlanningVerificationProfile;
     criteriaRefresh?: CriteriaRefreshRequirement;
+    historicalBaselineInput?: HistoricalBaselineInput;
     sourceFitReferences?: SourceFitReferences;
     decisionReferences?: DecisionReferences;
     diagnosisEligibility?: DiagnosisEligibility;
@@ -331,6 +366,7 @@ export interface RoleResult {
     checkResolutions?: CheckResolution[];
     scopeAmendments?: import('./scope-amendment.js').ScopeAmendmentDecision[];
     criteriaDecision?: CriteriaDecision;
+    historicalBaselineDecision?: HistoricalBaselineDecision;
     ownerDecisionRequired?: string[];
     nitAuthorization?: NitAuthorization;
     outcome?: 'clear' | 'findings';

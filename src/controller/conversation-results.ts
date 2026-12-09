@@ -1,11 +1,12 @@
-import { originalGovernedAssignment } from './assignment-recovery-history.js';
+import { inspectRecoveredGovernedInterruption } from './assignment-interruption.js';
+import { originalGovernedAssignment, historicalGovernedAssignment, readAssignmentAuthority } from './assignment-recovery-history.js';
 import { createHash } from 'node:crypto';
 import type { Store } from './store.js';
 import type { ConversationTurnResult, NativeIdentity } from './interaction-types.js';
 import { captureOrdinaryRoleBinding } from './application-model.js';
 import type { Delegation } from './coordination.js';
 import { coordinatorReportCurrent } from './coordinator-report.js';
-import { readGovernedDetail } from './governed-result.js';
+import { readGovernedDetailWindow } from './governed-result.js';
 import { projectProtection } from './protection.js';
 import { inspectCapturedInputSource } from './input-context.js';
 import { parseUniqueJson } from '../workflow/json.js';
@@ -20,7 +21,9 @@ import { workCleanupUnconfirmed } from './work-recovery.js';
 import { sameNativeIdentity } from './native-identity.js';
 import { currentAssignmentResultId } from './assignment-result-attempt.js';
 import type { Role } from '../workflow/types.js';
-export const coordinationBytes = 128 * 1024;
+import { originalCallerRun, runSettlementRows } from './run-census.js';
+import { coordinationBytes } from './coordination-limits.js';
+export { coordinationBytes } from './coordination-limits.js';
 export const coordinatorReportRequiredFailure = 'COORDINATOR_REPORT_REQUIRED: submit an English conversation_report before the final human reply';
 export const ordinaryResponseTimeoutFailure = 'RESPONSE_TIMEOUT: the host response time limit expired before completion. The original run and partial native history are retained; no automatic retry was started.';
 const nativeProfileMismatchReasons = ['plugins', 'tools', 'MCP-servers', 'duplicate-init'] as const;
@@ -348,6 +351,8 @@ export interface RecordedDelegatedResults {
     entries: {assignmentId: string; conversationId: string; workId: string; resultId: string;
         assignmentProof: string; instructionPreview: string;
         publicationHash: string; candidateVersion: string | null; phase: string; reviewReady: boolean; uncertain: boolean; formalChecks: number;
+        /** Current original assignment outcome, separate from the recorded procedure phase. */
+        assignmentState?: 'UNAVAILABLE' | 'CANCELLED' | 'RECOVERY_READY';
         roleRequestLimit?: RoleRequestLimitView; providerUsageLimitReset?: number | null; providerUsageLimitRole?: Role;
         planningQuestion?: DescendantGovernedStop['planningQuestion']}[];
     omitted: boolean;
@@ -357,9 +362,17 @@ export interface RecordedDelegatedResults {
     descendantStops?: DescendantGovernedStop[];
     descendantCoordinatorRoutes?: Readonly<Record<string, {conversationId: string; proof: string}>>;
     descendantWaitStops?: AcceptedWait['targets'];
+    directAssignmentStops?: (AcceptedWait['targets'][number] & {direct: true; candidate: 'present' | 'absent' | 'unknown'})[];
+    descendantAssignmentStops?: DescendantAssignmentStop[];
     descendantContinuationFailures?: DescendantContinuationFailure[];
     waitReviewUnavailable?: true;
 }
+export type DescendantAssignmentStop = NonNullable<RecordedDelegatedResults['directAssignmentStops']>[number] & {
+    coordinatorConversationId: string;
+    coordinatorProof: string;
+    waitAssignmentId: string;
+    currentWait?: true;
+};
 
 function matchesWaitDependency(s: Store, conversationId: string, target: string, assignmentId: string, actor: NativeIdentity,
     required: boolean, strict = false, cancelled = false, earlierActors: readonly NativeIdentity[] = []) {
@@ -588,7 +601,8 @@ function waitWorkProof(s: Store, wait: AcceptedWait, target: AcceptedWait['targe
             typeof root !== 'string' || typeof project !== 'string' || captureAudience(s, wait.conversationId, project)?.rootWorkId !== root ||
             path.length && (captureAudience(s, origin, project)?.rootWorkId !== root ||
                 path.some(hop => hop.root !== root || captureAudience(s, hop.target.conversationId, project)?.rootWorkId !== root))) return;
-        const cleanupUnconfirmed = workCleanupUnconfirmed(s, original.work);
+        const cleanupUnconfirmed = workCleanupUnconfirmed(s, original.work) ||
+            inspectRecoveredGovernedInterruption(s,target.assignmentId)?.cleanupUnconfirmed === true;
         if (!!target.cleanupUnconfirmed !== cleanupUnconfirmed) return;
         const currentResult = currentAssignmentResultId(original.data);
         if (path.length && (!descendantWaitStop(target) || target.state === 'UNAVAILABLE' &&
@@ -610,7 +624,9 @@ function waitWorkProof(s: Store, wait: AcceptedWait, target: AcceptedWait['targe
         if (!matchesWaitDependency(s, wait.conversationId, target.conversationId, target.assignmentId, actor,
             original.data.resultDependency !== false, nestedUnavailable, cancelled, earlierActors)) return;
         const lastRun = path.length ? s.one('SELECT id,phase FROM runs WHERE work=? ORDER BY rowid DESC LIMIT 1', original.work.id) : undefined;
-        return {workId:target.workId, proof:original.proof, epoch:original.work.epoch, state:original.work.state,
+        const facts = originalStoppedWorkFacts(s,original);
+        return {workId:target.workId, proof:hash([original.proof,facts.evidence]), epoch:original.work.epoch, state:original.work.state,
+            ...facts.display,
             cleanupUnconfirmed, ...(cancellation ? {cancellation} : {}),
             ...(target.state === 'UNAVAILABLE' && original.data.launchResultUnavailable === true ? {launchFailed: true as const} : {}),
             ...(path.length ? {pathProof:hash([path, target, original.data.reentries?.at(-1), original.data.launchResultUnavailable,
@@ -618,10 +634,25 @@ function waitWorkProof(s: Store, wait: AcceptedWait, target: AcceptedWait['targe
     } catch { return; }
 }
 
+function originalStoppedWorkFacts(s: Store, original: ReturnType<typeof originalGovernedAssignment>) {
+    const {work,data} = original;
+    const change = s.one('SELECT work,epoch,phase,candidate FROM change_state WHERE work=?',work.id);
+    const version = typeof change?.candidate === 'string' ? s.one('SELECT id,work,kind,hash FROM change_versions WHERE id=?',change.candidate) : undefined;
+    const candidate = !change ? 'unknown' as const : change.candidate === null ? 'absent' as const :
+        version?.work === work.id && version.kind === 'candidate' && /^[a-f0-9]{64}$/.test(version.hash) ? 'present' as const : 'unknown' as const;
+    const hasInterruption = Object.hasOwn(data,'recoveredInterruption');
+    const interruption = hasInterruption ? inspectRecoveredGovernedInterruption(s,original.assignment.id) : undefined;
+    const launchDiagnostic = interruption?.reason ? {text:interruption.reason,omitted:false} : !hasInterruption &&
+        data.launchResultUnavailable === true && typeof data.error === 'string' && data.error.trim()
+        ? {text:data.error.slice(0,4096).replace(/[\uD800-\uDBFF]$/u,''),omitted:data.error.length>4096} : undefined;
+    return {display:{candidate,...(launchDiagnostic ? {launchDiagnostic} : {})},evidence:[change,version,hasInterruption,hasInterruption?data.recoveredInterruption:undefined,interruption?.proof,interruption?.cleanupUnconfirmed]};
+}
+
 /** Read a direct stopped work or a verified stop reached through current ordinary waits. */
 export function inspectDelegatedWaitWork(s: Store, conversationId: string, assignmentId: string) {
     const wait = inspectConversationWait(s, conversationId);
-    if (!wait || wait.settlementUnconfirmed) return;
+    if (!wait) return directStoppedAssignmentWork(s, conversationId, assignmentId);
+    if (wait.settlementUnconfirmed) return;
     const direct = wait.targets.find(item => item.assignmentId === assignmentId);
     if (direct) {
         const actor = settledConversationWaitActor(s, wait);
@@ -632,6 +663,111 @@ export function inspectDelegatedWaitWork(s: Store, conversationId: string, assig
         const proof = waitWorkProof(s, branch.wait, branch.target, branch.actor, conversationId, branch.path);
         if (proof) return proof;
     }
+}
+
+/** Original direct task custody is independent of a model accepting WAIT or a
+ * producer reaching result publication. This proof grants inspection only. */
+function directStoppedAssignmentWork(s: Store, conversationId: string, assignmentId: string) {
+    try {
+        const original = historicalGovernedAssignment(s, assignmentId, true), {assignment, work, data, value} = original;
+        const caller = s.one(`SELECT id,CASE WHEN length(CAST(data AS BLOB))<=1048576 THEN data END AS data FROM works WHERE id=?`,data.source?.workId);
+        const callerData = caller?.data && parseUniqueJson(caller.data) as any;
+        if (assignment.source_conversation !== conversationId || !['UNAVAILABLE', 'CANCELLED', 'RECOVERY_READY'].includes(assignment.state) ||
+            assignment.state === 'UNAVAILABLE' && currentAssignmentResultId(data) || data.contextAssignment || data.contextReentry || value.contextOrigin ||
+            work.predecessor !== null || work.lineage !== work.id ||
+            callerData?.kind !== 'ordinary-conversation' || callerData.conversation !== conversationId ||
+            callerData.delegation?.rootWorkId !== data.delegationRoot || data.delegation?.rootWorkId !== data.delegationRoot ||
+            !Array.isArray(callerData.delegation?.projectIds) || !callerData.delegation.projectIds.includes(work.project) ||
+            !s.one('SELECT id FROM works WHERE id=?',data.delegationRoot)) return;
+        const target = s.one(`SELECT c.project,c.generation,t.work,t.resource,t.archived,
+            CASE WHEN length(CAST(t.data AS BLOB))<=65536 THEN t.data END AS data
+            FROM conversations c JOIN conversation_state t ON t.conversation=c.id WHERE c.id=?`, assignment.target);
+        const targetData = target?.data && parseUniqueJson(target.data) as any;
+        if (!targetData || target.work !== work.id || target.project !== work.project || target.archived || targetData.lifecycle?.deleted ||
+            !['IDLE', 'UNKNOWN'].includes(target.resource) || targetData.contextOrigin || targetData.contextFamilyRoot) return;
+        const cancellation = assignment.state === 'CANCELLED' ? originalOwnerCancellation(s, original) : undefined;
+        if (assignment.state === 'CANCELLED' && !cancellation) return;
+        const recovery = assignment.state === 'RECOVERY_READY' ? readAssignmentAuthority(s,assignmentId,true).proof : undefined;
+        if (assignment.state === 'RECOVERY_READY' && !recovery) return;
+        const actor = data.reentries?.at(-1)?.actor ?? data.source;
+        if (!actor || actor.conversationId !== conversationId || !matchesWaitDependency(s, conversationId, assignment.target,
+            assignmentId, actor, data.resultDependency === true, false, ['CANCELLED','RECOVERY_READY'].includes(assignment.state))) return;
+        const runs = runSettlementRows(s, work.id);
+        const launches = s.all(`WITH retained AS (SELECT id,status,data FROM role_launches WHERE work=? ORDER BY rowid LIMIT 1025)
+            SELECT id,status,CASE WHEN length(CAST(data AS BLOB))<=1048576 AND
+                sum(length(CAST(data AS BLOB))) OVER ()<=2097152 THEN data END AS data FROM retained`, work.id);
+        const capacity = s.all('SELECT id,state FROM capacity_leases WHERE work=? ORDER BY rowid LIMIT 1025', work.id);
+        const budgets = s.all('SELECT kind,lim,consumed,reserved FROM budgets WHERE lineage=? ORDER BY rowid LIMIT 3', work.lineage);
+        // A known producer/cleanup tail is still settling, not a stopped result.
+        if (runs.some(run => !['SETTLED', 'UNKNOWN', 'INTERRUPTED'].includes(run.phase)) ||
+            launches.some(launch => ['RUNNING', 'STARTING', 'QUEUED'].includes(launch.status)) ||
+            capacity.some(lease => ['QUEUED', 'ADMITTED', 'SETTLING'].includes(lease.state)) ||
+            budgets.some(budget => Number.isSafeInteger(budget.reserved) && budget.reserved > 0)) return;
+        const clean = (cleanup: unknown) => ['removed', 'not-allocated', 'unbound'].includes(cleanup as string);
+        let cleanupUnconfirmed = workCleanupUnconfirmed(s, work) || inspectRecoveredGovernedInterruption(s,assignmentId)?.cleanupUnconfirmed === true || target.resource === 'UNKNOWN' || !runs.length ||
+            runs.length > 1024 || launches.length > 1024 || capacity.length > 1024 || budgets.length !== 2 ||
+            budgets.some(budget => !Number.isSafeInteger(budget.reserved) || budget.reserved !== 0) ||
+            capacity.some(lease => !['RELEASED', 'CANCELLED'].includes(lease.state));
+        for (const run of runs) {
+            const metadata = run.data && parseUniqueJson(run.data) as any;
+            if (!metadata || run.phase !== 'SETTLED' || run.reservation !== 'consumed' || !clean(metadata.cleanup)) cleanupUnconfirmed = true;
+        }
+        for (const launch of launches) {
+            const metadata = launch.data && parseUniqueJson(launch.data) as any;
+            if (!metadata || !clean(metadata.cleanup)) cleanupUnconfirmed = true;
+        }
+        // Canonical recovered interruption has its own typed census proof. Do
+        // not turn an INTERRUPTED terminal run or unrelated large retained role
+        // metadata into unknown cleanup after that same proof established it.
+        const recoveredInterruption = inspectRecoveredGovernedInterruption(s,assignmentId);
+        if (recoveredInterruption) cleanupUnconfirmed = recoveredInterruption.cleanupUnconfirmed;
+        const facts = originalStoppedWorkFacts(s,original);
+        return {workId:work.id, proof:hash([original.proof, assignment, work, target, runs, launches, capacity, budgets,facts.evidence,caller,recovery]),
+            epoch:work.epoch, state:work.state, cleanupUnconfirmed,
+            ...facts.display,
+            ...(cancellation ? {cancellation} : {}), ...(data.launchResultUnavailable === true ? {launchFailed:true as const} : {})};
+    } catch { return; }
+}
+
+function collectDirectAssignmentStops(s: Store, conversationId: string, result: RecordedDelegatedResults) {
+    const wait = inspectConversationWait(s, conversationId);
+    const handles = wait ? JSON.stringify(wait.targets.map(target => target.assignmentId)) : null;
+    const rows = s.all(`SELECT id,target,work,state,CASE WHEN length(CAST(data AS BLOB))<=65536 THEN data END AS data
+        FROM conversation_assignments WHERE source_conversation=? AND state IN ('UNAVAILABLE','CANCELLED','RECOVERY_READY')
+        AND (? IS NULL OR id IN (SELECT value FROM json_each(?)))
+        AND CASE WHEN json_valid(data) THEN json_extract(data,'$.operation')='change' ELSE 1 END
+        ORDER BY rowid DESC LIMIT 33`, conversationId,handles,handles);
+    if (rows.length > 32) result.omitted = true;
+    const stops: NonNullable<RecordedDelegatedResults['directAssignmentStops']> = [];
+    let proofs = 0;
+    for (const row of rows.slice(0, 32)) {
+        try {
+            if (!row.data) throw Error('Original stopped assignment unavailable');
+            const data = parseUniqueJson(row.data) as any;
+            if (row.state === 'UNAVAILABLE' && currentAssignmentResultId(data)) continue;
+            if (proofs++ >= 4) { result.omitted = true; continue; }
+            const proof = directStoppedAssignmentWork(s, conversationId, row.id);
+            if (!proof) {
+                // Pending/settling producers retain their live display. Missing
+                // original custody must remain visibly unavailable, never clean.
+                const state = row.work && s.one('SELECT resource FROM conversation_state WHERE conversation=? AND work=?', row.target, row.work);
+                if (state && !['IDLE','UNKNOWN'].includes(state.resource)) continue;
+                if (row.work && (s.one("SELECT id FROM runs WHERE work=? AND phase NOT IN ('SETTLED','UNKNOWN','INTERRUPTED') LIMIT 1",row.work) ||
+                    s.one("SELECT id FROM role_launches WHERE work=? AND status IN ('RUNNING','STARTING','QUEUED') LIMIT 1",row.work) ||
+                    s.one("SELECT id FROM capacity_leases WHERE work=? AND state IN ('QUEUED','ADMITTED','SETTLING') LIMIT 1",row.work))) continue;
+                result.unavailable = true;
+                // A direct host assignment still exists when allocation or its
+                // original custody is unavailable. Expose only its identity and
+                // uncertainty; never borrow a current or replacement work ID.
+                stops.push({assignmentId:row.id,conversationId:row.target,workId:null,state:row.state,direct:true,candidate:'unknown',cleanupUnconfirmed:true});
+                continue;
+            }
+            if (stops.length >= 4) { result.omitted = true; continue; }
+            stops.push({assignmentId:row.id,conversationId:row.target,workId:proof.workId,state:row.state,direct:true,candidate:proof.candidate,
+                ...(proof.cleanupUnconfirmed ? {cleanupUnconfirmed:true as const} : {})});
+        } catch { result.unavailable = true; }
+    }
+    if (stops.length) result.directAssignmentStops = stops;
 }
 
 function originalOwnerCancellation(s: Store, original: ReturnType<typeof originalGovernedAssignment>) {
@@ -674,7 +810,7 @@ function directRecordedDelegatedResults(s: Store, conversationId: string): Recor
             selected.add(notice.assignmentId); identified = true;
             if (!id(notice.resultId) || notice.eventKey !== notice.resultId || row.id !== 'notice-' + hash([conversationId, notice.eventKey]))
                 throw Error('Original notice correspondence unavailable');
-            const assignment = s.one(`SELECT id,target,work,source_conversation,
+            const assignment = s.one(`SELECT id,target,work,source_conversation,state,
                 CASE WHEN length(CAST(data AS BLOB))<=65536 THEN data ELSE NULL END AS data
                 FROM conversation_assignments WHERE id=?`, notice.assignmentId);
             if (!assignment?.data || assignment.source_conversation !== conversationId || assignment.target !== notice.conversationId)
@@ -759,8 +895,7 @@ function directRecordedDelegatedResults(s: Store, conversationId: string): Recor
             if (!initial?.data) throw Error('Original assigned input unavailable');
             parseUniqueJson(initial.data);
             const actor = data.source;
-            const run = s.one(`SELECT work,epoch,generation,phase,reservation,CASE WHEN length(CAST(data AS BLOB))<=65536 THEN data ELSE NULL END AS data
-                FROM runs WHERE id=?`, actor.runId);
+            const run = originalCallerRun(s,actor.runId);
             if (run?.data) charge(Buffer.byteLength(run.data));
             const runData = run?.data ? parseUniqueJson(run.data) as any : null;
             const ownerInput = s.one('SELECT conversation,work,generation,state FROM conversation_inputs WHERE id=?', actor.initialInputId);
@@ -803,7 +938,8 @@ function directRecordedDelegatedResults(s: Store, conversationId: string): Recor
             if (snapshot.candidateVersion !== null && !id(snapshot.candidateVersion) ||
                 !id(snapshot.phase))
                 throw Error('Original recorded facts unavailable');
-            const uncertain = snapshot.state === 'UNKNOWN' || (summary?.workId === snapshot.workId && summary?.recordedPhase === snapshot.phase && summary?.state === 'UNKNOWN');
+            const uncertain = ['UNKNOWN','QUARANTINED'].includes(snapshot.state) || (summary?.workId === snapshot.workId &&
+                summary?.recordedPhase === snapshot.phase && ['UNKNOWN','QUARANTINED'].includes(summary?.state));
             const role = !uncertain && !snapshot.reviewReady && snapshot.phase === 'BLOCKED' &&
                 summary?.workId === snapshot.workId && summary?.recordedPhase === snapshot.phase ? summary.roleRequestLimit : undefined;
             const requestLimit = roleRequestLimit(role?.requestLimit);
@@ -822,6 +958,12 @@ function directRecordedDelegatedResults(s: Store, conversationId: string): Recor
                 assignmentProof: saved.proof, instructionPreview: saved.instructions.trimStart().slice(0, 256).replace(/[\uD800-\uDBFF]$/u, ''),
                 publicationHash: metadata.publicationHash, candidateVersion: snapshot.candidateVersion, phase: snapshot.phase, reviewReady: snapshot.reviewReady,
                 uncertain, formalChecks: snapshot.counts.checks, ...(attributedRole ? {roleRequestLimit: attributedRole} : {}),
+                ...(currentAssignmentResultId(data) === notice.resultId && snapshot.epoch === saved.work.epoch &&
+                    !s.one("SELECT id FROM runs WHERE work=? AND phase NOT IN ('SETTLED','UNKNOWN','INTERRUPTED') LIMIT 1",assignment.work) &&
+                    !s.one("SELECT id FROM role_launches WHERE work=? AND status IN ('RUNNING','STARTING','QUEUED') LIMIT 1",assignment.work) &&
+                    !s.one("SELECT id FROM capacity_leases WHERE work=? AND state IN ('QUEUED','ADMITTED','SETTLING') LIMIT 1",assignment.work) &&
+                    ['UNAVAILABLE','CANCELLED','RECOVERY_READY'].includes(assignment.state)
+                    ? {assignmentState:assignment.state as 'UNAVAILABLE' | 'CANCELLED' | 'RECOVERY_READY'} : {}),
                 ...(planningQuestion ? {planningQuestion} : {}),
                 ...(quota === null || validProviderReset(quota) ? {providerUsageLimitReset: quota,
                     ...(recordedQuotaRole ? {providerUsageLimitRole: recordedQuotaRole} : {})} : {})});
@@ -847,6 +989,7 @@ type CoordinatorDescendantFailure = {
 function collectRecordedDescendantFailures(s: Store, conversationId: string, result: RecordedDelegatedResults,
     scoped?: {reader: PublicationReader; firstAssignmentId: string}) {
     const entries: CoordinatorDescendantFailure[] = [];
+    const unpublishedStops: DescendantAssignmentStop[] = [];
     const coordinatorRoutes: Record<string, {conversationId: string; proof: string}> = Object.create(null);
     const seen = new Set([conversationId]);
     const failures = new Set([...(result.requestFailures ?? []), ...(result.ordinaryFailures ?? []), ...result.entries].map(entry => entry.resultId));
@@ -921,9 +1064,26 @@ function collectRecordedDescendantFailures(s: Store, conversationId: string, res
                     target.conversationId === assignment.target && target.workId === assignment.work && target.state === 'WAITING');
                 const childTargets = waitingHere ? currentWaitTargets(assignment.target) : [];
                 const child = directRecordedDelegatedResults(s, assignment.target);
+                collectDirectAssignmentStops(s, assignment.target, child);
                 if (child.omitted || child.unavailable) descendantSearchBounded = true;
+                for (const stop of child.directAssignmentStops ?? []) {
+                    if (descendantStops >= 4) {result.omitted = true; break;}
+                    const hops = [...path, hop], views = hops.map(step => activeView(step.conversationId));
+                    const originView = activeView(conversationId), leaf = activeView(stop.conversationId);
+                    if (!originView || hops.some((step,index) => views[index]?.work !== step.workId || views[index]?.project !== step.projectId) ||
+                        !leaf || leaf.project !== project || stop.workId !== null && leaf.work !== stop.workId) continue;
+                    const direct = stop.workId !== null ? directStoppedAssignmentWork(s, assignment.target, stop.assignmentId) : undefined;
+                    if (stop.workId !== null && !direct) continue;
+                    const waitAssignmentId = firstHop ?? assignment.id;
+                    const currentWait = waitingHere && childTargets.some(target => target.assignmentId === stop.assignmentId &&
+                        target.conversationId === stop.conversationId && target.workId === stop.workId && target.state === stop.state);
+                    unpublishedStops.push({...stop,coordinatorConversationId:assignment.target,waitAssignmentId,
+                        ...(currentWait ? {currentWait:true as const} : {}),
+                        coordinatorProof:hash([originView,hops,views,leaf,stop,direct?.proof ?? null])});
+                    descendantStops++;
+                }
                 const childFailures = [...(child.requestFailures ?? []), ...(child.ordinaryFailures ?? []),
-                    ...child.entries.filter(entry => entry.uncertain || entry.phase === 'BLOCKED' && !entry.reviewReady)];
+                    ...child.entries.filter(entry => entry.uncertain || entry.assignmentState || entry.phase === 'BLOCKED' && !entry.reviewReady)];
                 for (const failure of childFailures) {
                     if (failures.has(failure.resultId)) continue;
                     const original = boundedPublication(s, { target: failure.conversationId, work: failure.workId }, failure.resultId);
@@ -1022,19 +1182,21 @@ function collectRecordedDescendantFailures(s: Store, conversationId: string, res
     };
     visit(conversationId, [], undefined, undefined, !scoped);
     if (Object.keys(coordinatorRoutes).length) result.descendantCoordinatorRoutes = coordinatorRoutes;
-    if (failures.size && descendantSearchBounded) result.omitted = true;
-    return {entries, omitted:result.omitted || descendantSearchBounded};
+    if (unpublishedStops.length) result.descendantAssignmentStops = unpublishedStops;
+    if (descendantSearchBounded) result.omitted = true;
+    return {entries, ...(unpublishedStops.length ? {unpublishedStops} : {}), omitted:result.omitted || descendantSearchBounded};
 }
 
 export function inspectCoordinatorDescendantRecovery(s: Store, firstAssignmentId: string, reader: PublicationReader) {
     if (reader.identity.launchId !== null) return;
     const report = collectRecordedDescendantFailures(s, reader.identity.conversationId, {entries:[], omitted:false, unavailable:false},
         {reader, firstAssignmentId});
-    return report.entries.length || report.omitted ? report : undefined;
+    return report.entries.length || report.unpublishedStops?.length || report.omitted ? report : undefined;
 }
 
 export function inspectRecordedDelegatedResults(s: Store, conversationId: string): RecordedDelegatedResults {
     const result = directRecordedDelegatedResults(s, conversationId);
+    collectDirectAssignmentStops(s, conversationId, result);
     collectRecordedDescendantFailures(s, conversationId, result);
     const waitStops = new Map<string, AcceptedWait['targets'][number]>();
     const continuationFailures = new Map<string, DescendantContinuationFailure>();
@@ -1409,7 +1571,7 @@ export function inspectConversationStartupFailure(s: Store, conversationId: stri
 }
 
 /** The immutable publication grants the scope; a digest alone never grants file access. */
-export async function inspectConversationResultDetail(s: Store, home: string, request: { resultId: string; cursor?: number; fingerprint?: string }, reader?: Parameters<typeof inspectConversationResult>[2], validate: () => void = () => {}) {
+export async function inspectConversationResultDetail(s: Store, home: string, request: { resultId: string; detail?: string; cursor?: number; fingerprint?: string }, reader?: Parameters<typeof inspectConversationResult>[2], validate: () => void = () => {}) {
     const captured = inspectConversationResult(s, request.resultId, reader), fingerprint = hash(captured);
     const original = s.one('SELECT id,conversation,work FROM conversation_results WHERE id=?', request.resultId);
     const result = captured.result;
@@ -1425,22 +1587,23 @@ export async function inspectConversationResultDetail(s: Store, home: string, re
     };
     guard();
     const cursor = request.cursor ?? 0;
-    if (!Number.isSafeInteger(cursor) || cursor < 0 || cursor >= result.detailRef.bytes || request.fingerprint !== result.detailRef.sha256)
+    if (!Number.isSafeInteger(cursor) || cursor < 0 || cursor >= result.detailRef.bytes || request.fingerprint !== result.detailRef.sha256 ||
+        request.detail !== undefined && request.detail !== result.detailRef.kind)
         throw Error('Governed detail fingerprint or UTF-8 cursor mismatch');
-    const bytes = await readGovernedDetail(home, result.detailRef, guard);
+    const {bytes,offset,identity:full} = await readGovernedDetailWindow(home, result.detailRef, cursor, guard);
     guard();
-    const full = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(bytes));
     if (full.workId !== result.workId || full.epoch !== result.epoch || full.phase !== result.phase || full.reviewReady !== result.reviewReady)
         throw Error('Governed detail publication correspondence differs');
-    if (cursor >= bytes.length || (bytes[cursor]! & 0xc0) === 0x80)
+    if (offset >= bytes.length || (bytes[offset]! & 0xc0) === 0x80)
         throw Error('Governed detail fingerprint or UTF-8 cursor mismatch');
-    let end = Math.min(bytes.length, cursor + 4096);
+    let end = Math.min(bytes.length, offset + 4096);
     for (;;) {
         while (end < bytes.length && (bytes[end]! & 0xc0) === 0x80) end--;
-        const page = { kind: 'governed-work-detail-page/v1', resultId: request.resultId, fingerprint: result.detailRef.sha256,
-            bytes: bytes.length, cursor, nextCursor: end === bytes.length ? null : end, encoding: 'utf8', text: bytes.subarray(cursor, end).toString('utf8') };
+        const next = cursor + end-offset;
+        const page = { kind: result.detailRef.kind === 'governed-work-detail/v2' ? 'governed-work-detail-page/v2' : 'governed-work-detail-page/v1', resultId: request.resultId, fingerprint: result.detailRef.sha256,
+            bytes: result.detailRef.bytes, cursor, nextCursor: next === result.detailRef.bytes ? null : next, encoding: 'utf8', text: new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(offset, end)) };
         if (Buffer.byteLength(JSON.stringify(page)) <= 8 * 1024) return page;
-        end = cursor + Math.floor((end - cursor) * 0.75);
-        if (end <= cursor) throw Error('Governed detail page envelope unavailable');
+        end = offset + Math.floor((end - offset) * 0.75);
+        if (end <= offset) throw Error('Governed detail page envelope unavailable');
     }
 }

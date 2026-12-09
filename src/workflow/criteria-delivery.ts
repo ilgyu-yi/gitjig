@@ -15,7 +15,7 @@ export interface CriteriaDefinition {
     }>;
 }
 export interface CriteriaDeliveryManifest {
-    version: 1;
+    version: 1 | 2;
     kind: 'workflow-criteria';
     id: string;
     workId: string;
@@ -27,7 +27,7 @@ export interface CriteriaDeliveryManifest {
     bytes: number;
     records: number;
     arraySha256: string;
-    encoding: 'utf8-json-chunks-v1';
+    encoding: 'utf8-json-chunks-v1' | 'utf8-json-record-alias-v2';
     indexStartLine: 2;
     indexLines: number;
 }
@@ -54,7 +54,7 @@ interface Locator {
     sha256: string;
 }
 export interface CriteriaDeliveryView {
-    version: 1 | 2 | 3;
+    version: 1 | 2 | 3 | 4;
     profile: 'planning-v1' | 'verification-v1' | 'adjudication-v2' | 'planning-v3' | 'fresh-review-v3' | 'source-fit-v3' | 'authoring-v3';
     manifest: CriteriaDeliveryManifest;
     current: {
@@ -88,8 +88,12 @@ const object = (value: unknown): value is Record<string, unknown> => !!value && 
 const uuid = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
 const sha = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const invalid = (): never => { throw Error('Original workflow criteria delivery unavailable or corrupt'); };
+const carrierLimit = (logicalBytes:number,wireBytes:number|undefined,records:number):never => {
+    throw Error('CRITERIA_DELIVERY_LIMIT: '+JSON.stringify({logicalBytes,...(wireBytes===undefined?{}:{wireBytes}),limit:INDEXED_INPUT_EVIDENCE_LIMIT,records}));
+};
 const exact = (value: Record<string, unknown>, keys: readonly string[]) => Object.keys(value).sort().join(',') === [...keys].sort().join(',');
 export function criteriaOperatingProfile(role: Role, stage: unknown, version: unknown = 1): CriteriaDeliveryView['profile'] | undefined {
+    if(version===4)return criteriaOperatingProfile(role,stage,3)??criteriaOperatingProfile(role,stage,2)??criteriaOperatingProfile(role,stage,1);
     if (version === 3) {
         if (role === 'planner' && stage === 'planning' || role === 'challenger' && stage === 'planning-challenge') return 'planning-v3';
         if (role === 'implementer' && stage === 'implementation' || role === 'repairer' && stage === 'substantive-repair') return 'authoring-v3';
@@ -108,7 +112,7 @@ export function criteriaOperatingProfile(role: Role, stage: unknown, version: un
     return;
 }
 export function freshCriteriaDeliveryVersion(role: Role, stage: unknown): CriteriaDeliveryView['version'] | undefined {
-    return ([3, 2, 1] as const).find(version => criteriaOperatingProfile(role, stage, version));
+    return criteriaOperatingProfile(role,stage,4)?4:undefined;
 }
 const operatingCores: Partial<Record<CriteriaDeliveryView['profile'], readonly string[]>> = {
     'adjudication-v2': ['C0', 'C2', 'C4'],
@@ -188,12 +192,19 @@ function changedBlocks(current: string, prior: string) {
 export function captureCriteriaDeliveryManifest(input: unknown): CriteriaDeliveryManifest {
     const v = input as CriteriaDeliveryManifest;
     if (!object(v) || !exact(v, ['version', 'kind', 'id', 'workId', 'epoch', 'role', 'stage', 'path', 'sha256', 'bytes', 'records', 'arraySha256', 'encoding', 'indexStartLine', 'indexLines']) ||
-        v.version !== 1 || v.kind !== 'workflow-criteria' || !uuid(v.id) || typeof v.workId !== 'string' || !v.workId.trim() || !Number.isSafeInteger(v.epoch) || v.epoch < 1 ||
+        ![1,2].includes(v.version) || v.kind !== 'workflow-criteria' || !uuid(v.id) || typeof v.workId !== 'string' || !v.workId.trim() || !Number.isSafeInteger(v.epoch) || v.epoch < 1 ||
         !freshCriteriaDeliveryVersion(v.role, v.stage) || typeof v.path !== 'string' || !isAbsolute(v.path) || basename(v.path) !== `role-criteria-${v.id}.jsonl` || !sha(v.sha256) || !sha(v.arraySha256) ||
         !Number.isSafeInteger(v.bytes) || v.bytes < 1 || v.bytes > INDEXED_INPUT_EVIDENCE_LIMIT || !Number.isSafeInteger(v.records) || v.records < 4 || v.records > 128 ||
-        v.encoding !== 'utf8-json-chunks-v1' || v.indexStartLine !== 2 || v.indexLines !== v.records)
+        v.encoding !== (v.version===2?'utf8-json-record-alias-v2':'utf8-json-chunks-v1') || v.indexStartLine !== 2 || v.indexLines !== v.records)
         return invalid();
     return Object.freeze({ ...v });
+}
+/** Historical facts use the existing carrier without becoming operating rules. */
+export function historicalOriginalCriteriaManifest(context:Record<string,unknown>):CriteriaDeliveryManifest|undefined {
+    if(!Object.hasOwn(context,'historicalOriginalCriteria')&&!Object.hasOwn(context,'historicalOriginalCriteriaInput'))return;
+    const view=context.historicalOriginalCriteria as CriteriaDeliveryView|undefined;
+    if(view?.version!==4||view.prior!==null||typeof context.historicalOriginalCriteriaOperating!=='string'||hash(context.historicalOriginalCriteriaOperating)!==view.operatingSha256)return invalid();
+    return workflowCriteriaManifest({stage:context.stage,workflowCriteriaInput:context.historicalOriginalCriteriaInput,workflowCriteria:view});
 }
 export function workflowCriteriaManifest(context: Record<string, unknown>): CriteriaDeliveryManifest | undefined {
     if (!Object.hasOwn(context, 'workflowCriteria')) {
@@ -206,6 +217,7 @@ export function workflowCriteriaManifest(context: Record<string, unknown>): Crit
         !exact(view, ['version', 'profile', 'manifest', 'current', 'prior', 'operatingSha256', 'catalogue', 'additionalChangedBlocks']))
         return invalid();
     const manifest = captureCriteriaDeliveryManifest(view.manifest);
+    if((view.version===4)!==(manifest.version===2))return invalid();
     if (manifest.id !== declaration.id || manifest.stage !== context.stage || !criteriaOperatingProfile(manifest.role, manifest.stage, declaration.version) || view.profile !== criteriaOperatingProfile(manifest.role, manifest.stage, declaration.version) || !sha(view.operatingSha256) ||
         !Array.isArray(view.catalogue) || view.catalogue.length !== manifest.records || !Array.isArray(view.additionalChangedBlocks))
         return invalid();
@@ -285,14 +297,23 @@ export function prepareCriteriaDelivery(current: CriteriaDefinition, prior: Crit
                     for (const block of changed)
                         additionalChangedBlocks.push({ recordId: record.id, ...block });
         }
-    const arraySha256 = encodedHash(all), common = { version: 1 as const, kind: 'workflow-criteria' as const, id: input.id, workId: input.workId, epoch: input.epoch, role: input.role, stage: input.stage,
-        records: all.length, arraySha256, encoding: 'utf8-json-chunks-v1' as const, indexStartLine: 2 as const, indexLines: all.length };
+    const aliasCarrier=version===4;
+    const logicalBytes=aliasCarrier?Buffer.byteLength(JSON.stringify(all)):undefined;
+    if(logicalBytes!==undefined&&logicalBytes>INDEXED_INPUT_EVIDENCE_LIMIT)return carrierLimit(logicalBytes,undefined,all.length);
+    const arraySha256 = encodedHash(all), common = { version: aliasCarrier?2 as const:1 as const, kind: 'workflow-criteria' as const, id: input.id, workId: input.workId, epoch: input.epoch, role: input.role, stage: input.stage,
+        records: all.length, arraySha256, encoding: aliasCarrier?'utf8-json-record-alias-v2' as const:'utf8-json-chunks-v1' as const, indexStartLine: 2 as const, indexLines: all.length };
     const delivery = all.map(record => {
         const shared = record.side === 'prior' ? c.records.find(other => other.asset === record.asset && other.section === record.section && other.text === record.text && eager.some(item => item.id === other.id)) : undefined;
         return { id: record.id, delivery: eager.some(item => item.id === record.id) ? 'eager' as const : shared ? 'shared-current' as const : 'read' as const, ...(shared ? { sharedWith: shared.id } : {}) };
     });
     const header = { ...common, definitions: { current: c.identity, prior: p?.identity ?? null }, operating: { parts, sha256: hash(operating) }, presentation: { profile, delivery, additionalChangedBlocks } };
-    const encoded = indexedJsonRecords(all, record => record.id, header), manifest = captureCriteriaDeliveryManifest({ ...common, path: join(input.artifactRoot, `role-criteria-${input.id}.jsonl`), sha256: hash(encoded.contents), bytes: Buffer.byteLength(encoded.contents) });
+    const wire=all.map(record=>{
+        const shared=aliasCarrier&&record.side==='prior'?c.records.find(other=>other.asset===record.asset&&other.section===record.section&&other.text===record.text):undefined;
+        return shared?{id:record.id,side:record.side,asset:record.asset,section:record.section,textRef:shared.id}:record;
+    });
+    const encoded = indexedJsonRecords(wire, record => record.id, header),wireBytes=Buffer.byteLength(encoded.contents);
+    if(logicalBytes!==undefined&&wireBytes>INDEXED_INPUT_EVIDENCE_LIMIT)return carrierLimit(logicalBytes,wireBytes,all.length);
+    const manifest = captureCriteriaDeliveryManifest({ ...common, path: join(input.artifactRoot, `role-criteria-${input.id}.jsonl`), sha256: hash(encoded.contents), bytes: wireBytes });
     const view: CriteriaDeliveryView = { version, profile, manifest, current: { id: current.id, hash: current.hash, textSha256: hash(current.text) }, prior: prior ? { id: prior.id, hash: prior.hash, textSha256: hash(prior.text) } : null,
         operatingSha256: hash(operating), catalogue: encoded.index.map(locator => {
             const record = byId.get(locator.id)!, captured = delivery.find(item => item.id === record.id)!;
@@ -316,7 +337,8 @@ export function resolveCriteriaDelivery(contents: string, view: CriteriaDelivery
         if (header[key] !== manifest[key])
             return invalid();
     const index = lines.slice(1, 1 + manifest.records).map(line => parseUniqueJson(line) as Locator), byOrdinal = [...index].sort((a, b) => a.ordinal - b.ordinal), decoded: DefinitionRecord[] = [];
-    let next = manifest.records + 2;
+    let next = manifest.records + 2,logicalBytes=2;
+    const aliases=new Set<string>();
     for (const [ordinal, locator] of byOrdinal.entries()) {
         if (!object(locator) || !exact(locator, ['id', 'ordinal', 'firstLine', 'lastLine', 'bytes', 'sha256']) || typeof locator.id !== 'string' || !sha(locator.sha256) ||
             !Number.isSafeInteger(locator.bytes) || locator.bytes < 1 || locator.bytes > manifest.bytes || locator.ordinal !== ordinal || locator.firstLine !== next || !Number.isSafeInteger(locator.lastLine) || locator.lastLine < next || locator.lastLine > lines.length)
@@ -328,9 +350,19 @@ export function resolveCriteriaDelivery(contents: string, view: CriteriaDelivery
         const raw = chunks.map(chunk => chunk.text).join('');
         if (Buffer.byteLength(raw) !== locator.bytes || hash(raw) !== locator.sha256)
             return invalid();
-        const record = parseUniqueJson(raw) as DefinitionRecord;
+        const wire = parseUniqueJson(raw) as Record<string,unknown>;
+        if(!object(wire))return invalid();
+        let record:DefinitionRecord;
+        if(manifest.version===2&&Object.hasOwn(wire,'textRef')){
+            const target=decoded.find(row=>row.id===wire.textRef);
+            if(!exact(wire,['id','side','asset','section','textRef'])||wire.side!=='prior'||typeof wire.textRef!=='string'||aliases.has(wire.textRef)||
+                !target||target.side!=='current'||target.asset!==wire.asset||target.section!==wire.section||wire.id!==`prior:${target.asset}:${target.section}`||wire.textRef!==`current:${target.asset}:${target.section}`)return invalid();
+            aliases.add(wire.textRef);
+            record={id:wire.id as string,side:'prior',asset:target.asset,section:target.section,text:target.text};
+        }else record=wire as unknown as DefinitionRecord;
         if (!object(record) || !exact(record, ['id', 'side', 'asset', 'section', 'text']) || record.id !== locator.id || !['current', 'prior'].includes(record.side) || !names.includes(record.asset) || typeof record.section !== 'string' || typeof record.text !== 'string')
             return invalid();
+        if(manifest.version===2){logicalBytes+=Buffer.byteLength(JSON.stringify(record))+(decoded.length?1:0);if(logicalBytes>INDEXED_INPUT_EVIDENCE_LIMIT)return invalid();}
         decoded.push(record);
     }
     if (next !== lines.length + 1 || encodedHash(decoded) !== manifest.arraySha256 || new Set(decoded.map(record => record.id)).size !== decoded.length)

@@ -33,7 +33,7 @@ test('owner reads exact failed delegated partial work independently of misleadin
  }
  // Controlled status tests width allocation only; the original fixture remains blocked.
  for(const locale of ['en','ko'])for(const compact of [true,false]){
-  const ready={...view,entries:[{...entry,phase:'REVIEW_READY',reviewReady:true}]};
+  const ready={...view,entries:[{...entry,phase:'REVIEW_READY',reviewReady:true,assignmentState:undefined}]};
   const text=recordedDelegatedResultText(ready,locale,40,compact);
   assert.match(text,locale==='ko'?/기록된 검사와 리뷰 통과/:/Recorded checks and review passed/);
  }
@@ -147,6 +147,29 @@ test('owner projection refuses changed original assigning work, root, invocation
   }
   s.run('UPDATE '+table+' SET data=? WHERE id=?',row.data,id);
  }
+ assert.equal(c.inspectRecordedDelegatedResults(f.parent).entries.length,1);f.pass();
+});
+
+test('owner projection preserves large callers while refusing ambiguous original JSON before projection',async t=>{
+ const f=await recordedResultWorld(t),c=f.c,s=c.store,assignment=s.one('SELECT data FROM conversation_assignments WHERE id=?',f.children[0].assignmentId),actor=JSON.parse(assignment.data).source;
+ const row=s.one('SELECT data FROM runs WHERE id=?',actor.runId),original=JSON.parse(row.data);
+ const inspect=raw=>{s.run('UPDATE runs SET data=? WHERE id=?',raw,actor.runId);return c.inspectRecordedDelegatedResults(f.parent);};
+ try{
+  const validLarge=JSON.stringify({...original,unrelatedCapture:{payload:'x'.repeat(1048576),siblings:[{key:'first'},{key:'second'}]}});
+  assert.ok(Buffer.byteLength(validLarge)>1048576);
+  const available=inspect(validLarge);assert.equal(available.entries.length,1);assert.equal(available.unavailable,false);
+  const ambiguous=[
+   row.data.slice(0,-1)+',"unused":1,"unused":2}',
+   row.data.slice(0,-1)+String.raw`,"unused":1,"\u0075nused":2}`,
+   row.data.slice(0,-1)+',"unrelated":{"key":1,"key":2}}',
+   row.data.slice(0,-1)+',"unrelated":[{"key":1,"key":2}]}',
+   row.data.replace('"ordinaryRoleBinding":{','"ordinaryRoleBinding":{"duplicate":1,"duplicate":2,'),
+   JSON.stringify({...original,ordinaryRoleBinding:{...original.ordinaryRoleBinding,oversized:'x'.repeat(65537)}}),
+   'x'.repeat(65537),
+  ];
+  assert.ok(ambiguous[4]!==row.data,'The nested authority control must change the actual original binding');
+  for(const raw of ambiguous){const view=inspect(raw);assert.equal(view.entries.length,0);assert.equal(view.unavailable,true);}
+ }finally{s.run('UPDATE runs SET data=? WHERE id=?',row.data,actor.runId);}
  assert.equal(c.inspectRecordedDelegatedResults(f.parent).entries.length,1);f.pass();
 });
 

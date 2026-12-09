@@ -1,6 +1,8 @@
 import { isPlanningGrammar } from './types.js';
 import { createHash } from 'node:crypto';
 import { sourceScopeVersion } from './source-scope.js';
+import { captureHistoricalBaselineInput } from './historical-baseline.js';
+import {historicalOriginalCriteriaManifest,type CriteriaDeliveryView} from './criteria-delivery.js';
 import type { InputDecision, Role, RoleResult, SourceFitReferences, SourceFitRequirement, CriteriaRefreshRequirement, ProposalApproval } from './types.js';
 /** Prospective review wire grammar. Historical absence keeps its original meaning. */
 export function captureReviewResolution(input: unknown): NonNullable<import('./types.js').RoleOutputConstraints['reviewResolution']> {
@@ -216,6 +218,29 @@ export function planningCriteriaRefreshRequirement(role: Role, context: Record<s
     return Object.freeze({ sourceId: source.sourceId as string, fromContractsVersion: source.fromContractsVersion as string,
         toContractsVersion: source.toContractsVersion as string });
 }
+/** Grammar14 carries a complete prospective owner-refresh operand, never a permission pointer. */
+export function historicalBaselineInput(role: Role, context: Record<string, unknown>): import('./types.js').HistoricalBaselineInput | undefined {
+    const profile = context.planningVerificationProfile as { version?: unknown } | undefined;
+    const declared = Object.hasOwn(context, 'historicalBaselineInput');
+    if (profile?.version !== 14 && profile?.version !== 15) {
+        if (declared) throw Error('Historical BASE declaration requires captured planning grammar14');
+        if(historicalOriginalCriteriaManifest(context))throw Error('Original BASE criteria require captured planning grammar15');
+        return;
+    }
+    const stage = ({ planner: 'planning', challenger: 'planning-challenge', adjudicator: 'planning-adjudication' } as Record<string, string>)[role];
+    if (!stage || context.stage !== stage || !declared)
+        throw Error('Grammar14 requires the original historical BASE planning declaration');
+    const input = captureHistoricalBaselineInput(context.historicalBaselineInput), refresh = context.criteriaRefresh as Record<string, unknown> | null;
+    if(input.version!==(profile.version===14?1:2))throw Error('Historical BASE input differs from its captured planning grammar');
+    const originalCriteria=historicalOriginalCriteriaManifest(context),view=context.historicalOriginalCriteria as CriteriaDeliveryView|undefined;
+    if(input.version===2){if(!originalCriteria||view!.current.id!==input.originalCriteria.versionId||view!.current.hash!==input.originalCriteria.digest)throw Error('Original historical BASE criteria delivery differs from the captured fact');}
+    else if(originalCriteria)throw Error('Grammar14 cannot acquire a further-transition criteria carrier');
+    if (!refresh || ['sourceId', 'fromContractsVersion', 'toContractsVersion'].some(key => refresh[key] !== input.refresh[key as 'sourceId' | 'fromContractsVersion' | 'toContractsVersion']))
+        throw Error('Historical BASE declaration differs from the owned criteria refresh');
+    if ((refresh.previous as { hash?: unknown } | undefined)?.hash !== input.refresh.fromContractsHash || (refresh.current as { hash?: unknown } | undefined)?.hash !== input.refresh.toContractsHash)
+        throw Error('Historical BASE declaration differs from supplied previous/current rule hashes');
+    return input;
+}
 /** Shared framing for prompt construction and exact historical-input recovery. */
 export function roleInputPrefix(role: Role, context: Record<string, unknown> = {}): string {
     if (sourceScopeVersion(context) === 2)
@@ -267,8 +292,8 @@ export function planningVerificationProfile(role: Role, context: Record<string, 
     const profile = context.planningVerificationProfile as import('./types.js').PlanningVerificationProfile | null;
     if (!profile || !isPlanningGrammar(profile.version) || typeof profile.supported !== 'boolean' || !Array.isArray(profile.allowedKinds) || new Set(profile.allowedKinds).size !== profile.allowedKinds.length ||
         profile.allowedKinds.some(kind => !['consumer-cases', 'base-execution-duty', 'manifest-scope-duty', ...(profile.version>=2?['all-of']:[])].includes(kind)) || profile.supported !== (profile.allowedKinds.length > 0) ||
-        !profile.baseline || typeof profile.baseline.newObservation !== 'boolean' || profile.baseline.crossPlanReuse !== false || typeof profile.baseline.priorDuty !== 'boolean' ||
-        profile.baseline.newObservation !== profile.allowedKinds.includes('base-execution-duty') || !profile.supported && (typeof profile.reason !== 'string' || !profile.reason.trim())) throw new Error('Planning verification capability unavailable');
+        !profile.baseline || typeof profile.baseline.newObservation !== 'boolean' || (profile.version < 13 ? profile.baseline.crossPlanReuse !== false : profile.baseline.crossPlanReuse !== true || profile.baseline.newObservation || !profile.baseline.priorDuty) || typeof profile.baseline.priorDuty !== 'boolean' ||
+        (profile.baseline.newObservation || profile.baseline.crossPlanReuse) !== profile.allowedKinds.includes('base-execution-duty') || !profile.supported && (typeof profile.reason !== 'string' || !profile.reason.trim())) throw new Error('Planning verification capability unavailable');
     return Object.freeze({ version: profile.version, supported: profile.supported, allowedKinds: Object.freeze([...profile.allowedKinds]), baseline: Object.freeze({ ...profile.baseline }), ...(profile.reason ? { reason: profile.reason } : {}) });
 }
 

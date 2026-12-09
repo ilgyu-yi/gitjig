@@ -1,9 +1,10 @@
 import { historicalProvenanceManifest, type HistoricalProvenanceManifest } from './historical-provenance.js';
 import { captureDispositionHistoryManifest, type DispositionHistoryManifest } from './disposition-history.js';
 import { historicalPlanManifest, type HistoricalPlanManifest } from './historical-plans.js';
-import { workflowCriteriaManifest, type CriteriaDeliveryManifest } from './criteria-delivery.js';
+import { workflowCriteriaManifest, historicalOriginalCriteriaManifest, type CriteriaDeliveryManifest } from './criteria-delivery.js';
+import { sourceDeliveryManifests, type SourceDeliveryManifest } from './source-delivery.js';
 
-export type RoleInputEvidenceManifest = DispositionHistoryManifest | HistoricalPlanManifest | HistoricalProvenanceManifest | CriteriaDeliveryManifest;
+export type RoleInputEvidenceManifest = DispositionHistoryManifest | HistoricalPlanManifest | HistoricalProvenanceManifest | CriteriaDeliveryManifest | SourceDeliveryManifest;
 export interface RoleInputEvidenceSnapshot { manifest: RoleInputEvidenceManifest; contents: string; }
 /** Finite input formats share the existing registered Read surface. */
 export function roleInputEvidenceManifests(context: Record<string, unknown>): RoleInputEvidenceManifest[] {
@@ -20,6 +21,9 @@ export function roleInputEvidenceManifests(context: Record<string, unknown>): Ro
     if (provenance) manifests.push(provenance);
     const criteria = workflowCriteriaManifest(context);
     if (criteria) manifests.push(criteria);
+    const originalCriteria=historicalOriginalCriteriaManifest(context);
+    if(originalCriteria)manifests.push(originalCriteria);
+    manifests.push(...sourceDeliveryManifests(context));
     const first = manifests[0];
     if (first && manifests.some(manifest => manifest.stage !== context.stage || manifest.role !== first.role || manifest.workId !== first.workId || manifest.epoch !== first.epoch))
         throw Error('Original role evidence scope changed');

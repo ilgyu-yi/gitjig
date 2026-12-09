@@ -1,3 +1,4 @@
+import {assertSourceReadObservations} from './source-read-observations.js';
 import {nativeRoleEntries,nativeHistoryByteLimit} from './native-role-records.js';
 import {statSync} from 'node:fs';
 export {nativeRoleEntries} from './native-role-records.js';
@@ -10,6 +11,7 @@ import { createHash,randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { SessionManager } from '@earendil-works/pi-coding-agent';
 import { freezeStructuredOutput, assertNativeResponseInput, type StructuredOutputIntent } from '../pi/structured-output.js';
+import { nativeRolePromptMaximum } from './role-prompt-admission.js';
 import {parseUniqueJson} from './json.js';
 import { providerUsageLimit, validProviderReset, type ProviderUsageLimit } from './provider-failure.js';
 
@@ -968,7 +970,8 @@ function proveNativeTextSource(entries: Entry[], intentEntryId: string, original
     if (typeof content !== 'string' && (!Array.isArray(content) || Array.from(content).some((b:any)=>b?.type !== 'text' || typeof b.text !== 'string')))
         unavailable('invalid original text input');
     const input = typeof content === 'string' ? content : content.map((b:any)=>b.text).join('');
-    if (textDigest(input) !== request.binding.inputDigest) unavailable('original text input differs from dispatch');
+    if (Buffer.byteLength(input) > nativeRolePromptMaximum(request.binding) || textDigest(input) !== request.binding.inputDigest)
+        unavailable('original text input differs from dispatch');
     const root = (m: any) => m.session_id === a.nativeSessionId && m.parent_tool_use_id == null;
     const assistants = sdk.filter(e => e.data.message.type === 'assistant' && root(e.data.message));
     const last = assistants.at(-1), mid = last?.data.message.message?.id;
@@ -1118,6 +1121,7 @@ function proveNativeCarrierSource(entries: Entry[], intentEntryId: string,origin
 /** Kept-branch correspondence is required even when the source bytes are invalid
  * RoleOutput. This function never grants protocol validity or standing. */
 export function readNativeRoleOutput(entries: Entry[], entryId: string, expected: {sessionId: string; launchId: string; role: string; checkpointLeafId: string; stage?: string; inputDigest?: string; schemaDigest?: string; requestDigest?: string}, source?: NativeRoleSource): string {
+    assertSourceReadObservations(entries,expected);
     entries=expandNativeTransport(entries);
     const byId = new Map(entries.filter(e => e.type !== 'session').map(e => [e.id,e]));
     if (byId.size !== entries.filter(e => e.type !== 'session').length || expected.checkpointLeafId !== entryId) unavailable('ambiguous selected kept checkpoint');

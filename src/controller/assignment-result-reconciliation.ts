@@ -6,6 +6,7 @@ import type { Store } from './store.js';
 import { coordinationBytes, inspectConversationResult } from './conversation-results.js';
 import { inspectAssignedWorkObligations } from './assigned-work-provenance.js';
 import { nativeInputRecoveryRequired, runResourceColumns, runResourcesSettled } from './completed-resources.js';
+import { interruptedGovernedAssignment } from './assignment-interruption.js';
 import { unallocatedProducerSql } from './capacity-settlement.js';
 
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -112,4 +113,22 @@ export function reconcileCompletedAssignmentResults(store: Store, conversationId
     }
     for (const id of proven)
         store.run("UPDATE conversation_dependencies SET state='RESOLVED' WHERE id=? AND waiting=? AND state='PENDING'", id, conversationId);
+}
+
+
+/** Called only after normal startup run, role, capacity and conversation recovery.
+ * Preserve historical publication/error and all work/dependency/evidence rows. */
+export function reconcileInterruptedGovernedAssignments(store: Store): string[] {
+    const coordinators=new Set<string>();
+    for(const row of store.all("SELECT id FROM conversation_assignments WHERE state='RUNNING' ORDER BY rowid LIMIT 1025").slice(0,1024)){
+        try{const stopped=interruptedGovernedAssignment(store,row.id,'RUNNING');
+            const recoveredInterruption={version:1,runId:stopped.runId,inputId:stopped.inputId,epoch:stopped.work.epoch,
+                generation:stopped.work.generation,dispatch:stopped.dispatch,versions:stopped.versions};
+            const next=JSON.stringify({...stopped.data,launchResultUnavailable:true,recoveredInterruption});
+            if(Buffer.byteLength(next)>65536)continue;
+            store.run("UPDATE conversation_assignments SET state='UNAVAILABLE',data=? WHERE id=? AND state='RUNNING'",next,row.id);
+            coordinators.add(stopped.assignment.source_conversation);
+        }catch{ /* Unproven, active, unknown or superseded producers keep their hold. */ }
+    }
+    return [...coordinators];
 }

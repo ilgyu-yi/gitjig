@@ -37,13 +37,18 @@ export async function reviewCriteriaRefresh(host: Host, workId: string, target: 
         sourceCurrent();
         if (c.inspectChangeCriteriaRefresh(workId).fingerprint !== reviewed.fingerprint) throw new Error(t('criteria.changed'));
     };
-    const holdLabels: Record<string, string> = { busy: t('criteria.busy'), 'work-state': t('criteria.workHeld'), 'current-unavailable': t('criteria.currentUnavailable'), 'retained-unavailable': t('criteria.retainedUnavailable') };
+    const holdLabels: Record<string, string> = { busy: t('criteria.busy'), 'work-state': t('criteria.workHeld'), 'historical-base-unavailable':t('criteria.historicalUnavailable'), 'current-unavailable': t('criteria.currentUnavailable'), 'retained-unavailable': t('criteria.retainedUnavailable') };
     const summary = {
         ...(reviewed.holds.length ? { [t('criteria.held')]: reviewed.holds.map(hold => holdLabels[hold] ?? hold) }
             : { [t('criteria.scope')]: t(reviewed.changed ? 'criteria.explanation' : 'criteria.alreadyCurrent') }),
         ...(planningAllowance.length ? {[t('criteria.nextPlanning')]:planningAllowance} : {}),
+        ...(reviewed.historicalBaseDiagnostic?{[t('criteria.historicalDiagnostic')]:reviewed.historicalBaseDiagnostic}:{}),
         [t('criteria.work')]: { workId, projectId: reviewed.projectId, sourceId: reviewed.sourceId, epoch: reviewed.epoch },
         [t('criteria.previous')]: { version: reviewed.fromContractsVersion, hash: reviewed.previousHash },
+        ...(reviewed.supersededUnadoptedCriteria ? { [t('criteria.supersedesUnadopted')]: {
+            displaced: { version: reviewed.supersededUnadoptedCriteria.displacedVersionId, hash: reviewed.supersededUnadoptedCriteria.displacedHash },
+            adoptionBasis: { version: reviewed.supersededUnadoptedCriteria.adoptionBasisVersionId, hash: reviewed.supersededUnadoptedCriteria.adoptionBasisHash },
+        } } : {}),
         [t('criteria.installed')]: { hash: reviewed.currentHash },
         [t('criteria.assets')]: reviewed.assets.map(asset => ({ name: asset.name, previousSha256: asset.previousSha256, currentSha256: asset.currentSha256,
             change: t(asset.currentSha256 === null ? 'criteria.currentUnavailable' : asset.selectedChanged ? 'criteria.selectedChanged' : asset.provenanceChanged ? 'criteria.provenanceOnly' : 'criteria.unchanged') })),

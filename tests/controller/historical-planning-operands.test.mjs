@@ -32,7 +32,7 @@ async function fixture({censusSize=0,historicalPlan=plan,capturedScopes=false,ch
  store.run('INSERT INTO sources VALUES(?,?,?,?)','S',null,'{}','Original owner intent');store.run('INSERT INTO works VALUES(?,?,?,?,?,?,?,?,?,?)','W',null,'S',null,'W','ACTIVE',1,1,null,'{}');
  store.run('INSERT INTO change_versions VALUES(?,?,?,?,?,?,?)','K','W','contracts',null,null,criteria.hash,JSON.stringify({text:criteria.text,assets:criteria.assets}));store.run('INSERT INTO change_versions VALUES(?,?,?,?,?,?,?)','B','W','base',null,workspace,hash('base'),JSON.stringify({manifest:{files:[],directories:[]}}));
  store.run('INSERT INTO change_state VALUES(?,?,?,?,?,?,?,?)','W','BASE_CAPTURED','B',null,null,null,1,JSON.stringify({contractsVersion:'K',ownerRequirements:[],request:'Original owner intent'}));for(const kind of['execution','resolution'])store.run('INSERT INTO budgets VALUES(?,?,?,?,?)','W',kind,32,0,0);
- const core=new ChangeCore({store,sourceImpacts:()=>[],assertOpen(){},options:{installationHome:root}});
+ const core=new ChangeCore({store,sourceImpacts:()=>[],busy:()=>false,assertOpen(){},options:{installationHome:root}});
  async function produce(role,stage,protocol,context={},onInput){
   const launch=randomUUID(),run=randomUUID(),bundle=(await core.bundle('W',{stage,...context},role)).bundle,raw=typeof protocol==='string'?protocol:JSON.stringify(protocol);
   // These receipts deliberately represent pre-profile historical wire bytes.

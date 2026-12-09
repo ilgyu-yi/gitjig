@@ -56,7 +56,8 @@ test('picker keeps authored context and selected action across compact resize', 
     available = 3;
     const compact = picker.render(24).map(stripTerminalSequences);
     assert.ok(compact.length <= 7);
-    assert.ok(compact[2].endsWith('…'));
+    assert.ok(compact.some(line => line.startsWith('Branch ') && line.endsWith('…')));
+    assert.ok(!compact.join('\n').includes('\x1b[31m'));
     assert.ok(compact.some(line => line.includes('→ Details')));
     available = 1;
     const smallest = picker.render(16).map(stripTerminalSequences);

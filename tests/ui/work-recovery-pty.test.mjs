@@ -243,7 +243,7 @@ for(const locale of ['en','ko'])test('work registry retains its scope after an u
 });
 
 test('actual source CLI finds original work from readiness and extends its budget without model, engine or goal turn changes',{timeout:22000},async t=>{
- const f=await registryWorld(t,'work-recovery'),id=f.works[0].workId,foreign=f.works[1].workId,cid=f.c.createConversation({projectId:'A'}).conversationId,goal=f.c.createGoal({conversationId:cid,objective:'Retain goal allowance',criteria:['Original work recovery stays separate'],turnLimit:3}),snapshot=f.c.inspectWorkAllowance(id),draft='Retain unrelated 한국어 draft';f.c.setDraft({conversationId:cid,expectedRevision:0,text:draft});await f.c.close();
+ const f=await registryWorld(t,'work-recovery'),id=f.works[0].workId,foreign=f.works[1].workId,cid=f.c.createConversation({projectId:'A'}).conversationId,goal=f.c.createGoal({endpoint:'response',conversationId:cid,objective:'Retain goal allowance',criteria:['Original work recovery stays separate'],turnLimit:3}),snapshot=f.c.inspectWorkAllowance(id),draft='Retain unrelated 한국어 draft';f.c.setDraft({conversationId:cid,expectedRevision:0,text:draft});await f.c.close();
  const file=path.join(f.root,'work-ui.json'),steps=[
   {wait:'Model: not selected',send:'\x07e'},
   {wait:'Error recovery · choose a next step',send:'Open goal recovery\r'},

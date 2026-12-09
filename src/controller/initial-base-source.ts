@@ -4,6 +4,7 @@ import type { Manifest } from './capture.js';
 import { effective, hash } from './change-files.js';
 import { parseUniqueJson } from '../workflow/json.js';
 import { historicalRoleInputBody } from '../workflow/role-input.js';
+import { legacyRolePromptBytes, readRolePromptAdmission, type RolePromptAdmission } from '../workflow/role-prompt-admission.js';
 import { isOwnedRelativeInputPath } from '../workflow/owned-input-path.js';
 import type { Role } from '../workflow/types.js';
 
@@ -21,6 +22,7 @@ interface InitialBaseSourceInput {
     originalBaseVersion: string | null;
     initialText: string;
     initialTextSha256: string;
+    rolePromptAdmission?: RolePromptAdmission | undefined;
     source: RecordedSource;
     base: { id: string; work: string; kind: string; hash: string; manifest: Manifest };
     sourceText: string;
@@ -41,7 +43,8 @@ export function qualifyInitialInlineBaseSource(input: InitialBaseSourceInput) {
         !isOwnedRelativeInputPath(source.path) || path.posix.normalize(source.path) !== source.path ||
         source.id !== `base:${source.path}` || source.exposeInPrompt !== true)
         return unavailable('original tuple/source/BASE identity');
-    if (!utf8(input.initialText) || Buffer.byteLength(input.initialText) > 2 * 1024 * 1024 ||
+    const admission = input.rolePromptAdmission;
+    if (!utf8(input.initialText) || Buffer.byteLength(input.initialText) > (admission?.maximumBytes ?? legacyRolePromptBytes) ||
         !/^[a-f0-9]{64}$/.test(input.initialTextSha256) || hash(input.initialText) !== input.initialTextSha256)
         return unavailable('original initial-message bytes');
     if (!object(base.manifest) || !Array.isArray(base.manifest.files) || !Array.isArray(base.manifest.directories) ||
@@ -58,6 +61,8 @@ export function qualifyInitialInlineBaseSource(input: InitialBaseSourceInput) {
     try { header = parseUniqueJson(body); }
     catch { return unavailable('original role input JSON'); }
     if (!object(header) || !Array.isArray(header.sources)) return unavailable('original source roster');
+    const declared = readRolePromptAdmission(object(header.context) ? header.context : {});
+    if (declared?.maximumBytes !== admission?.maximumBytes) return unavailable('original role prompt resource correspondence');
     const headers = header.sources.filter(row => object(row) && row.id === source.id);
     if (headers.length !== 1 || !object(headers[0]) ||
         ['id', 'version', 'side', 'path', 'sha256', 'exposeInPrompt'].some(key => headers[0]![key] !== source[key as keyof RecordedSource]))

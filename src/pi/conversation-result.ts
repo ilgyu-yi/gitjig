@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
+import {governedDetailBytes,governedChunkedDetailBytes,governedIndexBytes} from '../controller/governed-result.js';
 
 /** Native transport projection only. The scoped controller read remains authoritative. */
 export const nativeResultBytes = 8 * 1024;
 export const fullResultBytes = 128 * 1024;
 export interface ResultRead {
     resultId: string;
-    detail?: 'governed-work-detail/v1';
+    detail?: 'governed-work-detail/v1' | 'governed-work-detail/v2';
     cursor?: number;
     fingerprint?: string;
 }
@@ -15,7 +16,7 @@ const record = (value: unknown): Record<string, unknown> => value !== null && ty
 export function nativeConversationResult(value: unknown, request: ResultRead): string {
     if (request.detail) {
         const page = record(value), encoded = JSON.stringify(value);
-        if (page.kind !== 'governed-work-detail-page/v1' || page.resultId !== request.resultId || Buffer.byteLength(encoded) > nativeResultBytes)
+        if (page.kind !== (request.detail === 'governed-work-detail/v2' ? 'governed-work-detail-page/v2' : 'governed-work-detail-page/v1') || page.resultId !== request.resultId || Buffer.byteLength(encoded) > nativeResultBytes)
             throw Error('Governed detail page unavailable');
         return encoded;
     }
@@ -58,10 +59,12 @@ export function nativeConversationResult(value: unknown, request: ResultRead): s
         publicationHash: publication.publicationHash ?? null,
         result: { phase: result.phase ?? null, epoch: result.epoch ?? null, reviewReady: result.reviewReady ?? null,
             ...(readingPresent ? {recordedResult: null as unknown} : {}),
-            ...(compact && detail.kind === 'governed-work-detail/v1' && /^[a-f0-9]{64}$/.test(String(detail.sha256)) &&
-                bytes(detail) < 256 && typeof detailBytes === 'number' && Number.isSafeInteger(detailBytes) &&
-                detailBytes > 0 && detailBytes <= 16 * 1024 * 1024
-                ? {detailRef: detail, detailRead: {detail: 'governed-work-detail/v1', fingerprint: detail.sha256, cursor: 0}} : {}),
+            ...(compact && /^[a-f0-9]{64}$/.test(String(detail.sha256)) &&
+                bytes(detail) < 512 && typeof detailBytes === 'number' && Number.isSafeInteger(detailBytes) && detailBytes > 0 &&
+                (detail.kind === 'governed-work-detail/v1' && detailBytes <= governedDetailBytes ||
+                 detail.kind === 'governed-work-detail/v2' && detailBytes > governedDetailBytes && detailBytes <= governedChunkedDetailBytes &&
+                 /^[a-f0-9]{64}$/u.test(String(detail.indexSha256)) && Number.isSafeInteger(detail.indexBytes) && Number(detail.indexBytes)>0 && Number(detail.indexBytes)<=governedIndexBytes)
+                ? {detailRef: detail, detailRead: {detail: detail.kind, fingerprint: detail.sha256, cursor: 0}} : {}),
             outcome: {} as Record<string, unknown>, blockerCount, blocked: [] as unknown[], nextAction: null as unknown },
         omitted: { outcomeFields: ['status', 'failure', 'cleanup', 'coordinatorReport'].filter(key => Object.hasOwn(result, key)), blocked: blockerCount, nextAction: result.nextAction === undefined && !omitted('nextAction') ? 0 : 1,
             ...(readingPresent ? {recordedResult: 1} : {}),

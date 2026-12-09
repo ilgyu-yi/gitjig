@@ -62,6 +62,7 @@ for (const [locale, columns] of [['en', 40], ['ko', 80]]) {
             {wait:text('goal.objectiveInput').split(' · ')[0],send:paste(objective)+'\r'},
             {wait:text('goal.criterionInput',{index:1}).split(' · ')[0],send:'Keep the selected design\r'},
             {wait:text('goal.saveDefault',{limit:8}),send:'\r'},
+            {wait:text('goal.endpoint.choose').slice(0,16),send:text('goal.endpoint.response')+'\r'},
             {wait:text('goal.saved').split(' · ')[0],send:'/goal start\r'},
             {wait:'',queries:held,frame:{...transcript,draft:''},send:paste(unsent)},
             {wait:'',queries:held,frame:{...transcript,draft:unsent},send:'\x07q'},

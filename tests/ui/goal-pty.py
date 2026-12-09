@@ -11,7 +11,10 @@ try:
   state={}
   try:state=json.loads(pathlib.Path(cfg['control']).read_text())
   except (FileNotFoundError,json.JSONDecodeError):pass
-  if stage=='start' and b'Ctrl+G commands' in out:os.write(master,b'/goal start\r');stage='active'
+  if cfg.get('damaged') and stage=='start' and b'Original goal record unavailable' in out:os.write(master,b'Keep this draft\r');stage='damaged-submit'
+  elif stage=='damaged-submit' and b'Request kept' in out and b'original goal record unavailable' in out:os.write(master,b'\x1b[1;2B');stage='damaged-child'
+  elif stage=='damaged-child' and state.get('selected')==state.get('child'):os.write(master,b'\x04');stage='left'
+  elif not cfg.get('damaged') and stage=='start' and b'Ctrl+G commands' in out:os.write(master,b'/goal start\r');stage='active'
   elif stage=='active' and state.get('calls')==1 and b'Goal coordination running' in out:os.write(master,b'\x1b[1;2B');stage='child'
   elif stage=='child' and state.get('selected')==state.get('child'):os.write(master,b'\x1b[1;2A');stage='parent'
   elif stage=='parent' and state.get('selected')==state.get('parent'):os.write(master,b'/goal pause\r');stage='pause'

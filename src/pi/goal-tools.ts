@@ -55,7 +55,7 @@ export function createGoalTools(captured: PiGoalControls): ToolDefinition[] {
             }),
             async execute(_id, args, signal) {
                 signal?.throwIfAborted();
-                return result(captured.progress!(args as GoalProgress));
+                return result(await captured.progress!(args as GoalProgress));
             }
         });
     if (captured.review)

@@ -1,3 +1,4 @@
+export type GoalEndpoint = 'response' | 'review-ready-change' | 'landed-change';
 export type GoalState = 'READY' | 'ACTIVE' | 'REVIEWING' | 'PAUSED' | 'WAITING_INPUT' | 'WAITING_DEPENDENCY' | 'BLOCKED' | 'BUDGET_EXHAUSTED' | 'INTERRUPTED' | 'COMPLETED' | 'CANCELLED';
 export type GoalCreationHold = { kind: 'goal'; goalId: string } | { kind: 'inputs' } | { kind: 'conversation' };
 export interface GoalProgress {
@@ -34,6 +35,8 @@ export interface GoalView {
     revision: number;
     state: GoalState;
     externalWait: boolean;
+    /** Null preserves a historical goal with no owner-selected endpoint. */
+    endpoint: GoalEndpoint | null;
     objective: string;
     criteria: string[];
     turnLimit: number;
@@ -65,6 +68,7 @@ export interface GoalView {
         proposalHash: string;
     };
 }
+export type GoalStopResult = GoalView | (GoalSummary & { historyUnavailable: { reason: string; nextAction: string } });
 export type GoalSummary = Omit<GoalView, 'attempts' | 'events' | 'externalWait'>;
 /** Read-only current owner question; the input receipt and explicit resume own admission. */
 export interface GoalOwnerInputRequest {

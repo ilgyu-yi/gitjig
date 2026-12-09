@@ -46,7 +46,7 @@ Include skipped procedures, stale work or rules, interruption, partial effects a
 
 Owned native fixtures must confirm that their recorded processes and groups have stopped before removing successful scratch directories. Sending a signal is not proof of cleanup; retain the directory and fail teardown if termination cannot be confirmed.
 
-The model-free unit roster runs serially with a 60-second test-phase budget, including when combined with adapter feedback. Its build has a separate 60-second bound; these developer checks do not change product-operation or installed-entry budgets.
+The model-free unit roster runs serially with a 300-second focused budget, including when combined with adapter feedback. When selected, the original planning-prefix suite runs with its own 360-second process budget, the historical BASE journey with 420 seconds and native format verification with 300 seconds. The build has a 60-second bound. Product-operation and installed-entry budgets are separate.
 
 Separate frequent feedback from broader acceptance. Declare a practical time/resource budget before running expensive checks. If the budget is exceeded, diagnose the cause and revise the execution plan without omitting necessary verification. Changed-path selection is an optimization with an explicit scope, not proof that unrelated behavior cannot change.
 

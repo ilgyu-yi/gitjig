@@ -247,7 +247,7 @@ process.on('exit',()=>{fs.writeFileSync(process.env.GITJIG_CONVERSATION_TRACE,JS
 
         const owner=JSON.parse(await f.run(process.execPath,[f.command,'conversation','create','--home',home],locale+'-goal-owner')).conversationId;
         const intent='Return the observed fixture marker · '+locale,completionCriterion='The retained answer contains INSTALLED-GOAL-ANSWER-'+locale;
-        const created=JSON.parse(await f.run(process.execPath,[f.command,'goal','create','--home',home,'--conversation',owner,
+        const created=JSON.parse(await f.run(process.execPath,[f.command,'goal','create','--endpoint','response','--home',home,'--conversation',owner,
             '--objective',intent,'--criteria',JSON.stringify([completionCriterion])],locale+'-goal-definition'));
         const readyGoal={sql:'SELECT state,json_extract(data,\'$.startedAttempts\') FROM goals WHERE id=?',params:[created.goalId],rows:[['READY',0]]};
         const beforeStart=[readyGoal,...['goals','goal_attempts','goal_events','runs','works','sources','conversation_inputs','budgets'].map(table=>({

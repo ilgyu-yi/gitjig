@@ -163,7 +163,9 @@ test('known mandatory lower-bound overflow refuses public planning before charge
  assert.doesNotMatch(f.c.inspectChange(f.work.workId).nextAction,/\/role-model/);
  const quoted={...legacy,blocked:['Owner quoted ModelContextBudgetError: MODEL_CONTEXT_LIMIT: as ordinary text']};f.c.store.run('UPDATE change_state SET data=? WHERE work=?',JSON.stringify(quoted),f.work.workId);
  const quotedView=f.c.inspectChange(f.work.workId);
- assert.equal(quotedView.modelContextFailure,undefined);assert.match(quotedView.nextAction,/Inspect original planning blockers/);
+ assert.equal(quotedView.modelContextFailure,undefined);assert.match(quotedView.nextAction,/Inspect the original planning blockers/);
+ assert.ok(quotedView.nextAction.includes(`change inspect --work ${f.work.workId}`));
+ assert.ok(quotedView.nextAction.includes(`change resume --work ${f.work.workId}`));
  assert.doesNotMatch(quotedView.nextAction,/context\/output limits/);
  assert.deepEqual(JSON.parse(f.c.store.one('SELECT data FROM change_state WHERE work=?',f.work.workId).data),quoted);
  assert.equal(await fs.readFile(path.join(f.source,'mandatory.txt'),'utf8'),f.mandatory);

@@ -136,7 +136,7 @@ for (const scenario of isolatedScenario ? [isolatedScenario] : scenarios) test(`
   }
   f.native.options.head=f.native.options.base;
   if(inGoal){
-   const goal=c.createGoal({conversationId:cid,objective:'Finish the original shared PR handoff',criteria:['The original reviewed work reaches the current handoff'],turnLimit:4});
+   const goal=c.createGoal({endpoint:'response',conversationId:cid,objective:'Finish the original shared PR handoff',criteria:['The original reviewed work reaches the current handoff'],turnLimit:4});
    c.startGoal({goalId:goal.goalId,expectedRevision:goal.revision,model});
    const receipt=await reached.promise;
    if(pauseBeforeDispatch){

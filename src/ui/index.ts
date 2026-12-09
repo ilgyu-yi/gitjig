@@ -1,6 +1,6 @@
 import { noticeResultPresentation } from './notice-result.js';
 import { isDeepStrictEqual } from 'node:util';
-import { currentOrdinaryWaitFailures, ordinaryDelegatedFailureText, delegatedStopText, delegatedWaitStatus, hasRecordedDelegatedStop, recommendedDelegatedRecovery, recordedDelegatedResultText, stoppedDelegatedWaitTargets } from './recorded-delegated-result.js';
+import { currentOrdinaryWaitFailures, ordinaryDelegatedFailureText, delegatedStopText, delegatedWaitStatus, hasRecordedDelegatedStop, matchingDirectStoppedWait, recommendedDelegatedRecovery, recordedDelegatedResultText, stoppedDelegatedWaitTargets } from './recorded-delegated-result.js';
 import { sourceSaveCommands } from './source-save-commands.js';
 import { resetCommands, type ResetHandoff } from './reset-commands.js';
 import { errorCommands } from './error-commands.js';
@@ -324,17 +324,25 @@ export async function startConversationUI(options: StartConversationUIOptions): 
         return issues;
     };
     const isFeedbackDraft = (text: string): boolean => !text.trim() || isPlainRequest(text);
-    const canOfferRequestSetup = (view: ConversationView, goal = controller.conversationGoal(view.conversationId)): boolean => {
+    const observeGoal = (id: string): { goal: ReturnType<Controller['conversationGoal']>; unavailable: boolean } => {
+        try { return { goal: controller.conversationGoal(id), unavailable: false }; }
+        catch (error) {
+            if (!(error instanceof ControllerError) || error.code !== 'GOAL_RECORD_UNAVAILABLE') throw error;
+            return { goal: null, unavailable: true };
+        }
+    };
+    const canOfferRequestSetup = (view: ConversationView, sampled?: ReturnType<typeof observeGoal>): boolean => {
         if (view.role || view.state !== 'IDLE' || view.inputNeeded || view.archived || view.deleted ||
             managedTasks.has(view.conversationId) || controller.getNativeHandle(view.conversationId)) return false;
-        return (!goal || ['COMPLETED', 'CANCELLED'].includes(goal.state)) &&
+        const { goal, unavailable } = sampled ?? observeGoal(view.conversationId);
+        return !unavailable && (!goal || ['COMPLETED', 'CANCELLED'].includes(goal.state)) &&
             !controller.inspectConversationInputStatus(view.conversationId) &&
             (!view.workId || controller.isOrdinaryOwnerWork(view.conversationId, view.workId));
     };
     const goalAnswerEntry = (target: string) => {
         try { return controller.inspectGoalOwnerInput(target); }
         catch (error) {
-            if (error instanceof ControllerError && error.code === 'GOAL_OWNER_INPUT_UNAVAILABLE') return 'unavailable' as const;
+            if (error instanceof ControllerError && ['GOAL_OWNER_INPUT_UNAVAILABLE', 'GOAL_RECORD_UNAVAILABLE'].includes(error.code)) return 'unavailable' as const;
             throw error;
         }
     };
@@ -349,7 +357,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
         const byId = new Map(roster.map(view => [view.conversationId, view]));
         const changes = new Map<string, ReturnType<Controller['inspectChangeActivity']>>();
         const recordedResults = new Map<string, ReturnType<Controller['inspectRecordedDelegatedResults']> | undefined>();
-        const goals = new Map<string, ReturnType<Controller['conversationGoal']>>();
+        const goals = new Map<string, ReturnType<typeof observeGoal>>();
         const summaries = new Map<string, ReturnType<typeof taskPresentation>>();
         const waits = new Map<string, ReturnType<Controller['inspectConversationWait']>>();
         const stages = new Map<string, ConversationProgress | undefined>();
@@ -373,10 +381,13 @@ export async function startConversationUI(options: StartConversationUIOptions): 
             if (!changes.has(workId)) changes.set(workId, controller.inspectChangeActivity(workId));
             return changes.get(workId);
         };
-        const goal = (view: ConversationView) => {
-            if (!goals.has(view.conversationId)) goals.set(view.conversationId, controller.conversationGoal(view.conversationId));
-            return goals.get(view.conversationId) ?? null;
+        const goalStatus = (view: ConversationView) => {
+            const id = view.conversationId;
+            const status = goals.get(id) ?? observeGoal(id);
+            goals.set(id, status);
+            return status;
         };
+        const goal = (view: ConversationView) => goalStatus(view).goal;
         const activeChildWorks = (view: ConversationView) => {
             const live = new Set<string>();
             for (const child of children.get(view.conversationId) ?? []) {
@@ -449,6 +460,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
                     waitActivities, activeChildWorks: activeRelated, managedPending: view.conversationId !== settledConversation && managedTasks.has(view.conversationId),
                     managedPreparation: managedPreparations.get(cid), showResultShortcut: view.conversationId === selected, navigatorRequestLabel,
                     ordinaryWaitFailureLabel: ordinaryWaitFailure ? ordinaryDelegatedFailureText(ordinaryWaitFailure,locale) : undefined,
+                    recordedDelegatedResults: wait ? recorded(view) : undefined,
                     roleNative: id => controller.getNativeHandle(id), locale });
                 summaries.set(key, result);
             }
@@ -459,7 +471,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
                 recordedResults.set(view.conversationId, observeRecovery(() => controller.inspectRecordedDelegatedResults(view.conversationId)));
             return recordedResults.get(view.conversationId);
         };
-        return { roster, change, goal, progress, inputs, summary, activeChildWorks, wait: (view: ConversationView) => waits.get(view.conversationId), recorded };
+        return { roster, change, goalStatus, progress, inputs, summary, activeChildWorks, wait: (view: ConversationView) => waits.get(view.conversationId), recorded };
     };
     const delegatedRecoveryFor = (view: ConversationView, recorded: ReturnType<Controller['inspectRecordedDelegatedResults']> | undefined,
         wait: ReturnType<Controller['inspectConversationWait']>) => {
@@ -475,6 +487,8 @@ export async function startConversationUI(options: StartConversationUIOptions): 
         const stopped = stoppedDelegatedWaitTargets(wait, recorded);
         const continuationFailure = wait?.continuationFailure;
         const descendantContinuations = recorded?.descendantContinuationFailures;
+        const assignmentStop = wait ? recorded?.descendantAssignmentStops?.find(stop => stop.currentWait &&
+            wait.targets.some(target => target.assignmentId === stop.waitAssignmentId)) : recorded?.descendantAssignmentStops?.[0];
         if (!continuationFailure && !hasRecordedDelegatedStop(recorded) && !recorded?.unavailable && !recorded?.omitted && !recorded?.waitReviewUnavailable && !stopped.length) return;
         const cleanup = stopped.find(item => item.cleanupUnconfirmed);
         const descendantWait = wait ? recorded?.descendantWaitStops?.[0] : undefined;
@@ -482,8 +496,9 @@ export async function startConversationUI(options: StartConversationUIOptions): 
             : view.state === 'WAITING' && wait && !wait.settlementUnconfirmed && !wait.omitted ? recommendedDelegatedRecovery(recorded, wait.targets)
             : undefined;
         const planningQuestion = record && 'planningQuestion' in record && controller.hasCurrentDelegatedPlanningQuestion(record);
-        const stoppedWait = cleanup ?? stopped.find(item => item.state === 'CANCELLED') ?? descendantWait;
-        return {record, planningQuestion, stoppedWait, continuationFailure, descendantContinuations,
+        const currentDirect = wait ? matchingDirectStoppedWait(recorded,stopped) : undefined;
+        const stoppedWait = cleanup ?? stopped.find(item => item.state === 'CANCELLED') ?? descendantWait ?? currentDirect ?? (!wait ? stopped[0] : undefined);
+        return {record, planningQuestion, stoppedWait, assignmentStop, continuationFailure, descendantContinuations,
             waitReviewUnavailable: recorded?.waitReviewUnavailable};
     };
     const initiallyRetained = initialView.state === 'IDLE' && !!controller.inspectConversationInputStatus(initialView.conversationId);
@@ -964,7 +979,8 @@ export async function startConversationUI(options: StartConversationUIOptions): 
         if (cache.generation !== view.generation)
             cache.historyRead = undefined;
         cache.generation = view.generation;
-        const task = observations.summary(view), goal = observations.goal(view);
+        const task = observations.summary(view), goalObservation = observations.goalStatus(view);
+        const { goal, unavailable: goalUnavailable } = goalObservation;
         const delegated = observations.recorded(view);
         const managed = managedTasks.get(view.conversationId), preparingTask = task.preparationStatus;
         const notices = observeRecovery(() => controller.inspectNotifications(view.conversationId, { unreadOnly: true }));
@@ -1019,15 +1035,17 @@ export async function startConversationUI(options: StartConversationUIOptions): 
             !cache.error && !cache.draftError && !cache.manualPending && !cache.manualAbort && !cache.dialogs.requestIds.length;
         const quietEntry = simpleEntry && quietComposer;
         const quietHeading = quietComposer && !view.role && !view.inputNeeded && !view.archived && !view.deleted &&
-            !goal && !managedWork && !task.idleStatus;
-        const ordinaryEntry = quietHeading || quietComposer && !!goal && ['COMPLETED', 'CANCELLED'].includes(goal.state) && canOfferRequestSetup(view, goal);
-        const quietSetup = ordinaryEntry && canOfferRequestSetup(view, goal);
+            !goal && !goalUnavailable && !managedWork && !task.idleStatus;
+        const ordinaryEntry = quietHeading || quietComposer && !!goal && ['COMPLETED', 'CANCELLED'].includes(goal.state) && canOfferRequestSetup(view, goalObservation);
+        const quietSetup = ordinaryEntry && canOfferRequestSetup(view, goalObservation);
         const unselectedModelVisible = view.conversationId === selected && !registration;
         const composerSetup = quietSetup && !cache.commandDraft ? issues.filter(issue => issue.kind === 'setup' &&
             !(issue.cause === 'model' && unselectedModelVisible)) : [];
         cache.pane.entrySetup.setText(composerSetup.map(issue => chrome('attention', truncateToWidth(entrySetupSummary(issue, paneLocale), paneWidth(), '…'))).join('\n'));
         for (const issue of quietSetup ? issues.filter(issue => issue.kind !== 'setup') : issues)
             relations.push(chrome('attention', truncateToWidth(issue.message, paneWidth(), '…')));
+        if (goalUnavailable)
+            relations.push(chrome('attention', truncateToWidth(uiText(paneLocale, 'goal.recordUnavailable'), paneWidth(), '…')));
         const cancellingHistory = !!cache.manualAbort?.signal.aborted;
         const safePreview = (text: string) => stripTerminalSequences(text).replace(/[\x00-\x1f\x7f-\x9f]/gu, ' ');
         const outgoing = pendingInputs?.activeOwnerPreview;
@@ -1042,7 +1060,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
             !registration && !pendingInputs && !cache.submitting && !cache.dispatching && !cache.preparingSend && !cache.startingResponse &&
             !cache.cancellingResponse && !cache.manualPending && !cache.manualAbort && !preparingTask && !view.inputNeeded &&
             !cache.dialogs.requestIds.length && !cache.dialogs.component && !cache.error && !cache.draftError;
-        const question = (cache.plainDraft || !cache.pane.editor.getExpandedText().trim()) && !view.role && view.state === 'IDLE' && !pendingInputs && !processing &&
+        const question = !goalUnavailable && (cache.plainDraft || !cache.pane.editor.getExpandedText().trim()) && !view.role && view.state === 'IDLE' && !pendingInputs && !processing &&
             !cache.preparingSend && !cache.startingResponse && !cache.manualPending && !cache.manualAbort &&
             !cache.dialogs.component && !view.inputNeeded && !view.archived && !view.deleted
             ? observeRecovery(() => goalAnswerEntry(view.conversationId)) : undefined;
@@ -1075,13 +1093,13 @@ export async function startConversationUI(options: StartConversationUIOptions): 
         const stoppedWaitLabel = interruptedDialog ? uiText(paneLocale, interruptedDialog.interrupted?.settlement === 'unconfirmed'
             ? 'workRecovery.settlementUnconfirmed' : 'task.awaitedUnavailable') :
             recovery?.continuationFailure ? uiText(paneLocale, 'delegated.continuationBlocked')
-            : recovery?.stoppedWait ? delegatedWaitStatus(recovery.stoppedWait, paneLocale)
+            : task.stoppedWaitStatus ?? (recovery?.stoppedWait ? delegatedWaitStatus(recovery.stoppedWait, paneLocale)
             : recovery?.descendantContinuations?.length ? uiText(paneLocale, 'delegated.nestedContinuationBlocked')
-            : recovery?.waitReviewUnavailable && !wait?.settlementUnconfirmed ? uiText(paneLocale, 'delegated.waitUnverified') : undefined;
+            : recovery?.waitReviewUnavailable && !wait?.settlementUnconfirmed ? uiText(paneLocale, 'delegated.waitUnverified') : undefined);
         cache.pane.activity.update(view.state, { runId: progress?.runId ?? registration?.identity.runId, requestOwner: requestOwnerFor(cache, progress?.initialInputId ?? registration?.identity.initialInputId), preparationOwner: primarySend?.abort, preparing, preparingStatus, stage: progress?.stage, cancelling: cancellingResponse || cancellingHistory, cancellationLabel: cancellingHistory && !cancellingResponse ? uiText(cache.manualLocale ?? localeFor(view.conversationId), 'history.cancelling') : undefined, cancellingSend, editorKeyOwner: () => editorKeyOwner(cache!), showResponseInterrupt: view.conversationId === selected && escapeOwner(cache, view.state, () => awaitingRun)?.kind === 'response', operation: activityOperation,
             providerActivity: registration?.providerActivity, waitingStatus: stoppedWaitLabel ?? (delegatedStop ? delegatedStopText(delegatedStop, paneLocale).label : task.waitingStatus),
             waitAttention: !!stoppedWaitLabel || !!delegatedStop || task.waitAttention, locale: paneLocale, context: activityContext ?? null,
-            setupNeeded: setupNeeded && !(quietSetup && cache.commandDraft), setupHandoff: setupNeeded && cache.plainDraft && canOfferRequestSetup(view, goal),
+            setupNeeded: setupNeeded && !(quietSetup && cache.commandDraft), setupHandoff: setupNeeded && cache.plainDraft && canOfferRequestSetup(view, goalObservation),
             entryAction: ordinaryEntry && cache.plainDraft ? 'message' : quietSetup && cache.commandDraft ? 'command' : undefined,
             outcome, pending: retainedInputs, savedGoalRequest: task.savedGoalRequest === true,
             inputNeeded: view.inputNeeded || cache.dialogs.requestIds.length > 0, error: errorStatus });
@@ -1125,7 +1143,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
             }
         }
         const activityLabel = cache.pane.activity.statusLabel();
-        const headingStatus = (progress || preparingTask === activityLabel || retainedEntry) && !view.inputNeeded && !cache.dialogs.requestIds.length
+        const headingStatus = (progress || preparingTask === activityLabel || retainedEntry || task.stoppedWaitStatus) && !view.inputNeeded && !cache.dialogs.requestIds.length
             ? activityLabel : entry ?? task.resourceLabel;
         const width = paneWidth();
         const panePrefix = uiText(paneLocale, view.conversationId === selected ? 'pane.input' : 'pane.view') + ' · ';
@@ -1149,6 +1167,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
             view.conversationId === selected && !delegatedInputReturn() ? keyLabel : undefined, recovery ? { record: recovery.record, input: !!recovery.dialogs,
                 interrupted: recovery.dialogs?.some(item => !!item.interrupted),
                 planningQuestion: !!recovery.planningQuestion,
+                assignmentStop: recovery.assignmentStop,
                 stoppedWait: recovery.stoppedWait,
                 continuationBlocked: recovery.continuationFailure ? 'parent' :
                     recovery.descendantContinuations?.length && !recovery.stoppedWait?.cleanupUnconfirmed ? 'delegated' : undefined,
@@ -1673,8 +1692,13 @@ export async function startConversationUI(options: StartConversationUIOptions): 
                 uiText(locale, 'input.recoveryReview'), target);
             return;
         }
+        const plainIdleRequest = mode === 'idle' && isPlainRequest(text);
+        if (plainIdleRequest && observeGoal(target).unavailable) {
+            requestNotice(cache, uiText(localeFor(target), 'goal.requestHeld'));
+            return;
+        }
         const paintedAnswer = cache.goalAnswerEntry;
-        const answerEntry = mode === 'idle' && isPlainRequest(text) ? paintedAnswer?.question ?? goalAnswerEntry(target) : undefined;
+        const answerEntry = plainIdleRequest ? paintedAnswer?.question ?? goalAnswerEntry(target) : undefined;
         if (answerEntry === 'unavailable') {
             requestNotice(cache,uiText(localeFor(target),'input.goalAnswerChanged'));
             await runHostInteraction(() => slash.execute('/goal',target),uiText(localeFor(target),'goal.details'),target);

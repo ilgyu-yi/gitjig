@@ -13,6 +13,7 @@ import { conversationModelChoice, matchesExternalModel, writeConversationModelCh
 import type { ConversationModelMode } from './interaction-types.js';
 import type { AssignmentOwnerAction } from './change-types.js';
 import { currentAssignmentResultId } from './assignment-result-attempt.js';
+import { captureWaitDirection } from './wait-direction.js';
 export interface Delegation {
     projectIds: readonly string[];
     maxAssignments: number;
@@ -421,22 +422,27 @@ export function coordination(options: {
             const native = interactions.getHandle(identity.conversationId);
             if (!native || native.identity.runId !== identity.runId)
                 throw new Error('WAIT needs exact current native registration');
+            // Refuse incomplete steering before changing native queue ownership.
+            captureWaitDirection(store, identity, interactions.inspect(identity.conversationId).directionRevision);
             interactions.quiesceNative(identity);
             store.tx(() => {
                 // Quiescing can record recovery or observe newer ownership. Merge only
                 // the current metadata after the physical queue operation succeeds.
                 entry();
                 const current = interactions.getHandle(identity.conversationId);
-                const state = store.one('SELECT work,data FROM conversation_state WHERE conversation=?', identity.conversationId);
+                const state = store.one('SELECT work,direction,data FROM conversation_state WHERE conversation=?', identity.conversationId);
                 const data = state && JSON.parse(state.data);
                 if (current !== native || !data || typeof data !== 'object' || Array.isArray(data) ||
                     state.work !== identity.workId || data.runId !== identity.runId ||
                     (['conversationId', 'workId', 'runId', 'launchId', 'generation', 'directionRevision', 'initialInputId'] as const).some(key => current.identity[key] !== identity[key]))
                     throw new Error('WAIT needs exact current native ownership');
                 if (unavailable()) throw new Error('Original assignment outcome changed while quiescing WAIT; inspect retained task and native settlement');
+                const acceptedWaitDirection = captureWaitDirection(store, identity, state.direction);
                 delete data.continuationError;
                 delete data.continuationFailure;
-                store.run('UPDATE conversation_state SET resource=?,data=? WHERE conversation=?', 'WAITING', JSON.stringify({ ...data, runId: identity.runId, waitHandles: input.resultHandles, continuationAuthorized: true, sourceIdentity: identity }), identity.conversationId);
+                delete data.acceptedWaitDirection;
+                store.run('UPDATE conversation_state SET resource=?,data=? WHERE conversation=?', 'WAITING', JSON.stringify({ ...data, runId: identity.runId, waitHandles: input.resultHandles, continuationAuthorized: true, sourceIdentity: identity,
+                    ...(acceptedWaitDirection ? { acceptedWaitDirection } : {}) }), identity.conversationId);
             });
             options.onWait();
             return { waiting: true, resultHandles: input.resultHandles, capacityRelease: 'after actual native settlement and cleanup' };

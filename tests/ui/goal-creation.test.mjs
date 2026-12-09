@@ -13,7 +13,7 @@ const ledger=c=>Object.fromEntries(tables.map(table=>[table,c.store.all('SELECT 
 async function world(t,existing=false){
     const root=await temporaryDirectory('goal-creation'),c=await openController({installationHome:path.join(root,'home')});
     t.after(async()=>{await c.close();await fs.rm(root,{recursive:true,force:true});});
-    const cid=c.createConversation().conversationId,goal=existing?c.createGoal({conversationId:cid,...definition}):undefined;
+    const cid=c.createConversation().conversationId,goal=existing?c.createGoal({endpoint:'response',conversationId:cid,...definition}):undefined;
     return {c,cid,goal};
 }
 const input=async f=>f.c.queueConversationInput({conversationId:f.cid,expectedGeneration:0,text:'Original pending request',mode:'idle'});
@@ -26,13 +26,13 @@ function command(f,overrides={}){
 test('creation inspection and final admission share the original unfinished goal rule',async t=>{
     const f=await world(t),before=ledger(f.c);
     assert.deepEqual(f.c.inspectGoalCreation(f.cid),{hold:null});assert.deepEqual(ledger(f.c),before);
-    const goal=f.c.createGoal({conversationId:f.cid,...definition}),saved=ledger(f.c);
+    const goal=f.c.createGoal({endpoint:'response',conversationId:f.cid,...definition}),saved=ledger(f.c);
     assert.deepEqual(f.c.inspectGoalCreation(f.cid),{hold:{kind:'goal',goalId:goal.goalId}});
-    assert.throws(()=>f.c.createGoal({conversationId:f.cid,...definition}),/idle conversation without an unfinished goal/);
+    assert.throws(()=>f.c.createGoal({endpoint:'response',conversationId:f.cid,...definition}),/idle conversation without an unfinished goal/);
     assert.deepEqual(ledger(f.c),saved);
     await f.c.pauseGoal({goalId:goal.goalId,expectedRevision:goal.revision,reason:'Explicit owner cancellation',cancel:true});
     assert.deepEqual(f.c.inspectGoalCreation(f.cid),{hold:null});
-    const next=f.c.createGoal({conversationId:f.cid,...definition});assert.notEqual(next.goalId,goal.goalId);
+    const next=f.c.createGoal({endpoint:'response',conversationId:f.cid,...definition});assert.notEqual(next.goalId,goal.goalId);
 });
 
 for(const state of ['QUEUED','NATIVE_PENDING','INITIAL_RESERVED','RECONCILIATION_REQUIRED'])test(`pending ${state} is inspected before fields without changing final refusal`,async t=>{
@@ -41,7 +41,7 @@ for(const state of ['QUEUED','NATIVE_PENDING','INITIAL_RESERVED','RECONCILIATION
     f.c.store.run('UPDATE conversation_inputs SET state=? WHERE id=?',state,receipt.inputId);
     const before=ledger(f.c);
     assert.deepEqual(f.c.inspectGoalCreation(f.cid),{hold:{kind:'inputs'}});
-    assert.throws(()=>f.c.createGoal({conversationId:f.cid,...definition}),error=>state==='RECONCILIATION_REQUIRED'
+    assert.throws(()=>f.c.createGoal({endpoint:'response',conversationId:f.cid,...definition}),error=>state==='RECONCILIATION_REQUIRED'
         ? error instanceof ControllerError&&error.code==='NATIVE_INPUT_RECOVERY_REQUIRED'
         : /Reconcile pending conversation input/.test(error.message));
     assert.equal(await command(f).run('create',f.cid),'cancelled');assert.deepEqual(ledger(f.c),before);
@@ -53,7 +53,7 @@ for(const existing of [false,true])test(`unknown physical state distinguishes ma
         JSON.stringify({format:'gitjig-native-input-recovery-1',runId:'not-attributed',generation:0,reason:'queue-disposition-uncertain'}),f.cid);
     const before=ledger(f.c);
     assert.deepEqual(f.c.inspectGoalCreation(f.cid),{hold:existing?{kind:'goal',goalId:f.goal.goalId}:{kind:'conversation'}});
-    assert.throws(()=>f.c.createGoal({conversationId:f.cid,...definition}),error=>error.code==='NATIVE_INPUT_RECOVERY_REQUIRED');
+    assert.throws(()=>f.c.createGoal({endpoint:'response',conversationId:f.cid,...definition}),error=>error.code==='NATIVE_INPUT_RECOVERY_REQUIRED');
     assert.deepEqual(ledger(f.c),before);
 });
 
@@ -94,7 +94,7 @@ test('empty-goal recovery refreshes availability but still requires explicit Cre
 for(const moment of ['objective','criterion','allowance'])test(`new pending input during ${moment} refuses the stale definition before another form`,async t=>{
     const f=await world(t);let forms=0,after;
     const replies=moment==='objective'?['Owner']:moment==='criterion'?['Owner','Criterion']:['Owner','Criterion','12'];
-    const result=command(f,{choose:async(_title,rows)=>moment==='allowance'?uiText('en','goal.customAllowance'):rows[0],
+    const result=command(f,{choose:async(title,rows)=>title===uiText('en','goal.endpoint.choose')?uiText('en','goal.endpoint.response'):moment==='allowance'?uiText('en','goal.customAllowance'):rows[0],
         input:async()=>{
             const reply=replies[forms++];assert.notEqual(reply,undefined);
             if(forms===replies.length){await input(f);after=ledger(f.c);}

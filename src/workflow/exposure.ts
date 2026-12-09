@@ -3,11 +3,13 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { sourceCatalogue } from './source-catalogue.js';
 import { assessedLineCount, sourceScopeVersion } from './source-scope.js';
+import { validateSourceDelivery } from './source-delivery.js';
 import type { AssessedScope, InputBundle, SourceInput, SourceExposure, ObservedSourceIdentity } from './types.js';
 export const hashText = (text: string) => createHash('sha256').update(text).digest('hex');
 export const MAX_SOURCE_BYTES = 1024 * 1024;
 export function validateBundle(bundle: InputBundle): void {
     sourceScopeVersion(bundle.context);
+    const deferred = new Set(validateSourceDelivery(bundle).map(manifest => manifest.sourceId));
     const ids = new Set<string>();
     let bytes = 0;
     for (const source of bundle.sources) {
@@ -19,7 +21,7 @@ export function validateBundle(bundle: InputBundle): void {
                 throw new Error('Source path must be an owned relative path');
         if (!['base', 'candidate'].includes(source.side) || typeof source.content !== 'string' || source.content.includes('\0') || Buffer.from(source.content).toString('utf8') !== source.content || hashText(source.content) !== source.sha256)
             throw new Error('Source UTF-8/hash mismatch');
-        bytes += Buffer.byteLength(source.content);
+        if (!deferred.has(source.id)) bytes += Buffer.byteLength(source.content);
         if (bytes > MAX_SOURCE_BYTES)
             throw new Error('Source bundle exceeds1MiB text profile');
     }
@@ -67,4 +69,48 @@ export function exposureIssues(claims: AssessedScope[], required: AssessedScope[
         if (!covered(need, claims))
             issues.push(`MISSING_REQUIRED_SCOPE:${need.sourceId}:${need.startLine}-${need.endLine}`);
     return issues;
+}
+
+/** Measured correction operands, never a replacement receipt or a clamped claim. */
+export function exposureFeedback(claims: AssessedScope[], required: AssessedScope[], bundle: InputBundle, exposures: SourceExposure[], observed: ReadonlyMap<string, ObservedSourceIdentity>): string {
+    const delivery = validateSourceDelivery(bundle);
+    const issues = exposureIssues(claims, required, bundle, exposures, observed);
+    const selected = [...claims.filter(claim => issues.includes(`UNEXPOSED_SCOPE:${claim.sourceId}:${claim.startLine}-${claim.endLine}`)),
+        ...required.filter(need => issues.includes(`MISSING_REQUIRED_SCOPE:${need.sourceId}:${need.startLine}-${need.endLine}`))];
+    const diagnostics = selected.slice(0, 12).map(claim => {
+        const source = bundle.sources.find(source => source.id === claim.sourceId) ?? observed.get(claim.sourceId);
+        const lineCount = source ? 'content' in source ? assessedLineCount(source.content, bundle.context) : source.lineCount : null;
+        const ranges = source ? exposures.filter(exposure => exposure.sourceId === source.id && exposure.version === source.version && exposure.sourceSha256 === source.sha256)
+            .map(exposure => ({startLine:exposure.startLine,endLine:Math.min(exposure.endLine,lineCount!)}))
+            .filter(range => range.endLine >= range.startLine).sort((a,b) => a.startLine-b.startLine) : [];
+        const merged: {startLine:number;endLine:number}[] = [];
+        for (const range of ranges) {
+            const last = merged.at(-1);
+            if (last && range.startLine <= last.endLine + 1) last.endLine = Math.max(last.endLine,range.endLine);
+            else merged.push({...range});
+        }
+        const missing: {startLine:number;endLine:number}[] = [];
+        if (source && validScope(claim,source,bundle.context)) {
+            let next = claim.startLine;
+            for (const range of merged) {
+                if (range.endLine < next || range.startLine > claim.endLine) continue;
+                if (range.startLine > next) missing.push({startLine:next,endLine:range.startLine-1});
+                next = Math.max(next,range.endLine+1);
+            }
+            if (next <= claim.endLine) missing.push({startLine:next,endLine:claim.endLine});
+        }
+        const omittedAssessment = issues.includes(`MISSING_REQUIRED_SCOPE:${claim.sourceId}:${claim.startLine}-${claim.endLine}`);
+        return {sourceId:claim.sourceId.slice(0,512),claimed:{startLine:claim.startLine,endLine:claim.endLine},assessmentLineCount:lineCount,
+            ...(delivery.find(manifest=>manifest.sourceId===claim.sourceId) ? {readPath:delivery.find(manifest=>manifest.sourceId===claim.sourceId)!.path} : {}),
+            authenticatedRanges:merged.slice(0,12),omittedRanges:Math.max(0,merged.length-12),
+            missingExposureRanges:missing.slice(0,12),omittedMissingRanges:Math.max(0,missing.length-12),
+            reason:!source ? 'No authenticated source identity: read the exact staged project source with read.' : !validScope(claim,source,bundle.context)
+                ? 'Claim exceeds valid assessment coordinates. Terminal LF is not another physical line under sourceScopeInput version2.'
+                : omittedAssessment ? 'Required scope was omitted from assessedScope. Inspect and assess the actual required source before claiming it.'
+                : 'Claim has missing authenticated coverage. Read the missing source ranges; a truncated read certifies no range.'};
+    });
+    const prefix = 'The original role result failed source-exposure admission. Correct the complete RoleOutput once within this same role and remaining request allowance. Preserve actual findings and all other result duties. Do not invent reads, drop required review, or silently change your assessment. These host measurements certify source coordinates and rendered coverage only, not comprehension. ';
+    const render = () => prefix + JSON.stringify({diagnostics,omittedDiagnostics:Math.max(0,selected.length-diagnostics.length)});
+    while (Buffer.byteLength(render()) > 16384 && diagnostics.length) diagnostics.pop();
+    return render();
 }
