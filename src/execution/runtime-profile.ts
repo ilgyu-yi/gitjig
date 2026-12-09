@@ -1,5 +1,10 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {maximumTextBytes, maximumTimerMs} from '../app/operational-limits.js';
+
+export const runtimeDefaults = Object.freeze({memoryMiB:2048, cpus:2, pidsLimit:1024, scratchMiB:1024,
+    maxOutputBytes:16*1024*1024, defaultTimeoutMs:600000});
+export const maximumRuntimeOutputBytes = maximumTextBytes;
 
 export interface RuntimeProfile {
     dockerBinary: string;
@@ -56,12 +61,12 @@ export async function resolveRuntimeProfile<T extends RuntimeProfile>(value: T) 
         throw Error('uid/gid must be integers');
     const limits = {
         uid, gid,
-        memoryMiB: finiteRuntimeNumber(captured.memoryMiB ?? 512, 32, 65536, 'memory'),
-        cpus: finiteRuntimeNumber(captured.cpus ?? 1, 0.1, 64, 'cpu'),
-        pidsLimit: finiteRuntimeNumber(captured.pidsLimit ?? 128, 8, 4096, 'pids'),
-        scratchMiB: finiteRuntimeNumber(captured.scratchMiB ?? 64, 1, 4096, 'scratch'),
-        maxOutputBytes: finiteRuntimeNumber(captured.maxOutputBytes ?? 2 * 1024 * 1024, 1024, 32 * 1024 * 1024, 'output'),
-        defaultTimeoutMs: finiteRuntimeNumber(captured.defaultTimeoutMs ?? 60000, 1, 3600000, 'timeout'),
+        memoryMiB: finiteRuntimeNumber(captured.memoryMiB ?? runtimeDefaults.memoryMiB, 32, Number.MAX_SAFE_INTEGER, 'memory'),
+        cpus: finiteRuntimeNumber(captured.cpus ?? runtimeDefaults.cpus, 0.1, Number.MAX_SAFE_INTEGER, 'cpu'),
+        pidsLimit: finiteRuntimeNumber(captured.pidsLimit ?? runtimeDefaults.pidsLimit, 8, maximumTimerMs, 'pids'),
+        scratchMiB: finiteRuntimeNumber(captured.scratchMiB ?? runtimeDefaults.scratchMiB, 1, Number.MAX_SAFE_INTEGER, 'scratch'),
+        maxOutputBytes: finiteRuntimeNumber(captured.maxOutputBytes ?? runtimeDefaults.maxOutputBytes, 1024, maximumRuntimeOutputBytes, 'output'),
+        defaultTimeoutMs: finiteRuntimeNumber(captured.defaultTimeoutMs ?? runtimeDefaults.defaultTimeoutMs, 1, maximumTimerMs, 'timeout'),
     };
     const dockerConfigDirectory = captured.dockerConfigDirectory === undefined ? undefined : await trustedDockerConfiguration(captured.dockerConfigDirectory);
     const profile = Object.freeze({ ...captured, dockerBinary, ...(dockerConfigDirectory ? { dockerConfigDirectory } : {}) });

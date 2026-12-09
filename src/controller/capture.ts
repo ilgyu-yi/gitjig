@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import { CaptureProfile } from './types.js';
+import {operationalDefaults, maximumTimerMs, wholeNumber} from '../app/operational-limits.js';
 export interface Manifest {
     digest: string;
     entries: number;
@@ -24,9 +25,9 @@ export interface Manifest {
     normalization: string;
 }
 export function validateCaptureProfile(profile: CaptureProfile) {
-    const result = { maxEntries: profile.maxEntries ?? 100000, maxBytes: profile.maxBytes ?? 512 * 1024 * 1024, timeoutMs: profile.timeoutMs ?? 30000 };
-    for (const [label, value, max] of [['entries', result.maxEntries, 100000], ['bytes', result.maxBytes, 512 * 1024 * 1024], ['timeout', result.timeoutMs, 30000]] as const)
-        if (!Number.isSafeInteger(value) || value < 1 || value > max)
+    const result = { maxEntries: profile.maxEntries ?? operationalDefaults.captureEntries, maxBytes: profile.maxBytes ?? operationalDefaults.captureBytes, timeoutMs: profile.timeoutMs ?? operationalDefaults.captureTimeoutMs };
+    for (const [label, value, max] of [['entries', result.maxEntries, Number.MAX_SAFE_INTEGER], ['bytes', result.maxBytes, Number.MAX_SAFE_INTEGER], ['timeout', result.timeoutMs, maximumTimerMs]] as const)
+        if (!wholeNumber(value, 1, max))
             throw new Error(`invalid capture ${label}`);
     return result;
 }
@@ -96,8 +97,8 @@ export function capture(source: string, target: string, profile: CaptureProfile,
 export function validateManifest(value: unknown): Manifest {
     const m = value as Manifest, fail = () => { throw new Error('Execution capture manifest unavailable or invalid'); };
     if (!m || m.passes !== 2 || !Array.isArray(m.files) || !Array.isArray(m.directories) ||
-        !Number.isSafeInteger(m.entries) || m.entries < 0 || m.entries > 100000 || m.entries !== m.files.length + m.directories.length + (m.dependencyLinks?.length ?? 0) ||
-        !Number.isSafeInteger(m.bytes) || m.bytes < 0 || m.bytes > 512 * 1024 * 1024 ||
+        !Number.isSafeInteger(m.entries) || m.entries < 0 || m.entries !== m.files.length + m.directories.length + (m.dependencyLinks?.length ?? 0) ||
+        !Number.isSafeInteger(m.bytes) || m.bytes < 0 ||
         (m.dependencyLinks === undefined ? m.normalization !== captureNormalization : !Array.isArray(m.dependencyLinks) || !m.dependencyLinks.length || m.normalization !== dependencyLinkNormalization))
         return fail();
     const seen = new Set<string>();
