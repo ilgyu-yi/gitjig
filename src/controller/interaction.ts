@@ -14,6 +14,7 @@ import { inputDeliveryCheckStopped, rolePresentationStage, type ConversationView
 import { captureNativeProviderActivity } from '../pi/native-provider-activity.js';
 import { recoverInterruptedMergeDiagnostic } from './consumed-wait.js';
 import {prepareInputQueue,assertInputQueueCapacity} from './input-queue.js';
+import {assertGoalCompletionReviewInput, type GoalCompletionReviewInput} from './goal-evidence.js';
 function validCancelledSendPreview(preview: unknown): preview is string {
     return typeof preview === 'string' && preview.length > 0 && preview.length <= 160 &&
         !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/u.test(preview);
@@ -440,6 +441,7 @@ export class Interactions {
     enqueueGenerated(options: InputOptions, generated: {
         goalId: string;
         revision: number;
+        completionReview?: GoalCompletionReviewInput;
     }): InputReceipt {
         return this.enqueue(options, undefined, undefined, undefined, generated);
     }
@@ -450,11 +452,18 @@ export class Interactions {
     enqueue(options: InputOptions, actor?: NativeIdentity, trustedAdmission?: () => void, captured?: ContextReceipt, generated?: {
         goalId: string;
         revision: number;
+        completionReview?: GoalCompletionReviewInput;
     }, accept?: (receipt: InputReceipt) => void): InputReceipt {
         this.assertOpen();
         this.assertInputReady(options.conversationId);
-        if (!options.text.trim() || Buffer.byteLength(options.text) > 512 * 1024)
+        if (!options.text.trim())
             throw new Error('Input must be nonempty and at most512KiB');
+        if (generated?.completionReview !== undefined) {
+            if (actor || captured) throw Error('Goal completion review cannot acquire owner or agent file-context authority');
+            assertGoalCompletionReviewInput(options.text, generated.completionReview, generated);
+        } else if (Buffer.byteLength(options.text) > 512 * 1024) {
+            throw new Error('Input must be nonempty and at most512KiB');
+        }
         if (options.attachments?.length)
             throw new Error('Attachments require owned capture receipt before dispatch');
         const queue=prepareInputQueue(this.store,options.conversationId);

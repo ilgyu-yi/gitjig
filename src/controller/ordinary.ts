@@ -827,7 +827,13 @@ export class Ordinary {
                 ] : []),
                 ...(goal ? [goal.systemPrompt] : []),
             ].join('\n');
-            pi = await createPiSession({ host, operations, requestLanguagePolicy: () => conversationLanguagePolicy(this.h.store, a.identity.conversationId, !!JSON.parse(a.work.data).assignmentId, !!goal?.strict), ...(controls ? { coordination: controls } : {}), ...(goal ? { goal: goal.controls, readOnly: goal.strict } : {}), model: options.model, maxReadBytes: bounds.maxReadBytes, systemPrompt, beforeModelRequest: async (manager) => {
+            pi = await createPiSession({ host, operations, requestLanguagePolicy: () => conversationLanguagePolicy(this.h.store, a.identity.conversationId, !!JSON.parse(a.work.data).assignmentId, !!goal?.strict), ...(controls ? { coordination: controls } : {}), ...(goal ? { goal: goal.controls, readOnly: goal.strict } : {}),
+                ...(goal?.strict ? {roleContextBudget: {assertEntry: () => {
+                    this.h.entry(a.runId);
+                    this.h.goals.assertCurrent(a.identity);
+                    handle.abort.signal.throwIfAborted();
+                }}} : {}),
+                model: options.model, maxReadBytes: bounds.maxReadBytes, systemPrompt, beforeModelRequest: async (manager) => {
                     this.h.entry(a.runId);
                     this.h.goals.assertCurrent(a.identity);
                     if (handle.abort.signal.aborted)

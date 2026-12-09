@@ -188,14 +188,17 @@ async function main(args: readonly string[]): Promise<number> {
     }
     if (command.startsWith('goal ') && !['goal create', 'goal list'].includes(command))
         required(options, 'goal');
-    if (['goal run', 'goal resume', 'goal pause', 'goal cancel', 'goal revise', 'goal extend'].includes(command))
+    if (['goal run', 'goal resume', 'goal pause', 'goal cancel', 'goal revise', 'goal extend', 'goal reopen'].includes(command))
         nonnegativeInteger(required(options, 'revision'), 'revision');
-    if (['goal pause', 'goal cancel', 'goal revise', 'goal extend'].includes(command))
+    if (['goal pause', 'goal cancel', 'goal revise', 'goal extend', 'goal reopen'].includes(command))
         required(options, 'reason');
     if (command === 'goal create')
         required(options, 'conversation');
     let goalCriteria: string[] | undefined;
+    let requestedGoalEndpoint: import('../controller/goal-types.js').GoalEndpoint | undefined;
     if (command === 'goal create' || command === 'goal revise') {
+        const {goalEndpoint} = await import('../controller/goal-definition.js');
+        requestedGoalEndpoint = goalEndpoint(required(options, 'endpoint'));
         required(options, 'objective');
         let values: unknown;
         try {
@@ -586,13 +589,16 @@ async function main(args: readonly string[]): Promise<number> {
                 result = controller.inspectGoal(required(options, 'goal'));
                 break;
             case 'goal create':
-                result = controller.createGoal({ conversationId: required(options, 'conversation'), objective: required(options, 'objective'), criteria: goalCriteria!, ...(options.has('turn-limit') ? { turnLimit: nonnegativeInteger(required(options, 'turn-limit'), 'turn-limit') } : {}) });
+                result = controller.createGoal({ endpoint: requestedGoalEndpoint!, conversationId: required(options, 'conversation'), objective: required(options, 'objective'), criteria: goalCriteria!, ...(options.has('turn-limit') ? { turnLimit: nonnegativeInteger(required(options, 'turn-limit'), 'turn-limit') } : {}) });
                 break;
             case 'goal revise':
-                result = controller.reviseGoal({ goalId: required(options, 'goal'), expectedRevision: nonnegativeInteger(required(options, 'revision'), 'revision'), objective: required(options, 'objective'), criteria: goalCriteria!, reason: required(options, 'reason') });
+                result = controller.reviseGoal({ endpoint: requestedGoalEndpoint!, goalId: required(options, 'goal'), expectedRevision: nonnegativeInteger(required(options, 'revision'), 'revision'), objective: required(options, 'objective'), criteria: goalCriteria!, reason: required(options, 'reason') });
                 break;
             case 'goal extend':
                 result = controller.extendGoal({ goalId: required(options, 'goal'), expectedRevision: nonnegativeInteger(required(options, 'revision'), 'revision'), units: nonnegativeInteger(required(options, 'units'), 'units'), reason: required(options, 'reason') });
+                break;
+            case 'goal reopen':
+                result = controller.reopenGoal({goalId:required(options,'goal'),expectedRevision:nonnegativeInteger(required(options,'revision'),'revision'),reason:required(options,'reason')});
                 break;
             case 'goal pause':
             case 'goal cancel':

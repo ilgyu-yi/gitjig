@@ -118,8 +118,7 @@ export class Controller {
             throw Error('Managed work supervisor active; wait for settlement or cancel the original work');
     }
     private goalCore?: Goals;
-    private get goals(): Goals { return this.goalCore ??= new Goals({ store: this.store, interactions: this.interactions, assertOpen: () => this.assertOpen(), run: input => this.runConversation(input), reviewer: (run, model) => this.resolveGoalReviewer(run, model), evidence: work => this.changes.currentEvidence(work), assertEvidence: value => this.changes.assertCurrentEvidence(value), verificationEvidence: work => this.changes.inspectVerificationEvidence(work), ownerRootProfile: () => this.effects.ownerRootProfile(), prepareDependencyResume: (cid, request) => this.ordinary.prepareGoalContinuation(cid, request), resumeDependencies: () => this.ordinary.resumeAuthorized() }); }
-    initializeGoalRecovery(): void { void this.goals; }
+    private get goals(): Goals { return this.goalCore ??= new Goals({ store: this.store, interactions: this.interactions, assertOpen: () => this.assertOpen(), run: input => this.runConversation(input), reviewer: (run, model) => this.resolveGoalReviewer(run, model), evidence: work => this.changes.currentEvidence(work), assertEvidence: value => this.changes.assertCurrentEvidence(value), verificationEvidence: work => this.changes.inspectVerificationEvidence(work), ownerRootProfile: () => this.effects.ownerRootProfile(), prepareDependencyResume: (cid, request) => this.ordinary.prepareGoalContinuation(cid, request), resumeDependencies: () => this.ordinary.resumeAuthorized() }, this.managementOnly); }
     private assertGoalCreationTarget(conversationId: string) {
         this.assertOpen();
         this.assertManagedTarget(conversationId);
@@ -149,6 +148,14 @@ export class Controller {
     listGoals() { this.assertOpen(); return this.goals.list(); }
     pendingGoalInput(id: string) { this.assertOpen(); return this.goals.pendingInputs(id); }
     inspectGoalOwnerInput(conversationId: string) { this.assertOpen(); return this.goals.ownerInputRequest(conversationId); }
+    inspectGoalReopen(id: string) {
+        this.assertGoalCreationTarget(this.goals.inspect(id).conversationId);
+        return this.goals.inspectReopen(id);
+    }
+    reopenGoal(input: Parameters<Goals['reopen']>[0]) {
+        this.assertGoalCreationTarget(this.goals.inspect(input.goalId).conversationId);
+        return this.goals.reopen(input);
+    }
     reviseGoal(input: Parameters<Goals['revise']>[0]) { return this.goals.revise(input); }
     extendGoal(input: Parameters<Goals['extend']>[0]) { return this.goals.extend(input); }
     pauseGoal(input: Parameters<Goals['stop']>[0]) { return this.goals.stop(input); }
@@ -610,6 +617,8 @@ export class Controller {
     private readonly initialRuntimeProfile: RuntimeProfile | undefined;
     constructor(readonly options: ControllerOptions, private store: Store, private releaseOwner: OwnerLease, private readonly managementOnly = false) {
         this.initialRuntimeProfile = options.runtimeProfile ? Object.freeze({ ...options.runtimeProfile }) : undefined;
+        if (!managementOnly)
+            this.goals.recoverInterrupted();
     }
     private contributionsCore: Contributions | undefined;
     private get contributions() { return this.contributionsCore ??= new Contributions(this.store, () => this.assertOpen()); }
@@ -4448,7 +4457,6 @@ export async function openController(options: ControllerOptions, opening: import
         if (selectedRuntime)
             effective.runtimeProfile = Object.freeze({ ...selectedRuntime, uid: selectedRuntime.uid ?? process.getuid?.() ?? 1000, gid: selectedRuntime.gid ?? process.getgid?.() ?? 1000 });
         const controller = new Controller(effective, store, release, opening.managementOnly === true);
-        controller.initializeGoalRecovery();
         if (!opening.managementOnly) {
             await controller.recover();
             controller.recoverChanges();

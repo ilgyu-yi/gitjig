@@ -32,7 +32,7 @@ for (const [locale, columns] of [['en', 40], ['ko', 80]]) {
             const answer = ko ? '  원래 예시에서 B를 설명해 주세요.  ' : '  Please explain fixture value B.  ';
             const reply = ko ? '선택 B를 설명했습니다.' : 'I explained fixture value B.';
             const unrelated = '  Keep another question 한국어  ';
-            const {goalId} = await cli(['goal', 'create', '--conversation', owner, '--objective', objective,
+            const {goalId} = await cli(['goal', 'create','--endpoint','response', '--conversation', owner, '--objective', objective,
                 '--criteria', JSON.stringify([criterion]), '--turn-limit', String(initialLimit)], 'goal-owner-definition');
             const progressive = (disposition, reason) => ({tool: {name: 'goal_progress', arguments: {
                 disposition, plan: 'Follow the owner’s selected fixture value', nextAction: 'Use the exact owner choice', reason, resultIds: [],

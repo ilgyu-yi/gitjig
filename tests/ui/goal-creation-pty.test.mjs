@@ -35,7 +35,7 @@ async function setup(t, locale, blocker, draft = '') {
         controller.setConversationLanguage({conversationId: conversation, expectedGeneration: 0, expectedRevision: 0, replyLanguage: locale});
         if (draft) controller.setDraft({conversationId: conversation, expectedRevision: 0, text: draft});
         if (blocker === 'goal') {
-            controller.createGoal({conversationId: conversation, objective: originalGoal, criteria: ['Keep the earlier criterion']});
+            controller.createGoal({endpoint:'response',conversationId: conversation, objective: originalGoal, criteria: ['Keep the earlier criterion']});
         } else if (blocker === 'conversation') {
             controller.store.run("UPDATE conversation_state SET resource='UNKNOWN',data=json_set(data,'$.nativeInputRecovery',json(?)) WHERE conversation=?",
                 JSON.stringify(unresolved), conversation);
@@ -75,7 +75,7 @@ async function setup(t, locale, blocker, draft = '') {
         const tr = translator(locale);
         assert.ok(!terminal.includes(tr('goal.objectiveInput')), 'Blocked creation never presents an objective form');
         assert.ok(!terminal.includes(tr('goal.criterionInput', {index: 1}).split(' · ')[0]), 'Blocked creation never presents a criterion form');
-        assert.ok(!terminal.includes(tr('goal.saveDefault', {limit: 8})), 'Blocked creation never reaches Save');
+        assert.ok(!terminal.includes(tr('goal.saveDefault', {limit: 64})), 'Blocked creation never reaches Save');
         passed = true;
     }
     return {launch, input, queries, receipt};

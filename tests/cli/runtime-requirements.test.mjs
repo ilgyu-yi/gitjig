@@ -27,7 +27,7 @@ test('source CLI launcher reports invocation errors as USAGE before opening a ho
     t.after(() => fs.rm(root, { recursive: true, force: true }));
     const env = { ...process.env, GITJIG_HOME: path.join(root, 'never-opened'), NODE_OPTIONS: '', NODE_PATH: '' };
     const run = promisify(execFile), entry = path.resolve('dist/cli/entry.js');
-    for (const args of [['change', 'list', '--bogus', 'x'], ['no-such-command'], ['conversation', 'ui', '--home'], ['goal', 'create', '--conversation', 'C', '--objective', 'O', '--criteria', '{not json'], ['reset', 'preview'], ['reset', 'apply', '--confirm', 'F']]) {
+    for (const args of [['change', 'list', '--bogus', 'x'], ['no-such-command'], ['conversation', 'ui', '--home'], ['goal', 'create','--endpoint','response', '--conversation', 'C', '--objective', 'O', '--criteria', '{not json'], ['reset', 'preview'], ['reset', 'apply', '--confirm', 'F']]) {
         await assert.rejects(run(process.execPath, [entry, ...args], { cwd: root, env }), error => {
             assert.equal(JSON.parse(error.stderr).error, 'USAGE', args.join(' ')); return error.code === 2;
         });

@@ -16,7 +16,7 @@ function fixture(t){
  s.run('INSERT INTO conversation_inputs VALUES(?,?,?,?,?,?,?,?,?)','input','conversation',1,'root','source','CONSUMED','message','Fixture','{}');
  s.run('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)','author','root',1,1,'SETTLED','unused','consumed','{}');
  s.run('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)','child-run','child',1,1,'SETTLED','unused','consumed',JSON.stringify({initialInputId:'child-input'}));
- s.run('INSERT INTO goals VALUES(?,?,?,?,?)','goal','conversation',1,'COMPLETED',JSON.stringify({expectedDirection:1,projectId:null}));
+ s.run('INSERT INTO goals VALUES(?,?,?,?,?)','goal','conversation',1,'COMPLETED',JSON.stringify({endpoint:'response',expectedDirection:1,projectId:null}));
  s.run('INSERT INTO goal_attempts VALUES(?,?,?,?,?,?,?,?,?,?)','attempt','goal',1,'author','conversation','input','author','COMPLETE',1,JSON.stringify({identity:{generation:1,workId:'root'}}));
  const assignment=(id,run,work=null,extra={})=>s.run('INSERT INTO conversation_assignments VALUES(?,?,?,?,?,?)',id,'conversation','conversation',work,'COMPLETE',JSON.stringify({source:{runId:run},...extra}));
  return {s,goals,assignment};

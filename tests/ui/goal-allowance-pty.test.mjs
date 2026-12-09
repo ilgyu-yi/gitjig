@@ -24,7 +24,7 @@ for (const locale of ['en','ko']) test('goal model repair returns through readin
         cid=c.createConversation().conversationId;
         c.setConversationLanguage({conversationId:cid,expectedGeneration:0,expectedRevision:0,replyLanguage:locale});
         c.setDraft({conversationId:cid,expectedRevision:0,text:draft});
-        const created=c.createGoal({conversationId:cid,objective:'Continue my original objective',criteria:['Explicitly resume after setup'],turnLimit:3});
+        const created=c.createGoal({endpoint:'response',conversationId:cid,objective:'Continue my original objective',criteria:['Explicitly resume after setup'],turnLimit:3});
         goal=await c.pauseGoal({goalId:created.goalId,expectedRevision:created.revision,reason:'Owner pause'});
     }finally{await c.close();}
     const queries=[{sql:'SELECT state,revision FROM goals WHERE id=?',params:[goal.goalId],rows:[['PAUSED',goal.revision]]},
@@ -56,7 +56,7 @@ for (const locale of ['en','ko']) test('linked work closes back to its goal entr
         cid=c.createConversation({projectId:'P'}).conversationId;
         c.setConversationLanguage({conversationId:cid,expectedGeneration:0,expectedRevision:0,replyLanguage:locale});
         c.setDraft({conversationId:cid,expectedRevision:0,text:draft});
-        goal=c.createGoal({conversationId:cid,objective,criteria:['Keep the original request and work'],turnLimit:3});
+        goal=c.createGoal({endpoint:'response',conversationId:cid,objective,criteria:['Keep the original request and work'],turnLimit:3});
         const initial=await c.queueConversationInput({conversationId:cid,expectedGeneration:0,text:objective,mode:'idle'});
         work=(await c.beginChange({projectId:'P',request:'Inspect the original governed work'})).workId;
         const run=c.store.one('SELECT id FROM runs WHERE work=?',work).id;
@@ -102,7 +102,7 @@ for(const locale of ['en','ko'])test('retained goal request Escape and default B
         cid=c.createConversation().conversationId;
         c.setConversationLanguage({conversationId:cid,expectedGeneration:0,expectedRevision:0,replyLanguage:locale});
         await new ApplicationModels(c).select({conversationId:cid,expectedGeneration:0,expectedRevision:0,provider:'goal-input',modelId:'original'});
-        const created=c.createGoal({conversationId:cid,objective:'Preserve original goal',criteria:['Keep the explicit record'],turnLimit:4});
+        const created=c.createGoal({endpoint:'response',conversationId:cid,objective:'Preserve original goal',criteria:['Keep the explicit record'],turnLimit:4});
         goal=await c.pauseGoal({goalId:created.goalId,expectedRevision:created.revision,reason:'Owner pauses before resuming'});
         input=await c.queueConversationInput({conversationId:cid,expectedGeneration:0,text,mode:'idle'});
         c.setDraft({conversationId:cid,expectedRevision:0,text:draft});
@@ -154,7 +154,7 @@ for (const locale of ['en','ko']) test('ambiguous goal input opens the original 
     try {
         cid=c.createConversation().conversationId;
         c.setConversationLanguage({conversationId:cid,expectedGeneration:0,expectedRevision:0,replyLanguage:locale});
-        const created=c.createGoal({conversationId:cid,objective:'Review the held goal input',criteria:['Observe the exact original request'],turnLimit:4});
+        const created=c.createGoal({endpoint:'response',conversationId:cid,objective:'Review the held goal input',criteria:['Observe the exact original request'],turnLimit:4});
         goal=await c.pauseGoal({goalId:created.goalId,expectedRevision:created.revision,reason:'Owner paused before continuing'});
         for(const text of original)
             inputs.push(await c.queueConversationInput({conversationId:cid,expectedGeneration:0,text,mode:'idle'}));
@@ -196,7 +196,7 @@ for (const locale of ['en','ko']) test('project goal runtime setup returns to ex
         await accounts.setDefault('goal-runtime','original');
         cid=(await new ApplicationModels(c).newConversation({projectId:'P'})).conversationId;
         c.setConversationLanguage({conversationId:cid,expectedGeneration:0,expectedRevision:0,replyLanguage:locale});
-        goal=c.createGoal({conversationId:cid,objective,criteria:['Track the original project result'],turnLimit:4});
+        goal=c.createGoal({endpoint:'response',conversationId:cid,objective,criteria:['Track the original project result'],turnLimit:4});
         c.setDraft({conversationId:cid,expectedRevision:0,text:draft});
     } finally {await c.close();}
     const label=key=>uiText(locale,key),file=path.join(root,'terminal.json');
@@ -252,14 +252,15 @@ for (const mode of ['correction','custom','default','korean']) test('original nu
         {wait: korean?'목표 · 이루려는 결과':'Goal objective', send: objective+'\r'},
         ...criteria.flatMap((value,index)=>[
             {wait:korean?`완료 기준 ${index+1} · 확인할 수 있는 결과`:'Completion criterion 1',send:value+'\r'},
-            {wait:korean?'목표 완료 기준':'Goal completion criteria',send:(index<criteria.length-1?'완료 기준 추가':korean?'실행 횟수 직접 설정':mode==='default'?'Save goal · 8 turns':'Set a custom turn allowance')+'\r'},
+            {wait:korean?'목표 완료 기준':'Goal completion criteria',send:(index<criteria.length-1?'완료 기준 추가':korean?'실행 횟수 직접 설정':mode==='default'?'Save goal · 256 turns':'Set a custom turn allowance')+'\r'},
         ]),
+        {wait:uiText(locale,'goal.endpoint.choose').slice(0,16),send:uiText(locale,'goal.endpoint.response')+'\r'},
         ...(mode === 'correction'||korean ? [
             {wait: korean?'목표 실행 횟수':'Goal turn allowance', send: '1.5\r'},
             {wait: korean?'정수를 입력하세요':'Enter a whole number', queries: [...empty,{sql:'SELECT COUNT(*) FROM goals',rows:[[0]]}], send: '\x01\x0b6\r'},
         ] : mode==='default'?[]:[{wait: 'Goal turn allowance', send: '12\r'}]),
         {wait: korean?'목표가 저장됨':'Goal saved', queries: [...empty,
-            {sql: "SELECT state, json_extract(data,'$.objective'),json_extract(data,'$.criteria'),json_extract(data,'$.turnLimit'),json_extract(data,'$.startedAttempts') FROM goals", rows: [['READY',objective,JSON.stringify(criteria),mode === 'custom' ? 12 : mode === 'default' ? 8 : 6,0]]}], send: '\x07q'},
+            {sql: "SELECT state, json_extract(data,'$.objective'),json_extract(data,'$.criteria'),json_extract(data,'$.turnLimit'),json_extract(data,'$.startedAttempts'),json_extract(data,'$.endpoint') FROM goals", rows: [['READY',objective,JSON.stringify(criteria),mode === 'custom' ? 12 : mode === 'default' ? 256 : 6,0,'response']]}], send: '\x07q'},
     ];
     await fs.writeFile(file, JSON.stringify({command: [process.env.GITJIG_TEST_NODE ?? process.execPath, '--import', path.resolve('tests/ui/readiness-no-execution.mjs'), process.env.GITJIG_TEST_CLI_ENTRY ?? path.join(packageRoot,'dist/cli/entry.js'), 'conversation','ui','--home',home,'--conversation',cid], cwd: root,
         env: {PATH:'/usr/bin:/bin',HOME:root,USER:'fixture',LOGNAME:'fixture',LANG:'en_US.UTF-8',TERM:'xterm-256color',TMPDIR:path.join(home,'artifacts')}, steps, timeoutSeconds:8, gracefulShutdownSeconds:3, database:path.join(home,'state/controller.sqlite'), output:file+'.terminal'}),{mode:0o600});

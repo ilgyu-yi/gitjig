@@ -13,7 +13,7 @@ for(const locale of ['en','ko'])for(const columns of [40,80])test(`goal overview
     let passed=false;t.after(async()=>{if(passed)await fs.rm(home,{recursive:true,force:true});else t.diagnostic('Retained goal guidance '+root);});
     const cid=c.createConversation().conversationId,draft='My follow-up · 한글';
     const objective='Improve the shared project through broad actual-use iterations · 함께 사용하는 도구';
-    const goal=c.createGoal({conversationId:cid,objective,criteria:['Users can start and complete work','Keep independent evidence']});
+    const goal=c.createGoal({endpoint:'response',conversationId:cid,objective,criteria:['Users can start and complete work','Keep independent evidence']});
     c.setConversationLanguage({conversationId:cid,expectedGeneration:0,expectedRevision:0,replyLanguage:locale});
     c.setDraft({conversationId:cid,expectedRevision:0,text:draft});await c.close();
     const text=key=>uiText(locale,key),file=path.join(root,'journey.json'),output=file+'.terminal',observation=file+'.frame';

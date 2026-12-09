@@ -34,13 +34,14 @@ const routes: Record<string, readonly string[]> = {
     'reset backups': ['home'],
     'reset backup-delete': ['home', 'backup', 'confirm'],
     'reset backup-recover': ['home'],
-    'goal create': ['home', 'conversation', 'objective', 'criteria', 'turn-limit'],
+    'goal create': ['home', 'conversation', 'objective', 'criteria', 'endpoint', 'turn-limit'],
     'goal inspect': ['home', 'goal'],
     'goal list': ['home'],
     'goal pause': ['home', 'goal', 'revision', 'reason'],
     'goal cancel': ['home', 'goal', 'revision', 'reason'],
-    'goal revise': ['home', 'goal', 'revision', 'objective', 'criteria', 'reason'],
+    'goal revise': ['home', 'goal', 'revision', 'objective', 'criteria', 'endpoint', 'reason'],
     'goal extend': ['home', 'goal', 'revision', 'units', 'reason'],
+    'goal reopen': ['home', 'goal', 'revision', 'reason'],
     'goal run': ['home', 'goal', 'revision', 'input', 'model-profile', 'delegate-projects', 'max-assignments', 'delegate-integrations', 'git-binary', 'git-timeout-ms', 'git-output-bytes', 'docker-binary', 'docker-context', 'image'],
     'goal resume': ['home', 'goal', 'revision', 'input', 'model-profile', 'delegate-projects', 'max-assignments', 'delegate-integrations', 'git-binary', 'git-timeout-ms', 'git-output-bytes', 'docker-binary', 'docker-context', 'image'],
     'setup edit': ['home'],
@@ -219,13 +220,15 @@ Complete command reference:
     Backup recovery finishes an already confirmed interrupted backup deletion.
     Reset preserves external projects, installation and previous reset backups.
     Close all sessions first. Recovery finishes an explicitly confirmed interrupted reset.
-  goal create [--home PATH] --conversation ID --objective TEXT --criteria JSON_ARRAY [--turn-limit N]
+  goal create [--home PATH] --conversation ID --objective TEXT --criteria JSON_ARRAY --endpoint response|review-ready-change|landed-change [--turn-limit N]
   goal list [--home PATH]
   goal inspect [--home PATH] --goal ID
   goal run|resume [--home PATH] --goal ID --revision N [--input ID] [--model-profile FILE] [--delegate-projects IDS --max-assignments N] [--delegate-integrations PROJECT:TARGET:LIMIT,... GIT] [RUNTIME]
   goal pause|cancel [--home PATH] --goal ID --revision N --reason TEXT
-  goal revise [--home PATH] --goal ID --revision N --objective TEXT --criteria JSON_ARRAY --reason TEXT
+  goal revise [--home PATH] --goal ID --revision N --objective TEXT --criteria JSON_ARRAY --endpoint response|review-ready-change|landed-change --reason TEXT
   goal extend [--home PATH] --goal ID --revision N --units N --reason TEXT
+  goal reopen [--home PATH] --goal ID --revision N --reason TEXT
+    Reopen the same completed goal without resetting usage or starting work. Cancelled goals remain terminal.
     Goal turns count admitted author and independent review turns, not provider requests/child spend.
     Goal coordination grants no task or platform authority. Cancel retains delegated work.
     Start/resume is explicit; inspect/open never starts hidden work. UI: /goal.

@@ -34,7 +34,7 @@ test('goal consumes actual governed evidence and refuses a changed original obli
     c = await openController({ installationHome: home, runtimeProfile: { dockerBinary: process.env.GITJIG_DOCKER_BINARY ?? '/opt/homebrew/bin/docker', dockerContext: process.env.GITJIG_DOCKER_CONTEXT, dockerConfigDirectory: process.env.GITJIG_DOCKER_CONFIG_DIRECTORY, image: process.env.GITJIG_RUNTIME_IMAGE }, interactionDelegation: { projectIds: ['P'], maxAssignments: 2 } });
     await c.registerProject({ id: 'P', sourceRoot: source }); process.env.TMPDIR = path.join(home, 'artifacts');
     const original = c.changeCore.currentEvidence.bind(c.changeCore); c.changeCore.currentEvidence = async work => { const value = await original(work); evidenceCalls++; actualEvidence = value; return value; };
-    const parent = c.createConversation(), goal = c.createGoal({ conversationId: parent.conversationId, objective: 'Make consumer export3 through the original governed workflow', criteria: ['Original candidate, checks and reviews are current'], turnLimit: 4 });
+    const parent = c.createConversation(), goal = c.createGoal({endpoint:'review-ready-change', conversationId: parent.conversationId, objective: 'Make consumer export3 through the original governed workflow', criteria: ['Original candidate, checks and reviews are current'], turnLimit: 4 });
     c.startGoal({ goalId: goal.goalId, expectedRevision: goal.revision, model: await selectControllerModel(profile, c) }); await ready;
     const assignment = c.store.one('SELECT * FROM conversation_assignments WHERE source_conversation=?', parent.conversationId); assert.equal(assignment.state, 'COMPLETE');
     const current = c.inspectChange(assignment.work); assert.equal(current.reviewReady, true, JSON.stringify(current.blocked)); assert.ok(current.checks.some(x => x.status === 'pass' && x.data.caseResults.complete));
@@ -47,7 +47,7 @@ test('goal consumes actual governed evidence and refuses a changed original obli
       error.message.includes('A request affecting this work is still pending.') && error.message.includes('/work ' + assignment.work));
     release(); const refused = await c.waitGoal(goal.goalId); assert.equal(refused.state, 'BLOCKED', refused.reason); assert.equal(refused.acceptedReview, undefined);
     assert.equal(c.goalPendingSourceWork(goal.goalId), assignment.work);
-    const unrelated = c.createGoal({conversationId:c.createConversation().conversationId, objective:'Inspect another request', criteria:['Retain original scope'], turnLimit:4});
+    const unrelated = c.createGoal({endpoint:'review-ready-change',conversationId:c.createConversation().conversationId, objective:'Inspect another request', criteria:['Retain original scope'], turnLimit:4});
     assert.equal(c.goalPendingSourceWork(unrelated.goalId), undefined);
     assert.equal(await fs.readFile(path.join(source, 'consumer.cjs'), 'utf8'), 'module.exports=2;\n'); assert.equal(c.store.one("SELECT COUNT(*) AS n FROM capacity_leases WHERE state IN ('ADMITTED','QUEUED','QUARANTINED')").n, 0); passed = true;
   } finally { release(); await c?.close(); globalThis.fetch = oldFetch; if (oldTemp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = oldTemp; if (passed) await fs.rm(root, { recursive: true, force: true }); else console.error('Preserved goal governed fixture: ' + root); }

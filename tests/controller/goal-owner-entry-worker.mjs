@@ -8,13 +8,13 @@ import {world} from './integration-lineage-renewal-worker.mjs';
 
 // Uses the real SDK and original admission transaction. The fixture's older
 // ordinary work belongs to a different conversation and supplies no goal authority.
-const definition = {objective:'Preserve the accepted original goal',criteria:['Explicit owner entry retains its finite target authority']};
+const definition = {endpoint:'response',objective:'Preserve the accepted original goal',criteria:['Explicit owner entry retains its finite target authority']};
 function fresh(f, acceptedDefinition=definition) {
     const cid=f.c.createConversation().conversationId;
     f.setModelConversation(cid);
     let calls=0;
     f.setAction(()=>++calls===1?{tool:{name:'goal_progress',arguments:{disposition:'need-owner',plan:'Retain original entry',nextAction:'Await the owner',reason:'Bounded fixture stopping point',resultIds:[]}}}:{text:'Original owner input retained'});
-    return f.c.createGoal({conversationId:cid,...acceptedDefinition,turnLimit:4});
+    return f.c.createGoal({endpoint:'response',conversationId:cid,...acceptedDefinition,turnLimit:4});
 }
 const pending=(f,g)=>f.c.pendingGoalInput(g.goalId);
 const row=(f,g)=>f.s.one('SELECT * FROM goals WHERE id=?',g.goalId);
@@ -37,7 +37,7 @@ test('fresh goal creation is pure and actual owner admission captures the origin
     const grants=f.s.all('SELECT * FROM effect_delegations WHERE root=?',view.workId);assert.equal(grants.length,1);assert.equal(grants[0].target,f.target);assert.equal(JSON.parse(grants[0].data).operationLimit,3);
     assert.equal(f.s.one('SELECT COUNT(*) n FROM effect_operations').n,0);
     const paused=await f.c.pauseGoal({goalId:g.goalId,expectedRevision:done.revision,reason:'Close the original attempt before editing'});
-    f.c.reviseGoal({goalId:g.goalId,expectedRevision:paused.revision,objective:'New goal objective',criteria:['New criterion'],reason:'Owner updates the definition'});
+    f.c.reviseGoal({endpoint:'response',goalId:g.goalId,expectedRevision:paused.revision,objective:'New goal objective',criteria:['New criterion'],reason:'Owner updates the definition'});
     assert.equal(f.c.inspectConversation(g.conversationId).label,definition.objective);
     f.c.setConversationName({conversationId:g.conversationId,expectedGeneration:view.generation,name:'Explicit owner title'});
     assert.equal(f.c.inspectConversation(g.conversationId).label,'Explicit owner title');
@@ -49,7 +49,7 @@ test('fresh goal creation is pure and actual owner admission captures the origin
 
 test('an explicit owner input retains its original work allowance recovery until goal resume', async t => {
     const f = await world(t);
-    const goal = f.c.createGoal({conversationId: f.cid, ...definition, turnLimit: 2});
+    const goal = f.c.createGoal({endpoint:'response',conversationId: f.cid, ...definition, turnLimit: 2});
     const queued = await f.c.queueConversationInput({conversationId: f.cid,
         expectedGeneration: f.c.inspectConversation(f.cid).generation, text: 'Use the retained result', mode: 'idle'});
     const originalInput = () => f.c.inspectConversationInputs(f.cid).find(row => row.inputId === queued.inputId);
@@ -117,7 +117,7 @@ test('failed activation pins the original input/profile and explicit retry canno
 for(const action of ['pause','revise','cancel'])test(`explicit ${action} before first admission preserves or withdraws only the original owner goal input`,async t=>{
     const f=await world(t),g=fresh(f),before=f.calls();
     f.c.startGoal({goalId:g.goalId,expectedRevision:g.revision,model:f.model});const active=f.c.inspectGoal(g.goalId),original=input(f,pending(f,g)[0].inputId),source=f.s.one('SELECT * FROM sources WHERE id=?',original.source);
-    if(action==='revise')f.c.reviseGoal({goalId:g.goalId,expectedRevision:active.revision,objective:'Revised accepted goal',criteria:['New explicit criterion'],reason:'Owner changes the accepted definition'});
+    if(action==='revise')f.c.reviseGoal({endpoint:'response',goalId:g.goalId,expectedRevision:active.revision,objective:'Revised accepted goal',criteria:['New explicit criterion'],reason:'Owner changes the accepted definition'});
     else await f.c.pauseGoal({goalId:g.goalId,expectedRevision:active.revision,reason:'Owner decides before first admission',cancel:action==='cancel'});
     await f.c.waitGoal(g.goalId);const stopped=f.c.inspectGoal(g.goalId);
     assert.equal(stopped.startedAttempts,0);assert.equal(f.calls(),before);assert.equal(f.c.inspectConversation(g.conversationId).workId,null);assert.deepEqual(f.s.one('SELECT * FROM sources WHERE id=?',original.source),source);
@@ -149,7 +149,7 @@ for(const action of ['revise','cancel'])test(`failed ${action} withdrawal publis
     f.c.effects.activateOwnerRoot=()=>{throw Error('Original admission fault');};f.c.startGoal({goalId:g.goalId,expectedRevision:g.revision,model:f.model});let done=await f.c.waitGoal(g.goalId);f.c.effects.activateOwnerRoot=activate;
     const before=row(f,g),original=input(f,pending(f,g)[0].inputId),run=f.s.run.bind(f.s);let notifications=0;const unsubscribe=f.c.goalCore.subscribe(()=>notifications++);
     f.s.run=(sql,...args)=>{if(sql.startsWith('INSERT INTO goal_events')&&args[2]===(action==='revise'?'owner-definition':'owner-stop'))throw Error('Injected final owner event fault');return run(sql,...args);};
-    try{if(action==='revise')assert.throws(()=>f.c.reviseGoal({goalId:g.goalId,expectedRevision:done.revision,objective:'New definition',criteria:['New criteria'],reason:'Owner revises'}),/Injected final/);else await assert.rejects(f.c.pauseGoal({goalId:g.goalId,expectedRevision:done.revision,reason:'Owner cancels',cancel:true}),/Injected final/);}finally{f.s.run=run;unsubscribe();}
+    try{if(action==='revise')assert.throws(()=>f.c.reviseGoal({endpoint:'response',goalId:g.goalId,expectedRevision:done.revision,objective:'New definition',criteria:['New criteria'],reason:'Owner revises'}),/Injected final/);else await assert.rejects(f.c.pauseGoal({goalId:g.goalId,expectedRevision:done.revision,reason:'Owner cancels',cancel:true}),/Injected final/);}finally{f.s.run=run;unsubscribe();}
     assert.equal(notifications,0);assert.deepEqual(row(f,g),before);assert.deepEqual(input(f,original.id),original);f.pass();
 });
 
@@ -170,4 +170,18 @@ test('largest accepted escaped owner definition remains usable without widening 
  f.c.startGoal({goalId:g.goalId,expectedRevision:g.revision,model:f.model});const original=input(f,pending(f,g)[0].inputId),source=f.s.one('SELECT raw FROM sources WHERE id=?',original.source);
  assert.ok(Buffer.byteLength(source.raw)>65536);assert.ok(Buffer.byteLength(original.data)<=65536);assert.deepEqual(JSON.parse(source.raw).criteria,accepted.criteria);
  const done=await f.c.waitGoal(g.goalId);assert.equal(done.state,'WAITING_INPUT',done.reason);assert.equal(done.startedAttempts,1);f.pass();
+});
+
+test('endpoint-only owner revision retains the withdrawn canonical start and pending findings without admitting work',async t=>{
+    const f=await world(t),g=fresh(f),finding={id:'retained-endpoint-finding',attemptId:'original-attempt',criterion:0,description:'Original unresolved defect',state:'pending'};
+    f.s.run("UPDATE goals SET data=json_set(data,'$.findings',json(?)) WHERE id=?",JSON.stringify([finding]),g.goalId);
+    const calls=f.calls();
+    f.c.startGoal({goalId:g.goalId,expectedRevision:g.revision,model:f.model});
+    const active=f.c.inspectGoal(g.goalId),original=input(f,pending(f,g)[0].inputId),source=f.s.one('SELECT * FROM sources WHERE id=?',original.source);
+    const revised=f.c.reviseGoal({goalId:g.goalId,expectedRevision:active.revision,objective:active.objective,criteria:active.criteria,endpoint:'review-ready-change',reason:'Owner selects the required development endpoint'});
+    assert.equal(revised.endpoint,'review-ready-change');assert.deepEqual(revised.findings,[finding]);assert.equal(revised.startedAttempts,0);assert.equal(revised.turnLimit,active.turnLimit);assert.equal(revised.pendingInputId,null);
+    assert.equal(f.calls(),calls,'Definition selection does not dispatch work');assert.equal(f.s.one('SELECT COUNT(*) n FROM goal_attempts WHERE goal=?',g.goalId).n,0);
+    assert.deepEqual(f.s.one('SELECT * FROM sources WHERE id=?',source.id),source,'Original canonical request source remains exact');
+    const retained=input(f,original.id);assert.equal(retained.text,original.text);assert.equal(retained.source,original.source);assert.equal(retained.state,'CONFLICTED');assert.equal(JSON.parse(retained.data).ownerGoalWithdrawal.action,'revise');assert.equal(JSON.parse(retained.data).ownerGoalWithdrawal.goalId,g.goalId);
+    await f.c.goalCore.drain(g.goalId);assert.equal(f.c.inspectGoal(g.goalId).state,'READY');f.pass();
 });

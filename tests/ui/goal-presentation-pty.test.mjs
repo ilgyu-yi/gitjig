@@ -113,7 +113,7 @@ globalThis.fetch = (resource, options) => {
         owner = (await new ApplicationModels(controller).newConversation()).conversationId;
         controller.setConversationView({selectedId: owner});
         controller.setConversationLanguage({conversationId: owner, expectedGeneration: 0, expectedRevision: 0, replyLanguage: locale});
-        goal = controller.createGoal({conversationId: owner, objective: 'Explain the fixture observation',
+        goal = controller.createGoal({endpoint:'response',conversationId: owner, objective: 'Explain the fixture observation',
             criteria: ['Keep original observed answer'], turnLimit: 5});
     } finally { await controller.close(); }
 

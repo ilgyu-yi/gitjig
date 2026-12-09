@@ -14,7 +14,7 @@ async function question(t){
     const home=path.join(root,'home'),prior=process.env.TMPDIR;
     const c=await openController({installationHome:home});process.env.TMPDIR=path.join(home,'artifacts');
     t.after(async()=>{await c.close();if(prior===undefined)delete process.env.TMPDIR;else process.env.TMPDIR=prior;});
-    const cid=c.createConversation().conversationId,goal=c.createGoal({conversationId:cid,objective:'Choose the intended design',criteria:['Keep the owner decision']});
+    const cid=c.createConversation().conversationId,goal=c.createGoal({endpoint:'response',conversationId:cid,objective:'Choose the intended design',criteria:['Keep the owner decision']});
     let calls=0;
     const model=scripted(()=>++calls===1?{tool:{name:'goal_progress',arguments:{disposition:'need-owner',plan:'Use the owner design',nextAction:'Choose dark or light',reason:'Owner design decision required',resultIds:[]}}}:{text:'Choose dark or light?'});
     model.provider='goal-owner-input-'+randomUUID();model.definition.api='goal-owner-input-api-'+randomUUID();
@@ -41,7 +41,7 @@ for(const drift of ['pause','revision','direction'])test('goal answer capture re
     const f=await question(t),before=counts(f.c);
     const pending=f.c.queueConversationInputWithContext(f.options,undefined,'retain',true,f.expected);
     if(drift==='pause')await f.c.pauseGoal({goalId:f.goal.goalId,expectedRevision:f.goal.revision,reason:'Owner pause during capture'});
-    else if(drift==='revision')f.c.reviseGoal({goalId:f.goal.goalId,expectedRevision:f.goal.revision,objective:'Changed goal',criteria:['New explicit intent'],reason:'Owner changes question'});
+    else if(drift==='revision')f.c.reviseGoal({endpoint:'response',goalId:f.goal.goalId,expectedRevision:f.goal.revision,objective:'Changed goal',criteria:['New explicit intent'],reason:'Owner changes question'});
     else await f.c.queueConversationInput({conversationId:f.cid,expectedGeneration:f.options.expectedGeneration,text:'New owner direction',mode:'idle'});
     await assert.rejects(pending,error=>error.code==='GOAL_OWNER_INPUT_CHANGED');
     assert.equal(f.c.inspectConversation(f.cid).draft.text,'PICK-DARK');assert.equal(f.calls(),2);

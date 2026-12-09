@@ -6,7 +6,7 @@ import type { Store } from './store.js';
 import { sameNativeIdentity } from './native-identity.js';
 import { explicitWaitResultPrefix } from './wait-input.js';
 import { parseUniqueJson } from '../workflow/json.js';
-import { goalTextIssue, goalTextLimits } from './goal-definition.js';
+import { goalTextIssue, goalTextLimits, goalEndpoint } from './goal-definition.js';
 
 type UserMessage = Extract<AgentSession['messages'][number], { role: 'user' }>;
 export type CapturedInputPresentation = { text: string; fileCount: number };
@@ -65,7 +65,9 @@ function acceptedGoalObjective(definition: any, fingerprint: string): string | u
     const objective = definition?.objective, criteria = definition?.criteria;
     if (goalTextIssue(objective, goalTextLimits.objective) || !Array.isArray(criteria) || !criteria.length || criteria.length > 16 ||
         criteria.some(value => goalTextIssue(value, goalTextLimits.criterion))) return;
-    return digest(JSON.stringify({objective, criteria})) === fingerprint ? objective : undefined;
+    let fields;
+    try { fields = {objective, criteria, ...(Object.hasOwn(definition, 'endpoint') ? {endpoint: goalEndpoint(definition.endpoint)} : {})}; } catch { return; }
+    return digest(JSON.stringify(fields)) === fingerprint ? objective : undefined;
 }
 
 /** A generated input's authority-free label follows its actual author admission and accepted definition. */
@@ -252,7 +254,8 @@ export function readOriginalGoalObjective(store: Store, conversation: string, in
         typeof definition.objective !== 'string' || !definition.objective.trim() || !Array.isArray(definition.criteria))
         return;
     const { objective, criteria } = definition;
-    const fingerprint = digest(JSON.stringify({ objective, criteria }));
+    let fingerprint;
+    try { fingerprint = digest(JSON.stringify({ objective, criteria, ...(Object.hasOwn(definition, 'endpoint') ? {endpoint: goalEndpoint(definition.endpoint)} : {}) })); } catch { return; }
     if (fingerprint !== entry.definitionHash)
         return;
     const decision = store.one(`SELECT 1 AS matches FROM goal_events e JOIN goals g ON g.id=e.goal

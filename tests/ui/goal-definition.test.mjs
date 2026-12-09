@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
+import {operationalDefaults} from '../../dist/app/operational-limits.js';
 import {openController} from '../../dist/controller/index.js';
 import {goalCommands} from '../../dist/ui/goal-commands.js';
 import {uiText} from '../../dist/ui/i18n.js';
@@ -13,7 +14,7 @@ async function world(t,definition){
     const root=await temporaryDirectory('goal-definition'),c=await openController({installationHome:path.join(root,'home')});
     t.after(async()=>{await c.close();await fs.rm(root,{recursive:true,force:true});});
     const cid=c.createConversation().conversationId;
-    const goal=definition&&c.createGoal({conversationId:cid,...definition});
+    const goal=definition&&c.createGoal({endpoint:'response',conversationId:cid,...definition});
     return {c,cid,goal};
 }
 function command(f,overrides={}){
@@ -30,7 +31,7 @@ test('controller definition validation retains original raw byte, control and mu
         ['  First\nSecond\tcolumn  ','Retained\r\ncriterion\u0085'],
     ]){
         const cid=f.c.createConversation().conversationId;
-        const goal=f.c.createGoal({conversationId:cid,objective,criteria:[criterion]});
+        const goal=f.c.createGoal({endpoint:'response',conversationId:cid,objective,criteria:[criterion]});
         assert.equal(goal.objective,objective.trim());assert.deepEqual(goal.criteria,[criterion.trim()]);
     }
     for(const [objective,criteria] of [
@@ -39,7 +40,7 @@ test('controller definition validation retains original raw byte, control and mu
         ['valid',['']],['bad\x00value',['valid']],['valid',['bad\x1fvalue']],
     ]){
         const cid=f.c.createConversation().conversationId,before=ledger(f.c);
-        assert.throws(()=>f.c.createGoal({conversationId:cid,objective,criteria}),/Goal text is empty, unsafe or exceeds its finite bound/);
+        assert.throws(()=>f.c.createGoal({endpoint:'response',conversationId:cid,objective,criteria}),/Goal text is empty, unsafe or exceeds its finite bound/);
         assert.deepEqual(ledger(f.c),before);
     }
 });
@@ -57,7 +58,7 @@ test('correcting a later criterion preserves accepted objective and earlier crit
     assert.equal(opened[4].value,long);assert.equal(opened[4].description,uiText('en','goal.textTooLong',{limit:2048}));
     const goal=f.c.inspectGoal(f.c.conversationGoal(f.cid).goalId);
     assert.equal(goal.objective,'Owner  intent');assert.deepEqual(goal.criteria,['First criterion','Second criterion']);
-    assert.equal(goal.turnLimit,8);assert.equal(goal.events.length,1);
+    assert.equal(goal.turnLimit,operationalDefaults.goalTurns);assert.equal(goal.events.length,1);
 });
 
 for(const cancel of [false,true])test(`invalid inline objective opens exact correction before any criterion · cancel=${cancel}`,async t=>{
@@ -111,7 +112,7 @@ for(const changed of ['goal','language','model','view'])test(`source change duri
     const f=await world(t);let current=true,calls=0,after;
     const result=command(f,{isCurrent:()=>current,input:async()=>{
         assert.equal(++calls,1);
-        if(changed==='goal')f.c.createGoal({conversationId:f.cid,objective:'Independent goal',criteria:['Retain independent intent']});
+        if(changed==='goal')f.c.createGoal({endpoint:'response',conversationId:f.cid,objective:'Independent goal',criteria:['Retain independent intent']});
         if(changed==='language')f.c.setConversationLanguage({conversationId:f.cid,expectedGeneration:0,expectedRevision:0,replyLanguage:'ko'});
         if(changed==='model')await f.c.setConversationModelChoice({conversationId:f.cid,expectedGeneration:0,expectedRevision:0,choice:{kind:'unbound',reason:'Independent model selection'}});
         if(changed==='view')current=false;

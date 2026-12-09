@@ -57,7 +57,7 @@ test('original goal WAIT charges one resumed turn and preserves real child resul
   try {
     c = await openController({ installationHome: home, runtimeProfile: { dockerBinary: process.env.GITJIG_DOCKER_BINARY ?? '/opt/homebrew/bin/docker', dockerContext: process.env.GITJIG_DOCKER_CONTEXT, dockerConfigDirectory: process.env.GITJIG_DOCKER_CONFIG_DIRECTORY, image: process.env.GITJIG_RUNTIME_IMAGE }, interactionDelegation: { projectIds: ['P'], maxAssignments: 2 } });
     await c.registerProject({ id: 'P', sourceRoot: source }); process.env.TMPDIR = path.join(home, 'artifacts');
-    const parent = c.createConversation(), goal = c.createGoal({ conversationId: parent.conversationId, objective: 'Read the actual delegated project observation', criteria: ['Actual child scope observation is retained and independently checked'], turnLimit: 4 });
+    const parent = c.createConversation(), goal = c.createGoal({endpoint:'response', conversationId: parent.conversationId, objective: 'Read the actual delegated project observation', criteria: ['Actual child scope observation is retained and independently checked'], turnLimit: 4 });
     c.startGoal({ goalId: goal.goalId, expectedRevision: goal.revision, model: await selectControllerModel(profile, c) }); await ready;
     for (let i = 0; i < 200 && c.inspectGoal(goal.goalId).state !== 'WAITING_DEPENDENCY'; i++) await new Promise(resolve => setTimeout(resolve, 5));
     assert.equal(c.inspectGoal(goal.goalId).state, 'WAITING_DEPENDENCY'); assert.equal(c.inspectGoal(goal.goalId).startedAttempts, 1);
@@ -92,7 +92,7 @@ test('original goal WAIT charges one resumed turn and preserves real child resul
     assert.equal(c.store.all('PRAGMA foreign_key_check').length, 0);
     // This original automatic run is not dispatched by Goals.dispatch().
     parkResume = true; childCalls = 0; reproposal = false;
-    const other = c.createGoal({ conversationId: c.createConversation().conversationId, objective: 'Pause an original automatic WAIT continuation', criteria: ['The exact resumed producer is aborted and joined'], turnLimit: 4 });
+    const other = c.createGoal({endpoint:'response', conversationId: c.createConversation().conversationId, objective: 'Pause an original automatic WAIT continuation', criteria: ['The exact resumed producer is aborted and joined'], turnLimit: 4 });
     c.startGoal({ goalId: other.goalId, expectedRevision: other.revision, model: await selectControllerModel(profile, c) }); await resumed;
     const running = c.inspectGoal(other.goalId), resumedRun = running.attempts.at(-1); assert.equal(running.startedAttempts, 2); assert.equal(resumedRun.state, 'RUNNING');
     assert.equal(c.goalCore.signals.has(other.goalId), false, 'automatic WAIT is outside the explicit goal dispatch signal');

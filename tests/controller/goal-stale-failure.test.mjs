@@ -15,7 +15,7 @@ test('a goal task failure blocks only the revision it was scheduled for', async 
     t.after(() => fs.rm(root, { recursive: true, force: true }));
     const c = await openController({ installationHome: path.join(root, 'home') });
     try {
-        const g = c.createGoal({ conversationId: c.createConversation().conversationId, objective: 'Stale task fixture', criteria: ['Fixture criterion'], turnLimit: 2 });
+        const g = c.createGoal({endpoint:'response', conversationId: c.createConversation().conversationId, objective: 'Stale task fixture', criteria: ['Fixture criterion'], turnLimit: 2 });
         const goals = c.goals, state = () => c.store.one('SELECT state,revision FROM goals WHERE id=?', g.goalId);
         // Controlled stand-ins for an owner pause then restart while an older task is still awaiting.
         c.store.run("UPDATE goals SET state='ACTIVE' WHERE id=?", g.goalId);
@@ -35,7 +35,7 @@ test('admitting a dependency continuation retires the waiting attempt so goal wa
     t.after(() => fs.rm(root, { recursive: true, force: true }));
     const c = await openController({ installationHome: path.join(root, 'home') });
     try {
-        const cid = c.createConversation().conversationId, g = c.createGoal({ conversationId: cid, objective: 'Continuation fixture', criteria: ['Fixture criterion'], turnLimit: 4 });
+        const cid = c.createConversation().conversationId, g = c.createGoal({endpoint:'response', conversationId: cid, objective: 'Continuation fixture', criteria: ['Fixture criterion'], turnLimit: 4 });
         const goals = c.goals, s = c.store, generation = c.inspectConversation(cid).generation;
         // Controlled ledger premise: a settled attempt waited on a dependency; its continuation input is then admitted.
         s.run('PRAGMA foreign_keys=OFF');
@@ -60,7 +60,7 @@ test('goal observers are notified only after the owning transaction commits', as
     t.after(() => fs.rm(root, { recursive: true, force: true }));
     const c = await openController({ installationHome: path.join(root, 'home') });
     try {
-        const g = c.createGoal({ conversationId: c.createConversation().conversationId, objective: 'Notify fixture', criteria: ['Fixture criterion'], turnLimit: 2 });
+        const g = c.createGoal({endpoint:'response', conversationId: c.createConversation().conversationId, objective: 'Notify fixture', criteria: ['Fixture criterion'], turnLimit: 2 });
         const observed = [];
         c.goals.subscribe(() => observed.push(c.store.db.isTransaction));
         // Controlled premise: a goal waiting on a dependency is extended by its owner.
@@ -75,7 +75,7 @@ test('goal progress refuses duplicate, empty or oversized result references befo
     t.after(() => fs.rm(root, { recursive: true, force: true }));
     const c = await openController({ installationHome: path.join(root, 'home') });
     try {
-        const cid = c.createConversation().conversationId, g = c.createGoal({ conversationId: cid, objective: 'Result fixture', criteria: ['Fixture criterion'], turnLimit: 2 }), s = c.store, view = c.inspectConversation(cid);
+        const cid = c.createConversation().conversationId, g = c.createGoal({endpoint:'response', conversationId: cid, objective: 'Result fixture', criteria: ['Fixture criterion'], turnLimit: 2 }), s = c.store, view = c.inspectConversation(cid);
         // Controlled ledger premise: an admitted author attempt reports progress through its owned controls.
         s.run('PRAGMA foreign_keys=OFF');
         const identity = { conversationId: cid, workId: view.workId ?? null, runId: 'R1', launchId: null, generation: view.generation, directionRevision: view.directionRevision, initialInputId: 'I1' };
@@ -83,7 +83,7 @@ test('goal progress refuses duplicate, empty or oversized result references befo
         s.run('INSERT INTO goal_attempts VALUES(?,?,?,?,?,?,?,?,?,?)', 'A1', g.goalId, 1, 'author', cid, 'I1', 'R1', 'RUNNING', g.revision, JSON.stringify({ identity, report: null }));
         const progress = c.goals.context(identity).controls.progress, base = { disposition: 'continue', plan: 'p', nextAction: 'n', reason: 'r' };
         for (const resultIds of [['same', 'same'], [''], ['x'.repeat(151)], [7]])
-            assert.throws(() => progress({ ...base, resultIds }), /Invalid goal progress/, JSON.stringify(resultIds));
+            await assert.rejects(progress({ ...base, resultIds }), /Invalid goal progress/, JSON.stringify(resultIds));
         assert.equal(JSON.parse(s.one('SELECT data FROM goal_attempts WHERE id=?', 'A1').data).report, null);
     } finally { await c.close(); }
 });
@@ -93,7 +93,7 @@ test('an interrupted dependency continuation is re-admitted against its retired 
     t.after(() => fs.rm(root, { recursive: true, force: true }));
     const c = await openController({ installationHome: path.join(root, 'home') });
     try {
-        const cid = c.createConversation().conversationId, g = c.createGoal({ conversationId: cid, objective: 'Re-admission fixture', criteria: ['Fixture criterion'], turnLimit: 4 });
+        const cid = c.createConversation().conversationId, g = c.createGoal({endpoint:'response', conversationId: cid, objective: 'Re-admission fixture', criteria: ['Fixture criterion'], turnLimit: 4 });
         const goals = c.goals, s = c.store, generation = c.inspectConversation(cid).generation;
         s.run('PRAGMA foreign_keys=OFF');
         const data = JSON.parse(s.one('SELECT data FROM goals WHERE id=?', g.goalId).data);
@@ -155,7 +155,10 @@ function queuedMergeGoal(t) {
     const resultId = publishConversationResult(store, 'A', 'TASK', result);
     store.run("UPDATE conversation_assignments SET data=? WHERE id='TASK'", json({ ...task, result, resultId }));
     store.run("INSERT INTO goals VALUES ('G','C',1,'WAITING_DEPENDENCY',?)",
-        json({ expectedDirection: 1, projectId: 'P', startedAttempts: 1, turnLimit: 4 }));
+        json({ endpoint:'response', objective:'Resolve the original dependency', criteria:['Retain the settled diagnosis'],
+            expectedDirection: 1, projectId: 'P', startedAttempts: 1, turnLimit: 4, findings: [],
+            reason:'Waiting for the original dependency', nextAction:'Inspect the retained result', plan:'Retain original work',
+            pendingInputId:null, reviewConversationId:null }));
     store.run("INSERT INTO goal_attempts VALUES ('FIRST','G',1,'author','C','I1','R1','WAITING',1,?)", json({ identity: actor }));
     assert.equal(originalFailedWaitOutcome(store, 'C', 'TASK').state, 'deliverable');
     goals.observeDependencies();
@@ -219,6 +222,7 @@ test('startup requires an explicit goal resume and reuses the queued PR diagnosi
         assert.equal(initialInputId, 'I2');
         reserve(reopened);
     } });
+    reopened.recoverInterrupted();
     assert.equal(state().state, 'INTERRUPTED');
     assert.throws(() => reserve(reopened), /Original goal dependency continuation is no longer authorized/);
     reopened.start({ goalId: 'G', expectedRevision: state().revision, model: { provider: 'fixture', modelId: 'fixture' } });

@@ -12,7 +12,7 @@ import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
 const sha = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const generated = 'Continue the retained goal. Plan, execute, verify and replan as needed. Use goal_status and goal_progress; do not stop at a progress-only reply. All original task/authority gates remain applicable.';
 
-async function world(t, priorPrompt) {
+async function world(t, priorPrompt, endpoint) {
     const root = await temporaryDirectory('generated-goal-presentation');
     const store = new Store(path.join(root, 'state.sqlite'));
     t.after(async () => { store.close(); await fs.rm(root, {recursive: true, force: true}); });
@@ -23,7 +23,7 @@ async function world(t, priorPrompt) {
         const prior = interactions.enqueue({conversationId, expectedGeneration: 0, mode: 'idle', text: priorPrompt});
         store.run("UPDATE conversation_inputs SET state='CONSUMED' WHERE id=?", prior.inputId);
     }
-    const created = {objective: 'Explain the owner’s original value', criteria: ['Keep the exact reason']};
+    const created = {objective: 'Explain the owner’s original value', criteria: ['Keep the exact reason'], ...(endpoint === undefined ? {} : {endpoint})};
     const uid = process.getuid?.();
     store.run("INSERT INTO goals VALUES('G',?,2,'ACTIVE',?)", conversationId, JSON.stringify(created));
     store.run("INSERT INTO goal_events VALUES('created','G','created',?)", JSON.stringify({uid,...created,turnLimit:8}));
@@ -168,4 +168,10 @@ test('historical objective uses the first definition change after the accepted o
     f.store.run("UPDATE goal_events SET data='{}' WHERE id='revision-69'");
     assert.equal(f.read(entry),undefined);
     assert.equal(readGeneratedGoalObjective(f.store,f.conversationId,input.inputId),undefined);
+});
+
+for (const endpoint of ['response','review-ready-change','landed-change']) test('declared endpoint remains part of original author presentation proof · '+endpoint,async t=>{
+    const f=await world(t,undefined,endpoint),input=f.input(),identity=f.admit(input,1),entry=await f.observe(identity);
+    const expected={kind:'goal-author',objective:f.created.objective,ordinal:1};assert.deepEqual(f.read(entry),expected);
+    f.revise(3,{objective:f.created.objective,criteria:f.created.criteria,endpoint:'response'});assert.deepEqual(f.read(entry),expected,'Later endpoint selection cannot reinterpret the original author definition');
 });
