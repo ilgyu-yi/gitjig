@@ -30,12 +30,12 @@ test('actual SDK ordinary startup captures authority, preserves old and legacy r
  {
  const cid=f.c.createConversation().conversationId,original=await f.turn(cid);
  assert.deepEqual({...f.c.inspectWork(original.workId).allowance},{limit:1000,consumed:1,reserved:0});
- assert.equal(f.c.inspectWorkAllowance(original.workId).resolution.limit,8);
+ assert.equal(f.c.inspectWorkAllowance(original.workId).resolution.limit,f.c.inspectWorkAllowance(original.workId).execution.limit);
  // Historical limit premise: retained databases are not migrated to the new default.
- f.c.store.run("UPDATE budgets SET lim=8 WHERE lineage=? AND kind='execution'",original.workId);
+ f.c.store.run("UPDATE budgets SET lim=8 WHERE lineage=? AND kind IN ('execution','resolution')",original.workId);
  await f.reopen([]);await f.turn(cid);
  assert.equal(f.c.inspectConversation(cid).workId,original.workId);
- assert.deepEqual({...f.c.inspectWork(original.workId).allowance},{limit:8,consumed:2,reserved:0});
+ assert.deepEqual({...f.c.inspectWork(original.workId).allowance},{limit:8,consumed:2,reserved:0});assert.equal(f.c.inspectWorkAllowance(original.workId).resolution.limit,8);
  const fresh=f.c.createConversation().conversationId,next=await f.turn(fresh);
  assert.deepEqual({...f.c.inspectWork(next.workId).allowance},{limit:1000,consumed:1,reserved:0});
  }

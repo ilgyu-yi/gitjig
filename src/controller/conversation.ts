@@ -1,3 +1,4 @@
+import {operationalDefaults} from '../app/operational-limits.js';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { ensurePiSessionDirectory } from '../pi/host.js';
 import { nativeCheckpoint } from './history.js';
@@ -58,7 +59,7 @@ export async function runConversation(options: {
     const sessionManager = options.historyRef ? SessionManager.open(options.historyRef, await ensurePiSessionDirectory(host), scope.workspaceRoot) : undefined;
     if (sessionManager && sessionManager.getSessionId() !== options.sessionId)
         throw new Error('Retained native session identity changed');
-    const pi = await createPiSession({ host, operations: ops, model: options.model, systemPrompt: userConversationLanguage + ' This is a read-only investigation. Retain the owner request and uncertainty; do not invent consequential intent. Scratch experiments are allowed but do not verify the captured candidate. Implementation, review-ready and publication are unavailable until planning/challenge/adjudication.', maxReadBytes: 1024 * 1024, beforeModelRequest: async (manager) => {
+    const pi = await createPiSession({ host, operations: ops, model: options.model, systemPrompt: userConversationLanguage + ' This is a read-only investigation. Retain the owner request and uncertainty; do not invent consequential intent. Scratch experiments are allowed but do not verify the captured candidate. Implementation, review-ready and publication are unavailable until planning/challenge/adjudication.', maxReadBytes: operationalDefaults.readBytes, beforeModelRequest: async (manager) => {
             entry();
             const checkpoint = await nativeCheckpoint(manager.getSessionFile()!);
             const leafId = manager.getLeafId();

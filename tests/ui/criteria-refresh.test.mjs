@@ -103,6 +103,13 @@ test('unavailable current rules remain inspectable and cannot enter adoption', a
     assert.equal(h.shown[0].text.includes(translator('ko')('criteria.unchanged')), false, 'Unavailable rule sources cannot be described as unchanged');
     assert.deepEqual(f.ledger(), before); f.pass();
 });
+for(const locale of ['en','ko'])test('original BASE diagnostic remains visible in held criteria inspection · '+locale,async t=>{
+    const f=await criteriaWorld(t),original=f.c.inspectChangeCriteriaRefresh.bind(f.c),diagnostic='Error: Latest historical BASE native adoption differs';
+    // Controlled host projection exercises the actual review renderer. Public
+    // authentication failures are separately exercised by the native journey.
+    f.c.inspectChangeCriteriaRefresh=id=>({...original(id),eligible:false,holds:['historical-base-unavailable'],historicalBaseDiagnostic:diagnostic});
+    const before=f.ledger(),h=hostFor(f,locale);assert.equal(await reviewCriteriaRefresh(h.host,f.workId,f.target),'cancelled');assert.equal(h.choices.length,0);assert.equal(h.shown.length,1);assert.ok(h.shown[0].text.includes(translator(locale)('criteria.historicalUnavailable')));assert.ok(h.shown[0].text.includes(diagnostic));assert.ok(h.shown[0].text.includes(f.workId));assert.equal(h.shown[0].primary,undefined);assert.deepEqual(f.ledger(),before);f.pass();
+});
 
 test('navigation after committed adoption reports the saved result and does not pretend to roll it back', async t => {
     const f = await criteriaWorld(t); await f.change(); const before = f.snapshot(); let h;

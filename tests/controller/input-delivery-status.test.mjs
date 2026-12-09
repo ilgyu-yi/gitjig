@@ -10,7 +10,7 @@ test('generated goal previews keep queue positions while identical owner text st
  let c=await openController({installationHome:root});
  t.after(async()=>{await c.close();await fs.rm(root,{recursive:true,force:true});});
  const cid=c.createConversation().conversationId;
- const goal=c.createGoal({conversationId:cid,objective:'Keep the chosen design',criteria:['Retain the owner choice']});
+ const goal=c.createGoal({endpoint:'response',conversationId:cid,objective:'Keep the chosen design',criteria:['Retain the owner choice']});
  const literal='Continue the retained goal. Plan, execute, verify and replan as needed.';
  const generated=c.interactions.enqueueGenerated({conversationId:cid,expectedGeneration:0,text:literal,mode:'idle'},
   {goalId:goal.goalId,revision:goal.revision});

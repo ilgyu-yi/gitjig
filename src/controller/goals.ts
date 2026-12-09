@@ -1,5 +1,6 @@
 import { matchesPublishedOwnerHandoff, ownerHandoffMode, precedesOwnerHandoff, readConfirmedOwnerHandoff, readPendingOwnerHandoff, retainedHandoffSuccessor } from './merge-handoff.js';
 import { originalFailedWaitOutcome } from './original-wait-outcome.js';
+import { acceptedWaitDirection } from './wait-direction.js';
 import { queuedWaitContinuation } from './consumed-wait.js';
 import { coordinationBytes, inspectConversationResult } from './conversation-results.js';
 import { sameNativeIdentity } from './native-identity.js';
@@ -800,7 +801,7 @@ export class Goals {
                 const wait = state && parse(state.data), identity = wait?.sourceIdentity;
                 const currentWait = state?.resource === 'WAITING' && wait.continuationAuthorized && Array.isArray(wait.waitHandles) &&
                     identity?.conversationId === row.conversation && identity.runId === wait.runId && identity.workId === state.work &&
-                    identity.generation === view.generation && identity.directionRevision === state.direction && !view.archived && !view.deleted &&
+                    identity.generation === view.generation && acceptedWaitDirection(this.s, identity, wait) === state.direction && !view.archived && !view.deleted &&
                     this.s.one("SELECT id FROM goal_attempts WHERE goal=? AND conversation=? AND run=? AND state='WAITING'", row.id, row.conversation, identity.runId);
                 const queuedWait = this.queuedAuthorWait(row, state);
                 const failed = this.links(row.id).find(link => {
@@ -834,6 +835,11 @@ export class Goals {
         const row = this.current(cid);
         if (!row)
             return true;
+        const state = this.s.one('SELECT data FROM conversation_state WHERE conversation=?', cid), wait = state && parse(state.data);
+        // A retained goal does not own later ordinary turns on this conversation.
+        // Its input hold must not suppress diagnosis for an unrelated accepted WAIT.
+        if (!wait?.sourceIdentity || !this.s.one("SELECT id FROM goal_attempts WHERE goal=? AND conversation=? AND run=? AND state='WAITING'",
+            row.id, cid, wait.sourceIdentity.runId)) return true;
         if (this.stopped || row.state !== 'WAITING_DEPENDENCY')
             return false;
         const data: GoalData = parse(row.data), view = this.h.interactions.inspect(cid);

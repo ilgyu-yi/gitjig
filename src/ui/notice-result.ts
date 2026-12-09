@@ -5,6 +5,7 @@ import { recordedQuotaPresentation } from './planning-failure-presentation.js';
 import { providerUsageLimitRole, validProviderReset } from '../workflow/provider-failure.js';
 import { uiText, type UiLocale } from './i18n.js';
 import type { ConversationTurnResult } from '../controller/interaction-types.js';
+import { changeBlockerText, changeNextAction } from '../controller/change-next-action.js';
 
 interface PublishedNoticeResult {
     resultId: string;
@@ -86,7 +87,12 @@ export function noticeResultPresentation(publication: PublishedNoticeResult, loc
             if (identity(clarification?.outputId) && typeof count === 'number' && Number.isSafeInteger(count) && count > 0)
                 notes.push(uiText(locale, 'result.planningClarification', {count}),
                     uiText(locale, 'result.planningClarificationSource', {id:clarification.outputId}));
-            const guidance = settlementUnconfirmed || quota ? '' : summaryLine(matchingSummary?.nextAction ?? body.nextAction);
+            const recordedAction = summaryLine(matchingSummary?.nextAction ?? body.nextAction);
+            const legacyScope = Array.isArray(blockers) && blockers.some(value =>
+                typeof value === 'string' && changeBlockerText(value) !== value);
+            const recordedState = matchingSummary?.state ?? body.state;
+            const guidance = settlementUnconfirmed || quota ? '' : legacyScope
+                ? changeNextAction(work, typeof recordedState === 'string' ? recordedState : 'ACTIVE', body.phase as string, recordedAction) : recordedAction;
             if (guidance)
                 notes.push(uiText(locale, 'result.recordedNextAction', {action: guidance}));
         } else if (ordinary) {
@@ -110,7 +116,7 @@ export function noticeResultPresentation(publication: PublishedNoticeResult, loc
             reason = Array.isArray(body.blocked) ? body.blocked[0] : undefined;
         }
     }
-    const diagnostic = summaryLine(reason);
+    const diagnostic = summaryLine(typeof reason === 'string' ? changeBlockerText(reason) : reason);
     if (diagnostic) notes.unshift(uiText(locale, 'notice.recordedReason', {reason: diagnostic}));
     const text = [outcome, ...inspection, ...(continuation ? [continuation] : []), ...notes, '', uiText(locale, 'notice.resultIdentity', {id: publication.resultId}), '',
         uiText(locale, 'notice.rawDetails'), escapeJsonControls(JSON.stringify(publication.result, null, 2) ?? '')].join('\n');

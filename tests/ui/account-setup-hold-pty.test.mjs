@@ -46,7 +46,7 @@ async function setup(t, locale, mode = 'foreign') {
         }
         controller.setConversationView({selectedId: source});
         if (mode === 'goal') {
-            const goal = controller.createGoal({conversationId: source, objective: goalObjective, criteria: ['Check the original outcome'], turnLimit: 5});
+            const goal = controller.createGoal({endpoint:'response',conversationId: source, objective: goalObjective, criteria: ['Check the original outcome'], turnLimit: 5});
             await controller.pauseGoal({goalId: goal.goalId, expectedRevision: goal.revision, reason: 'Original owner pauses'});
         } else {
             controller.setDraft({conversationId: blocker, expectedRevision: 0, text: blockerDraft});

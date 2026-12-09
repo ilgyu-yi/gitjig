@@ -51,7 +51,7 @@ for(const changed of ['draft','project','language','model','selection'])test(`st
  for(const table of ['works','runs','budgets','conversation_inputs'])assert.equal(f.c.store.one('SELECT COUNT(*) n FROM '+table).n,0);
  f.pass();
 });
-for(const state of ['criteria','activation','resolution','delivered','live'])
+for(const state of ['criteria','activation','resolution','delivered','live','cancel-settling'])
 test('managed inspection keeps the current hold and original read-only evidence · '+state,async t=>{
  const f=await managedWorld(t),c=f.c,locale='ko',shown=[];
  const h=host(f,{locale:()=>locale,show:async(title,text)=>shown.push({title,text}),
@@ -66,13 +66,20 @@ test('managed inspection keeps the current hold and original read-only evidence 
  if(state==='delivered')c.store.run("UPDATE works SET state='DELIVERED' WHERE id=?",id);
  const gate=Promise.withResolvers(),entered=Promise.withResolvers();
  let active;
- if(state==='live'){
+ if(state==='live'||state==='cancel-settling'){
   c.changes.drive=async()=>{entered.resolve();await gate.promise;return c.inspectChange(id);};
   active=c.resumeConversationChange({conversationId:f.cid,expectedGeneration:c.inspectConversation(f.cid).generation,
    expectedModelRevision:choice.revision,workId:id,expectedEpoch:original.epoch});
  }
  try{
   if(active)await Promise.race([entered.promise,active]);
+  if(state==='cancel-settling'){
+   await c.cancelWork({workId:id,expectedEpoch:c.inspectWork(id).epoch});
+   const cancelled=c.inspectChange(id);
+   assert.equal(cancelled.state,'CANCELLED');assert.equal(cancelled.phase,'BLOCKED');
+   assert.match(cancelled.nextAction,/original operation is still active or settling/);
+   assert.doesNotMatch(cancelled.nextAction,/execution is stopped|change resume --work|\/change resume/);
+  }
   const before=workLedger(c);
   assert.equal(await h.registry().execute('/change inspect '+id,f.cid),'completed');
   assert.equal(shown.length,1);
@@ -85,8 +92,15 @@ test('managed inspection keeps the current hold and original read-only evidence 
   assert.ok(text.includes('Original evidence\nAppendix with \\u001b[0m literal control'));
   assert.ok(!text.includes('/change cancel '+id));
   const recorded=text.indexOf(label('result.recordedNextAction',{action:''}));
+  const current=text.indexOf(label('result.next'));
   const resume=text.indexOf('/change resume '+id);
-  assert.ok(resume===-1||state==='resolution'&&resume>recorded&&recorded>=0);
+  assert.ok(current>=0);
+  assert.ok(resume===-1||state==='resolution'&&resume>current&&text.indexOf(hold.resolution)<current);
+  const change=c.inspectChange(id);
+  if(change.recordedNextAction&&change.recordedNextAction!==change.nextAction){
+   assert.ok(recorded>current);
+   assert.ok(text.includes(label('result.recordedNextAction',{action:change.recordedNextAction})));
+  }
   assert.equal(c.inspectConversation(f.cid).draft.text,draft);
   assert.deepEqual(workLedger(c),before);
   f.pass();
@@ -136,7 +150,7 @@ test('explicit start captures selected model rather than future default and retu
   return rows[1];
  };
  const outcome=await h.registry().execute('/change start Original 한국어 request',f.cid);assert.equal(outcome,'started');assert.equal(h.tasks.length,1);const view=await h.tasks[0].task;
- assert.match(startReview,/New work allowance\nExecution: 0 consumed \+ 0 reserved \/ 1000 · 1000 available\nResolution: 0 consumed \+ 0 reserved \/ 8 · 8 available/);
+ assert.match(startReview,/New work allowance\nExecution: 0 consumed \+ 0 reserved \/ 1000 · 1000 available\nResolution: 0 consumed \+ 0 reserved \/ 1000 · 1000 available/);
  const base=view.versions.find(version=>version.kind==='base');
  assert.equal(await fs.readFile(path.join(base.artifact,'file.txt'),'utf8'),'Updated during review');
  assert.equal(f.c.inspectConversation(f.cid).label,'Original 한국어 request');

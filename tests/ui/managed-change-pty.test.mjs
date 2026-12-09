@@ -241,6 +241,24 @@ async function terminal(f,name,steps,fail=false,failAdmission=false,holdBeforeCa
  const result=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:10000,maxBuffer:2**20})).stdout);assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);return{file,result,receipt:JSON.parse(await fs.readFile(cfg.receipt,'utf8')),output:await fs.readFile(file+'.terminal','utf8')};
 }
 
+for(const locale of ['en','ko'])for(const historical of [false,true])test('C193 current and legacy blockers show supported actions in actual terminal · '+locale+' · '+historical,{timeout:15000},async t=>{
+ const modelLine=(locale==='ko'?'모델':'Model')+': original';
+ const f=await managedWorld(t),choice=f.c.getConversationModelChoice(f.cid),baseline={...await f.models.baseline('P',choice),source:{kind:'conversation',conversationId:f.cid,choiceRevision:choice.revision}};
+ const begun=await f.c.startConversationChange({conversationId:f.cid,expectedGeneration:0,expectedModelRevision:choice.revision,projectId:'P',request:'Inspect current scope planning recovery',applicationModelBaseline:baseline}),id=begun.workId;
+ const legacy='Error: Accepted source scope change requires fresh planning; resume this same work with planChange',current='Error: Accepted source scope change requires fresh planning on this same work',reason=historical?legacy:current;
+ f.c.store.run("UPDATE change_state SET phase='BLOCKED',data=json_set(data,'$.blocked',json(?),'$.resumeStage','plan','$.nextAction','planChange') WHERE work=?",JSON.stringify([reason]),id);
+ const view=f.c.inspectConversation(f.cid);f.c.setConversationLanguage({conversationId:f.cid,expectedGeneration:view.generation,expectedRevision:0,replyLanguage:locale});const original=f.c.store.one('SELECT data FROM change_state WHERE work=?',id).data;await f.c.close();
+ const frame={contains:['source scope change','fresh planning','change inspect --work','change resume --work',id],excludes:['resume this same work with planChange']};
+ const result=await terminal(f,'scope-guidance-'+locale+'-'+historical,[
+  {wait:modelLine,resize:{columns:160,rows:80},send:'/change result '+id+'\x1b\r'},
+  {wait:uiText(locale,'result.title'),frame,send:'\x1b'},
+  {wait:modelLine,send:'/change inspect '+id+'\x1b\r'},
+  {wait:uiText(locale,'change.inspectTitle'),frame:{...frame,contains:[...frame.contains,uiText(locale,'result.recordedStageSelector',{selector:'planChange'})]},send:'\x1b'},
+  {wait:modelLine,send:'\x07q'},
+ ]);
+ assert.equal(result.receipt.calls,0,'Inspecting a diagnostic cannot retry execution');const db=new DatabaseSync(path.join(f.home,'state/controller.sqlite'),{readOnly:true});try{assert.equal(db.prepare('SELECT data FROM change_state WHERE work=?').get(id).data,original);}finally{db.close();}f.pass();
+});
+
 test('result and work show the same owned live operation over a retained blocker', {timeout:20000}, async t => {
  const f=await managedWorld(t), choice=f.c.getConversationModelChoice(f.cid), draft='Keep my separate draft';
  const baseline={...await f.models.baseline('P',choice),source:{kind:'conversation',conversationId:f.cid,choiceRevision:choice.revision}};
@@ -324,7 +342,7 @@ test('extending an exhausted ordinary allowance preserves the draft until a fres
   step(held,'\x07e'),
   step(text('error.title'),text('error.work',{id:workId})+'\r'),
   step(text('workRecovery.title',{id:workId,state:'ACTIVE'}),text('workRecovery.execution')+'\r'),
-  step(text('workRecovery.additional',{kind,available:0}),'\r'),
+  step(text('workRecovery.additional',{kind,available:0}),'4\r'),
   step(text('workRecovery.allowanceReason'),'Allow this exact draft to reserve capture\r'),
   step(text('review.openConfirmation'),'\r'),
   step(text('workRecovery.confirmAllowance',{kind,additional:4}),text('workRecovery.confirmAllowance',{kind,additional:4})+'\r'),
@@ -588,20 +606,17 @@ for (const replaced of [true, false]) test('managed start recovers the written r
   ],terminate:true,send:''},
  ];
  const mutate = (async () => {
-  let sourceMoved = false;
-  for await (const event of fs.watch(f.root,{signal:AbortSignal.timeout(9000)})) {
-   if (!sourceMoved && event.filename === path.basename(moveRequest)) {
-    await fs.rename(root,moved);
-    sourceMoved = true;
-    if (replaced) await fs.cp(moved,root,{recursive:true});
-    await fs.writeFile(movedReceipt,'ready');
-    if (replaced) return;
-   } else if (event.filename === path.basename(restoreRequest)) {
-    await fs.rename(moved,root);
-    await fs.writeFile(restoredReceipt,'ready');
-    return;
-   }
-  }
+  // The release files are the protocol; native notifications may be coalesced.
+  const deadline=Date.now()+9000;
+  const waitRelease=async file=>{while(!await fs.access(file).then(()=>true,()=>false)){if(Date.now()>=deadline)throw Error('Folder-drift release file was not created');await new Promise(resolve=>setTimeout(resolve,10));}};
+  await waitRelease(moveRequest);
+  await fs.rename(root,moved);
+  if(replaced)await fs.cp(moved,root,{recursive:true});
+  await fs.writeFile(movedReceipt,'ready');
+  if(replaced)return;
+  await waitRelease(restoreRequest);
+  await fs.rename(moved,root);
+  await fs.writeFile(restoredReceipt,'ready');
  })();
  const [actual] = await Promise.all([terminal(f,'request-folder-drift',steps),mutate]);
  assert.equal(actual.receipt.calls,1);
@@ -654,10 +669,10 @@ test('original terminal keeps elapsed preparation visible before a managed captu
 for (const {locale, model, review, confirmation, rules, capture, seconds, captured, allowance} of [
     {locale:'en',model:'Model: original',review:'Open start confirmation',confirmation:'Start managed work',
         rules:'Reading workflow rules',capture:'Capturing project snapshot',seconds:'s',captured:'Recorded task stage: source captured',
-        allowance:['New work allowance','Execution: 0 consumed + 0 reserved / 1000','Resolution: 0 consumed + 0 reserved / 8']},
+        allowance:['New work allowance','Execution: 0 consumed + 0 reserved / 1000','Resolution: 0 consumed + 0 reserved / 1000']},
     {locale:'ko',model:'모델: original',review:'시작 확인 열기',confirmation:'관리형 작업 시작',
         rules:'작업 규칙 읽는 중',capture:'프로젝트 스냅샷 만드는 중',seconds:'초',captured:'기록된 작업 단계: 소스 캡처됨',
-        allowance:['새 작업 한도','실행: 0회 사용 + 0회 예약 / 1000회','해결: 0회 사용 + 0회 예약 / 8회']},
+        allowance:['새 작업 한도','실행: 0회 사용 + 0회 예약 / 1000회','해결: 0회 사용 + 0회 예약 / 1000회']},
 ]) test(`original terminal in ${locale} shows one clock across actual rules and snapshot reads`,{timeout:12000},async t=>{
     const f=await managedWorld(t);
     f.c.setConversationLanguage({conversationId:f.cid,expectedGeneration:0,expectedRevision:0,replyLanguage:locale});

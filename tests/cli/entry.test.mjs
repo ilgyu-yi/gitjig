@@ -95,7 +95,7 @@ test('CLI syntax refusals do not allocate state; help loads no Pi', async t => {
     ['work', 'extend', '--home', home, '--work', 'w', '--units', '0', '--reason', 'invalid'],
     ['change', 'prepare', '--home', home, '--project', 'p', '--message', 'intent', '--resolution-limit', '0'],
     ['change', 'replan', '--home', home, '--work', 'w', '--model-profile', '/unused', '--maximum-steps', '1'],
-    ['change', 'extend-resolution', '--home', home, '--work', 'w', '--units', '101', '--reason', 'invalid'],
+    ['change', 'extend-resolution', '--home', home, '--work', 'w', '--units', '9007199254740992', '--reason', 'invalid'],
     ['conversation', 'inspect', '--home', home],
     ['conversation', 'parent', '--home', home, '--conversation', 'c', '--revision', '-1'],
     ['conversation', 'project', '--home', home, '--conversation', 'c', '--project', 'p'],

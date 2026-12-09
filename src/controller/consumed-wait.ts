@@ -6,6 +6,8 @@ import { parseFileReferences } from './input-context.js';
 import { readMergeWaitDiagnostic } from './merge-wait.js';
 import { explicitWaitResultPrefix, readWaitAttempts, readWaitInput } from './wait-input.js';
 import type { Store } from './store.js';
+import { acceptedWaitDirection } from './wait-direction.js';
+import { originalWaitRun } from './run-census.js';
 
 export { explicitWaitResultPrefix } from './wait-input.js';
 
@@ -36,8 +38,9 @@ export function queuedWaitContinuation(store: Store, conversationId: string, inp
         if (owner.resource !== 'IDLE' || owner.archived || state.lifecycle?.deleted || state.continuationAuthorized !== false ||
             receipt?.inputId !== inputId || receipt.directionRevision !== owner.direction ||
             !identity(actor) || actor.conversationId !== conversationId || actor.workId !== owner.work || receipt.runId !== actor.runId ||
+            receipt.acceptedWaitDirection !== undefined && receipt.directionRevision !== (acceptedWaitDirection(store, actor, receipt) ?? -2) + 1 ||
             !ids(receipt.waitHandles) || !ids(receipt.resultIds) || receipt.waitHandles.length !== receipt.resultIds.length) return;
-        const waiting = store.one(`SELECT work,phase,${bounded('data', 65536)} AS data FROM runs WHERE id=?`, receipt.runId);
+        const waiting = originalWaitRun(store,receipt.runId);
         const prior = object(waiting?.data);
         if (waiting.work !== owner.work || waiting.phase !== 'SETTLED' || prior.kind !== 'ordinary-conversation' ||
             prior.conversation !== conversationId || prior.outcome !== 'waiting' || prior.initialInputId !== actor.initialInputId) return;
@@ -75,7 +78,7 @@ function supersededMergeDiagnostic(store: Store, conversationId: string, workId:
             WHERE s.conversation=? AND s.work=? AND s.resource='IDLE' AND NOT s.archived`, conversationId, workId);
         const state = object(owner?.data), receipt = state.explicitContinuation, actor = receipt?.sourceIdentity;
         if (state.lifecycle?.deleted || receipt?.inputId !== inputId || receipt.newRunId !== runId || !identity(actor) || actor.workId !== workId ||
-            actor.conversationId !== conversationId || receipt.runId !== actor.runId || receipt.directionRevision !== actor.directionRevision + 1 ||
+            actor.conversationId !== conversationId || receipt.runId !== actor.runId || receipt.directionRevision !== (acceptedWaitDirection(store, actor, receipt) ?? -2) + 1 ||
             owner.direction <= receipt.directionRevision || !ids(receipt.mergeDiagnosticAssignments)) return;
         const input = readWaitInput(store, actor, inputId);
         if (!input || input.state !== 'QUEUED' || input.source !== receipt.sourceId || input.generation !== owner.generation) return;
@@ -182,6 +185,10 @@ export function consumedWaitProof(store: Store, conversationId: string, workId: 
     };
     const handles = state.waitHandles, actor = state.sourceIdentity;
     if (state.continuationAuthorized !== false || !ids(handles) || !identity(actor) || actor.conversationId !== conversationId || actor.workId !== workId) unavailable();
+    if (state.acceptedWaitDirection !== undefined) {
+        if (acceptedWaitDirection(store, actor, state) === undefined) unavailable();
+        observe(state.acceptedWaitDirection);
+    }
     const waiting = observe(store.one(`SELECT id,work,phase,${bounded('data', 65536)} AS data FROM runs WHERE id=?`, actor.runId));
     const old = waiting && object(waiting.data);
     const original = observe(store.one('SELECT conversation,work,generation,state,source FROM conversation_inputs WHERE id=?', actor.initialInputId));

@@ -86,7 +86,7 @@ test('first model selection keeps unstarted owner requests until explicit same-i
 
 test('first model binding preserves an unstarted goal and its exact captured owner request', async t => {
     const f = await fixture(t), cid = f.c.createConversation({projectId:'P'}).conversationId;
-    const goal = f.c.createGoal({conversationId:cid, objective:'Review original scope', criteria:['Retain original file context']});
+    const goal = f.c.createGoal({endpoint:'response',conversationId:cid, objective:'Review original scope', criteria:['Retain original file context']});
     await f.c.pauseGoal({goalId:goal.goalId, expectedRevision:goal.revision, reason:'Pause before first admission'});
     const raw = 'Review @file.txt and preserve @@literal';
     const request = await f.c.queueConversationInputWithContext({conversationId:cid, expectedGeneration:0, text:raw, mode:'idle'});

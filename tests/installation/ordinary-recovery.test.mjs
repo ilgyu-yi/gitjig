@@ -24,7 +24,8 @@ process.on('exit',()=>{if(forbidden)process.exitCode=1;});
 `,{mode:0o600});
  const env={...base,GITJIG_INSTALLED_PAYLOAD:payload,GITJIG_INSTALLED_ROOT:root,GITJIG_INSTALLED_DRIVER:driver,GITJIG_INSTALLED_TRACE:trace,GITJIG_INSTALLED_LAUNCHES:launches,GITJIG_INSTALLED_BASIS:basis,GITJIG_TEST_GIT_BINARY:git};
  await run(process.execPath,['--import',hook,driver],'seed',{environment:{...env,GITJIG_INSTALLED_MODE:'seed'},timeout:15000});const original=JSON.parse(await fs.readFile(path.join(root,'original.json'),'utf8')),beforeLaunches=await fs.readFile(launches,'utf8'),database=path.join(home,'state/controller.sqlite'),draft='KEEP 한국어';
- const workEnter=[{wait:'Work recovery · #',send:'Review original conversation admission\r'},{wait:'Owner reason to recover original conversation admission',send:'Keep original installed admission\r'},{wait:'Review exact original conversation admission',send:'\r'}];
+ const recoveryTitle='Work recovery · CANCELLED · #'+original.work.id;
+ const workEnter=[{wait:recoveryTitle,send:'Review original conversation admission\r'},{wait:'Owner reason to recover original conversation admission',send:'Keep original installed admission\r'},{wait:'Review exact original conversation admission',send:'\r'}];
  const unchanged=[{sql:'SELECT state,epoch FROM works WHERE id=?',params:[original.work.id],rows:[['CANCELLED',original.work.epoch]]},{sql:'SELECT epoch FROM effect_delegations WHERE id=?',params:[original.grant.id],rows:[[original.grant.epoch]]}];
  const sameExecution=[
   {sql:'SELECT * FROM budgets ORDER BY rowid',rows:original.budgets.map(Object.values)},
@@ -43,7 +44,7 @@ process.on('exit',()=>{if(forbidden)process.exitCode=1;});
   {wait:'Original work and allowances',send:original.work.id+'\r'},
   ...workEnter,
   {wait:'Confirm original conversation admission recovery',queries:unchanged,send:'Back without recovery\r'},
-  {wait:'Work recovery · #',send:'Review original conversation admission\r'},
+  {wait:recoveryTitle,send:'Review original conversation admission\r'},
   {wait:'Owner reason to recover original conversation admission',send:'\x1b'},
   ...workEnter,
   {wait:'Confirm original conversation admission recovery',queries:unchanged,send:'Recover this original conversation admission\r'},

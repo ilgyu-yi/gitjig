@@ -13,6 +13,7 @@ import { validateModelChoice, writeConversationModelChoice, type ModelChoiceInpu
 import { inputDeliveryCheckStopped, rolePresentationStage, type ConversationView, type RelationView, type NativeRegistration, type NativeIdentity, type NativeLifecycle, type InteractionEvent, type DraftReceipt, type InputOptions, type InputReceipt } from './interaction-types.js';
 import { captureNativeProviderActivity } from '../pi/native-provider-activity.js';
 import { recoverInterruptedMergeDiagnostic } from './consumed-wait.js';
+import {prepareInputQueue,assertInputQueueCapacity} from './input-queue.js';
 function validCancelledSendPreview(preview: unknown): preview is string {
     return typeof preview === 'string' && preview.length > 0 && preview.length <= 160 &&
         !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/u.test(preview);
@@ -456,6 +457,8 @@ export class Interactions {
             throw new Error('Input must be nonempty and at most512KiB');
         if (options.attachments?.length)
             throw new Error('Attachments require owned capture receipt before dispatch');
+        const queue=prepareInputQueue(this.store,options.conversationId);
+        assertInputQueueCapacity(queue);
         const receipt = this.store.tx(() => {
             this.admit(options.conversationId);
             assertConversationExecutable(this.store, options.conversationId);
@@ -465,9 +468,7 @@ export class Interactions {
             if (options.draftRevision !== undefined && v.draft.revision !== options.draftRevision)
                 throw new Error('Draft revision changed');
             trustedAdmission?.();
-            const queued = this.store.one("SELECT COUNT(*) AS count FROM conversation_inputs WHERE conversation=? AND state='QUEUED'", v.conversationId).count;
-            if (queued >= 16)
-                throw new Error('Input queue exceeds16');
+            assertInputQueueCapacity(queue);
             if (!actor && !generated) {
                 for (const prior of this.store.all("SELECT i.*,s.origin FROM conversation_inputs i JOIN sources s ON s.id=i.source WHERE i.conversation=? AND i.state IN ('QUEUED','NATIVE_PENDING')", v.conversationId)) {
                     if (!['agent-conversation-input', 'agent-assignment'].includes(JSON.parse(prior.origin).kind))

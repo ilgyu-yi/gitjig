@@ -80,7 +80,7 @@ export const en = {
     "workRecovery.restoredOrigin": "Original conversation restored · #{conversation}",
     "workRecovery.restoredOriginOpenFailed": "Original conversation restored · #{conversation}. Open it with /resume {conversation}.",
     "workRecovery.actionUnknown": "Unknown work recovery action",
-    "workRecovery.unitsInvalid": "Use a whole number from 1 to 100",
+    "workRecovery.unitsInvalid": "Use a positive safe whole number",
     "workRecovery.reasonRequired": "An explicit owner reason is required",
     "workRecovery.selectionChanged": "Work selection changed; reopen /work",
     "workRecovery.contextRecoveredNoticeFailed": "Original context work {id} admission recovered; no execution or grant renewal started",
@@ -919,6 +919,7 @@ export const en = {
     "criteria.title": "Gitjig workflow rules · owner review",
     "criteria.work": "Original work",
     "criteria.previous": "Previously selected rules",
+    "criteria.supersedesUnadopted": "Replace the unadopted refresh and review against the last adopted rules",
     "criteria.installed": "Currently installed rules",
     "criteria.scope": "What this action changes",
     "criteria.assets": "Rule sources and changes",
@@ -929,6 +930,8 @@ export const en = {
     "criteria.unchanged": "Unchanged",
     "criteria.noExecution": "no execution or resume",
     "criteria.held": "Rule adoption is held",
+    "criteria.historicalUnavailable": "Original BASE evidence or its retained planning provenance could not be authenticated. Inspect this original work; criteria adoption and execution remain stopped.",
+    "criteria.historicalDiagnostic": "Original BASE authentication diagnostic",
     "criteria.busy": "Original work is running or settling. Observe its original cleanup first.",
     "criteria.workHeld": "Cancelled or unknown work needs its separate original recovery first.",
     "criteria.currentUnavailable": "Installed rules are missing, malformed or outside the review bound. Restore them before adoption.",
@@ -1264,6 +1267,7 @@ export const en = {
     "result.nextAttention": "Open /work {id} for this task's progress, blockers and available actions. Inspection starts no work.",
     "result.nextDirectRecovery": "Inspect the original work to see its progress, blockers and available actions. Inspection starts no work.",
     "result.recordedNextAction": "Recorded next action: {action}",
+    "result.recordedStageSelector": "Recorded SDK stage selector (not a command): {selector}",
     "result.details": "Full procedure details: /change inspect {id}. /repo lists retained integrations, publications and PR merges.",
     "result.carried": "Carried after a confirmed mechanical correction",
     "result.limits": "Scope of this inspection",
@@ -2432,7 +2436,7 @@ Defaults you can keep
 
 Application home: {home}. Current folder and a short name are suggested during project registration. Future conversations use your saved default model; role models inherit the work model unless overridden. Queue behavior defaults to one message at a time. Display and advanced tuning do not need setup before your first task.
 
-Runtime limits default to 512 MiB memory, 1 CPU, 128 processes, 64 MiB scratch, 60 seconds per command and 2 MiB output. Existing custom limits are preserved. Adjust advanced limits only if your project needs them.
+Runtime limits default to 2,048 MiB memory, 2 CPUs, 1,024 processes, 1,024 MiB scratch, 600 seconds per command and 16 MiB output. Existing custom limits are preserved. Adjust advanced limits only if your project needs them.
 
 What you can skip
 
@@ -2853,6 +2857,14 @@ Open /ready again. Your project selection, model, saved settings and draft are r
     "delegated.recordedUnconfirmed": "Recorded result: cleanup unconfirmed",
     "delegated.assignmentIdentity": "Original assignment {id}",
     "delegated.waitWithoutResult": "The accepted wait has no readable original result for this assignment.",
+    "delegated.noPublishedResult": "No current published result. Inspect the original work.",
+    "delegated.executionStopped": "Execution stopped · original work retained",
+    "delegated.executionStoppedUnconfirmed": "Execution stopped · cleanup unconfirmed",
+    "delegated.unpublishedCoordinatorNext": "Open the original coordinator to inspect this stopped task. This does not retry or replace it.",
+    "delegated.originalCandidate": "A candidate is recorded for the original work.",
+    "delegated.originalNoCandidate": "No candidate is recorded for the original work.",
+    "delegated.originalCandidateUnknown": "The original candidate record is unavailable.",
+    "delegated.recordedLaunchDiagnostic": "Original recorded launch diagnostic:",
     "delegated.launchFailed": "Gitjig recorded a launch failure for this assignment.",
     "delegated.ownerCancellation": "Cancellation was recorded by the owner. Open the original work to review cleanup and any available recovery.",
     "delegated.waitWorkUnavailable": "The original waiting work could not be verified. Keep it on hold. If its record remains unavailable, give support the parent conversation ID and original assignment ID shown here.",

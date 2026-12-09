@@ -123,6 +123,9 @@ function deliveryReads(view) {
         listIntegrations: () => ({operations:[]}),
         listReviewedFolderCopies: () => [],
         listMerges: () => ({operations:[]}),
+        // Explicit controlled presentation premise; the public Controller and
+        // PTY journeys separately authenticate real allowance evidence.
+        inspectChangeDevelopmentAllowance: () => ({allowance:{hold:null,activity:'idle'}}),
     };
 }
 
@@ -170,7 +173,7 @@ test('a read-only result host can compare earlier checks without offering execut
     assert.equal(count,4);
 });
 
-for(const [locale,scenario] of [['en','resume'],['ko','resume'],['en','live'],['en','allowance'],['en','archived'],['en','drift']])
+for(const [locale,scenario] of [['en','resume'],['ko','resume'],['en','live'],['en','allowance'],['en','archived'],['en','drift'],['en','development-unavailable']])
 test(locale+' retained delivered result offers the same feedback resume route · '+scenario,async()=>{
     const held=result({changes:noRetainedChanges,state:'DELIVERED',recordedPhase:'REVIEW_READY',heldDirections:{entries:[],omitted:1}});
     const budget={execution:{limit:4,consumed:scenario==='allowance'?4:1,reserved:0},resolution:{limit:4,consumed:1,reserved:0}};
@@ -187,7 +190,8 @@ test(locale+' retained delivered result offers the same feedback resume route ·
             inspectConversation:()=>({archived,deleted:false}),
             hasLiveChangeOperation:()=>scenario==='live',
             inspectWorkAllowanceExtension:()=>({snapshot:{workId:held.workId,...budget},unsettled:false}),
-            inspectChangeContinuationPrerequisites:()=>({allowanceHold:'execution'})},
+            inspectChangeContinuationPrerequisites:()=>({allowanceHold:'execution'}),
+            inspectChangeDevelopmentAllowance:()=>{if(scenario==='development-unavailable')throw Error('Controlled missing original policy');return {allowance:{hold:null,activity:'idle'}};}},
         controls:{},locale:()=>locale,isCurrent:()=>true,
         show:async(_title,text,primary)=>{
             assert.ok(text.includes(heading));

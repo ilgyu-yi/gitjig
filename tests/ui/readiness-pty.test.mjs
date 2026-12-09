@@ -314,7 +314,7 @@ for (const locale of ['en','ko']) for (const unreadable of [false,true]) test(
         cid=c.createConversation({projectId:'P'}).conversationId;
         c.setConversationLanguage({conversationId:cid,expectedGeneration:0,expectedRevision:0,replyLanguage:locale});
         c.setDraft({conversationId:cid,expectedRevision:0,text:draft});
-        goal=c.createGoal({conversationId:cid,objective:'Original goal remains recoverable',criteria:['Preserve admitted turns'],turnLimit:1});
+        goal=c.createGoal({endpoint:'response',conversationId:cid,objective:'Original goal remains recoverable',criteria:['Preserve admitted turns'],turnLimit:1});
         if (unreadable) {
             c.store.run("UPDATE goals SET state='PAUSED' WHERE id=?",goal.goalId);
             const {inputId}=await c.queueConversationInput({conversationId:cid,expectedGeneration:0,text:'Original pending goal request',mode:'idle'});

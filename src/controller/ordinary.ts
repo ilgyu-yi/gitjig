@@ -1,3 +1,4 @@
+import {operationalDefaults} from '../app/operational-limits.js';
 import { matchesPublishedOwnerHandoff, readConfirmedOwnerHandoff, readPendingOwnerHandoff } from './merge-handoff.js';
 import { defaultRoleBounds } from '../workflow/execution-bounds.js';
 import { originalFailedWaitOutcome } from './original-wait-outcome.js';
@@ -153,6 +154,8 @@ export class Ordinary {
             throw new Error('No queued owner input');
         if (input.generation !== view.generation)
             throw new Error('Queued input generation needs explicit reconciliation');
+        const bounds = {maxProviderRequests:this.h.options.maxProviderRequests ?? defaultRoleBounds.maxProviderRequests,
+            maxReadBytes:operationalDefaults.readBytes};
         this.running.add(cid);
         if (options.modelMode.kind === 'explicit')
             this.models.set(cid, options.model);
@@ -229,7 +232,7 @@ export class Ordinary {
                     if (context.initializeBudgets)
                         for (const kind of ['execution', 'resolution'])
                             this.h.store.run('INSERT INTO budgets VALUES(?,?,?,0,0)', context.lineage, kind,
-                                kind === 'execution' ? defaultConversationExecutionLimit : defaultConversationResolutionLimit);
+                                kind === 'execution' ? defaultConversationExecutionLimit() : defaultConversationResolutionLimit());
                     this.h.store.run('INSERT INTO requirements VALUES(?,?,?,?)', wid, 1, input.text, JSON.stringify({ status: 'unconfirmed', english: 'Ordinary dialogue; no implementation or external-action authority.' }));
                     // Activate before reserving a run, within this admission transaction.
                     // A fault rolls back the root, grants, sources and budgets together.
@@ -298,7 +301,7 @@ export class Ordinary {
             this.models.delete(cid);
             throw error;
         }
-        const task = this.execute(options, a, input, view.historyRef, view.nativeSessionId, handle, retry);
+        const task = this.execute(options, a, input, view.historyRef, view.nativeSessionId, handle, bounds, retry);
         let completedClient: PiSession | undefined, turnError: unknown, turnFailed = false, goalResult: ConversationTurnResult | undefined;
         try {
             const completed = await task;
@@ -509,7 +512,7 @@ export class Ordinary {
     private async execute(options: ResolvedConversationOptions, a: any, input: any, historyRef: string | null, nativeId: string | null, handle: {
         abort: AbortController;
         scope?: ContainerScope;
-    }, retry?: InterruptedInputRetry) {
+    }, bounds: {maxProviderRequests:number;maxReadBytes:number}, retry?: InterruptedInputRetry) {
         let answer: AnswerObservation | undefined;
         let coordinatorReport: CoordinatorReportObservation | undefined, reportDraft: CoordinatorReportDraft | undefined;
         const assigned = !!JSON.parse(a.work.data).assignmentId;
@@ -641,7 +644,6 @@ export class Ordinary {
                                 const sourceImpacts = () => JSON.stringify(this.h.interactions.impacts(subject.id));
                                 const originalImpacts = subject && sourceImpacts();
                                 const originalHold = (result as {reviewReady: boolean}).reviewReady ? recoveredCompletionHold(this.h.store, assignmentId) : null;
-                                let readingFingerprint: string | undefined;
                                 const validateResult = () => {
                                     this.h.assertOpen();
                                     const assignment = this.h.store.one('SELECT target,work FROM conversation_assignments WHERE id=?', assignmentId);
@@ -658,8 +660,6 @@ export class Ordinary {
                                         throw Error('Original governed completion hold changed before publication');
                                     if ((result as {reviewReady: boolean}).reviewReady && this.h.interactions.impacts(subject.id).some(input => input.data.effectHold))
                                         throw Error('Original governed result retains unconsumed owner input');
-                                    if (readingFingerprint !== undefined && JSON.stringify(this.h.inspectResult(subject.id)) !== readingFingerprint)
-                                        throw Error('Original governed result reading changed before publication');
                                 };
                                 validateResult();
                                 const change = originalChange;
@@ -672,7 +672,7 @@ export class Ordinary {
                                     JSON.stringify(recordedResult.provenance) !== JSON.stringify({baseVersion: originalChange.base,
                                         candidateVersion: originalChange.candidate, planVersion: originalChange.plan, verificationVersion: originalChange.verification}))
                                     throw Error('Original governed result reading identity differs');
-                                readingFingerprint = JSON.stringify(recordedResult);
+                                const readingFingerprint = JSON.stringify(recordedResult);
                                 validateResult();
                                 const compact = await prepareGovernedResult(this.h.options.installationHome, { ...(result as object), state: subject.state,
                                     recordedResult,
@@ -682,6 +682,13 @@ export class Ordinary {
                                 validateResult();
                                 this.h.store.tx(() => {
                                     validateResult();
+                                    // Archive IO has joined. Revalidate the complete semantic
+                                    // reading exactly once under the publication transaction;
+                                    // no await separates this check from its effects. Repeating
+                                    // it at every IO checkpoint spends the IO deadline on
+                                    // metadata interpretation rather than artifact operations.
+                                    if (JSON.stringify(this.h.inspectResult(subject.id)) !== readingFingerprint)
+                                        throw Error('Original governed result reading changed before publication');
                                     const assignment = this.h.store.one('SELECT * FROM conversation_assignments WHERE id=?', assignmentId);
                                     if ((result as { workId?: string }).workId !== assignment.work)
                                         throw Error('Assigned completion work correspondence changed');
@@ -801,7 +808,7 @@ export class Ordinary {
                         }), true);
                     });
                 }) };
-            const maxProviderRequests = this.h.options.maxProviderRequests ?? defaultRoleBounds.maxProviderRequests;
+            const {maxProviderRequests} = bounds;
             const responseTimeoutMs = this.h.options.responseTimeoutMs ?? defaultRoleBounds.timeoutMs;
             this.h.patchRun(a.runId,'RUNNING',{ordinaryResponsePolicy:{timeoutMs:responseTimeoutMs,maxProviderRequests}});
             let requests = 0;
@@ -820,7 +827,7 @@ export class Ordinary {
                 ] : []),
                 ...(goal ? [goal.systemPrompt] : []),
             ].join('\n');
-            pi = await createPiSession({ host, operations, requestLanguagePolicy: () => conversationLanguagePolicy(this.h.store, a.identity.conversationId, !!JSON.parse(a.work.data).assignmentId, !!goal?.strict), ...(controls ? { coordination: controls } : {}), ...(goal ? { goal: goal.controls, readOnly: goal.strict } : {}), model: options.model, maxReadBytes: 1024 * 1024, systemPrompt, beforeModelRequest: async (manager) => {
+            pi = await createPiSession({ host, operations, requestLanguagePolicy: () => conversationLanguagePolicy(this.h.store, a.identity.conversationId, !!JSON.parse(a.work.data).assignmentId, !!goal?.strict), ...(controls ? { coordination: controls } : {}), ...(goal ? { goal: goal.controls, readOnly: goal.strict } : {}), model: options.model, maxReadBytes: bounds.maxReadBytes, systemPrompt, beforeModelRequest: async (manager) => {
                     this.h.entry(a.runId);
                     this.h.goals.assertCurrent(a.identity);
                     if (handle.abort.signal.aborted)

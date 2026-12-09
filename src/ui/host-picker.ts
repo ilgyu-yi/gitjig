@@ -84,7 +84,10 @@ export class HostPicker implements Component, Focusable {
     render(width: number): string[] {
         const available = this.visibleRows();
         const [heading, ...paragraphs] = plainTerminalText(this.title).replace(/[\u2028\u2029]/gu, ' ').split('\n');
-        const context: string[] = [], contextLimit = Math.max(0, available - 1);
+        // Keep Back, recovery and the saved result visible with long status
+        // context. Compact views keep one context row when space permits.
+        const choiceRows = Math.min(3, Math.max(1, this.filtered.length), Math.max(1, available - 1));
+        const context: string[] = [], contextLimit = Math.max(0, available - choiceRows);
         let shortened = false;
         for (const paragraph of paragraphs) {
             const lines = wrapTextWithAnsi(paragraph, width);

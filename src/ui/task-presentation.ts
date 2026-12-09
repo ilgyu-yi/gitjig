@@ -10,6 +10,8 @@ import { providerActivityLabel } from './conversation-activity.js';
 import { uiText, type UiLocale, type MessageId } from './i18n.js';
 import { stripTerminalSequences, truncateToWidth } from '@earendil-works/pi-tui';
 import type { ConversationWait } from '../controller/conversation-progress.js';
+import type { RecordedDelegatedResults } from '../controller/conversation-results.js';
+import { delegatedWaitStatus, matchingDirectStoppedWait } from './recorded-delegated-result.js';
 
 export interface TaskPresentationInput {
     view: ConversationView;
@@ -28,6 +30,7 @@ export interface TaskPresentationInput {
     navigatorRequestLabel?: string | undefined;
     /** Authenticated failure in the current accepted WAIT; no continuation or liveness authority. */
     ordinaryWaitFailureLabel?: string | undefined;
+    recordedDelegatedResults?: RecordedDelegatedResults | undefined;
     roleNative?: ((conversationId: string) => Pick<NativeRegistration, 'identity' | 'providerActivity'> | null) | undefined;
 }
 export interface TaskPresentation {
@@ -43,6 +46,8 @@ export interface TaskPresentation {
     waitingStatus?: string;
     waitAttention?: boolean;
     savedGoalRequest?: true;
+    /** Current host-proven stopped dependency; raw WAIT and cleanup remain unchanged. */
+    stoppedWaitStatus?: string;
 }
 export const isActiveTaskConversation = (view: ConversationView) => ['QUEUED', 'RUNNING', 'SETTLING'].includes(view.state);
 /** Corroborated activity below current accepted waits. Display only; never source, navigation or execution authority. */
@@ -116,7 +121,7 @@ function goalLabel(goal: GoalSummary, locale: UiLocale): string {
 /** Pure display over supplied observations. Relationships are not dependencies,
  * recorded phases are not current standing, and no label grants admission. */
 export function taskPresentation({ view, roster, changeActivity, goal, pendingGoalInput, locale, wait, waitActivities, activeChildWorks,
-    managedPending = false, standaloneManagedWork, managedPreparation, showResultShortcut = false, navigatorRequestLabel, ordinaryWaitFailureLabel, roleNative }: TaskPresentationInput): TaskPresentation {
+    managedPending = false, standaloneManagedWork, managedPreparation, showResultShortcut = false, navigatorRequestLabel, ordinaryWaitFailureLabel, recordedDelegatedResults, roleNative }: TaskPresentationInput): TaskPresentation {
     const lines: string[] = [];
     const displayedWork = view.workId ?? standaloneManagedWork;
     const activity = changeActivity?.workId === displayedWork ? changeActivity : undefined;
@@ -193,6 +198,7 @@ export function taskPresentation({ view, roster, changeActivity, goal, pendingGo
     // Keep actual concurrent activity visible when a narrow heading truncates the failure summary.
     if (liveWithOrdinaryFailure) lines.push(uiText(locale,'task.otherDelegatedActive'));
     const awaited: { label: string; status: string; attention: boolean }[] = [];
+    let stoppedWaitStatus: string | undefined;
     for (const item of currentWait?.targets ?? []) {
         const target = roster.find(other => other.conversationId === item.conversationId && other.workId === item.workId && !other.archived && !other.deleted);
         const label = '#' + item.conversationId.slice(0, 8) + (target ? ' ' + truncateToWidth(plain(target.userLabel ?? target.label), 20, '…') : '');
@@ -200,6 +206,11 @@ export function taskPresentation({ view, roster, changeActivity, goal, pendingGo
         // Reuse current task/role presentation once, without a wait projection or
         // unrelated relationships. This does not walk a dependency graph.
         const targetActivity = waitActivities?.find(activity => activity.workId === item.workId);
+        const currentStopped = currentWait && !view.inputNeeded && !currentWait.settlementUnconfirmed && !currentWait.omitted && currentWait.targets.length === 1 &&
+            target.state === 'IDLE' && !target.inputNeeded && !activeChildWorks?.has(item.workId ?? '') && !targetActivity?.activeCheck &&
+            !roster.some(other => other.workId === item.workId && !other.archived && !other.deleted && isActiveTaskConversation(other)) &&
+            matchingDirectStoppedWait(recordedDelegatedResults,[item]);
+        if (currentStopped) stoppedWaitStatus = delegatedWaitStatus({...currentStopped,direct:true},locale);
         const summary = taskPresentation({view: target, roster: roster.filter(other => other.conversationId === target.conversationId ||
             !!item.workId && other.workId === item.workId && !!other.role),
             changeActivity: targetActivity, locale, roleNative});
@@ -207,9 +218,9 @@ export function taskPresentation({ view, roster, changeActivity, goal, pendingGo
             item.state === 'CANCELLED' ? 'task.awaitedCancelled' : item.state === 'RECOVERY_READY' ? 'task.awaitedRecovery' : undefined;
         const physical = ['UNKNOWN', 'SETTLING'].includes(target.state);
         const stopped = item.state === 'UNAVAILABLE' && item.resultId && targetActivity?.recordedRoleRequestLimit ? summary.idleStatus : undefined;
-        awaited.push({label, status: item.cleanupUnconfirmed ? uiText(locale, 'workRecovery.settlementUnconfirmed') :
+        awaited.push({label, status: stoppedWaitStatus ?? (item.cleanupUnconfirmed ? uiText(locale, 'workRecovery.settlementUnconfirmed') :
             physical ? summary.resourceLabel : target.inputNeeded ? summary.navigatorSummary : stopped ?? (outcome ? uiText(locale, outcome) :
-            item.state === 'QUEUED' ? uiText(locale, 'task.awaitedQueued') : summary.idleStatus ?? summary.navigatorSummary),
+            item.state === 'QUEUED' ? uiText(locale, 'task.awaitedQueued') : summary.idleStatus ?? summary.navigatorSummary)),
             attention: summary.attention || !!outcome});
     }
     for (const item of awaited) lines.push(uiText(locale, 'task.awaitedTarget', {target: item.label, status: item.status}));
@@ -229,11 +240,11 @@ export function taskPresentation({ view, roster, changeActivity, goal, pendingGo
         !roster.some(other=>other.conversationId === item.conversationId && other.workId === item.workId && !other.archived && !other.deleted &&
             (isActiveTaskConversation(other) || activeChildWorks?.has(other.workId ?? '')))).length}) : undefined;
     const waitingStatus = view.state !== 'WAITING' ? undefined : currentWait?.settlementUnconfirmed ? uiText(locale, 'task.waitSettlementUnconfirmed') :
-        changeAttention ? changeSummary! : goalAttention ? goalSummary! : ordinaryWaitFailureLabel
+        stoppedWaitStatus ?? (changeAttention ? changeSummary! : goalAttention ? goalSummary! : ordinaryWaitFailureLabel
             ? ordinaryWaitFailureLabel + (waitCounts ? ' · ' + waitCounts : liveWithOrdinaryFailure ? ' · ' + uiText(locale,'task.otherDelegatedActive') : '') : (awaited.length ?
         (waitCounts ?? uiText(locale, 'task.awaiting', {targets: awaited.map(item => item.label).join(' · ')})) +
             (awaited.length === 1 ? ' · ' + awaited[0]!.status : '') +
-            (currentWait?.omitted ? ' · ' + uiText(locale, 'task.awaitedMore', {count: currentWait.omitted}) : '') : uiText(locale, 'activity.waiting'));
+            (currentWait?.omitted ? ' · ' + uiText(locale, 'task.awaitedMore', {count: currentWait.omitted}) : '') : uiText(locale, 'activity.waiting')));
     // Keep physical/resource state first. A completed goal or old review-ready
     // record cannot replace unknown cleanup, a live response or archived state.
     const continuingGoal = ownGoal && !['COMPLETED', 'CANCELLED'].includes(ownGoal.state) ? goalSummary : undefined;
@@ -245,9 +256,9 @@ export function taskPresentation({ view, roster, changeActivity, goal, pendingGo
     const idleStatus = idle ? context : undefined;
     const idleOwnStatus = idle ? currentContext ?? recordedContext : undefined;
     const activeResponse = view.state === 'QUEUED' || view.state === 'RUNNING';
-    const navigatorResource = !view.archived && !view.deleted && !view.inputNeeded && !checkSummary &&
+    const navigatorResource = stoppedWaitStatus ?? (!view.archived && !view.deleted && !view.inputNeeded && !checkSummary &&
         (activeResponse || view.state === 'IDLE' && !attention)
-        ? navigatorRequestLabel ?? preparationStatus ?? (idle && relatedSummary ? relatedSummary : resourceLabel) : resourceLabel;
+        ? navigatorRequestLabel ?? preparationStatus ?? (idle && relatedSummary ? relatedSummary : resourceLabel) : resourceLabel);
     return {
         resourceLabel,
         ...(preparationStatus ? { preparationStatus } : {}),
@@ -258,6 +269,7 @@ export function taskPresentation({ view, roster, changeActivity, goal, pendingGo
         attention,
         ...(savedGoalRequest ? {savedGoalRequest: true as const} : {}),
         ...(waitingStatus === undefined ? {} : {waitAttention, waitingStatus}),
+        ...(stoppedWaitStatus === undefined ? {} : {stoppedWaitStatus}),
     };
 }
 

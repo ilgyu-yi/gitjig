@@ -6,6 +6,7 @@ import {openController} from '../../dist/controller/index.js';
 import {ApplicationAccounts} from '../../dist/app/accounts.js';
 import {ApplicationModels} from '../../dist/app/models.js';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
+import {configuredDevelopmentPolicy} from '../../dist/controller/development-allowance.js';
 const tables=['sources','works','requirements','budgets','runs','change_state','change_versions','effect_delegations','conversation_state'];
 const ledger=c=>Object.fromEntries(tables.map(table=>[table,c.store.all('SELECT * FROM '+table+' ORDER BY rowid')]));
 const pendingRecovery=inputId=>error=>{assert.match(error.message,/Earlier conversation requests or work still need attention/);assert.match(error.recovery,/Use \/inputs/);assert.match(error.recovery,/inspect \/work/);assert.ok(error.recovery.includes('input:'+inputId));return true;};
@@ -62,7 +63,7 @@ test('leased preparation rejects competing input, scope, model, goal and managed
   assert.equal(error.workId,undefined);assert.equal(error.isOriginalActive(),true);refusal=error;return true;
  });
  await assert.rejects(f.models.select({conversationId:f.cid,expectedGeneration:0,expectedRevision:options.expectedModelRevision,provider:'owner-fixture',modelId:'later'}),/Managed conversation/);
- assert.throws(()=>f.c.createGoal({conversationId:f.cid,objective:'Must not compete'}),/Managed conversation/);
+ assert.throws(()=>f.c.createGoal({endpoint:'response',conversationId:f.cid,objective:'Must not compete'}),/Managed conversation/);
  assert.throws(()=>f.c.startConversationChange(options),/Managed conversation/);
  assert.throws(()=>f.c.queueConversationInput({conversationId:f.cid,expectedGeneration:0,text:'Competing input',mode:'idle'}),/Managed conversation/);
  const other=f.c.createConversation({projectId:'Q'});f.c.setConversationView({selectedId:other.conversationId,secondId:f.cid});assert.equal(f.c.inspectConversation(other.conversationId).projectId,'Q');
@@ -100,7 +101,7 @@ async function ordinary(f){
 test('ordinary-to-governed entry preserves source identity, family ceiling and consumed allowances',async t=>{
  const f=await world(t),prior=await ordinary(f),s=f.c.store;s.run('UPDATE budgets SET lim=2 WHERE lineage=? AND kind=?',prior,'execution');s.run('UPDATE budgets SET lim=3,consumed=2 WHERE lineage=? AND kind=?',prior,'resolution');
  const preview=f.c.inspectConversationChangeStart(f.cid).allowance;
- assert.deepEqual(preview,{sourceWorkId:prior,lineage:prior,execution:{limit:2,consumed:1,reserved:0},resolution:{limit:3,consumed:2,reserved:0}});
+ assert.deepEqual(preview,{sourceWorkId:prior,lineage:prior,execution:{limit:2,consumed:1,reserved:0},resolution:{limit:3,consumed:2,reserved:0},developmentPolicy:configuredDevelopmentPolicy(),developmentPolicyHold:null});
  const view=await f.c.startConversationChange(await f.options()),w=s.one('SELECT * FROM works WHERE id=?',view.workId),data=JSON.parse(w.data);
  assert.equal(w.predecessor,prior);assert.equal(w.lineage,prior);assert.equal(data.contextContinuation.sourceWorkId,prior);assert.equal(view.execution.limit,2);assert.equal(view.execution.consumed,2);assert.equal(view.resolution.limit,3);assert.equal(view.resolution.consumed,2);assert.equal(data.ownerRootActivation,undefined);assert.equal(s.one('SELECT COUNT(*) AS n FROM budgets').n,2);
 });

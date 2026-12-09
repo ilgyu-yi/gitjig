@@ -38,14 +38,14 @@ test('cancel, invalid root, changed target and active goal cannot silently move 
     let current=true;
     await assert.rejects(new HostCommands(projectCommands({...base,isCurrent:()=>current,choose:async(_t,labels)=>{current=false;return labels[0];}})).execute('/project',f.a.conversationId),/target changed/);
     assert.equal(f.c.inspectConversation(f.a.conversationId).projectId,null);assert.equal(f.c.inspectConversation(f.a.conversationId).draft.text,'한글 원문 draft');
-    f.c.createGoal({conversationId:f.a.conversationId,objective:'Retain project scope',criteria:['Current goal stays intact']});
+    f.c.createGoal({endpoint:'response',conversationId:f.a.conversationId,objective:'Retain project scope',criteria:['Current goal stays intact']});
     await assert.rejects(new HostCommands(projectCommands(base)).execute('/project first',f.a.conversationId),/goal/);
     assert.equal(f.c.inspectConversation(f.a.conversationId).projectId,null);
 });
 
 test('registration remains visible when an active goal refuses attachment; original scope and draft survive',async t=>{
     const f=await fixture(t), notices=[];let inputs=0;
-    f.c.createGoal({conversationId:f.a.conversationId,objective:'Keep original scope',criteria:['Do not attach another project']});
+    f.c.createGoal({endpoint:'response',conversationId:f.a.conversationId,objective:'Keep original scope',criteria:['Do not attach another project']});
     const before=f.c.inspectConversation(f.a.conversationId);
     const registry=new HostCommands(projectCommands({controller:f.c,isCurrent:()=>true,notice:s=>notices.push(s),refresh:async()=>assert.fail('Refused scope must not refresh'),
         choose:async(_title,labels)=>labels.at(-1),input:async()=>++inputs===1?f.source:'retained-project'}));

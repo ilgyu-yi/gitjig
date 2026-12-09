@@ -1,4 +1,5 @@
 import { configuredProviderRequestLimit, configuredResponseTimeoutMs } from '../workflow/execution-bounds.js';
+import {defaultDevelopmentPolicy} from './development-allowance.js';
 import { prepareReviewedFolderCopy, folderCopyReceipts, FolderCopyRefused, type FolderCopyReceipt } from './reviewed-folder-copy.js';
 import { captureInterruptedOrdinaryDialog, inspectCoordinationNoticePresentation, inspectDelegatedWaitDialogs, inspectDelegatedWaitWork, inspectRecordedDelegatedResults } from './conversation-results.js';
 import { currentAssignmentResultId } from './assignment-result-attempt.js';
@@ -15,10 +16,12 @@ import { inspectEffectAssignmentObligations } from './effect-assignment-provenan
 import { settleRecoveredEffectAssignment } from './effect-assignment-settlement.js';
 import { NativeMergeSourceChanged } from '../platform/github-merge-session.js';
 import { inspectAssignedWorkObligations } from './assigned-work-provenance.js';
-import { reconcileCompletedAssignmentResults } from './assignment-result-reconciliation.js';
+import { reconcileCompletedAssignmentResults, reconcileInterruptedGovernedAssignments } from './assignment-result-reconciliation.js';
 import { inspectPendingInputs } from './input-recovery.js';
+import {prepareInputQueue} from './input-queue.js';
 import { queuedWaitContinuation, withdrawUndispatchedMergeDiagnostic } from './consumed-wait.js';
 import { explicitWaitResultPrefix } from './wait-input.js';
+import { acceptedWaitDirection } from './wait-direction.js';
 import { inspectInterruptedInputRetry, interruptedRuntimeMatches, openInterruptedNativePreview } from './interrupted-native-preview.js';
 import { readCapturedInputPresentation, readNativeInputPresentation } from './captured-input-presentation.js';
 import { inspectConversationProgress, inspectConversationWait } from './conversation-progress.js';
@@ -779,6 +782,10 @@ export class Controller {
         return this.interactions.entry();
     }
     /** Bounded pane summary: reserved (in-flight) inputs are counted apart from inputs still waiting behind them. */
+    inspectConversationInputCapacity(id:string) {
+        this.assertOpen();this.interactions.inspect(id);
+        return prepareInputQueue(this.store,id).observation;
+    }
     inspectConversationInputStatus(id: string, activeInputId?: string, previewInputId = activeInputId): {
         count: number;
         preview: string;
@@ -795,11 +802,13 @@ export class Controller {
         deliveryIssue?: {count: number; reason: string};
     } | undefined {
         this.assertOpen();
-        // One statement per pane render: aggregates plus the first and first two waiting previews.
+        const applied=prepareInputQueue(this.store,id).appliedInputIds;
+        // Applied governed directions remain durable Native-undelivered history,
+        // separate from requests that still occupy the waiting projection.
         const row = this.store.one(`WITH p AS (SELECT i.id,i.mode,i.rowid AS ord,i.state AS state,
             CASE WHEN s.conversation=i.conversation AND length(CAST(s.origin AS BLOB))<=65536 AND json_valid(s.origin)
                 THEN CASE WHEN json_extract(s.origin,'$.kind')='goal-continuation' THEN '' ELSE substr(s.raw,1,160) END
-                ELSE substr(s.raw,1,160) END AS preview,CASE WHEN i.state='QUEUED' AND json_valid(i.data) THEN CASE WHEN json_type(i.data,'$.routeError')='text' AND length(CAST(json_extract(i.data,'$.routeError') AS BLOB))>0 THEN substr(json_extract(i.data,'$.routeError'),1,160) END END AS routeError FROM conversation_inputs i JOIN sources s ON s.id=i.source WHERE i.conversation=? AND i.state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING','RECONCILIATION_REQUIRED'))
+                ELSE substr(s.raw,1,160) END AS preview,CASE WHEN i.state='QUEUED' AND json_valid(i.data) THEN CASE WHEN json_type(i.data,'$.routeError')='text' AND length(CAST(json_extract(i.data,'$.routeError') AS BLOB))>0 THEN substr(json_extract(i.data,'$.routeError'),1,160) END END AS routeError FROM conversation_inputs i JOIN sources s ON s.id=i.source WHERE i.conversation=? AND i.state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING','RECONCILIATION_REQUIRED') AND i.id NOT IN (SELECT value FROM json_each(?)))
             SELECT COUNT(*) AS count,COALESCE(SUM(state='INITIAL_RESERVED'),0) AS reserved,COALESCE(SUM(state IN ('QUEUED','NATIVE_PENDING')),0) AS waiting,COALESCE(SUM(state='RECONCILIATION_REQUIRED'),0) AS reconciliationCount,
             (SELECT preview FROM p ORDER BY ord LIMIT 1) AS preview,(SELECT json_group_array(preview) FROM (SELECT preview FROM p WHERE state IN ('QUEUED','NATIVE_PENDING') ORDER BY ord LIMIT 2)) AS waitingPreviews,
             (SELECT json_group_array(id) FROM (SELECT id FROM p WHERE state IN ('QUEUED','NATIVE_PENDING') ORDER BY ord LIMIT 2)) AS waitingInputIds,
@@ -810,7 +819,7 @@ export class Controller {
                 CASE WHEN json_extract(s.origin,'$.kind')='owner-conversation-input' THEN substr(s.raw,1,161) END END
                 FROM conversation_inputs i JOIN sources s ON s.id=i.source WHERE i.conversation=? AND i.id=?
                 AND i.state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING')) AS activeOwnerPreview,
-            MAX(CASE WHEN id=? THEN state END) AS activeInputState FROM p`, id, id, previewInputId ?? null, activeInputId ?? null);
+            MAX(CASE WHEN id=? THEN state END) AS activeInputState FROM p`, id, JSON.stringify(applied), id, previewInputId ?? null, activeInputId ?? null);
         if (!row.count)
             return undefined;
         const activeInputQueued = row.activeInputState === 'QUEUED';
@@ -1396,7 +1405,7 @@ export class Controller {
             if (this.interactionQuiesced)
                 throw Error('Interaction admission quiesced');
             const view = this.interactions.inspect(conversationId), row = this.store.one('SELECT * FROM conversation_state WHERE conversation=?', conversationId), data = parse(row.data), identity = data.sourceIdentity;
-            if (view.state !== 'WAITING' || !data.continuationAuthorized || !identity || identity.conversationId !== conversationId || identity.workId !== view.workId || identity.runId !== data.runId || identity.generation !== view.generation || this.active.has(identity.workId) || this.ordinaryCore?.isBusy(conversationId) || this.interactions.getHandle(conversationId))
+            if (view.state !== 'WAITING' || !data.continuationAuthorized || !identity || identity.conversationId !== conversationId || identity.workId !== view.workId || identity.runId !== data.runId || identity.generation !== view.generation || acceptedWaitDirection(this.store, identity, data) !== view.directionRevision || this.active.has(identity.workId) || this.ordinaryCore?.isBusy(conversationId) || this.interactions.getHandle(conversationId))
                 return null;
             if (this.store.one("SELECT id FROM conversation_inputs WHERE conversation=? AND state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING')", conversationId))
                 return null;
@@ -1453,6 +1462,7 @@ export class Controller {
             delete data.continuationFailure;
             this.store.run('UPDATE conversation_state SET resource=?,data=? WHERE conversation=?', 'IDLE', JSON.stringify({ ...data, continuationAuthorized: false,
                 explicitContinuation: { runId: before.identity.runId, sourceIdentity: before.identity, waitHandles: before.data.waitHandles,
+                    ...(before.data.acceptedWaitDirection ? { acceptedWaitDirection: before.data.acceptedWaitDirection } : {}),
                     inputId: receipt.inputId, sourceId: receipt.sourceId, directionRevision: receipt.directionRevision,
                     resultIds: before.results.map(r => r.resultId),
                     ...(before.mergeDiagnosticAssignments.length ? { mergeDiagnosticAssignments: before.mergeDiagnosticAssignments } : {}), ...(before.ordinaryDiagnosticFence ? {
@@ -1829,7 +1839,7 @@ export class Controller {
                     settle?: () => void;
                 }) | undefined)?.settle?.();
                 this.active.delete(w);
-            }, busy: w => this.active.has(w), cancel: async (w) => {
+            }, busy: w => this.active.has(w), managedOperationActive: w => this.hasManagedSupervisor(w), cancel: async (w) => {
                 await this.cancelWork({ workId: w });
             }, reconcile: (r, w) => this.reconcileRun(r, w), recordHistory: (r, f, i) => this.recordHistory(r, f, i), recordModelDispatch: (r, c) => this.recordModelDispatch(r, c), observe: (r, d) => this.observeOperation(r, d) });
     }
@@ -1838,6 +1848,9 @@ export class Controller {
         this.capacity.recover();
         this.interactions.recover();
         this.effects.recover();
+        const interrupted = this.store.tx(() => reconcileInterruptedGovernedAssignments(this.store));
+        for (const coordinator of interrupted) this.interactions.assignmentChanged(coordinator);
+        if (interrupted.length) this.goals.observeDependencies();
     }
     async recoverSourceSnapshotHolds(){return this.sourceActions.restorePhysicalHolds();}
     private effectsCore: Effects | undefined;
@@ -2331,13 +2344,16 @@ export class Controller {
         if (sourceWorkId !== null && !lineage)
             throw Error('Original shared allowance is missing');
         const balances = lineage ? lineageAllowance(this.store, lineage) : {
-            execution: { limit: defaultConversationExecutionLimit, consumed: 0, reserved: 0 },
-            resolution: { limit: defaultConversationResolutionLimit, consumed: 0, reserved: 0 },
+            execution: { limit: defaultConversationExecutionLimit(), consumed: 0, reserved: 0 },
+            resolution: { limit: defaultConversationResolutionLimit(), consumed: 0, reserved: 0 },
         };
         if (Object.values(balances).some(({limit, consumed, reserved}) => ![limit, consumed, reserved].every(Number.isSafeInteger) ||
             limit < 0 || consumed < 0 || reserved < 0 || consumed + reserved > limit))
             throw Error('Original shared allowance is invalid');
-        const allowance = { sourceWorkId, lineage, ...balances };
+        const policyOwner=lineage?this.store.all('SELECT id,data FROM works WHERE lineage=? ORDER BY rowid LIMIT 129',lineage)
+            .find(row=>Object.hasOwn(parse(row.data),'developmentAllowanceSource')):undefined;
+        const allowance = { sourceWorkId, lineage, ...balances, developmentPolicy:{...defaultDevelopmentPolicy},
+            developmentPolicyHold:policyOwner?`Continue original work ${policyOwner.id}; a new managed work cannot reset its development episodes`:null };
         return { ...route, allowance };
     }
     inspectConversationChangeStart(conversationId: string) {
@@ -2414,8 +2430,8 @@ export class Controller {
             throw Error('Configure and apply the execution runtime through /ready before managed work');
         if (!captured.request?.trim())
             throw Error('Explicit owner request required');
-        if (captured.maximumSteps !== undefined && (!Number.isSafeInteger(captured.maximumSteps) || captured.maximumSteps < 1 || captured.maximumSteps > 100))
-            throw Error('Managed drive steps must be 1..100');
+        if (captured.maximumSteps !== undefined && (!Number.isSafeInteger(captured.maximumSteps) || captured.maximumSteps < 1))
+            throw Error('Managed drive steps must be a positive safe integer');
         if (captured.applicationModelBaseline && captured.model)
             throw Error('Choose the captured application baseline or explicit external model, not both');
         if (!captured.applicationModelBaseline && !captured.model)
@@ -2428,6 +2444,7 @@ export class Controller {
         const allowanceHold = managedStartExecutionHold(route.allowance);
         if (allowanceHold)
             return Promise.reject(allowanceHold);
+        if(route.allowance?.developmentPolicyHold)throw new ControllerError('RETAINED_DEVELOPMENT_POLICY',route.allowance.developmentPolicyHold,'Inspect and continue the original governed work; policy counters cannot restart',route.allowance.sourceWorkId??undefined);
         return this.ownConversationChange(cid, null, captured.signal, async (operation, signal) => {
             signal.throwIfAborted();
             this.ownerChangeSnapshot(captured);
@@ -2455,8 +2472,8 @@ export class Controller {
             throw Error('Configure and apply the execution runtime through /ready before managed work');
         if (!Number.isSafeInteger(captured.expectedEpoch) || captured.expectedEpoch < 1 || captured.resumeCancelled !== undefined && typeof captured.resumeCancelled !== 'boolean')
             throw Error('Resume requires the exact epoch and an explicit cancelled-work choice');
-        if (captured.maximumSteps !== undefined && (!Number.isSafeInteger(captured.maximumSteps) || captured.maximumSteps < 1 || captured.maximumSteps > 100))
-            throw Error('Managed drive steps must be 1..100');
+        if (captured.maximumSteps !== undefined && (!Number.isSafeInteger(captured.maximumSteps) || captured.maximumSteps < 1))
+            throw Error('Managed drive steps must be a positive safe integer');
         const {expectedScopeReplan, expectedCheckReplan, expectedVerificationReplan, expectedResumeDirections} = captured;
         const replans = [expectedScopeReplan, expectedCheckReplan, expectedVerificationReplan].filter(value => value !== undefined);
         const [replan] = replans;
@@ -3009,6 +3026,12 @@ export class Controller {
     }
     inspectChange(workId: string) {
         return this.changes.inspect(workId);
+    }
+    inspectChangeDevelopmentAllowance(workId: string) {
+        return this.changes.inspectDevelopmentPolicy(workId);
+    }
+    configureChangeDevelopmentAllowance(options: {workId: string; expectedFingerprint: string; reason: string; policy: import('./development-allowance.js').DevelopmentPolicy}) {
+        return this.changes.configureDevelopmentPolicy(options);
     }
     /** Stable registered scope for retained delivery records, independent of result assessment. */
     inspectDeliveryWork(workId: string) {
@@ -3922,8 +3945,8 @@ export class Controller {
         reason: string;
     }, validate?: () => void) {
         this.assertOpen();
-        if (!Number.isSafeInteger(options.additional) || options.additional < 1 || options.additional > 100 || !options.reason.trim())
-            throw new ControllerError('INVALID_EXTENSION', 'Extension needs1..100 units and retained owner reason', 'Provide a finite explicit owner extension', options.workId);
+        if (!Number.isSafeInteger(options.additional) || options.additional < 1 || !options.reason.trim())
+            throw new ControllerError('INVALID_EXTENSION', 'Extension needs positive safe whole units and retained owner reason', 'Provide a finite explicit owner extension', options.workId);
         return this.store.tx(() => {
             validate?.();
             const w = this.work(options.workId), sourceId = randomUUID();
@@ -4338,7 +4361,7 @@ export async function openController(options: ControllerOptions, opening: import
         opening.managementOnly !== undefined && typeof opening.managementOnly !== 'boolean' ||
         opening.prepareStartup !== undefined && typeof opening.prepareStartup !== 'function')
         throw Error('Invalid trusted controller opening');
-    const maxProviderRequests = configuredProviderRequestLimit(options.maxProviderRequests);
+    const maxProviderRequests = options.maxProviderRequests === undefined ? undefined : configuredProviderRequestLimit(options.maxProviderRequests);
     const responseTimeoutMs = configuredResponseTimeoutMs(options.responseTimeoutMs);
     const sourceGitRoute = !Object.hasOwn(options, 'sourceGitRoute') ? captureSourceGitRoute(process.env) : retainSourceGitRoute(options.sourceGitRoute!);
     const completedResources = resourcePolicy(options.completedResources);
@@ -4391,7 +4414,8 @@ export async function openController(options: ControllerOptions, opening: import
         if (prepared !== undefined && (!prepared || typeof prepared !== 'object' || Array.isArray(prepared) || Object.keys(prepared).some(key => key !== 'runtimeProfile')))
             throw Error('Startup preparation accepts only runtimeProfile');
         const selectedRuntime = options.runtimeProfile ?? prepared?.runtimeProfile;
-        const effective: ControllerOptions = { ...options, installationHome: home, completedResources, sourceGitRoute, maxProviderRequests, responseTimeoutMs };
+        const effective: ControllerOptions = { ...options, installationHome: home, completedResources, sourceGitRoute,
+            ...(maxProviderRequests === undefined ? {} : {maxProviderRequests}), responseTimeoutMs };
         if (options.interactionDelegation) {
             const value = options.interactionDelegation, n = value.maxAssignments ?? 8;
             if (!Number.isSafeInteger(n) || n < 1 || n > 100 || value.projectIds?.some(project => !project || !/^[A-Za-z0-9_-]{1,100}$/.test(project)) || value.projectIds && new Set(value.projectIds).size !== value.projectIds.length)

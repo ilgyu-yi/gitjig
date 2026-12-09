@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { SettingsManager } from '@earendil-works/pi-coding-agent';
 import type { Controller } from '../controller/controller.js';
+import {operationalLimitSettings} from './operational-limits.js';
 export { resolveApplicationHome } from './home.js';
 type JsonObject = Record<string, unknown>;
 type Scope = 'global' | 'project';
@@ -23,6 +24,7 @@ export interface ApplicationSettingsView {
     sources: Record<string, string>;
     supportedPreferences: string[];
     diagnostics: SettingsDiagnostic[];
+    operationalDefaults: typeof operationalLimitSettings;
 }
 const object = (value: unknown): value is JsonObject => !!value && typeof value === 'object' && !Array.isArray(value);
 const text = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 1024 && !/[\u0000-\u001f\u007f]/u.test(value);
@@ -129,7 +131,7 @@ export class ApplicationSettings {
         const sources = Object.fromEntries(Object.keys(effective).map(key => [key, Object.hasOwn(project, key) ? 'project' : 'application']));
         return { home: this.controller.applicationHome(), directory: this.directory,
             projectApproved: manager.isProjectTrusted(), global: { ...global }, project: { ...project }, effective: { ...effective }, sources,
-            supportedPreferences: Object.keys(fields),
+            supportedPreferences: Object.keys(fields), operationalDefaults: operationalLimitSettings,
             diagnostics: [...this.diagnostics, ...manager.drainErrors().map(error => ({ scope: error.scope, path: error.path ?? this.directory, reason: 'Settings unavailable; repair the configured file' }))] };
     }
     /** Bind a form to exact owned preference bytes and approved project source. */

@@ -13,9 +13,10 @@ test('Controller uses explicit operating delivery with full retained definitions
     await f.change('DESIGN.md','\nCurrent delivery exception must remain explicit.\n');
     await f.c.refreshChangeCriteria({workId:f.workId,reason:'Preserve all prior criteria while changing their declared delivery'});
     const current=f.c.changes.version(state().contractsVersion),before=f.ledger();
-    for(const [role,stage,profile]of [['planner','planning','planning-v1'],['challenger','planning-challenge','planning-v1'],['adjudicator','planning-adjudication','planning-v1'],['implementer','implementation','verification-v1'],['reviewer','fresh-review','verification-v1']]){
-        const prepared=await f.c.changes.bundle(f.workId,{stage,workflowCriteriaInput:{version:1,id:randomUUID()}},role);
+    for(const [role,stage,profile]of [['planner','planning','planning-v3'],['challenger','planning-challenge','planning-v3'],['adjudicator','planning-adjudication','adjudication-v2'],['implementer','implementation','authoring-v3'],['reviewer','fresh-review','fresh-review-v3']]){
+        const prepared=await f.c.changes.bundle(f.workId,{stage,workflowCriteriaInput:{version:4,id:randomUUID()}},role);
         const {bundle,evidence}=prepared,view=bundle.context.workflowCriteria;
+        assert.equal(view.version,4);assert.equal(view.manifest.version,2);
         assert.equal(view.profile,profile);assert.equal(evidence.length,1);
         assert.deepEqual(roleInputEvidenceManifests(bundle.context),[evidence[0].manifest]);
         const resolved=resolveCriteriaDelivery(evidence[0].contents,view);
@@ -61,8 +62,8 @@ test('core adjudication delivery keeps changed deferred rules inline and source 
     await f.c.refreshChangeCriteria({workId:f.workId,reason:'Preserve changed source-recovery obligations under explicit core delivery'});
     const before=f.ledger();
     const stage='planning-adjudication';
-    const prepared=await f.c.changes.bundle(f.workId,{stage,workflowCriteriaInput:{version:2,id:randomUUID()}},'adjudicator');
-    const view=prepared.bundle.context.workflowCriteria;assert.equal(view.version,2);assert.equal(view.profile,'adjudication-v2');
+    const prepared=await f.c.changes.bundle(f.workId,{stage,workflowCriteriaInput:{version:4,id:randomUUID()}},'adjudicator');
+    const view=prepared.bundle.context.workflowCriteria;assert.equal(view.version,4);assert.equal(view.manifest.version,2);assert.equal(view.profile,'adjudication-v2');
     assert.equal(view.catalogue.find(row=>row.side==='current'&&row.section==='C1').delivery,'read');
     assert.ok(view.additionalChangedBlocks.some(block=>block.text.includes('New source-recovery exception must remain explicit')));
     assert.match(JSON.stringify(prepared.bundle),/New source-recovery exception must remain explicit/);
@@ -74,7 +75,7 @@ test('core adjudication delivery keeps changed deferred rules inline and source 
     } finally {f.c.store.run('UPDATE change_versions SET data=? WHERE id=?',row.data,row.id);}
     prepared.assertCurrent();
     await assert.rejects(fs.access(prepared.evidence[0].manifest.path),{code:'ENOENT'});
-    await assert.rejects(f.c.changes.bundle(f.workId,{stage:'review-adjudication',workflowCriteriaInput:{version:2,id:randomUUID()}},'adjudicator'),/SELECTED_REVIEW_EVIDENCE_UNAVAILABLE/);
+    await assert.rejects(f.c.changes.bundle(f.workId,{stage:'review-adjudication',workflowCriteriaInput:{version:4,id:randomUUID()}},'adjudicator'),/SELECTED_REVIEW_EVIDENCE_UNAVAILABLE/);
     await assert.rejects(f.c.changes.bundle(f.workId,{stage:'planning',workflowCriteriaInput:{version:2,id:randomUUID()}},'planner'),/criteria declaration unavailable/);
     assert.deepEqual(f.ledger(),before);f.pass();
 });

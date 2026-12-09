@@ -34,6 +34,8 @@ if(config.liveRelease) test('owner sees a stopped delegated role after actual pu
   message?.content?.filter(part=>part.type==='text').map(part=>part.text).join('')??'';
  const f=await failedWaitWorld(t,{automatic:!!(config.dependencyDelivered || config.dependencyBlocked || nestedDiagnosis),retainRoot:true,originalGovernedDispatch:true,nested:config.nested,runtimeProfile,
   fixtureRoot:config.fixtureRoot,
+  waitForResult:!config.noWait,
+  ...(config.steered ? {steerBeforeWait:'The operational failure itself and missing notification both need repair.'} : {}),
   nestedCompletion:!!(config.dependencyBlocked && config.nested),
   ...(config.dependencyDelivered ? {onContinuation(){diagnosticDispatches++;return {text:'Received the original unavailable result; the child was not retried.'};}} : {}),
   ...(nestedDiagnosis ? {onOwnerPrompt(context,input,[leaf]){
@@ -57,6 +59,11 @@ if(config.liveRelease) test('owner sees a stopped delegated role after actual pu
    return {text:input===nestedDiagnosis.ask?nestedDiagnosis.explanation:nestedDiagnosis.direction+' '+diagnosedCoordinator};
   }} : {}),
   async prepareResult(c,child){
+   if(config.partialPlanning){
+    const row=c.store.one('SELECT data FROM change_state WHERE work=?',child.workId),data=JSON.parse(row.data);
+    c.store.run('UPDATE change_state SET phase=?,data=? WHERE work=?','PLANNING',JSON.stringify({...data,blocked:[],nextAction:'planChange'}),child.workId);
+    return;
+   }
    if(config.cancelled){
     await c.cancelWork({workId:child.workId,expectedEpoch:c.inspectWork(child.workId).epoch,explicitOwnerRequest:true});
     throw Error('Controlled governed execution ended after cancellation');
@@ -80,7 +87,9 @@ if(config.liveRelease) test('owner sees a stopped delegated role after actual pu
  c.setConversationName({conversationId:parent,expectedGeneration:original.generation,name:'Original coordinator'});
  if(config.locale==='ko')c.setConversationLanguage({conversationId:parent,expectedGeneration:original.generation,expectedRevision:0,replyLanguage:'ko'});
  c.setDraft({conversationId:parent,expectedRevision:original.draft.revision,text:'Preserved owner draft'});
- const heldConversation=config.dependencyBlocked && config.nested
+ const heldConversation=config.noWait && config.nested
+  ? c.store.one('SELECT source_conversation FROM conversation_assignments WHERE id=?',f.children[0].assignmentId).source_conversation
+  : config.dependencyBlocked && config.nested
   ? c.store.one('SELECT target FROM conversation_assignments WHERE source_conversation=?',parent).target : parent;
  if (heldConversation!==parent) {
   const held=c.inspectConversation(heldConversation);
@@ -90,6 +99,7 @@ if(config.liveRelease) test('owner sees a stopped delegated role after actual pu
  }
  const other=c.createConversation();
  c.setConversationName({conversationId:other.conversationId,expectedGeneration:other.generation,name:'Unrelated workspace'});
+ if(config.locale==='ko')c.setConversationLanguage({conversationId:other.conversationId,expectedGeneration:other.generation,expectedRevision:0,replyLanguage:'ko'});
  const retained=['conversation_inputs','conversation_assignments','conversation_results','works','runs','budgets'];
  const ledger=()=>retained.map(table=>{
   const sql='SELECT * FROM '+table+' ORDER BY rowid';
@@ -123,7 +133,16 @@ if(config.liveRelease) test('owner sees a stopped delegated role after actual pu
  await startConversationUI({controller:c,model:f.model,conversationId:parent});
  await pending;
  const originalStop=c.inspectRecordedDelegatedResults(parent).entries.find(entry=>entry.assignmentId===f.children[0].assignmentId);
- if(config.missingResult){
+ if(config.noWait){
+  assert.equal(c.inspectConversationWait(parent),undefined);
+  assert.equal(c.inspectConversation(parent).state,'IDLE');
+  const view=c.inspectRecordedDelegatedResults(parent);
+  if(config.partialPlanning){assert.equal(originalStop.phase,'PLANNING');assert.equal(originalStop.assignmentState,'UNAVAILABLE');}
+  else if(config.nested){assert.equal(view.descendantAssignmentStops[0].coordinatorConversationId,heldConversation);
+   assert.equal(c.inspectConversation(heldConversation).draft.text,'Preserved middle draft');}
+  else assert.equal(view.directAssignmentStops[0].state,config.cancelled?'CANCELLED':'UNAVAILABLE');
+  assert.equal(c.store.one('SELECT state FROM conversation_assignments WHERE id=?',f.children[0].assignmentId).state,config.cancelled?'CANCELLED':'UNAVAILABLE');
+ }else if(config.missingResult){
   assert.equal(originalStop,undefined);
   const child=f.children[0];
   const assignment=c.store.one('SELECT source_conversation,data FROM conversation_assignments WHERE id=?',child.assignmentId);
@@ -194,7 +213,7 @@ if(config.liveRelease) test('owner sees a stopped delegated role after actual pu
   assert.equal(c.inspectConversationWait(other.conversationId),undefined);
   assert.equal(f.continuations.length,0);
   assert.equal(c.store.one("SELECT COUNT(*) n FROM runs WHERE json_extract(data,'$.conversation')=?",parent).n,1);
-  assert.equal(c.store.one('SELECT COUNT(*) n FROM conversation_inputs WHERE conversation=?',parent).n,1);
+  assert.equal(c.store.one('SELECT COUNT(*) n FROM conversation_inputs WHERE conversation=?',parent).n,1+Number(!!config.steered));
   const leaf=c.store.one('SELECT state,data FROM conversation_assignments WHERE id=?',f.children[0].assignmentId);
   const resultId=JSON.parse(leaf.data).resultId;
   const publication=c.store.one('SELECT data FROM conversation_results WHERE id=?',resultId);
@@ -226,7 +245,7 @@ if(config.liveRelease) test('owner sees a stopped delegated role after actual pu
    .map(row=>row.kind),['governed-change','governed-role']);
   assert.equal(c.inspectConversation(parent).state,'IDLE');
   assert.equal(c.store.one('SELECT state FROM conversation_assignments WHERE id=?',f.children[0].assignmentId).state,'UNAVAILABLE');
-  assert.equal(c.store.one('SELECT COUNT(*) n FROM conversation_inputs WHERE conversation=?',parent).n,2);
+  assert.equal(c.store.one('SELECT COUNT(*) n FROM conversation_inputs WHERE conversation=?',parent).n,2+Number(!!config.steered));
  }else if (nestedDiagnosis) {
   assert.equal(ownerStatusReads,2);
   const assignments=c.store.all('SELECT work,state FROM conversation_assignments ORDER BY rowid');

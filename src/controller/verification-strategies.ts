@@ -6,6 +6,7 @@ import { captureNormalization, dependencyLinkNormalization, validateDependencyLi
 import { effective, hash } from './change-files.js';
 import { administrativeScopeBaseline, type ScopeBaseView } from './scope-projection.js';
 import type { PlanProposal, VerificationStrategy } from '../workflow/types.js';
+import { verificationStrategyLeaves } from '../workflow/verification-strategy.js';
 
 export const scopePredicateVersion = 'complete-effective-manifest-scope/v1';
 export type ScopeStrategy = Extract<VerificationStrategy, { kind: 'manifest-scope-duty' }>;
@@ -201,18 +202,59 @@ export function manifestScopeEvidence(...operands: Parameters<typeof manifestSco
     return manifestScopeComparison(...operands).evidence;
 }
 
+/** Exact retained BASE subtree only. Candidate siblings/paths may grow, but no
+ * original BASE requirement, check, case or involved reviewer can disappear. */
+function baselineProjection(plan:PlanProposal) {
+    return (plan.verification.strategies??[]).flatMap(strategy=>{
+        const leaves=verificationStrategyLeaves(strategy).filter(leaf=>leaf.kind==='base-execution-duty');
+        if(!leaves.length)return [];
+        const requirement=plan.requirements.find(row=>row.id===strategy.requirementId);
+        const checks=leaves.map(leaf=>plan.verification.checks.find(check=>check.id===leaf.checkId));
+        const reviewers=leaves.map(leaf=>{
+            const role=plan.verification.reviewRoles.find(role=>(typeof role==='string'?role:role.key)===leaf.reviewKey);
+            if(!role)throw Error('Original BASE reviewer identity unavailable');
+            return {key:typeof role==='string'?role:role.key,kind:typeof role==='string'?'legacy':role.kind};
+        });
+        if(!requirement||checks.some(check=>!check))throw Error('Original BASE requirement/check unavailable');
+        const subtree=strategy.kind==='all-of'
+            ? {requirementId:strategy.requirementId,kind:strategy.kind,parts:strategy.parts.filter(part=>part.kind==='base-execution-duty')}
+            : strategy;
+        return [{requirement,strategy:subtree,checks,reviewers}];
+    });
+}
+/** Complete old duty operands for a qualified historical declaration. New
+ * candidate-only review paths remain separate; old BASE paths cannot vanish. */
+export function retainedBaselineProjection(plan:PlanProposal,basePaths:ReadonlySet<string>) {
+    return baselineProjection(plan).map(duty=>({...duty,reviewers:duty.reviewers.map(reviewer=>{
+        const role=plan.verification.reviewRoles.find(role=>(typeof role==='string'?role:role.key)===reviewer.key)!;
+        return {...reviewer,requiredPaths:typeof role==='string'?[]:role.requiredPaths.filter(path=>basePaths.has(path))};
+    })}));
+}
+export function assertExactRetainedBaseline(original: PlanProposal, current: PlanProposal, basePaths: ReadonlySet<string>) {
+    const prior=baselineProjection(original),next=baselineProjection(current);
+    if(!prior.length||hash(prior)!==hash(next))throw Error('Retained BASE requirement, strategy subtree, check or reviewer changed; exact historical reuse is unavailable');
+    for(const duty of prior)for(const reviewer of duty.reviewers){
+        const before=original.verification.reviewRoles.find(role=>(typeof role==='string'?role:role.key)===reviewer.key)!;
+        const after=current.verification.reviewRoles.find(role=>(typeof role==='string'?role:role.key)===reviewer.key)!;
+        const required=typeof before==='string'?[]:before.requiredPaths.filter(path=>basePaths.has(path));
+        if(typeof after==='string'?required.length>0:required.some(path=>!after.requiredPaths.includes(path)))
+            throw Error('Original BASE reviewer source duties were removed');
+    }
+}
+
 /** Shared capability facts, not a requirement classifier or an admission grant. */
-export function finiteVerificationSupport(owner: { id: string; lineage: string; predecessor: string | null; data: string }, hasEditingProducer: boolean, typedMode = false, priorBaselineDuty = false, legacyBaselineDeclarations = false, grammar: 10 | 11 | 12 = 10) {
+export function finiteVerificationSupport(owner: { id: string; lineage: string; predecessor: string | null; data: string }, hasEditingProducer: boolean, typedMode = false, priorBaselineDuty = false, legacyBaselineDeclarations = false, grammar: 10 | 11 | 12 = 10, exactRetainedBaseline = false) {
     const origin = JSON.parse(owner.data);
     const originalIndependent = owner.predecessor === null && owner.lineage === owner.id && !origin.contextOrigin && !origin.contextFamilyRoot && !origin.contextAssignment;
     const beforeFirstAuthor = !hasEditingProducer;
     const supported = originalIndependent && (beforeFirstAuthor || typedMode);
-    const allowedKinds: VerificationStrategy['kind'][] = supported ? ['consumer-cases', ...(beforeFirstAuthor ? ['base-execution-duty' as const] : []), 'manifest-scope-duty','all-of'] : [];
+    const reuse = supported && typedMode && priorBaselineDuty && !beforeFirstAuthor && !legacyBaselineDeclarations && exactRetainedBaseline;
+    const allowedKinds: VerificationStrategy['kind'][] = supported ? ['consumer-cases', ...(beforeFirstAuthor || reuse ? ['base-execution-duty' as const] : []), 'manifest-scope-duty','all-of'] : [];
     return { originalIndependent, beforeFirstAuthor, capability: {
-        version: legacyBaselineDeclarations ? 3 as const : grammar, supported, allowedKinds,
-        baseline: { newObservation: supported && beforeFirstAuthor, crossPlanReuse: false as const, priorDuty: priorBaselineDuty },
+        version: reuse ? 13 as const : legacyBaselineDeclarations ? 3 as const : grammar, supported, allowedKinds,
+        baseline: { newObservation: supported && beforeFirstAuthor, crossPlanReuse: reuse, priorDuty: priorBaselineDuty },
         ...(!originalIndependent ? { reason: 'Finite mixed planning is unavailable for inherited/context-derived work; historical witness mapping is unsupported.' }
-            : !beforeFirstAuthor ? { reason: typedMode ? 'Typed consumer/scope accounting remains required. New before-edit observations and cross-plan historical baseline mapping are unavailable after an editing producer.' : 'Fresh mixed planning is unavailable for genuine legacy work after editing; historical witness mapping is unsupported.' } : {}),
+            : !beforeFirstAuthor && !reuse ? { reason: typedMode ? 'Typed consumer/scope accounting remains required. New before-edit observations and cross-plan historical baseline mapping are unavailable after an editing producer.' : 'Fresh mixed planning is unavailable for genuine legacy work after editing; historical witness mapping is unsupported.' } : {}),
         ...(legacyBaselineDeclarations && supported ? { reason: 'Retained exact original BASE checks have unknown expectation-input declarations; grammar3 preserves their history without adding coverage.' } : {}),
     } };
 }

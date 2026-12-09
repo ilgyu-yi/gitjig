@@ -19,7 +19,7 @@ export async function criteriaWorld(t) {
     await c.registerProject({ id: 'P', sourceRoot: source });
     const work = await c.beginChange({ projectId: 'P', request: 'Preserve original project purpose and owner task requirements' });
     const target = c.createConversation().conversationId;
-    const goal = c.createGoal({ conversationId: target, objective: 'Preserve original goal purpose', criteria: ['Keep owner completion criteria unchanged'], turnLimit: 3 });
+    const goal = c.createGoal({endpoint:'response', conversationId: target, objective: 'Preserve original goal purpose', criteria: ['Keep owner completion criteria unchanged'], turnLimit: 3 });
     let passed = false;
     t.after(async () => { await c.close(); if (passed) await fs.rm(root, { recursive: true, force: true }); else t.diagnostic('Retained criteria fixture ' + root); });
     return { root, payload, c, workId: work.workId, target, goalId: goal.goalId,

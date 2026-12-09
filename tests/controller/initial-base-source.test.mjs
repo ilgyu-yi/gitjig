@@ -14,6 +14,21 @@ function fixture(text='module.exports = "한글🙂";\r\n') {
 }
 function render(f){f.initialText=f.prefix+JSON.stringify(f.body)+'\n'+f.block;f.initialTextSha256=hash(f.initialText);}
 
+test('historical inline BASE keeps the exact authenticated prompt profile',()=>{
+ const f=fixture(),declaration={version:1,maximumBytes:4*1024**2};
+ f.body.context={rolePromptAdmission:declaration,retained:'x'.repeat(2097243)};
+ render(f);
+ assert.throws(()=>qualifyInitialInlineBaseSource(f),/initial-message bytes/);
+ f.rolePromptAdmission=declaration;
+ assert.equal(qualifyInitialInlineBaseSource(f).initialTextSha256,f.initialTextSha256);
+ f.body.context.rolePromptAdmission={...declaration,maximumBytes:8*1024**2};
+ render(f);
+ assert.throws(()=>qualifyInitialInlineBaseSource(f),/resource correspondence/);
+ delete f.body.context.rolePromptAdmission;
+ render(f);
+ assert.throws(()=>qualifyInitialInlineBaseSource(f),/resource correspondence/);
+});
+
 test('inline source qualification binds exact original Unicode/CRLF bytes without adding a verdict',()=>{
  for(const text of ['', 'x', '한글🙂\r\n']){
   const f=fixture(text),before=JSON.stringify(f),receipt=qualifyInitialInlineBaseSource(f);

@@ -66,3 +66,51 @@ test('selected physical review binds original input policy without reinterpretin
  assert.throws(()=>projectSelectedReview(missing),/assessed\/required scope unsupported/);
  assert.equal(projectSelectedReview(fixture()).requiredScope[0].endLine,2);
 });
+
+test('prospective selected review v2 losslessly fits the reproduced complete large proof within the original wire bound',async()=>{
+ const {decodeSelectedReviewEvidence,readSelectedReviewEvidence,selectedReviewEvidenceFootprint,parseSelectedReviewEvidence}=await import('../../dist/workflow/selected-review-transport.js');
+ const input=fixture(),source=input.bundle.sources[0],meta=JSON.parse(input.outputs[1].data);
+ const sources=Array.from({length:244},(_,index)=>({...source,id:'candidate:'+('directory/'.repeat(3))+'source-'+index+'.cjs',path:('directory/'.repeat(3))+'source-'+index+'.cjs'}));
+ const scopes=sources.map(s=>({sourceId:s.id,startLine:1,endLine:2}));input.bundle.sources=sources;input.bundle.requiredScope=scopes;input.requiredPaths=sources.map(s=>s.path);change(input,'launch',d=>d.requiredPaths=input.requiredPaths);
+ meta.protocol.assessedScope=scopes;meta.exposures=Array.from({length:450},(_,index)=>({...meta.exposures[0],...scopes[index%244],path:sources[index%244].path,launchId:input.launch.id,producer:index%2?'read':'prompt',...(index%2?{toolCallId:'actual-call-'+index}:{})}));
+ input.outputs[1].raw=JSON.stringify(meta.protocol);input.outputs[1].data=JSON.stringify(meta);input.entries[0].message.content[0].text=input.outputs[1].raw;
+ const review=projectSelectedReview(input);review.opaque={ref:0,meaning:'Literal semantic data remains literal'};
+ const canonical={version:1,semantics:'Verbatim actual current selected independent reviews; epoch/generation are original producer provenance, not current action authority, a host verdict or automatic repair authority',binding:'a'.repeat(64),reviews:[review]};
+ assert.ok(Buffer.byteLength(JSON.stringify(canonical))>256*1024);assert.throws(()=>boundSelectedReviews(canonical.binding,[review]),/exceeds256KiB/);
+ const wire=boundSelectedReviews(canonical.binding,[review],{version:2});assert.equal(wire.version,2);assert.ok(Buffer.byteLength(JSON.stringify(wire))<256*1024);assert.equal(wire.reviews[0].raw,review.raw);
+ const decoded=decodeSelectedReviewEvidence(wire);
+ assert.deepEqual(decoded,canonical);assert.deepEqual(parseSelectedReviewEvidence(JSON.stringify(wire)),canonical);assert.equal(decoded.reviews[0].exposures.length,450);
+ assert.equal(JSON.stringify(decoded.reviews[0].exposures.slice(0,2)),JSON.stringify(review.exposures.slice(0,2)),'Expanded evidence retains its original serialized field order');
+ const context={stage:'review-adjudication',selectedReviewEvidenceInput:{version:2},selectedReviewEvidence:wire};assert.deepEqual(readSelectedReviewEvidence('adjudicator',context),canonical);const captured=selectedReviewEvidenceFootprint('adjudicator',context);assert.match(captured,/^[a-f0-9]{64}$/);
+ const {presentMetadataIdentities}=await import('../../dist/workflow/metadata-identities.js');const presented=presentMetadataIdentities('adjudicator',{...context,metadataIdentityInput:{version:2}});assert.deepEqual(readSelectedReviewEvidence('adjudicator',presented),canonical);assert.equal(selectedReviewEvidenceFootprint('adjudicator',presented),captured);
+ const original=JSON.stringify(wire),bad=fn=>{const copy=JSON.parse(original);fn(copy);assert.throws(()=>decodeSelectedReviewEvidence(copy),/SELECTED_REVIEW_EVIDENCE_UNAVAILABLE/);};
+ for(const mutate of [x=>x.version=3,x=>x.logicalSha256='0'.repeat(64),x=>x.reviews[0].raw+='altered',x=>x.reviews[0].exposures.rows[0][0]=-1,x=>x.reviews[0].exposures.rows[0].push('unknown'),x=>x.reviews[0].exposures.sources.push(x.reviews[0].exposures.sources[0]),x=>x.reviews[0].exposures.sources.reverse(),x=>x.reviews[0].exposures.rows[1][5]=0,x=>x.reviews[0].exposures.extra='unknown'])bad(mutate);
+ const sparse=JSON.parse(original);delete sparse.reviews[0].exposures.rows[0][0];sparse.reviews[0].exposures.rows[0].extra='not an index';assert.throws(()=>decodeSelectedReviewEvidence(sparse),/SELECTED_REVIEW/);
+ assert.throws(()=>parseSelectedReviewEvidence(original.replace('"version":2','"version":2,"version":2')),/duplicate/i);
+ assert.throws(()=>readSelectedReviewEvidence('adjudicator',{...context,selectedReviewEvidenceInput:undefined}),/SELECTED_REVIEW/);const missing={...context};delete missing.selectedReviewEvidenceInput;assert.throws(()=>readSelectedReviewEvidence('adjudicator',missing),/SELECTED_REVIEW/);
+ const amplified=JSON.parse(original),exposures=amplified.reviews[0].exposures;exposures.sources=[['candidate:large','C','candidate','x'.repeat(32768),'a'.repeat(64)]];exposures.rows=Array.from({length:300},()=>[0,1,1,'b'.repeat(64),'read',0]);assert.ok(Buffer.byteLength(JSON.stringify(amplified))<256*1024);assert.throws(()=>decodeSelectedReviewEvidence(amplified),/SELECTED_REVIEW/,'Reject >2MiB logical amplification before allocating expanded receipt rows');
+
+ // The same complete source proofs can exceed the legacy compact limit even
+ // though a fresh receiving role has enough room for the whole transport.
+ const wider=Array.from({length:3},(_,index)=>{
+  const launchId='distinct-review-'+index;
+  return {...structuredClone(review),launchId,exposures:review.exposures.map(exposure=>({...exposure,launchId}))};
+ });
+ const logical={...canonical,reviews:wider},profile={version:3,maximumBytes:4*1024*1024};
+ assert.throws(()=>boundSelectedReviews(canonical.binding,wider,{version:2}),/SELECTED_REVIEW/);
+ const next=boundSelectedReviews(canonical.binding,wider,profile),bytes=Buffer.byteLength(JSON.stringify(next));
+ assert.equal(next.version,3);assert.ok(bytes>256*1024);
+ assert.deepEqual(decodeSelectedReviewEvidence(next,{version:3,maximumBytes:bytes}),logical);
+ assert.throws(()=>decodeSelectedReviewEvidence(next,{version:3,maximumBytes:bytes-1}),/captured role prompt maximum/);
+ assert.throws(()=>decodeSelectedReviewEvidence(next),/SELECTED_REVIEW/);
+ const declared={...context,selectedReviewEvidenceInput:{version:3},rolePromptAdmission:{version:1,maximumBytes:profile.maximumBytes},selectedReviewEvidence:next};
+ assert.deepEqual(readSelectedReviewEvidence('adjudicator',declared),logical);
+ assert.throws(()=>readSelectedReviewEvidence('adjudicator',{...declared,rolePromptAdmission:undefined}),/role prompt resource/);
+ assert.throws(()=>readSelectedReviewEvidence('adjudicator',{...declared,selectedReviewEvidenceInput:{version:2}}),/SELECTED_REVIEW/);
+ assert.notEqual(selectedReviewEvidenceFootprint('adjudicator',declared),selectedReviewEvidenceFootprint('adjudicator',{...declared,rolePromptAdmission:{version:1,maximumBytes:bytes}}));
+ const expanded=structuredClone(next),tuples=expanded.reviews[0].exposures;
+ tuples.sources=[['candidate:large','C','candidate','x'.repeat(32768),'a'.repeat(64)]];
+ tuples.rows=Array.from({length:1025},()=>[0,1,1,'b'.repeat(64),'read',0]);
+ assert.ok(Buffer.byteLength(JSON.stringify(expanded))<profile.maximumBytes);
+ assert.throws(()=>decodeSelectedReviewEvidence(expanded,profile),/SELECTED_REVIEW/);
+});

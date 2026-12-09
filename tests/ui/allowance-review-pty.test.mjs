@@ -8,7 +8,7 @@ for(const locale of ['en','ko'])test(locale+' 80-column allowance review keeps C
  // Controlled dormant rows expose the bounded family preview, not real task standing.
  for(let i=0;i<31;i++){const copy={...row,id:'controlled-preview-member-'+i,lineage:id};s.run('INSERT INTO works('+keys.join(',')+') VALUES('+keys.map(()=>'?').join(',')+')',...keys.map(k=>copy[k]));}
  s.run("UPDATE budgets SET lim=1024,consumed=1020,reserved=0 WHERE lineage=? AND kind='execution'",id);
- const expected=f.c.inspectWorkAllowance(id),goal=f.c.createGoal({conversationId:cid,objective:'Preserve independent goal turns',criteria:['No goal allowance change'],turnLimit:3}),draft='KEEP 한국어 draft';
+ const expected=f.c.inspectWorkAllowance(id),goal=f.c.createGoal({endpoint:'response',conversationId:cid,objective:'Preserve independent goal turns',criteria:['No goal allowance change'],turnLimit:3}),draft='KEEP 한국어 draft';
  f.c.setDraft({conversationId:cid,expectedRevision:0,text:draft});f.c.setConversationLanguage({conversationId:cid,expectedGeneration:0,expectedRevision:0,replyLanguage:locale});await f.c.close();
  const config=path.join(f.root,'allowance.json'),observation=path.join(f.root,'current'),output=path.join(f.root,'terminal'),text=(key,args)=>args?uiText(locale,key,args):uiText(locale,key),kind=text('workRecovery.executionKind');
  const step=(editorFocused,contains,send,extra={})=>({editorFocused,draft,contains,send,...extra});

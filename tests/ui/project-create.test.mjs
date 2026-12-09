@@ -59,7 +59,7 @@ test('failed registration retains and names only the new empty folder',async t=>
  assert.deepEqual(await fs.readdir(destination),[]);assert.deepEqual(f.c.listProjects(),[]);f.pass();
 });
 test('attachment refusal preserves created registration, goal, scope and original prompt',async t=>{
- const f=await world(t),goal=f.c.createGoal({conversationId:f.conversation,objective:'Keep original scope',criteria:['Keep prompt']}),before=f.c.inspectConversation(f.conversation),goalBefore=f.c.inspectGoal(goal.goalId);
+ const f=await world(t),goal=f.c.createGoal({endpoint:'response',conversationId:f.conversation,objective:'Keep original scope',criteria:['Keep prompt']}),before=f.c.inspectConversation(f.conversation),goalBefore=f.c.inspectGoal(goal.goalId);
  let menus=0,input=0;const destination=path.join(f.root,'new-product');
  const command=new HostCommands(projectCommands({controller:f.c,isCurrent:()=>true,initialDirectory:f.root,choose:async()=>assert.fail(),chooseItems:async()=>++menus===1?'create':'create',
   input:async(_title,value)=>++input===1?'new-product':value,notice(){},refresh:async()=>assert.fail()}));

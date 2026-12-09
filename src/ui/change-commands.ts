@@ -1,4 +1,5 @@
 import { matchesExternalModel } from '../controller/model-choice.js';
+import { isRecordedChangeStageSelector } from '../controller/change-next-action.js';
 import { folderCopyLimitation } from './reviewed-folder-copy.js';
 import { isDeepStrictEqual } from 'node:util';
 import { stripTerminalSequences, truncateToWidth } from '@earendil-works/pi-tui';
@@ -23,7 +24,7 @@ import { translator, uiText, type UiLocale } from './i18n.js';
 import { conversationDisplayIdentity, plainTerminalText } from './chrome.js';
 import { chooseUiItem, type UiChoiceHost } from './choices.js';
 import { noticeResultPresentation, recordedGovernedOutcome } from './notice-result.js';
-import { delegatedStopText, delegatedWaitStatus, ordinaryDelegatedFailureText, recordedDelegatedEvidence, stoppedDelegatedWaitTargets, type DelegatedStop } from './recorded-delegated-result.js';
+import { delegatedStopText, delegatedWaitStatus, ordinaryDelegatedFailureText, originalStoppedCandidateText, recordedDelegatedEvidence, stoppedDelegatedWaitTargets, type DelegatedStop } from './recorded-delegated-result.js';
 import { escapeDisplayControls, escapeJsonControls, quoteText } from './inspection-text.js';
 import { ProjectSourceError, readProjectSource, type ProjectSourceIdentity } from './project-source.js';
 import { ownerActivationGuidance } from './startup-guidance.js';
@@ -32,6 +33,8 @@ import { inspectOriginalPrerequisites, workOriginGuidance, workRecoveryGuidance 
 import { ApplicationStartup } from '../app/startup.js';
 import { observeRecovery } from './recovery-navigation.js';
 import { acceptsSingleLineInput } from './product-input.js';
+import {defaultDevelopmentPolicy} from '../controller/development-allowance.js';
+import {developmentAllowanceText, developmentPolicyText} from './development-allowance.js';
 interface ChangeHost extends UiChoiceHost, ReviewPageHost {
     execute?: HostCommandExecutor;
     controller: Controller;
@@ -86,13 +89,19 @@ export async function reviewChangeResult(host: ResultHost, id: string, target: s
             const work = host.controller.inspectWorkRecovery(id);
             const entry = inspectWorkResumeEntry(host.controller, work, true);
             return { live: entry.live, allowanceHold: entry.allowanceHold,
+                developmentHold: entry.developmentHold,
                 heldResumeAvailable: work.state === 'DELIVERED' && entry.resumeAvailable,
                 originLifecycle: workOriginLifecycle(entry.origin) };
         }
         const live = resumable && host.controller.hasLiveChangeOperation(id);
         const allowanceHold = resumable && !live
             ? inspectDepletedContinuationAllowance(host.controller, id, captured.result.sharedAllowance) : undefined;
-        return { live, allowanceHold };
+        let developmentHold: string | undefined;
+        if (resumable) {
+            try { developmentHold = host.controller.inspectChangeDevelopmentAllowance(id).allowance.hold ?? undefined; }
+            catch { developmentHold = 'Original development allowance evidence unavailable'; }
+        }
+        return { live, allowanceHold, developmentHold };
     };
     const continuation = inspectContinuation();
     const fresh = () => {
@@ -157,9 +166,9 @@ export async function reviewChangeResult(host: ResultHost, id: string, target: s
             ...(copyHistory ? [copyHistory] : []),
             ...(deliveryHistory ? [deliveryHistory] : []),
             ...(mergeHistory ? [mergeHistory] : []),
-            ...(controls && !continuation.live && captured.result.replanKind
+            ...(controls && !continuation.live && !continuation.developmentHold && captured.result.replanKind
                 ? [item('/change replan ' + id, t(`change.${captured.result.replanKind}ReplanAction`))] : []),
-            ...(controls && (continuation.heldResumeAvailable || acceptedPlan && !continuation.live && !continuation.allowanceHold)
+            ...(controls && !continuation.developmentHold && (continuation.heldResumeAvailable || acceptedPlan && !continuation.live && !continuation.allowanceHold)
                 ? [item('/change resume ' + id, t('result.reviewResume'))] : []),
             ...(!fromWork ? [openWork] : []),
         ] : []),
@@ -251,9 +260,9 @@ export async function reviewChangeResult(host: ResultHost, id: string, target: s
 function parseChangeArgument(argument: string) {
     if (argument === 'result --delegated')
         return { kind: 'browse' as const, action: 'result' as const, delegatedOnly: true };
-    const match = /^(result|inspect|resume|replan|cancel)\s+(\S+)$/u.exec(argument);
+    const match = /^(result|inspect|resume|replan|cancel|allowance)\s+(\S+)$/u.exec(argument);
     if (match)
-        return { kind: 'work' as const, action: match[1] as 'result' | 'inspect' | 'resume' | 'replan' | 'cancel', workId: match[2]! };
+        return { kind: 'work' as const, action: match[1] as 'result' | 'inspect' | 'resume' | 'replan' | 'cancel' | 'allowance', workId: match[2]! };
     const beginning = /^start(?:\s+([\s\S]+))?$/u.exec(argument);
     if (beginning)
         return { kind: 'start' as const, request: beginning[1] };
@@ -273,7 +282,7 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
         const samePublication = (entry: Entry, chosen: Entry) =>
             entry.resultId === chosen.resultId && entry.assignmentId === chosen.assignmentId &&
             entry.conversationId === chosen.conversationId && entry.workId === chosen.workId &&
-            entry.publicationHash === chosen.publicationHash && entry.assignmentProof === chosen.assignmentProof;
+            entry.publicationHash === chosen.publicationHash && entry.assignmentProof === chosen.assignmentProof && entry.assignmentState === chosen.assignmentState;
         const inspectSetup = (entry: Pick<Entry, 'workId' | 'conversationId'>) => observeRecovery(() => {
             const work = host.controller.inspectWorkRecovery(entry.workId);
             if (work.workId !== entry.workId || work.conversationId !== entry.conversationId) return;
@@ -367,13 +376,15 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
             const position = { scrollTop: 0 };
             while (true) {
                 const {text: recorded, command} = noticeResultPresentation(fresh(), locale);
-                const setup = !chosen.reviewReady && chosen.phase === 'BLOCKED' && !chosen.uncertain ? inspectSetup(chosen) : undefined;
-                const needsGuidance = !chosen.reviewReady && (chosen.phase === 'BLOCKED' || chosen.uncertain);
+                const setup = !chosen.reviewReady && (chosen.phase === 'BLOCKED' || chosen.assignmentState) && !chosen.uncertain ? inspectSetup(chosen) : undefined;
+                const needsGuidance = !chosen.reviewReady && (chosen.phase === 'BLOCKED' || chosen.uncertain || !!chosen.assignmentState);
                 const current = needsGuidance ? currentWorkGuidance(chosen) : undefined;
                 const guidance = current ? [...current, ...(setup?.directions ?? []), t('delegated.currentNext'),
                     ...(!chosen.uncertain ? [t('delegated.askCoordinator')] : [])]
                     : needsGuidance ? [t('workRecovery.guidanceUnavailable'), t('delegated.currentNext')] : [];
                 const text = [
+                    ...(chosen.assignmentState && !chosen.uncertain ? [delegatedWaitStatus({assignmentId:chosen.assignmentId,
+                        conversationId:chosen.conversationId,workId:chosen.workId,state:chosen.assignmentState,direct:true},locale)] : []),
                     ...(chosen.instructionPreview ? [t('delegated.originalRequest', { request: quoteText(chosen.instructionPreview) })] : []),
                     ...(guidance.length ? [t('delegated.assignmentIdentity', {id: chosen.assignmentId})] : []),
                     ...guidance,
@@ -448,6 +459,7 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
             const entries = view?.entries ?? [];
             const failures = [...(view?.requestFailures ?? []), ...(view?.descendantStops ?? [])];
             const ordinary = view?.ordinaryFailures ?? [];
+            const unpublished = view?.descendantAssignmentStops ?? [];
             const wait = readWait();
             const hasCurrentResult = (item: ReturnType<typeof stoppedDelegatedWaitTargets>[number]) =>
                 [...entries, ...failures, ...ordinary].some(result => result.assignmentId === item.assignmentId &&
@@ -455,7 +467,7 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
             const stops = stoppedDelegatedWaitTargets(wait,view).filter(item => item.cleanupUnconfirmed || !hasCurrentResult(item));
             const readWork = (id: string) => observeRecovery(() => host.controller.inspectDelegatedWaitWork(target, id));
             const originals = new Map(stops.map(item => [item.assignmentId, readWork(item.assignmentId)]));
-            const hasChoices = entries.length || failures.length || ordinary.length || stops.length;
+            const hasChoices = entries.length || failures.length || ordinary.length || stops.length || unpublished.length;
             if (!showEmpty && view && !hasChoices && !view.unavailable && !view.omitted && !view.waitReviewUnavailable)
                 return focused ? 'cancelled' : undefined;
             const warning = !view ? t('delegated.listUnavailable') : view.unavailable ? t('delegated.unavailable')
@@ -467,7 +479,10 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
                 const prefix = entry.assignmentId.slice(0, 8);
                 const shared = entries.some(other => other !== entry && other.assignmentId.startsWith(prefix));
                 const instruction = stripTerminalSequences(truncateToWidth(plainTerminalText(entry.instructionPreview).replace(/\s+/gu, ' ').trim(), 34, '…'));
-                const outcome = recordedGovernedOutcome(entry.phase, entry.reviewReady, entry.uncertain, locale);
+                const outcome = entry.assignmentState && !entry.uncertain ? delegatedWaitStatus({assignmentId:entry.assignmentId,
+                    conversationId:entry.conversationId,workId:entry.workId,state:entry.assignmentState,direct:true},locale) + ' · ' +
+                    recordedGovernedOutcome(entry.phase,entry.reviewReady,entry.uncertain,locale)
+                    : recordedGovernedOutcome(entry.phase, entry.reviewReady, entry.uncertain, locale);
                 const label = `#${prefix}${shared ? '/' + (index + 1) : ''} · ${instruction ? instruction + ' · ' : ''}${outcome}`;
                 return {value: entry.resultId, label};
             });
@@ -478,10 +493,29 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
                     label: delegatedWaitStatus(item, locale) + ' · #' + escapeDisplayControls(item.assignmentId)})),
                 ...failures.map(entry => ({value: 'failure:' + entry.resultId, label: delegatedStopText(entry, locale).label})),
                 ...ordinary.map(entry => ({value:'ordinary:' + entry.resultId,label:ordinaryDelegatedFailureText(entry,locale) + ' · #' + entry.assignmentId.slice(0,8)})),
+                ...unpublished.map(entry => ({value:'unpublished:' + entry.assignmentId,label:delegatedWaitStatus(entry,locale) + ' · #' + entry.assignmentId.slice(0,8)})),
                 ...choices, {value: 'registry', label: t('delegated.browseChanges')}], initialValue);
             sourceGuard();
             if (picked === 'registry') return 'registry';
             if (!picked || picked === 'back') return 'cancelled';
+            const unpublishedStop = unpublished.find(entry => 'unpublished:' + entry.assignmentId === picked);
+            if (unpublishedStop) {
+                const fresh = () => {
+                    sourceGuard();
+                    if (!observeRecovery(read)?.descendantAssignmentStops?.some(entry => isDeepStrictEqual(entry, unpublishedStop)))
+                        throw Error(t('delegated.resultChanged'));
+                };
+                fresh();
+                const details = [t('delegated.assignmentIdentity',{id:unpublishedStop.assignmentId}),
+                    t('delegated.noPublishedResult'),originalStoppedCandidateText(unpublishedStop.candidate,locale),
+                    t('delegated.originalCoordinator',{id:unpublishedStop.coordinatorConversationId}),
+                    t('delegated.unpublishedCoordinatorNext')].join('\n');
+                if (!host.controls?.activateDelegatedReview) {await host.show(delegatedWaitStatus(unpublishedStop,locale),details);continue;}
+                if (!await showReviewAction(host,delegatedWaitStatus(unpublishedStop,locale),details,t('delegated.openCoordinator'))) continue;
+                fresh();
+                await host.controls.activateDelegatedReview(unpublishedStop.coordinatorConversationId,target);
+                return 'completed';
+            }
             const ordinaryFailure = ordinary.find(entry => 'ordinary:' + entry.resultId === picked);
             if (ordinaryFailure) {
                 const fresh = () => {
@@ -532,6 +566,8 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
                 const assertWait = () => {
                     sourceGuard();
                     if (!isDeepStrictEqual(wait, readWait())) throw Error(t('delegated.resultChanged'));
+                    if (!stoppedDelegatedWaitTargets(readWait(), observeRecovery(read)).some(current => isDeepStrictEqual(current, stopped)))
+                        throw Error(t('delegated.resultChanged'));
                 };
                 assertWait();
                 const original = originals.get(stopped.assignmentId);
@@ -544,7 +580,10 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
                     t('delegated.assignmentIdentity', {id: escapeDisplayControls(stopped.assignmentId)}),
                     ...(original?.cancellation ? [t('delegated.ownerCancellation')] : []),
                     ...(original?.launchFailed ? [t('delegated.launchFailed')] : []),
-                    ...(!hasCurrentResult(stopped) ? [t('delegated.waitWithoutResult')] : []),
+                    originalStoppedCandidateText(original?.candidate,locale),
+                    ...(original?.launchDiagnostic ? [t('delegated.recordedLaunchDiagnostic'),quoteText(original.launchDiagnostic.text),
+                        ...(original.launchDiagnostic.omitted ? [t('common.inspectionShortened')] : [])] : []),
+                    ...(!hasCurrentResult(stopped) ? [t(wait ? 'delegated.waitWithoutResult' : 'delegated.noPublishedResult')] : []),
                     ...(original?.cleanupUnconfirmed && !stopped.cleanupUnconfirmed ? [t('workRecovery.settlementUnconfirmed')] : []),
                     t(original ? 'delegated.currentNext' : 'delegated.waitWorkUnavailable'),
                     ...(!original ? [t('delegated.supportConversation', {id:escapeDisplayControls(target)})] : []),
@@ -628,19 +667,24 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
                 model: baseline ? baseline.choice.provider + '/' + baseline.choice.modelId + ' · ' + baseline.choice.thinkingLevel : t('change.externalRequired'),
                 origin: baseline?.source.kind === 'conversation' ? baseline.source.conversationId : t('change.inspectOwnerOrigin'),
             }),
+            ...(change.developmentAllowance ? [developmentAllowanceText(change.developmentAllowance, id, locale)] : []),
             [workAllowanceText(locale, 'execution', change.execution), workAllowanceText(locale, 'resolution', change.resolution)].join('\n'),
             t('change.inspectFindings', {occurrences: change.occurrences.length, dispositions: change.dispositions.length}),
             t('change.inspectBlockers') + '\n' + (change.blocked.length ? display(change.blocked.join('\n'), 8192) : t('workRecovery.none')),
-            t('result.recordedNextAction', {action: display(change.nextAction, 4096)}),
+            t('result.next') + '\n' + display(change.nextAction, 4096),
+            ...(change.recordedNextAction && change.recordedNextAction !== change.nextAction
+                ? [isRecordedChangeStageSelector(change.recordedNextAction)
+                    ? t('result.recordedStageSelector',{selector:display(change.recordedNextAction,4096)})
+                    : t('result.recordedNextAction', {action: display(change.recordedNextAction, 4096)})] : []),
             t('change.inspectLimits') + '\n' + display(change.limitations.join('\n'), 8192),
             t('input.recoveryRequest') + '\n' + display(request.raw ?? t('change.requestUnavailable'), 32768),
         ].join('\n\n');
         await host.show((!currentHold && context?.title) || t('change.inspectTitle'), text);
     };
-    const command: HostCommand = { name: 'change', descriptionId: 'command.description.change', argumentHint: '[start [REQUEST] | result/resume/cancel [WORK_ID] | inspect/replan WORK_ID]', acceptsArgument: argument => !!parseChangeArgument(argument),
+    const command: HostCommand = { name: 'change', descriptionId: 'command.description.change', argumentHint: '[start [REQUEST] | result/resume/cancel [WORK_ID] | inspect/replan/allowance WORK_ID]', acceptsArgument: argument => !!parseChangeArgument(argument),
         opensInspection: argument => {
             const parsed = parseChangeArgument(argument);
-            return !!parsed && parsed.kind !== 'start' && (parsed.action === 'result' || parsed.kind === 'work' && parsed.action === 'inspect');
+            return !!parsed && parsed.kind !== 'start' && (parsed.action === 'result' || parsed.kind === 'work' && (parsed.action === 'inspect' || parsed.action === 'allowance'));
         },
         run: async (argument, target, context) => {
                 const before = host.controller.inspectConversation(target), choice = host.controller.getConversationModelChoice(target), language = host.controller.getConversationLanguage(target);
@@ -724,6 +768,8 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
                             throw Error(t('change.startRetained', { work: original }));
                         if (!allowance)
                             throw Error(t('change.sourceChanged'));
+                        if (allowance.developmentPolicyHold)
+                            throw Error(allowance.developmentPolicyHold);
                         const allowanceHold = managedStartExecutionHold(allowance);
                         if (allowanceHold)
                             throw allowanceHold;
@@ -819,6 +865,7 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
                         const details = t('change.startDetails', { project: before.projectId, model: label, request: quoteText(request),
                             source: quoteText(project.sourceRoot), context: quoteText(runtime.dockerContext), image: quoteText(runtime.image),
                             allowance: [
+                                developmentPolicyText(allowance.developmentPolicy, locale),
                                 allowance.sourceWorkId ? t('change.startSharedAllowance', {work: allowance.sourceWorkId}) : t('change.startFreshAllowance'),
                                 workAllowanceText(locale, 'execution', allowance.execution), workAllowanceText(locale, 'resolution', allowance.resolution),
                             ].join('\n') });
@@ -1092,6 +1139,68 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
                 if (parsed.kind === 'start')
                     return start(parsed.request);
                 if (parsed.kind === 'work') {
+                    if (parsed.action === 'allowance') {
+                        const id = parsed.workId, ko = locale === 'ko', read = () => host.controller.inspectChangeDevelopmentAllowance(id);
+                        const original = read();
+                        assertCurrent();
+                        // Bind the form after the host acknowledges this exact
+                        // typed inspection. Its normal dialog-open acknowledgement
+                        // must not masquerade as a newer owner draft.
+                        if (context?.submission?.conversationId === target)
+                            context.acknowledgeSubmission?.();
+                        const draft = host.controller.inspectConversation(target).draft.revision;
+                        const fresh = () => {
+                            assertCurrent();
+                            const latest = read();
+                            if (host.controller.inspectConversation(target).draft.revision !== draft || latest.fingerprint !== original.fingerprint || latest.busy !== original.busy ||
+                                latest.canConfigure !== original.canConfigure || latest.configurationHold !== original.configurationHold)
+                                throw Error(t('change.workChanged'));
+                        };
+                        const title = ko ? '개발·수정 허용량' : 'Development and repair allowance';
+                        fresh();
+                        const review = controls && original.canConfigure && await showReviewAction(host, title,
+                            developmentAllowanceText(original.allowance, id, locale), ko ? '정책 변경 검토' : 'Review policy change');
+                        if (!controls || !original.canConfigure) await host.show(title, [developmentAllowanceText(original.allowance, id, locale),
+                            ...(original.configurationHold ? [escapeDisplayControls(original.configurationHold)] : [])].join('\n\n'));
+                        fresh();
+                        if (!review) return 'cancelled';
+                        const prior = original.policy ?? defaultDevelopmentPolicy;
+                        const number = async (label: string, value: number, maximum: number, minimum = 0) => {
+                            while (true) {
+                                const entered = await controls.input(label, '', `${ko ? '빈 값은 현재값' : 'Empty uses current value'} ${value}; ${minimum}..${maximum}`);
+                                fresh();
+                                if (entered === undefined) return;
+                                const text = entered.trim(), parsed = text === '' ? value : /^\d+$/u.test(text) ? Number(text) : NaN;
+                                if (Number.isSafeInteger(parsed) && parsed >= minimum && parsed <= maximum) return parsed;
+                                controls.notice(ko ? `${minimum}..${maximum} 사이의 정수를 입력하세요.` : `Enter a whole number from ${minimum} to ${maximum}.`);
+                            }
+                        };
+                        const baseRepairs = await number(ko ? '기본 수정 횟수' : 'Base repair episodes', prior.baseRepairs, Number.MAX_SAFE_INTEGER - 2, original.minimumPolicy.baseRepairs);
+                        if (baseRepairs === undefined) return 'cancelled';
+                        const conditionalRepairs = await number(ko ? '진전 확인 시 추가 수정 횟수' : 'Additional repairs on verified progress', prior.conditionalRepairs, 1, original.minimumPolicy.conditionalRepairs);
+                        if (conditionalRepairs === undefined) return 'cancelled';
+                        const technicalReentries = await number(ko ? '진단 후 기술 복구 횟수' : 'Qualified technical reentries', prior.technicalReentries, Number.MAX_SAFE_INTEGER - 2, original.minimumPolicy.technicalReentries);
+                        if (technicalReentries === undefined) return 'cancelled';
+                        let reason: string;
+                        while (true) {
+                            const entered = await controls.input(ko ? '정책 변경 이유' : 'Reason for policy change', '',
+                                ko ? '이 원본 작업에 적용할 소유자 결정의 이유를 입력하세요.' : 'Explain the owner decision for this original work.');
+                            fresh();
+                            if (entered === undefined) return 'cancelled';
+                            if (entered.trim() && entered.length <= 4096) {reason = entered.trim(); break;}
+                            controls.notice(ko ? '4096자 이내의 이유를 입력하세요.' : 'Enter a nonempty reason within 4096 characters.');
+                        }
+                        const policy = {...prior, baseRepairs, conditionalRepairs: conditionalRepairs as 0 | 1, technicalReentries};
+                        const proposed = developmentPolicyText(policy, locale);
+                        const details = `${developmentAllowanceText(original.allowance, id, locale)}\n\n${ko ? '적용할 정책' : 'Proposed policy'}: ${proposed}\n${escapeDisplayControls(reason)}\n\n` +
+                            (ko ? '사용한 횟수와 원본 기록을 보존합니다. 적용 후 실행 재개는 원본 작업에서 별도로 검토합니다.' : 'Spent usage and original records are preserved. Review resumption separately on the original work.');
+                        if (!await confirmAfterWorkReview(title, details, ko ? '변경 검토 완료' : 'Finish policy review', ko ? '정책 적용' : 'Apply policy', fresh)) return 'cancelled';
+                        fresh();
+                        const changed = host.controller.configureChangeDevelopmentAllowance({workId:id,expectedFingerprint:original.fingerprint,reason:reason.trim(),policy});
+                        assertCurrent();
+                        await host.show(title, developmentAllowanceText(changed.developmentAllowance!, id, locale));
+                        return 'completed';
+                    }
                     if (parsed.action === 'result')
                         return reviewChangeResult(host, parsed.workId, target, assertCurrent, { context, explicitId: true });
                     if (parsed.action === 'inspect') {

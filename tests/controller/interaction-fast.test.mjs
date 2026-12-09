@@ -309,7 +309,7 @@ test('author explanation claim cannot release governing hold; exact nonauthor de
         assert.equal(c.interactionCore.impacts(w.workId)[0].data.effectHold, true);
         store.run('INSERT INTO role_launches VALUES(?,?,?,?,?,?,?,?)', 'L-judge', w.workId, run.id, 'adjudicator', w.epoch, 'COMPLETE', 'none', '{}');
         const protocol = { version: 1, summary: 'Independent source-fit', findings: [], assessedScope: [], inputDecisions: [{ inputId: input.input_id, directionRevision: input.revision + 1, impact: 'explanation', reason: 'Read actual raw question', requirementIds: [] }] };
-        assert.throws(() => core.inputDecisions(w.workId, 'L-judge', protocol), /omitted/);
+        assert.throws(() => core.inputDecisions(w.workId, 'L-judge', protocol), /must cover exactly the actual held input domain/);
         assert.equal(c.interactionCore.impacts(w.workId)[0].data.effectHold, true);
         protocol.inputDecisions[0].directionRevision = input.revision;
         core.inputDecisions(w.workId, 'L-judge', protocol);

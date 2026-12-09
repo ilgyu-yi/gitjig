@@ -33,6 +33,10 @@ test('installed owner extends a depleted allowance and resumes the same checked 
         assert.equal(stopped.execution.consumed, stopped.execution.limit);
         assert.equal(stopped.execution.reserved, 0);
         assert.equal(stopped.candidateVersion, null);
+        assert.ok(stopped.nextAction.includes('/work '+id));
+        assert.ok(stopped.nextAction.includes('Extend shared execution allowance'));
+        assert.ok(stopped.nextAction.includes('change resume --work '+id));
+        assert.doesNotMatch(stopped.nextAction, /implementChange/);
         assert.deepEqual(roles, ['planner', 'challenger', 'adjudicator']);
         const original = await cli(['work', 'inspect', '--work', id], 'original-stopped-work');
         const originalRequests = requests.length, originalRuns = original.runs.map(run => run.id);
@@ -49,21 +53,26 @@ test('installed owner extends a depleted allowance and resumes the same checked 
         await terminal('held-resume-extension', [
             {wait:'Model: original', send:resume+'\x1b\r'},
             {wait:'Original work execution allowance exhausted', queries:heldRows, send:'\x1b'},
-            {wait:'INPUT · Project P · Conversation idle', queries:heldRows, send:'\x15'+resume+'\x1b\r'},
+            {wait:'Command cancelled · draft kept', queries:heldRows, send:'\x15'+resume+'\x1b\r'},
             {wait:'Inspect original work and recovery', queries:heldRows, send:'\r'},
             {wait:'Before resuming, choose Extend shared execution allowance', queries:heldRows, send:'Extend shared execution allowance\r'},
             {wait:'Additional execution units', queries:heldRows, send:'8\r'},
             {wait:'Owner reason', queries:heldRows, send:'Authorize implementation and independent verification for the original work\r'},
             {wait:'Review shared allowance change', queries:heldRows, send:'\r'},
             {wait:'Extend execution', queries:heldRows, send:'Add 8 execution\r'},
-            {wait:'Work recovery · #'+id, send:'\x1b'},
-            {wait:'INPUT · Project P · Conversation idle', send:'\x07q'},
+            {wait:'Work recovery · ACTIVE · #'+id, send:'\x1b'},
+            {wait:'INPUT · Project P · Investigation', send:'\x07q'},
         ], 25);
+        const held = await fs.readFile(path.join(root, 'held-resume-extension.json.terminal'), 'utf8');
+        assert.doesNotMatch(held, /implementChange/);
         const extended = await cli(['work', 'inspect', '--work', id], 'extended-original');
         assert.equal(requests.length, originalRequests);
         assert.deepEqual(extended.runs, original.runs);
         assert.equal(extended.allowance.consumed, original.allowance.consumed);
         assert.equal(extended.allowance.limit, original.allowance.limit + 8);
+        const available = await cli(['change', 'inspect', '--work', id], 'extended-original-next-action');
+        assert.ok(available.nextAction.includes('change resume --work '+id));
+        assert.doesNotMatch(available.nextAction, /Extend shared execution allowance|implementChange/);
         const resumedOwner = {assertDraft:'', expectedInputs:6, queries:[
             {sql:'SELECT state,mode,COUNT(*) FROM conversation_inputs GROUP BY state,mode', rows:[['CONSUMED','initial',6]]},
             {sql:'SELECT s.work FROM interaction_view v JOIN conversation_state s ON s.conversation=v.selected', rows:[[null]]},
@@ -103,7 +112,7 @@ test('installed owner extends a depleted allowance and resumes the same checked 
             returnToOwner,
             {wait:'Inspect this work with /result '+id, ...resumedOwner, queries:[...resumedOwner.queries,selectedOwner], send:'/result '+id+'\x1b\r'},
             {wait:'Open result actions', ...resumedOwner, send:'\x1b'},
-            {wait:'INPUT · Project P · Conversation idle', ...resumedOwner, send:'\x07q'},
+            {wait:'INPUT · Project P · Investigation', ...resumedOwner, send:'\x07q'},
         ];
         try {await terminal('explicit-original-resume', steps, 100);}
         finally {setRoleResponseGate(null);}

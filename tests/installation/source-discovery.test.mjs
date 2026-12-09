@@ -126,6 +126,18 @@ test('public offline installed terminal starts EN and KO large-project work and 
    const work=db.prepare('SELECT * FROM works WHERE id=?').get(workId),workData=JSON.parse(work.data);assert.equal(workData.applicationModelBaseline.choice.modelId,'original');assert.equal(workData.applicationModelBaseline.source.kind,'conversation');cid=workData.applicationModelBaseline.source.conversationId;
    assert.equal(db.prepare('SELECT raw FROM sources WHERE id=?').get(work.source).raw,request);
    base=db.prepare('SELECT * FROM change_versions WHERE id=?').get(view.baseVersion);candidate=db.prepare('SELECT * FROM change_versions WHERE id=?').get(view.candidateVersion);
+   const finalInputs=current.requests.map(({body})=>JSON.parse(wireText(body.messages.find(message=>message.role==='user')).split('\n')[1]).context)
+    .filter(context=>context.stage==='review-adjudication');
+   assert.ok(finalInputs.length, 'Final adjudication reached the installed provider boundary');
+   for(const {sourceInventoryInput,sourceInventory} of finalInputs){
+    assert.deepEqual(sourceInventoryInput,{version:1});
+    const fields=['path','sha256','size','mode','effectiveMode'];
+    assert.deepEqual(sourceInventory.fileSampleFields,fields);
+    for(const [side,version] of [['base',base],['candidate',candidate]]){
+     const captured=JSON.parse(version.data).manifest.files;
+     assert.deepEqual(sourceInventory[side+'Sample'],captured.map(file=>fields.map(field=>file[field])));
+    }
+   }
    const catalogue={format:1,version:base.id,side:'base',files:JSON.parse(base.data).manifest.files.map(({path,sha256,size})=>({path,sha256,size}))};
    for(const discovery of current.discoveries){assert.equal(discovery.input.sourceDiscovery.sha256,digest(JSON.stringify(catalogue)));assert.equal(discovery.input.sourceDiscovery.count,99);assert.equal(discovery.input.sourceDiscovery.version,base.id);}
    launches=db.prepare('SELECT * FROM role_launches WHERE work=?').all(workId);const planning=[];

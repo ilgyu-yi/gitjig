@@ -1,5 +1,7 @@
+import {encodeSelectedReviewEvidence,decodeSelectedReviewEvidence,type SelectedReviewTransport} from '../workflow/selected-review-transport.js';
 import { sourceScopeVersion } from '../workflow/source-scope.js';
 import { historicalRoleInputBody } from '../workflow/role-input.js';
+import { readRolePromptAdmission } from '../workflow/role-prompt-admission.js';
 import { parseUniqueJson } from '../workflow/json.js';
 import { readSelectedRoleOutput } from './history.js';
 import { parseRoleOutput } from '../workflow/protocol.js';
@@ -53,6 +55,11 @@ function projectSelectedReviewInner(input: {
     const text = typeof user === 'string' ? user : Array.isArray(user) && user.length === 1 && user[0].type === 'text' ? user[0].text : null;
     const body = typeof text === 'string' ? historicalRoleInputBody(text, 'reviewer') : null;
     const originalContext = body ? (parseUniqueJson(body) as { context?: Record<string, unknown> }).context ?? {} : {};
+    const promptAdmission = readRolePromptAdmission(ld)?.maximumBytes;
+    requireEvidence(promptAdmission === readRolePromptAdmission(originalContext)?.maximumBytes &&
+        promptAdmission === readRolePromptAdmission(bundle.context)?.maximumBytes &&
+        (promptAdmission === undefined || text !== null && Buffer.byteLength(text) <= promptAdmission),
+        'original role prompt resource declaration changed or unavailable');
     const scopeVersion = sourceScopeVersion(ld);
     requireEvidence(scopeVersion === sourceScopeVersion(bundle.context) && scopeVersion === sourceScopeVersion(originalContext) &&
         (scopeVersion !== 2 || body !== null), 'original source scope declaration changed or unavailable');
@@ -83,10 +90,20 @@ export function projectSelectedReview(input: Parameters<typeof projectSelectedRe
         reviewEvidenceHold('malformed selected review/native/scope record');
     }
 }
-export function boundSelectedReviews(binding: string, reviews: ReturnType<typeof projectSelectedReview>[]) {
+type Review = ReturnType<typeof projectSelectedReview>;
+type SelectedEvidence = { version: number; semantics: string; binding: string; reviews: Review[] };
+type EncodedEvidence = ReturnType<typeof encodeSelectedReviewEvidence>;
+export function boundSelectedReviews(binding: string, reviews: Review[]): SelectedEvidence;
+export function boundSelectedReviews(binding: string, reviews: Review[], transport: SelectedReviewTransport | undefined): SelectedEvidence | EncodedEvidence;
+export function boundSelectedReviews(binding: string, reviews: Review[], transport?: SelectedReviewTransport): SelectedEvidence | EncodedEvidence {
     if (reviews.length > REVIEW_EVIDENCE_LIMITS.references)
         reviewEvidenceHold('selected review references exceed64');
     const evidence = { version: 1, semantics: 'Verbatim actual current selected independent reviews; epoch/generation are original producer provenance, not current action authority, a host verdict or automatic repair authority', binding, reviews };
+    if (transport) {
+        const wire = encodeSelectedReviewEvidence(evidence, transport);
+        decodeSelectedReviewEvidence(wire, transport);
+        return wire;
+    }
     if (Buffer.byteLength(JSON.stringify(evidence)) > REVIEW_EVIDENCE_LIMITS.serializedBytes)
         reviewEvidenceHold('complete projection exceeds256KiB');
     return evidence;

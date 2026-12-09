@@ -24,16 +24,16 @@ import {readinessCommands} from '../../dist/ui/readiness-commands.js';
 
 for(const action of ['Cancel goal coordination','Start this goal'])test('goal inspection refuses '+action+' after the reviewed definition changes',async t=>{
  const f=await fixture(t),cid=f.c.createConversation().conversationId;
- const goal=f.c.createGoal({conversationId:cid,objective:'Original reviewed goal',criteria:['Original criterion'],turnLimit:2});
+ const goal=f.c.createGoal({endpoint:'response',conversationId:cid,objective:'Original reviewed goal',criteria:['Original criterion'],turnLimit:2});
  const command=goalCommands({controller:f.c,isCurrent:()=>true,input:async()=>assert.fail('Stale action opened a form'),notice(){},resolve:async()=>assert.fail('Stale action resolved a model'),choose:async()=>{
-  f.c.reviseGoal({goalId:goal.goalId,expectedRevision:goal.revision,objective:'Changed owner goal',criteria:['Changed criterion'],reason:'Independent owner revision'});
+  f.c.reviseGoal({endpoint:'response',goalId:goal.goalId,expectedRevision:goal.revision,objective:'Changed owner goal',criteria:['Changed criterion'],reason:'Independent owner revision'});
   return action;
  }})[0];
  await assert.rejects(command.run('inspect',cid),/Goal changed; reopen/);
  const current=f.c.inspectGoal(goal.goalId);assert.equal(current.objective,'Changed owner goal');assert.notEqual(current.state,'CANCELLED');assert.equal(current.revision,goal.revision+1);assert.equal(current.startedAttempts,0);f.pass();
 });
 test('unchanged goal inspection can cancel the original goal',async t=>{
- const f=await fixture(t),cid=f.c.createConversation().conversationId,goal=f.c.createGoal({conversationId:cid,objective:'Original goal',criteria:['Explicit owner cancellation'],turnLimit:2});
+ const f=await fixture(t),cid=f.c.createConversation().conversationId,goal=f.c.createGoal({endpoint:'response',conversationId:cid,objective:'Original goal',criteria:['Explicit owner cancellation'],turnLimit:2});
  const choices=['More goal options','Cancel goal coordination','End this goal coordination permanently'];
  const result=await goalCommands({controller:f.c,isCurrent:()=>true,input:async()=>assert.fail('Cancellation opened a form'),notice(){},resolve:async()=>assert.fail('Cancellation resolved a model'),choose:async(_title,rows)=>{
   const choice=choices.shift();assert.ok(rows.includes(choice),'Choose only an action actually offered by this screen');return choice;
@@ -458,14 +458,14 @@ test('error recovery offers independent project navigation for attributed holds'
 for(const drift of ['goal','occurrence','other pane']) test('closing a nested goal detects '+drift+' before restoring error recovery',async t=>{
  const f=await fixture(t),cid=f.c.createConversation().conversationId;
  errorLanguage(f.c,cid,'en');
- const goal=f.c.createGoal({conversationId:cid,objective:'Original goal',criteria:['Retain the original recovery choice'],turnLimit:2});
+ const goal=f.c.createGoal({endpoint:'response',conversationId:cid,objective:'Original goal',criteria:['Retain the original recovery choice'],turnLimit:2});
  let snapshot=failurePresentation({message:'Original diagnostic'}),current=true;
  const notices=[];let picks=0;
  const outcome=await errorCommands({controller:f.c,isCurrent:()=>current,assertAvailable(){},failure:()=>snapshot,
   choose:async(_title,rows)=>{assert.equal(++picks,1);return rows.find(row=>row===errorCopy.en.goal);},showReview:async()=>assert.fail('Unexpected details'),notice:text=>notices.push(text),
   execute:async command=>{
    assert.equal(command,'/goal');
-   if(drift==='goal')f.c.reviseGoal({goalId:goal.goalId,expectedRevision:goal.revision,objective:'Updated goal',criteria:['Retained original'],reason:'Independent owner change'});
+   if(drift==='goal')f.c.reviseGoal({endpoint:'response',goalId:goal.goalId,expectedRevision:goal.revision,objective:'Updated goal',criteria:['Retained original'],reason:'Independent owner change'});
    if(drift==='occurrence')snapshot=failurePresentation({message:'New diagnostic'});
    if(drift==='other pane')current=false;
    return 'cancelled';
@@ -700,14 +700,14 @@ for (const scenario of ['cancel', 'apply then cancel', 'stale proof', 'stale rec
 });
 
 test('error command without exception text opens original goal controls with unchanged target and submission',async t=>{
- const f=await fixture(t),cid=f.c.createConversation().conversationId,goal=f.c.createGoal({conversationId:cid,objective:'Retain goal recovery',criteria:['No implicit start'],turnLimit:2}),context={submission:{conversationId:cid,text:'/error',revision:0}};
+ const f=await fixture(t),cid=f.c.createConversation().conversationId,goal=f.c.createGoal({endpoint:'response',conversationId:cid,objective:'Retain goal recovery',criteria:['No implicit start'],turnLimit:2}),context={submission:{conversationId:cid,text:'/error',revision:0}};
  const result=await errorCommands({controller:f.c,isCurrent:()=>true,assertAvailable(){},failure:()=>null,choose:async(_title,rows)=>rows.find(row=>row==='Open goal recovery · /goal'),showReview:async()=>assert.fail('No error detail'),notice(){},execute:async(command,target,ctx)=>{assert.equal(command,'/goal');assert.equal(target,cid);assert.equal(ctx,context);return 'started';}})[0].run('',cid,context);
  assert.equal(result,'started');assert.equal(f.c.inspectGoal(goal.goalId).startedAttempts,0);assert.equal(f.c.store.one('SELECT COUNT(*) n FROM runs').n,0);f.pass();
 });
 
 test('goal recovery refuses a replacement goal even when its revision matches', async t => {
  const f = await fixture(t), cid = f.c.createConversation().conversationId;
- const original = f.c.createGoal({conversationId:cid,objective:'Inspect this goal only',criteria:['No implicit start'],turnLimit:2});
+ const original = f.c.createGoal({endpoint:'response',conversationId:cid,objective:'Inspect this goal only',criteria:['No implicit start'],turnLimit:2});
  let current = original;
  f.c.conversationGoal = () => current;
  const [command] = errorCommands({controller:f.c,isCurrent:()=>true,assertAvailable(){},failure:()=>null,
@@ -995,7 +995,7 @@ for(const locale of ['en','ko']) {
  test('error recovery '+locale+' routes original retained work, input and goal without implicit execution',async t=>{
   const f=await fixture(t),cid=f.c.createConversation().conversationId,copy=errorCopy[locale];errorLanguage(f.c,cid,locale);
   const project=path.join(f.root,'project');await fs.mkdir(project);await f.c.registerProject({id:'P',sourceRoot:project});
-  const work=await f.c.beginChange({projectId:'P',request:'Original retained change'}),goal=f.c.createGoal({conversationId:cid,objective:'Original retained goal',criteria:['No implicit dispatch'],turnLimit:2});
+  const work=await f.c.beginChange({projectId:'P',request:'Original retained change'}),goal=f.c.createGoal({endpoint:'response',conversationId:cid,objective:'Original retained goal',criteria:['No implicit dispatch'],turnLimit:2});
   await f.c.queueConversationInput({conversationId:cid,expectedGeneration:0,text:'Retained request',mode:'idle'});
   const snapshot=failurePresentation({message:'Original failure /work {id} 한국어',workId:work.workId}),context={submission:{conversationId:cid,text:'/error',revision:0}},shown=[],routes=[];
   const before=Object.fromEntries(['works','runs','budgets','conversation_inputs','goals'].map(table=>[table,f.c.store.all('SELECT * FROM '+table+' ORDER BY rowid')]));
@@ -1016,7 +1016,7 @@ for(const locale of ['en','ko']) {
  for(const drift of ['occurrence','language','selection','work','goal'])test('error recovery '+locale+' refuses '+drift+' drift without dispatch',async t=>{
   const f=await fixture(t),cid=f.c.createConversation().conversationId,copy=errorCopy[locale];errorLanguage(f.c,cid,locale);
   const project=path.join(f.root,'project');await fs.mkdir(project);await f.c.registerProject({id:'P',sourceRoot:project});
-  const work=await f.c.beginChange({projectId:'P',request:'Retain work epoch'}),goal=f.c.createGoal({conversationId:cid,objective:'Retain goal revision',criteria:['No implicit start'],turnLimit:2});
+  const work=await f.c.beginChange({projectId:'P',request:'Retain work epoch'}),goal=f.c.createGoal({endpoint:'response',conversationId:cid,objective:'Retain goal revision',criteria:['No implicit start'],turnLimit:2});
   const originalRuns=f.c.store.all('SELECT * FROM runs ORDER BY rowid');
   let snapshot=failurePresentation({message:'Identical retained failure',workId:work.workId}),selected=true;const notices=[];
   const h={controller:f.c,isCurrent:()=>selected,assertAvailable(){},failure:()=>snapshot,choose:async()=>{
@@ -1024,7 +1024,7 @@ for(const locale of ['en','ko']) {
    if(drift==='language')errorLanguage(f.c,cid,locale==='en'?'ko':'en');
    if(drift==='selection')selected=false;
    if(drift==='work')await f.c.cancelWork({workId:work.workId,expectedEpoch:f.c.inspectWork(work.workId).epoch});
-   if(drift==='goal')f.c.reviseGoal({goalId:goal.goalId,expectedRevision:goal.revision,objective:'Revised goal',criteria:['Updated owner criteria'],reason:'Independent owner change'});
+   if(drift==='goal')f.c.reviseGoal({endpoint:'response',goalId:goal.goalId,expectedRevision:goal.revision,objective:'Revised goal',criteria:['Updated owner criteria'],reason:'Independent owner change'});
    return drift==='work'?copy.work(work.workId):drift==='goal'?copy.goal:copy.ready;
   },showReview:async()=>assert.fail('Stale details opened'),notice:text=>notices.push(text),execute:async()=>assert.fail('Stale recovery dispatched')};
   const result=errorCommands(h)[0].run('',cid);

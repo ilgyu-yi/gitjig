@@ -19,7 +19,7 @@ async function source(t, locale, {withGoal = false} = {}) {
     const cid = f.c.createConversation().conversationId;
     f.c.setConversationLanguage({conversationId: cid, expectedGeneration: 0, expectedRevision: 0, replyLanguage: locale});
     f.c.setDraft({conversationId: cid, expectedRevision: 0, text: draft});
-    const goal = withGoal ? f.c.createGoal({
+    const goal = withGoal ? f.c.createGoal({endpoint:'response',
         conversationId: cid, objective: 'Keep the original objective', criteria: ['Keep the original project scope'], turnLimit: 2,
     }) : undefined;
     await f.c.close();

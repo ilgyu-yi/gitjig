@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { temporaryDirectory } from '../helpers/temporary-directory.mjs';
 import { installedQualification } from './qualification-sidecar.mjs';
-import { copyEffectFixture, installedFixtureIO } from './normal-installed-fixtures.mjs';
+import { copyEffectFixture, copyHostedFixtures, installedFixtureIO } from './normal-installed-fixtures.mjs';
 
 test('qualification sidecars stay outside the checkout and retain their module type', async t => {
     const harness = await temporaryDirectory('qualification-relocation');
@@ -50,5 +50,25 @@ test('installed drivers share a reviewed relocation of the report producer and i
     }
     finally {
         await fs.rm(root, { recursive: true, force: true });
+    }
+});
+
+test('both installed integration lanes apply their reviewed hosted-fixture adaptations', async t => {
+    const root = await temporaryDirectory('relocated-hosted-fixtures'), payload = path.join(root, 'payload');
+    await fs.mkdir(payload);
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const sidecar = installedQualification(payload);
+    t.after(() => fs.rm(sidecar.record.root, { recursive: true, force: true }));
+    for (const lane of ['integration', 'agent-integration']) {
+        const output = path.join(root, lane), originals = {}, generated = {}, substitutions = [];
+        await copyHostedFixtures(installedFixtureIO({ lane, root: output, originals, generated, substitutions }), {
+            payload, home: path.join(root, 'home'), projectId: 'OWNED', repository: 'reviewed', repositoryId: 99, repositoryNodeId: 'REVIEWED_NODE',
+        });
+        assert.deepEqual(Object.keys(generated).sort(),
+            ['current-verification-fixture.mjs', 'effect-fixture.mjs', 'hosted-core-fixture.mjs', 'hosted-integration-fixture.mjs']);
+        const native = await fs.readFile(path.join(output, 'hosted-integration-fixture.mjs'), 'utf8');
+        assert.ok(!native.includes('owner/repo'));
+        assert.ok(native.includes('owner/reviewed'));
+        assert.ok(native.includes('REVIEWED_NODE'));
     }
 });

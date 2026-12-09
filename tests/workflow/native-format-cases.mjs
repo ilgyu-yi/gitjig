@@ -52,7 +52,16 @@ const originalFraming=new URL('../../dist/workflow/role-framing.js',import.meta.
 fs.writeFileSync(framingShim,`import {roleFraming as original,nativeRoleFraming as native} from ${JSON.stringify(originalFraming)};export * from ${JSON.stringify(originalFraming)};
 function defect(value){const key=globalThis.__nativeFormatRootDefect;if(!key)return value;const schema={...value.schema,[key]:[{type:'object'}]};return {...value,schema,...(value.intent?{intent:{...value.intent,schema}}:{})};}
 export function roleFraming(...args){return defect(original(...args));}
-export function nativeRoleFraming(role,bundle,id,turns,carrier,requests){let value=defect(native(role,bundle,id,turns,globalThis.__nativeRoleCarrier??carrier,requests));if(globalThis.__nativeCapturePolicy)value={...value,intent:{...value.intent,binding:{...value.intent.binding,nativeEvidencePolicy:globalThis.__nativeCapturePolicy}}};globalThis.__nativeFramingCalls?.push({role,id,version:value.intent.version,prompt:value.prompt,systemPrompt:value.systemPrompt,schema:JSON.stringify(value.schema),inputDigest:value.intent.binding.inputDigest});return value;}`,{mode:0o600});
+export function nativeRoleFraming(role,bundle,id,turns,carrier,requests){
+    let value=defect(native(role,bundle,id,turns,globalThis.__nativeRoleCarrier??carrier,requests));
+    if(role==='planner'&&globalThis.__nativePlannerSchema){
+        const schema=globalThis.__nativePlannerSchema(value.schema);
+        value={...value,schema,intent:{...value.intent,schema}};
+    }
+    if(globalThis.__nativeCapturePolicy)value={...value,intent:{...value.intent,binding:{...value.intent.binding,nativeEvidencePolicy:globalThis.__nativeCapturePolicy}}};
+    globalThis.__nativeFramingCalls?.push({role,id,version:value.intent.version,prompt:value.prompt,systemPrompt:value.systemPrompt,schema:JSON.stringify(value.schema),inputDigest:value.intent.binding.inputDigest});
+    return value;
+}`,{mode:0o600});
 registerHooks({resolve(s,c,n){if(s.endsWith('/role-framing.js')&&(c.parentURL?.endsWith('/dist/controller/change-core.js')||c.parentURL?.endsWith('/dist/workflow/adapter.js')))return {url:pathToFileURL(framingShim).href,shortCircuit:true};return n(s,c);}});
 // Abort only the owned role execution to exercise deadline-shaped recovery;
 // leave the parent work active and keep the original dispatch/capture path.
@@ -154,8 +163,13 @@ const value={version:1,summary:'Original native formatter value',findings:[],ass
 const body={requirements:[{id:'R1',text:'Preserve controlled source',source:'S'}],contracts:'Controlled exact producer protocol.',context:{stage:'fresh-review'},sources:[],requiredScope:[]};
 const noTool=()=>assert.fail('No project execution in native-format producer controls');
 const operations={workspaceRoot:project,validatePath:p=>{const absolute=path.resolve(project,p);assert.ok(absolute===project||absolute.startsWith(project+path.sep));return absolute;},exec:noTool,readFile:noTool,writeFile:noTool,mkdir:noTool,access:noTool};
+function copyPrivateApplication(source, destination) {
+    const originalMask=process.umask(0o077);
+    try { fs.cpSync(source,destination,{recursive:true}); }
+    finally { process.umask(originalMask); }
+}
 const initialHome=path.join(root,'initial-application');
-fs.cpSync(appHome,initialHome,{recursive:true});
+copyPrivateApplication(appHome,initialHome);
 let previousCase, caseNumber=0, retainedFailure=false;
 beforeEach(t=>{
     const previous=previousCase, previousNumber=caseNumber++;
@@ -175,7 +189,7 @@ beforeEach(t=>{
         }
         // The SDK pins these storage paths. Reopen within a case still uses
         // that case's actual retained database, histories and artifacts.
-        fs.cpSync(initialHome,appHome,{recursive:true});
+        copyPrivateApplication(initialHome,appHome);
         launches.length=0;
         scopes.length=0;
         selectedScenario=undefined;
@@ -2879,8 +2893,23 @@ after(async()=>{
 
 function preserveExportPlan(){return {intent:'Preserve export2',requirements:[{id:'R1',text:'Preserve export2',source:'owner-request'}],approach:'Retain existing export',simplerAlternative:'No source edit',factualSources:['base:consumer.cjs'],ambiguities:[],verification:{checks:[{id:'value',guaranteeIds:['R1'],command:'node consumer.cjs',assertions:['two'],timeoutMs:1000,fixturePaths:['consumer.cjs'],expectationPaths:[],cases:['healthy','adverse'].map(kind=>({id:kind,kind,guaranteeIds:['R1'],derivation:'Controlled fixture case declaration',consumerPaths:['consumer.cjs'],input:{literalUtf8:kind,fixturePaths:[]},expected:{kind:'return',value:'2'}}))}],strategies:[{requirementId:'R1',kind:'consumer-cases',checkIds:['value']}],requiredPaths:['consumer.cjs'],reviewRoles:[{key:'independent',kind:'reviewer',purpose:'Assess original export and actual evidence',requiredPaths:['consumer.cjs']}]}};}
 
-for(const failedRole of ['challenger','adjudicator'])check('original Controller retains native formatter planning prefix after '+failedRole+' failure',async t=>{
+for(const [failedRole,schemaKind] of [
+    ['challenger','current'],['adjudicator','current'],
+    ['adjudicator','legacy timeout'],['adjudicator','unrecognized schema'],
+    ['adjudicator','value beyond legacy timeout'],
+])check('original Controller checks native formatter planning prefix after '+failedRole+' failure with '+schemaKind,async t=>{
     useFormatterFixture(t); // Seed the actual retained v1 request; resume below uses the current default.
+    if (schemaKind!=='current') {
+        globalThis.__nativePlannerSchema = current => {
+            const schema=structuredClone(current);
+            const timeout=schema.properties.plan.properties.verification.properties.checks.items.properties.timeoutMs;
+            assert.equal(timeout.maximum,2147483647);
+            timeout.maximum=300000;
+            if(schemaKind==='unrecognized schema')timeout.minimum=2;
+            return schema;
+        };
+        t.after(()=>{delete globalThis.__nativePlannerSchema;});
+    }
     const c=await initializeController({installationHome:appHome,runtimeProfile:{dockerBinary:'/usr/bin/false',dockerContext:'NEVER_DISPATCH',image:'sha256:'+'0'.repeat(64)}});
     t.after(()=>c.close());
     const source=path.join(root,'prefix-project-'+randomUUID()),projectId='prefix-'+randomUUID();fs.mkdirSync(source,{mode:0o700});fs.writeFileSync(path.join(source,'consumer.cjs'),'module.exports=2;\n');
@@ -2890,7 +2919,10 @@ for(const failedRole of ['challenger','adjudicator'])check('original Controller 
         const frame=launch.frames.find(f=>f.type==='user'),content=frame.message.content,text=typeof content==='string'?content:content.filter(b=>b.type==='text').map(b=>b.text).join('');
         const input=JSON.parse(text.split('\n').find(line=>line.startsWith('{"requirements":'))),role=input.context.stage==='planning'?'planner':input.context.stage==='planning-challenge'?'challenger':'adjudicator';
         calls.push({mode,role});const output={...value,assessedScope:input.requiredScope};
-        if(role==='planner')output.plan=preserveExportPlan();
+        if(role==='planner') {
+            output.plan=preserveExportPlan();
+            if(mode==='fail'&&schemaKind==='value beyond legacy timeout')output.plan.verification.checks[0].timeoutMs=300001;
+        }
         if(role==='challenger')output.alternatives=['Retain existing export'];
         if(role==='adjudicator'){output.planAccepted=false;output.decisions=[];}
         if(mode==='fail'&&role===failedRole)output.unexpected='Controlled original formatter refusal';
@@ -2901,9 +2933,12 @@ for(const failedRole of ['challenger','adjudicator'])check('original Controller 
     const first=await c.planChange({workId,model});assert.equal(first.phase,'BLOCKED');
     const original=c.store.all('SELECT * FROM role_launches WHERE work=? ORDER BY rowid',workId),p=original.find(l=>l.role==='planner');assert.equal(p.status,'COMPLETE',JSON.stringify(first.blocked));
     const output=c.store.one('SELECT * FROM role_outputs WHERE launch=?',p.id);assert.ok(JSON.parse(output.data).nativeSource);const initial=JSON.parse(p.data).inputScope;
-    delete globalThis.__nativeRoleCarrier;mode='resume';const next=await c.driveChange({workId,model,maximumSteps:1});
-    assert.deepEqual(calls.filter(call=>call.mode==='resume').map(call=>call.role),failedRole==='challenger'?['challenger','adjudicator']:['adjudicator'],JSON.stringify(next.blocked));
-    assert.equal(next.execution.consumed-first.execution.consumed,failedRole==='challenger'?2:1);assert.equal(next.planVersion,null);assert.equal(next.phase,'BLOCKED');
+    delete globalThis.__nativeRoleCarrier;delete globalThis.__nativePlannerSchema;
+    mode='resume';const next=await c.driveChange({workId,model,maximumSteps:1});
+    const expectedRoles = ['unrecognized schema','value beyond legacy timeout'].includes(schemaKind) ? ['planner','challenger','adjudicator'] :
+        failedRole==='challenger' ? ['challenger','adjudicator'] : ['adjudicator'];
+    assert.deepEqual(calls.filter(call=>call.mode==='resume').map(call=>call.role),expectedRoles,JSON.stringify(next.blocked));
+    assert.equal(next.execution.consumed-first.execution.consumed,expectedRoles.length);assert.equal(next.planVersion,null);assert.equal(next.phase,'BLOCKED');
     assert.deepEqual(c.store.one('SELECT * FROM role_outputs WHERE id=?',output.id),output);assert.deepEqual(JSON.parse(c.store.one('SELECT data FROM role_launches WHERE id=?',p.id).data).inputScope,initial);
     for(const l of c.store.all('SELECT * FROM role_launches WHERE work=?',workId)){const run=c.store.one('SELECT * FROM runs WHERE id=?',l.run);assert.equal(run.phase,'SETTLED');assert.equal(JSON.parse(run.data).cleanup,'removed');}
 });

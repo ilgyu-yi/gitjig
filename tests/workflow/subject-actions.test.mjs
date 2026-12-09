@@ -7,7 +7,7 @@ import {roleFraming} from '../../dist/workflow/role-framing.js';
 import {presentMetadataIdentities,restoreMetadataIdentities,metadataIdentityFootprint} from '../../dist/workflow/metadata-identities.js';
 import {readFixtureMetadataContext} from './current-verification-fixture.mjs';
 import {roleRecipeGuidance} from './role-recipe-guidance.mjs';
-import {roleOutputSchema} from '../../dist/workflow/role-output-shape.js';
+import {legacyCheckTimeoutSchema,roleOutputSchema} from '../../dist/workflow/role-output-shape.js';
 import {parseRoleOutput, MAX_FINAL_BYTES} from '../../dist/workflow/protocol.js';
 const refs={version:3,occurrenceIds:['F0','F1','D'],diagnosisOccurrenceIds:['D'],pendingOrdinaryIndexes:[0,1],blockingOrdinaryIndexes:[0,1],retentionChoices:[{occurrenceId:'D',dispositionId:'OLD-D',sha256:'a'.repeat(64)}]};
 const constraints={decisionReferences:refs,decisionCarry:{version:2},diagnosisEligibility:{version:1,receiptHash:'b'.repeat(64),eligible:[]}};
@@ -174,7 +174,8 @@ test('captured v1 response, schema, input and role guidance retain their origina
  const hash=value=>createHash('sha256').update(typeof value==='string'?value:JSON.stringify(value)).digest('hex');
  for(const [stage,expected]of Object.entries(gold)){
   const context=prepareSubjectActionInput('adjudicator',inputContext(stage)),f=roleFraming('adjudicator',{requirements:[],contracts:'Original criteria',sources:[],requiredScope:[],context},true);
-  assert.deepEqual([subjectActionResponseHash(context.subjectActionsProfile,refs),hash(f.schema),hash(f.prompt),
+  assert.equal(f.schema.properties.acceptedPlan.properties.verification.properties.checks.items.properties.timeoutMs.maximum,2147483647);
+  assert.deepEqual([subjectActionResponseHash(context.subjectActionsProfile,refs),hash(legacyCheckTimeoutSchema(f.schema)),hash(f.prompt),
    hash(roleRecipeGuidance(f.systemPrompt,stage==='planning-adjudication'))],expected);
  }
 });

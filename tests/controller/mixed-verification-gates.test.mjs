@@ -31,7 +31,10 @@ test('public implementation requests original base observation before any editin
  const view=await f.c.implementChange({workId:f.id,model});assert.equal(view.phase,'BLOCKED');assert.match(view.blocked.join(),/original baseline observation unavailable/);assert.deepEqual(observations,[{work:f.id,id:'base-check',target:f.base,purpose:'baseline'}]);assert.equal(authors,0);assert.deepEqual(ledger(f),before);assert.equal(view.candidateVersion,null);assert.equal(await fs.readFile(path.join(f.source,'consumer.cjs'),'utf8'),'module.exports=1;\n');f.pass();
 });
 test('direct editing-role admission cannot bypass a missing original baseline witness',async t=>{
- const f=await world(t),before=ledger(f);await assert.rejects(f.c.changeCore.role({workId:f.id,model},'repairer',{},true),/Editing refused before/);assert.deepEqual(ledger(f),before);f.pass();
+ const f=await world(t),before=ledger(f);
+ const context={stage:'substantive-repair',acceptedPlan:f.plan,openObligations:[]};
+ await assert.rejects(f.c.changeCore.role({workId:f.id,model},'repairer',context,true),/Editing refused before/);
+ assert.deepEqual(ledger(f),before);f.pass();
 });
 test('an existing unqualified editing history is held rather than backfilled by a later baseline execution',async t=>{
  const f=await world(t),run=f.s.one('SELECT id FROM runs WHERE work=?',f.id).id;f.s.run('INSERT INTO role_launches VALUES(?,?,?,?,?,?,?,?)','controlled-historical-author',f.id,run,'implementer',1,'UNUSABLE','none',JSON.stringify({stage:'implementation',unqualifiedControlledHistory:true}));let observations=0;f.c.changeCore.executeCheck=async()=>{observations++;throw Error('No retrospective observation')};const before=ledger(f),view=await f.c.implementChange({workId:f.id,model});assert.equal(observations,0);assert.match(view.blocked.join(),/historical editing cannot be retroactively/);assert.deepEqual(ledger(f),before);f.pass();
@@ -266,7 +269,9 @@ test('retained missing immutable BASE oracle requests replanning without dispatc
  const plan=mixedPlan();plan.verification.checks.find(check=>check.id==='base-check').expectationPaths=['future-base-checker.cjs'];
  const f=await world(t,plan,{...initialVerificationProfile,version:4}),before=ledger(f);
  const view=await f.c.implementChange({workId:f.id,model});
- assert.equal(view.phase,'BLOCKED');assert.match(view.nextAction,/Inspect original planning blockers/);
+ assert.equal(view.phase,'BLOCKED');assert.match(view.nextAction,/Inspect the original planning blockers/);
+ assert.ok(view.nextAction.includes(`change inspect --work ${f.id}`));
+ assert.ok(view.nextAction.includes(`change resume --work ${f.id}`));
  const retained=JSON.parse(f.s.one('SELECT data FROM change_state WHERE work=?',f.id).data);assert.equal(retained.nextAction,'planChange');assert.equal(retained.resumeStage,'plan');
  assert.match(view.blocked.join(),/original immutable BASE.*independently replan/);
  assert.equal(view.candidateVersion,null);assert.deepEqual(ledger(f),before);

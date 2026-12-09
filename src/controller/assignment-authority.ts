@@ -10,7 +10,7 @@ import type { Delegation } from './coordination.js';
 import { hash } from './change-files.js';
 import { workFamilyUnsettled } from './work-recovery.js';
 import { sameNativeIdentity } from './native-identity.js';
-import { coordinationBytes } from './conversation-results.js';
+import { coordinationBytes } from './coordination-limits.js';
 import { parseUniqueJson } from '../workflow/json.js';
 const bounded = (column: string, max: number) => `CASE WHEN length(CAST(${column} AS BLOB))<=${max} THEN ${column} ELSE NULL END`;
 const object = (raw: string, unique = false) => {

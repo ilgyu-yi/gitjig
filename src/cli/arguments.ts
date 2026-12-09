@@ -8,7 +8,7 @@ export interface Invocation {
 }
 const commandsWithoutStartup = new Set([
     'project list', 'conversation list', 'conversation inspect', 'work inspect',
-    'change inspect', 'change list', 'change activate',
+    'change inspect', 'change list', 'change activate', 'change allowance', 'change configure-allowance',
     'local inspect', 'local protection', 'local git', 'local conventions', 'local configure',
     'local prepare', 'local evidence', 'local candidate', 'local audit', 'local candidates', 'local candidate-check',
     'repo track', 'repo parent', 'repo refresh', 'repo resources', 'repo contributions', 'repo summary',
@@ -119,6 +119,8 @@ const routes: Record<string, readonly string[]> = {
     'change list': ['home', 'project', 'limit', 'before'],
     'change refresh-criteria': ['home', 'work', 'reason', 'epoch'],
     'change extend-resolution': ['home', 'work', 'units', 'reason'],
+    'change allowance': ['home', 'work'],
+    'change configure-allowance': ['home', 'work', 'fingerprint', 'reason', 'base-repairs', 'conditional-repairs', 'technical-reentries'],
     'effect register-target': ['home', 'target-profile', 'credential-profile', 'git-binary', 'git-timeout-ms', 'git-output-bytes'],
     'effect delegate-integration': ['home', 'work', 'target', 'operation-limit', 'scope', 'mode'],
     'effect prepare-integration': ['home', 'work', 'target', 'operation', 'model-profile', 'credential-profile', 'git-binary', 'git-timeout-ms', 'git-output-bytes', 'docker-binary', 'docker-context', 'image'],
@@ -339,6 +341,11 @@ Complete command reference:
   change refresh-criteria --home PATH --work W --reason TEXT [--epoch N]
     Explicit owned criteria re-entry; keeps old evidence and requires new planning/checks/review.
   change extend-resolution --home PATH --work W --units N --reason TEXT
+    Additional legacy review-role reservations, not development cycles. Does not resume work.
+  change allowance --home PATH --work W
+    Inspect development cycles, repair allowance, retained diagnosis and policy fingerprint without model execution.
+  change configure-allowance --home PATH --work W --fingerprint HASH --reason TEXT --base-repairs N --conditional-repairs 0|1 --technical-reentries N
+    Explicit owner policy on settled original work under current rules; retains spent usage. Does not resume work.
   effect register-target --home PATH --target-profile FILE [--credential-profile FILE] GIT
   effect delegate-integration --home PATH --work W --target T --operation-limit N [--scope work|delegation-lineage] [--mode ordinary|owner-override]
   effect prepare-integration --home PATH --work W --target T [--operation O] [--model-profile FILE] [--credential-profile FILE] GIT RUNTIME

@@ -1,4 +1,5 @@
 import { consumedWaitProof } from './consumed-wait.js';
+import {operationalDefaults, wholeNumber} from '../app/operational-limits.js';
 import { isDeepStrictEqual } from 'node:util';
 import type { Store } from './store.js';
 import { hash } from './change-files.js';
@@ -6,8 +7,10 @@ import { ControllerError } from './types.js';
 import { ordinaryRunCensus, unsettledLineageRun } from './run-census.js';
 // New conversational families must leave room for governed planning, checks and review.
 // Retained and explicitly selected allowances are never migrated by this default.
-export const defaultConversationExecutionLimit = 1000;
-export const defaultConversationResolutionLimit = 8;
+export const defaultConversationExecutionLimit = () => operationalDefaults.workExecution;
+// Resolution is a redundant technical rail for new families: every such role
+// also reserves execution. Owner episodes supply the meaningful change limit.
+export const defaultConversationResolutionLimit = defaultConversationExecutionLimit;
 /** Retained work states that cannot establish execution settlement. */
 export function isWorkSettlementUnconfirmed(state: string): boolean {
     return state === 'UNKNOWN' || state === 'QUARANTINED';
@@ -152,8 +155,8 @@ export function assertAllowanceExtension(s: Store, expected: WorkAllowanceSnapsh
     const budget = current[kind];
     if (kind === 'resolution' && !current.governed)
         throw Error('This work has no governed resolution allowance');
-    if (!Number.isSafeInteger(additional) || additional < 1 || additional > 100 || !Number.isSafeInteger(budget.limit + additional))
-        throw Error('Extension requires 1..100 units and a safe finite resulting limit');
+    if (!wholeNumber(additional) || !Number.isSafeInteger(budget.limit + additional))
+        throw Error('Extension requires positive whole units and a safe finite resulting limit');
     if (unsettled(current.lineageRoot))
         throw Error('Shared work is active or cleanup is unsettled; stop/join and reconcile the original work before extending');
 }

@@ -1,4 +1,8 @@
+import {capturedRoleConstraints,parseCapturedRoleOutput} from '../workflow/captured-role-output.js';
+import {operationalDefaults} from '../app/operational-limits.js';
+import { captureRolePromptAdmission, readRolePromptAdmission } from '../workflow/role-prompt-admission.js';
 import { isPlanningGrammar } from '../workflow/types.js';
+import { changeNextAction, changeBlockerText } from './change-next-action.js';
 import { folderCopyCompatibility } from './folder-copy-compatibility.js';
 import {expandNativeTransport} from '../workflow/native-transport.js';
 import { capturePlanningRepair, changedPlanningRepairHash, isVerificationPlanRepair, planningRepairProfile, verificationCaseAdditions, type PlanningRepairProfile } from '../workflow/planning-repair.js';
@@ -6,6 +10,9 @@ import { captureScopeAmendment, scopeAmendmentProfile, scopeStrategyDigest, vali
 import { planningDomainFootprint, restorePlanningDomains } from '../workflow/planning-domains.js';
 import {consumerControlInputConflict,fixedCheckInputRoles,pendingCheckForAmendment,verificationStrategyLeaves,verificationStrategySupported} from '../workflow/verification-strategy.js';
 import { assessedLineCount, sourceScopeVersion } from '../workflow/source-scope.js';
+import { sourceInventoryFileSampleLimit, sourceInventoryInput } from '../workflow/source-inventory.js';
+import { prepareSourceDelivery, assertSourceDeliveryHeaders, validateSourceDelivery, mandatoryDeferredSourceContent, sourcePromptInput, deferSourcePrompt } from '../workflow/source-delivery.js';
+import { authenticateSourceDeliveryArtifact } from './source-delivery-evidence.js';
 import { producerEvidence, type ProducerEvidenceView } from './producer-evidence.js';
 import { historicalProvenanceInputId, historicalProvenanceManifest, prepareHistoricalProvenance } from '../workflow/historical-provenance.js';
 import { retainedDispositionRequests, equivalenceAccounting, assertResolvedEquivalenceEvidence, captureCurrentPendingSubjects, assertCurrentPendingAccounting } from '../workflow/adjudication-accounting.js';
@@ -14,23 +21,31 @@ import { qualifyInitialInlineBaseSource } from './initial-base-source.js';
 import { buildDispositionHistory, relevantObligationStates, prepareLatestDispositions, latestDispositionFootprint } from '../workflow/disposition-history.js';
 import { historicalPlanInputId, prepareHistoricalPlans, historicalRequirementsInput, restoreHistoricalRequirements } from '../workflow/historical-plans.js';
 import { roleInputEvidenceManifests, type RoleInputEvidenceSnapshot } from '../workflow/role-input-evidence.js';
-import { criteriaOperatingProfile, freshCriteriaDeliveryVersion, prepareCriteriaDelivery, resolveCriteriaDelivery, workflowCriteriaManifest, type CriteriaDeliveryView, type CriteriaDefinition } from '../workflow/criteria-delivery.js';
+import { criteriaOperatingProfile, freshCriteriaDeliveryVersion, prepareCriteriaDelivery, resolveCriteriaDelivery, workflowCriteriaManifest, historicalOriginalCriteriaManifest, type CriteriaDeliveryView, type CriteriaDefinition } from '../workflow/criteria-delivery.js';
 import { restoreFindingBodies, findingBodyFootprint } from '../workflow/finding-body-presentation.js';
 import { metadataIdentityInput, metadataIdentityFootprint, restoreMetadataIdentities } from '../workflow/metadata-identities.js';
+import { selectedReviewEvidenceFootprint, readSelectedReviewEvidence, readSelectedReviewTransport } from '../workflow/selected-review-transport.js';
 import { adjudicationSubjectActions, prepareSubjectActionInput, subjectActionFootprint, subjectActionInputVersion } from '../workflow/subject-actions.js';
 import { nativeAdministrativeScopeView } from './scope-projection.js';
 import { projectHistoricalCensus } from './historical-census.js';
-import { roleFraming, nativeRoleFraming } from '../workflow/role-framing.js';
+import { roleFraming, nativeRoleFraming, RolePromptSizeError } from '../workflow/role-framing.js';
+import { legacyCheckTimeoutMaximum, legacyCheckTimeoutSchema } from '../workflow/role-output-shape.js';
 import { reviewResolutionInput, sourceFitAuthorityIssue, sourceFitInput, sourceFitReferencesInput } from '../workflow/role-input.js';
 import { ModelContextBudgetError, modelContextFailureCode, type ModelContextFailureCode } from '../pi/context-budget-error.js';
 import { captureCriteriaRefreshFailure } from './original-wait-outcome.js';
 import { captureCriteriaResume } from './assignment-authority.js';
 import { softwareEvidenceIdentity } from './effect-types.js';
-import { assertVerificationScopeFeasible, finiteVerificationSupport, manifestScopeComparison, validateScopeManifest, verificationSourcePaths, type ScopeStrategy, type ScopeViolationSample } from './verification-strategies.js';
+import { retainedBaselineProjection, assertExactRetainedBaseline, assertVerificationScopeFeasible, finiteVerificationSupport, manifestScopeComparison, validateScopeManifest, verificationSourcePaths, type ScopeStrategy, type ScopeViolationSample } from './verification-strategies.js';
 import { createResultChangesReader, recordedCheckProduction, resultEntries } from './change-result.js';
-import { defaultConversationExecutionLimit, defaultConversationResolutionLimit, workCleanupUnconfirmed } from './work-recovery.js';
+import { defaultConversationExecutionLimit, workCleanupUnconfirmed, workFamilyUnsettled } from './work-recovery.js';
 import { nextChangeStage, changeStageRoles, roleUsesResolutionAllowance, rolePreparesCandidate } from './change-stage.js';
-import { assertSupportedRoleProfile, captureDecisionCarry, adjudicationDecisionReferences, planningDecisionCarry, historicalRoleInputBody, planningProposalApproval as readProposalApproval, planningVerificationProfile as readPlanningVerificationProfile, requirementSourceIds as readRequirementSourceIds } from '../workflow/role-input.js';
+import { assertDevelopmentPolicyPreservesUsage, configuredDevelopmentPolicy, developmentPolicy, developmentState, developmentUsage,
+    evaluateDevelopmentAdmission, initialDevelopmentState, minimumDevelopmentCeilings, reserveDevelopmentEpisode,
+    type DevelopmentPolicy, type DevelopmentState, type DevelopmentProgressProof, type DevelopmentAllowanceView } from './development-allowance.js';
+import {sealHistoricalBaselineInput,captureHistoricalBaselineInput,captureHistoricalBaselineDecision} from '../workflow/historical-baseline.js';
+import {historicalBaselineInput as readHistoricalBaselineInput} from '../workflow/role-input.js';
+import type {HistoricalBaselineInput,HistoricalBaselinePlanningTuple} from '../workflow/types.js';
+import { assertSupportedRoleProfile, captureDecisionCarry, adjudicationDecisionReferences, planningDecisionCarry, planningProposalApproval as readProposalApproval, planningVerificationProfile as readPlanningVerificationProfile, requirementSourceIds as readRequirementSourceIds } from '../workflow/role-input.js';
 import { ownerRootActivation } from './owner-activation.js';
 import { captureApplicationModelOperation, captureWorkModelBaseline, subjectRoleModel, assertOrdinaryEffectSource, type ApplicationModelOperation, type ApplicationRoleModelRequest, type WorkModelBaseline } from './application-model.js';
 import type { PiModelSelection } from '../pi/session.js';
@@ -42,7 +57,7 @@ import { assertCheckHasProgram, buildAssertionRoster, consumerControlExpectsPass
 import { projectProtection, scopeProtection } from './protection.js';
 import { rolePresentationStage, type CapacityRequest, type CapacityLease, type NativeIdentity, type NativeLifecycle } from './interaction-types.js';
 import fs from 'node:fs/promises';
-import { lstatSync, realpathSync, constants } from 'node:fs';
+import { lstatSync, realpathSync, constants, openSync, fstatSync, readSync, closeSync } from 'node:fs';
 import { parseCheckOutput, parseRoleOutput, assertApprovedProposal, implementationCarryProposals, assertFindingCore, assertFinding, assertDispositionEvidence, dispositionAccountingState } from '../workflow/protocol.js';
 import { rawFindings } from './raw-findings.js';
 import { roleMaterialFindings, nativeTextFindingProjection, settledFormatterPrefixWithoutFindings, type NativeTextFindingRegion, type RoleMaterialProfile } from './role-material-findings.js';
@@ -55,7 +70,7 @@ import { createScope, type ContainerScope } from '../execution/container-scope.j
 import { validateManifest, type Manifest } from './capture.js';
 import { privateDirectory, privateFile, inside } from './ownership.js';
 import { hash, effective, freeze, materialize, delta, sources, safePath } from './change-files.js';
-import { nativeCheckpoint, readNativeHistorySnapshot, readNativeHistoryWitness, nativeHistoryIdentity, readNativeCheckpointEntries, readSelectedRoleOutput } from './history.js';
+import { nativeCheckpoint, readNativeHistorySnapshot, readNativeHistoryWitness, nativeHistoryIdentity, readExpandedNativeCheckpointEntries, readSelectedRoleInitialInput, readSelectedRoleOutput } from './history.js';
 import { nativeRoleEntries, nativeRoleMaterial, nativeRoleIntentReceipt, nativeRoleSourceMaterialId, unownedNativeSelector, readUnownedNativeMaterial, readUnownedNativeMaterials, readHistoricalFormatterAttempt, readHistoricalSubmissionAttempt, readReceivedSubmissionArguments, readRejectedSubmissionAttempt, readRejectedFormatterAttempt, readTerminatedFormatterPrefix, readStoppedSubmissionPrefix, type NativeRoleIntentReceipt, type NativeRoleSource } from '../workflow/native-role-output.js';
 import { assertNativeResponseSchema, structuredOutputContext } from '../pi/structured-output.js';
 import { projectSelectedReview, boundSelectedReviews, reviewEvidenceHold, REVIEW_EVIDENCE_LIMITS } from './selected-review-evidence.js';
@@ -67,8 +82,8 @@ import { defaultRoleBounds, nativeRoleTurnLimit, roleRequestLimit } from '../wor
 import type { BeginChangeOptions, ChangeOperation, CheckChangeOperation, ChangeView, DriveChangeOptions, ChangeResultOptions, ChangeResultView, VerificationEvidenceView, PlanningFailureView, AssignmentAllowanceHold, AssignmentOwnerAction, WorkflowCriteriaHold } from './change-types.js';
 import type { Role, RoleResult, RoleExecution, InputBundle, PlanProposal, ImplementationCarry, VerificationStrategy, PlanningVerificationProfile, SourceFitReferences, CheckSpec, CheckAmendmentProposal } from '../workflow/types.js';
 class SourceScopeChangeRequiresPlanning extends Error {
-    constructor() {
-        super('Accepted source scope change requires fresh planning; resume this same work with planChange');
+    constructor(readonly candidate: string, readonly assertCurrent: () => void) {
+        super('Accepted source scope change requires fresh planning on this same work');
     }
 }
 interface VerificationRead {
@@ -150,6 +165,8 @@ export interface ChangeHost {
     register(work: string, handle: Handle): void;
     unregister(work: string): void;
     busy(work: string): boolean;
+    /** Presentation only: the outer managed caller must not block its own admission. */
+    managedOperationActive?(work: string): boolean;
     cancel(work: string): Promise<void>;
     reconcile(run: string, work: string): Promise<string>;
     recordHistory(run: string, ref: string, id: string): void;
@@ -157,10 +174,13 @@ export interface ChangeHost {
     observe(run: string, data: Record<string, unknown>): void;
 }
 const parse = (v: string) => JSON.parse(v);
+const isConfirmedDevelopmentCleanup = (value: unknown): value is 'removed' | 'not-allocated' =>
+    value === 'removed' || value === 'not-allocated';
 const selectedRoleMetadataUnavailable = 'Original selected role output metadata is unavailable';
+const executionAllowanceExhausted = 'Execution allowance exhausted';
 const bounded = (n: number, label: string) => {
-    if (!Number.isSafeInteger(n) || n < 1 || n > 1000)
-        throw new ControllerError('INVALID_LIMIT', `Invalid ${label}`, 'Use a finite1..1000 limit');
+    if (!Number.isSafeInteger(n) || n < 1)
+        throw new ControllerError('INVALID_LIMIT', `Invalid ${label}`, 'Use a positive safe integer limit');
     return n;
 };
 /** Host preflight and atomic reservation produce this pre-admission refusal. */
@@ -168,28 +188,6 @@ class ExecutionAdmissionRefusal extends ControllerError {
 }
 const materialDiagnosisFinding = (output: string, recipe:1|2|3|4=1) => ({ requirementId: 'producer-integrity', severity: 'blocking', repair: 'unknown', description: recipe === 4 ? 'Exact stopped submission prefix requires independent diagnosis; original claims remain separately accountable' : recipe === 3 ? 'Exact rejected submission material requires independent diagnosis; original claims remain separately accountable' : recipe === 2 ? 'Exact rejected formatter public material requires independent diagnosis; original claims remain separately accountable' : 'Exact unowned public material requires independent raw assessment; original claims remain separately accountable', evidence: [output] });
 const producerDiagnosisFinding = (output: string) => ({ requirementId: 'producer-integrity', severity: 'blocking', repair: 'unknown', description: 'Unusable producer raw output requires independent diagnosis; ambiguous material observations cannot be erased by a replacement', evidence: [output] });
-/** Decode each producer with its original captured decision grammar and identities. */
-function capturedRoleConstraints(role: Role, metadata: Record<string, unknown>) {
-    assertSupportedRoleProfile(metadata);
-    const decisionCarry = planningDecisionCarry(role, metadata), decisionReferences = adjudicationDecisionReferences(role, metadata);
-    const subjectActions = adjudicationSubjectActions(role, metadata), reviewResolution = reviewResolutionInput(role, metadata);
-    const planningRepair = planningRepairProfile(role, metadata);
-    const scopeAmendment = scopeAmendmentProfile(role, metadata);
-    const planningProfile = readPlanningVerificationProfile(role,metadata);
-    const sourceFitReferences = sourceFitReferencesInput(role, metadata);
-    const sourceIds = sourceFitReferences ? readRequirementSourceIds(metadata) : undefined;
-    if (sourceFitReferences && !sourceIds) throw Error('Original source-fit requirement source domain unavailable');
-    const approval = sourceFitReferences?.stage === 'planning-adjudication' ? readProposalApproval(role, metadata) : undefined;
-    if (approval && !planningProfile) throw Error('Original bound proposal capability unavailable');
-    if (subjectActions && metadata.subjectActionCaptureHash !== subjectActionFootprint(role,metadata)) throw Error('Original subject action capture unavailable');
-    return { ...(role === 'reviewer' && metadata.stage === 'consumer-control-proposal' ? {consumerControlProposal: consumerControlExpectsPass(metadata.consumerControlProposal) ? 'pass' as const : true as const} : {}),
-        ...(sourceFitReferences ? {sourceFitReferences} : {}), ...(sourceIds ? {sourceIds} : {}), ...(approval && planningProfile ? {proposalApproval:approval, planningProfile} : {}), ...(planningRepair ? {planningRepair} : {}), ...(scopeAmendment ? {scopeAmendment} : {}), ...(planningProfile ? {strategyGrammarVersion:planningProfile.version} : {}), ...(decisionCarry ? { decisionCarry } : {}), ...(decisionReferences ? { decisionReferences } : {}), ...(subjectActions ? { subjectActions } : {}), ...(reviewResolution ? { reviewResolution } : {}) };
-}
-/** Invalid capture is an unusable decoder, never legacy grammar or lost raw material. */
-function parseCapturedRoleOutput(raw: string, role: Role, metadata: Record<string, unknown>) {
-    try { return parseRoleOutput(raw, role, [], capturedRoleConstraints(role, metadata)); }
-    catch { return { value: null, issues: ['Original role carry/decision format unavailable'] }; }
-}
 /** Only declared wire recipes may differ from the canonical stored result. */
 function capturedOutputNeedsDecoding(role: Role, metadata: Record<string, unknown>) {
     return !!(sourceFitReferencesInput(role, metadata) || scopeAmendmentProfile(role, metadata) || adjudicationSubjectActions(role, metadata) || reviewResolutionInput(role, metadata) ||
@@ -201,6 +199,12 @@ function capturedRoleBody(raw: string, role: Role, metadata: Record<string, unkn
 }
 function capturedRawFindings(raw: string | null, role: Role, metadata: Record<string, unknown>) {
     return rawFindings(raw === null ? null : capturedRoleBody(raw, role, metadata));
+}
+/** Diagnose literal ambiguity from original bytes, never a path or field name
+ * contained in a separately reported admission issue. */
+function ambiguousRoleJson(raw: string, role: Role, metadata: Record<string, unknown>): boolean {
+    try { parseUniqueJson(capturedRoleBody(raw, role, metadata)); return false; }
+    catch { return true; }
 }
 type NativeMaterialSource = Omit<ReturnType<typeof nativeRoleMaterial>['materials'][number], 'raw'> & {rawSha256:string; rawUtf8Bytes:number};
 type SelectedSubmissionReference = {nativeEntryId:string; source:Extract<NativeRoleSource,{kind:'claude-sdk-tool-submission/v1'}>; rawSha256:string};
@@ -265,9 +269,18 @@ export class ChangeCore {
     private executionAdmissionHolds = new WeakSet<ChangeView>();
     private readonly readResultChanges = createResultChangesReader();
     private roleBounds() {
-        return { ...defaultRoleBounds, maxProviderRequests: this.h.options.maxProviderRequests ?? defaultRoleBounds.maxProviderRequests };
+        return { timeoutMs:defaultRoleBounds.timeoutMs, maxProviderRequests: this.h.options.maxProviderRequests ?? defaultRoleBounds.maxProviderRequests };
     }
     constructor(private h: ChangeHost) {
+    }
+    private historicalBaselineRead:{work:string;active:boolean;reading:boolean;value:HistoricalBaselineInput|undefined}|undefined;
+    /** Only known read-only synchronous guard trees enter this ephemeral frame. */
+    private validateHistoricalBaseline(work:string,validate:()=>unknown):void{
+        const previous=this.historicalBaselineRead,owns=!previous?.active||previous.work!==work;
+        const frame=owns?{work,active:true,reading:false,value:undefined as HistoricalBaselineInput|undefined}:previous;
+        if(owns)this.historicalBaselineRead=frame;
+        try{const result=validate();if(result!==null&&(typeof result==='object'||typeof result==='function')&&typeof(result as {then?:unknown}).then==='function'){void Promise.resolve(result).catch(()=>{});throw Error('Historical BASE validation must remain synchronous');}}
+        finally{if(owns){frame.active=false;frame.value=undefined;this.historicalBaselineRead=previous;}}
     }
     hasActiveOperation(work: string): boolean { return this.operations.has(work); }
     inspectActiveOperation(work: string) {
@@ -285,6 +298,7 @@ export class ChangeCore {
         admittedState: 'ACTIVE' | 'DELIVERED';
         versions: string;
         sourceVersion: string;
+        developmentSource: string | undefined;
         handle: Handle;
         assertReservation?: () => void;
         rawAssessmentActor?: string;
@@ -395,6 +409,7 @@ export class ChangeCore {
         const w = this.work(work);
         if (op.handle.abort.signal.aborted || w.state !== op.admittedState || w.epoch !== op.epoch || w.generation !== op.generation || this.bindings(work) !== op.versions || op.sourceVersion !== hash(this.h.sourceImpacts(work).map(i => [i.input_id, i.revision, i.source])))
             throw new Error('Operation interrupted or selected input versions changed; late artifacts are history only');
+        if(this.development(work)?.source!==op.developmentSource)throw Error('Original owner development policy changed during execution');
     }
     private sameNonCandidateBindings(work: string, input: any, r = this.row(work)) {
         return input?.base === r.base && input?.contracts === r.data.contractsVersion && (input?.requirements ?? null) === (r.data.requirementVersion ?? null) && input?.plan === r.plan && input?.verification === r.verification;
@@ -445,6 +460,7 @@ export class ChangeCore {
         if (owner.state !== 'ACTIVE' && !deliveredCoverage)
             throw new Error('Explicit drive/resume required for inactive work');
         const handle: Handle = { abort: new AbortController() }, op = { epoch: owner.epoch, generation: owner.generation, admittedState: (deliveredCoverage ? 'DELIVERED' : 'ACTIVE') as 'ACTIVE'|'DELIVERED', versions: this.bindings(work), sourceVersion: hash(this.h.sourceImpacts(work).map(i => [i.input_id, i.revision, i.source])), handle,
+            developmentSource:this.development(work)?.source,
             ...(replan ? { assertReservation: replan.assertReservation } : {}) };
         this.operations.set(work, op);
         this.h.register(work, handle);
@@ -512,21 +528,26 @@ export class ChangeCore {
             throw new Error('Bounded planning checkpoint no longer current');
         this.restoreAcceptedPlan(work);
     }
-    private restoreAcceptedPlan(work: string, sourceCorresponds = (digest: string) => digest === hash(this.h.sourceImpacts(work).map(input => [input.input_id, input.revision, input.source]))) {
+    private restoreAcceptedPlan(work: string, sourceCorresponds = (digest: string) => digest === hash(this.h.sourceImpacts(work).map(input => [input.input_id, input.revision, input.source])), candidateBasis: string | null = null) {
         const r = this.row(work), owner = this.work(work);
-        if (owner.state !== 'ACTIVE' || !r.base || !r.plan || !r.verification || !r.data.requirementVersion || r.candidate || r.data.criteriaRefresh || this.h.sourceImpacts(work).some(input => input.data.effectHold))
+        if (owner.state !== 'ACTIVE' || !r.base || !r.plan || !r.verification || !r.data.requirementVersion || r.candidate !== candidateBasis || r.data.criteriaRefresh || this.h.sourceImpacts(work).some(input => input.data.effectHold))
             throw new Error('Accepted planning checkpoint no longer current');
+        if (candidateBasis && !this.hasUnstartedAcceptedPlan(work)) throw Error('Retained accepted plan already has an author');
         const base = this.version(r.base), plan = this.version(r.plan), verification = this.version(r.verification), requirements = this.version(r.data.requirementVersion);
         if ([base, plan, verification, requirements].some(v => v.work !== work) || base.kind !== 'base' || plan.kind !== 'plan' || verification.kind !== 'verification' || requirements.kind !== 'requirements' || hash(plan.data.plan) !== plan.hash || hash(verification.data.verification) !== verification.hash || hash(plan.data.plan.verification) !== verification.hash || hash({ requirements: plan.data.plan.requirements, intent: plan.data.plan.intent }) !== requirements.hash || requirements.data.decisionLaunch !== plan.data.decisionLaunch || hash({ requirements: requirements.data.requirements, intent: requirements.data.intent }) !== requirements.hash)
             throw new Error('Bounded planning checkpoint selected versions mismatch');
-        let proposed: any, challenge: any;
+        let proposed: any, challenge: any, planningInputs: unknown;
         for (const [id, role, stage] of [[plan.data.authorLaunch, 'planner', 'planning'], [plan.data.challengeLaunch, 'challenger', 'planning-challenge'], [plan.data.decisionLaunch, 'adjudicator', 'planning-adjudication']]) {
             const launch = this.s.one('SELECT * FROM role_launches WHERE id=?', id), run = launch && this.s.one('SELECT * FROM runs WHERE id=?', launch.run), ld = launch && parse(launch.data), rd = run && parse(run.data);
             const outputs = launch ? this.s.all("SELECT * FROM role_outputs WHERE launch=? AND status='usable'", id) : [];
             const output = outputs.length === 1 ? outputs[0] : null, metadata = output && parse(output.data),
                 protocol = output && (role === 'adjudicator' ? originalPlanningProtocol(output, ld) : parseCapturedRoleOutput(output.raw, role as Role, ld).value);
-            if (!launch || !run || !output || launch.work !== work || run.work !== work || launch.role !== role || ld.stage !== stage || launch.status !== 'COMPLETE' || launch.epoch !== owner.epoch || run.epoch !== owner.epoch || run.phase !== 'SETTLED' || run.reservation !== 'consumed' || ld.cleanup !== 'removed' || rd.cleanup !== 'removed' || !sourceCorresponds(rd.sourceInputHash) || ld.inputVersions?.base !== r.base || ld.inputVersions?.candidate !== null || ld.inputVersions?.contracts !== r.data.contractsVersion || !metadata.nativeEntryId || metadata.terminal !== 'complete' || metadata.rawFinalTruncated !== false || metadata.historyRef !== rd.historyRef || ld.historyRef !== rd.historyRef || !rd.nativeSessionId || ld.nativeSessionId !== rd.nativeSessionId || hash(metadata.protocol) !== hash(protocol))
+            if (!launch || !run || !output || launch.work !== work || run.work !== work || launch.role !== role || ld.stage !== stage || launch.status !== 'COMPLETE' || launch.epoch !== owner.epoch || run.epoch !== owner.epoch || run.phase !== 'SETTLED' || run.reservation !== 'consumed' || ld.cleanup !== 'removed' || rd.cleanup !== 'removed' || !sourceCorresponds(rd.sourceInputHash) || ld.inputVersions?.base !== r.base || ld.inputVersions?.candidate !== candidateBasis || ld.inputVersions?.contracts !== r.data.contractsVersion || !metadata.nativeEntryId || metadata.terminal !== 'complete' || metadata.rawFinalTruncated !== false || metadata.historyRef !== rd.historyRef || ld.historyRef !== rd.historyRef || !rd.nativeSessionId || ld.nativeSessionId !== rd.nativeSessionId || hash(metadata.protocol) !== hash(protocol))
                 throw new Error('Bounded planning checkpoint selected producer unavailable or stale');
+            if (candidateBasis) {
+                if (planningInputs === undefined) planningInputs = ld.inputVersions;
+                else if (hash(planningInputs) !== hash(ld.inputVersions)) throw Error('Retained planning producers selected different input tuples');
+            }
             if (role === 'planner')
                 proposed = protocol.plan;
             if (role === 'challenger') {
@@ -543,7 +564,7 @@ export class ChangeCore {
         this.phase(work, 'PLAN_READY', { blocked: [], resumeStage: null, nextAction: 'implementChange' });
     }
     /** Later directions may preserve a plan only through their actual independent explanation receipts. */
-    private retrySourceCorresponds(work: string, digest: string) {
+    private retrySourceCorresponds(work: string, digest: string, candidateBasis: string | null = null) {
         const inputs = this.h.sourceImpacts(work), tuples = inputs.map(input => [input.input_id, input.revision, input.source]);
         const prefixes = Array.from({ length: inputs.length + 1 }, (_, size) => hash(tuples.slice(0, size)));
         const prefix = prefixes.indexOf(digest);
@@ -557,7 +578,7 @@ export class ChangeCore {
             const output = outputs.length === 1 ? outputs[0] : null, metadata = output && parse(output.data), protocol = output && parseCapturedRoleOutput(output.raw, 'adjudicator', ld).value;
             if (!launch || !run || !output || launch.work !== work || run.work !== work || launch.role !== 'adjudicator' || ld.stage !== 'source-fit' || rd.kind !== 'governed-role' || rd.launchId !== launch.id || rd.role !== 'adjudicator') return false;
             if (launch.status !== 'COMPLETE' || launch.epoch !== owner.epoch || run.epoch !== owner.epoch || run.phase !== 'SETTLED' || run.reservation !== 'consumed' || ld.cleanup !== 'removed' || rd.cleanup !== 'removed') return false;
-            if (!this.sameNonCandidateBindings(work, ld.inputVersions) || ld.inputVersions.candidate !== null || !prefixes.slice(prefix + offset + 1).includes(rd.sourceInputHash)) return false;
+            if (!this.sameNonCandidateBindings(work, ld.inputVersions) || ld.inputVersions.candidate !== candidateBasis || !prefixes.slice(prefix + offset + 1).includes(rd.sourceInputHash)) return false;
             if (!metadata.nativeEntryId || metadata.terminal !== 'complete' || metadata.rawFinalTruncated !== false || metadata.historyRef !== rd.historyRef || ld.historyRef !== rd.historyRef || !rd.nativeSessionId || ld.nativeSessionId !== rd.nativeSessionId) return false;
             return hash(metadata.protocol) === hash(protocol) && !protocol?.ownerDecisionRequired?.length && !!protocol?.inputDecisions?.some((d: any) => hash(d) === hash(decision));
         });
@@ -581,10 +602,46 @@ export class ChangeCore {
     /** No-author is only a selector: the original acceptance and source proofs still gate restoration. */
     private hasUnstartedAcceptedPlan(work: string): boolean {
         const row = this.row(work);
-        if (!row.plan || row.candidate) return false;
+        if (!row.plan) return false;
         const plan = this.version(row.plan), decision = this.s.one('SELECT rowid AS sequence,* FROM role_launches WHERE id=? AND work=?', plan.data.decisionLaunch, work);
         if (!decision || decision.role !== 'adjudicator' || decision.status !== 'COMPLETE' || parse(decision.data).stage !== 'planning-adjudication') return false;
         return !this.s.one("SELECT id FROM role_launches WHERE work=? AND rowid>? AND role IN ('implementer','repairer') LIMIT 1", work, decision.sequence);
+    }
+    /** A failed fit before the new plan's first author keeps its real retained
+     * candidate. Authenticate the original producers, not merely that selection. */
+    private async restoreUnstartedRetainedPlan(work: string) {
+        const row = this.row(work), owner = this.work(work);
+        if (row.phase !== 'BLOCKED' || row.data.resumeStage !== 'implement' || !row.candidate || !this.hasUnstartedAcceptedPlan(work))
+            throw Error('Unstarted retained planning checkpoint required');
+        const candidate = this.version(row.candidate), plan = this.version(row.plan);
+        if (candidate.work !== work || candidate.kind !== 'candidate' || !path.isAbsolute(candidate.artifact) || candidate.hash !== hash(effective(candidate.data.manifest)))
+            throw Error('Retained planning candidate unavailable');
+        const planningIds = [plan.data.authorLaunch, plan.data.challengeLaunch, plan.data.decisionLaunch], inputs = this.h.sourceImpacts(work);
+        const tuples = inputs.map(input => [input.input_id, input.revision, input.source]), prefixes = Array.from({length: inputs.length + 1}, (_, size) => hash(tuples.slice(0, size)));
+        const offsets = planningIds.map(id => {
+            const run = this.s.one('SELECT r.data FROM role_launches l JOIN runs r ON r.id=l.run WHERE l.id=? AND l.work=?', id, work);
+            return run ? prefixes.indexOf(parse(run.data).sourceInputHash) : -1;
+        });
+        if (offsets.some(offset => offset < 0)) throw Error('Retained planning source prefix unavailable');
+        const ids = [...new Set([...planningIds, ...inputs.slice(Math.min(...offsets)).filter(input => input.data.decision?.impact === 'explanation').map(input => input.data.decision.launch)])];
+        const versions = [row.base, row.candidate, row.plan, row.verification, row.data.requirementVersion, row.data.contractsVersion];
+        const snapshot = () => hash([this.row(work), this.work(work), versions.map(id => this.versionRecord(id)), this.h.sourceImpacts(work),
+            ids.map(id => { const launch = this.s.one('SELECT * FROM role_launches WHERE id=?', id); return [launch, launch && this.s.one('SELECT * FROM runs WHERE id=?', launch.run), this.s.all('SELECT * FROM role_outputs WHERE launch=? ORDER BY rowid', id)]; })]);
+        const before = snapshot(), guards: (() => void)[] = [];
+        const assertCurrent = () => {
+            this.guard(work);
+            if (snapshot() !== before || !this.hasUnstartedAcceptedPlan(work) || this.work(work).epoch !== owner.epoch || this.work(work).generation !== owner.generation)
+                throw Error('Retained planning checkpoint changed during authentication');
+            for (const guard of guards) guard();
+        };
+        for (const id of ids) {
+            const outputs = this.s.all("SELECT id FROM role_outputs WHERE launch=? AND status='usable'", id);
+            if (outputs.length !== 1) throw Error('Retained planning producer unavailable');
+            const original = await this.historicalPlanningProducer(work, outputs[0].id);
+            guards.push(original.assertCurrent);assertCurrent();
+        }
+        assertCurrent();
+        this.restoreAcceptedPlan(work, digest => this.retrySourceCorresponds(work, digest, candidate.id), candidate.id);
     }
     async checks(options: CheckChangeOperation, only?: string[]) {
         options = this.captureCompanion(options);
@@ -667,7 +724,11 @@ export class ChangeCore {
     private phase(work: string, phase: string, patch: Record<string, unknown> = {}) {
         this.guard(work);
         const r = this.row(work);
-        this.s.run('UPDATE change_state SET phase=?,data=? WHERE work=?', phase, JSON.stringify({ ...r.data, ...patch }), work);
+        const allowance = this.development(work);
+        if ((phase === 'REPAIR_REQUIRED'||phase==='BLOCKED'&&patch.resumeStage==='repair') && allowance?.current && allowance.current.producedCandidate !== null && allowance.current.producedCandidate === r.candidate)
+            allowance.current.needsRepair = true;
+        this.s.run('UPDATE change_state SET phase=?,data=? WHERE work=?', phase, JSON.stringify({ ...r.data, ...patch,
+            ...(allowance ? {developmentAllowance: allowance} : {}) }), work);
     }
     private blocked(work: string, reason: string, nextAction: string, continuation?: string | null) {
         const op = this.operations.get(work);
@@ -685,6 +746,266 @@ export class ChangeCore {
     }
     private budget(work: string, kind: string) {
         return this.s.one('SELECT lim AS "limit",consumed,reserved FROM budgets WHERE lineage=? AND kind=?', this.work(work).lineage, kind);
+    }
+    private development(work: string): DevelopmentState | undefined {
+        const r = this.row(work), owner = this.work(work), metadata = parse(owner.data);
+        if (!Object.hasOwn(r.data, 'developmentAllowance') && !Object.hasOwn(metadata, 'developmentAllowanceSource')) {
+            if(this.s.one(`SELECT id FROM sources WHERE json_valid(origin) AND json_extract(origin,'$.workId')=?
+                AND json_extract(origin,'$.kind') IN ('development-policy-default','owner-development-policy') LIMIT 1`,work))
+                throw Error('Recorded development policy cannot become legacy by deleting its selection');
+            const priorIds=[owner.predecessor,metadata.contextOrigin?.sourceWorkId,metadata.contextOrigin?.continuation?.workId].filter((id):id is string=>typeof id==='string'&&id!==work);
+            for(const id of priorIds){const prior=this.s.one('SELECT data FROM works WHERE id=?',id);if(prior&&Object.hasOwn(parse(prior.data),'developmentAllowanceSource'))
+                throw Error('Known original development policy requires qualified original-work continuation; counters cannot restart at zero');}
+            return;
+        }
+        const state = developmentState(r.data.developmentAllowance), source = this.s.one('SELECT * FROM sources WHERE id=?', state.source);
+        const origin = source && parse(source.origin);
+        if (metadata.developmentAllowanceSource !== state.source || !source || !source.raw?.trim() ||
+            !['development-policy-default', 'owner-development-policy'].includes(origin.kind) || origin.version !== 1 ||
+            origin.uid!==process.getuid?.() || origin.workId !== work || origin.workSourceId !== owner.source || origin.policyHash !== hash(state.policy) || origin.policyOrigin!==state.origin)
+            throw Error('Original owner development policy unavailable');
+        this.developmentPolicySources(work,state);
+        return state;
+    }
+    private developmentPolicySources(work:string,state:DevelopmentState) {
+        const sources=new Map<string,Record<string,any>>(),owner=this.work(work);let id:string|null=state.source;
+        while(id!==null){
+            if(sources.size>=128||sources.has(id))throw Error('Original owner policy revision chain unavailable');
+            const row=this.s.one('SELECT id,origin,raw FROM sources WHERE id=?',id),origin=row&&parse(row.origin);
+            if(!row||!row.raw?.trim()||!origin||origin.version!==1||origin.uid!==process.getuid?.()||
+                !['development-policy-default','owner-development-policy'].includes(origin.kind)||origin.workId!==work||origin.workSourceId!==owner.source||
+                origin.policyOrigin!==state.origin||typeof origin.policyHash!=='string'||!/^[a-f0-9]{64}$/u.test(origin.policyHash)||
+                origin.previous!==null&&(typeof origin.previous!=='string'||!origin.previous))throw Error('Original owner policy revision evidence changed');
+            sources.set(id,origin);
+            if(origin.previous===null&&id!==state.origin)throw Error('Original owner policy origin lost');
+            id=origin.previous;
+        }
+        if(!sources.has(state.origin))throw Error('Original owner policy origin unavailable');
+        return sources;
+    }
+    private saveDevelopment(work: string, state: DevelopmentState) {
+        const r = this.row(work);
+        this.s.run('UPDATE change_state SET data=? WHERE work=?', JSON.stringify({...r.data, developmentAllowance: developmentState(state)}), work);
+    }
+    private installDevelopment(work: string, policy: DevelopmentPolicy, reason: string, defaults: boolean) {
+        const owner = this.work(work), prior = this.development(work), source = randomUUID();
+        assertDevelopmentPolicyPreservesUsage(prior, policy);
+        this.s.run('INSERT INTO sources VALUES(?,?,?,?)', source, null, JSON.stringify({kind: defaults ? 'development-policy-default' : 'owner-development-policy',
+            version: 1, uid: process.getuid?.(), workId: work, workSourceId: owner.source, policyHash: hash(policy), policyOrigin:prior?.origin??source, previous: prior?.source ?? null}), reason);
+        this.s.run('UPDATE works SET data=? WHERE id=?', JSON.stringify({...parse(owner.data), developmentAllowanceSource: source}), work);
+        this.saveDevelopment(work, prior ? {...prior, source, policy} : initialDevelopmentState(source, policy));
+    }
+    /** A management read does not reconcile original producers. Lack of local
+     * ownership cannot establish settlement of their persisted reservations. */
+    private developmentSettlementUnconfirmed(work: string): boolean {
+        return workCleanupUnconfirmed(this.s, this.work(work)) ||
+            !!this.s.one("SELECT id FROM runs WHERE work=? AND (phase NOT IN ('SETTLED','INTERRUPTED') OR reservation NOT IN ('consumed','released')) LIMIT 1", work) ||
+            !!this.s.one("SELECT id FROM role_launches WHERE work=? AND status IN ('CREATED','RUNNING') LIMIT 1", work);
+    }
+    inspectDevelopmentPolicy(work: string) {
+        this.h.assertOpen();
+        const owner = this.work(work), r = this.row(work);
+        const settlementUnconfirmed = this.developmentSettlementUnconfirmed(work);
+        const snapshot = {owner: {id: owner.id, source: owner.source, epoch: owner.epoch, generation: owner.generation, state: owner.state, data: owner.data},
+            versions: this.bindings(work), inputs: this.h.sourceImpacts(work), data: r.data.developmentAllowance ?? null,
+            execution: this.budget(work, 'execution'), resolution: this.budget(work, 'resolution'), settlementUnconfirmed};
+        const busy=this.h.busy(work)||this.operations.has(work);
+        let policy:DevelopmentPolicy|null=null,configurationHold:string|null=null,state:DevelopmentState|undefined;
+        try{state=this.development(work);policy=state?.policy??null;}catch{configurationHold='Original development policy evidence is unavailable';}
+        configurationHold ??= busy?'Original execution is running or settling':settlementUnconfirmed||['UNKNOWN','QUARANTINED','CANCELLED'].includes(owner.state)
+            ?'Original work state or cleanup is not settled':this.workflowCriteriaHold(work)?'Review and explicitly refresh the original workflow criteria first':null;
+        return {workId: work, fingerprint: hash(snapshot), policy,
+            allowance: this.inspectDevelopment(work), busy, canConfigure:configurationHold===null, configurationHold,
+            minimumPolicy: minimumDevelopmentCeilings(state)};
+    }
+    configureDevelopmentPolicy(options: {workId: string; expectedFingerprint: string; reason: string; policy: DevelopmentPolicy}) {
+        // Owner metadata only, as for retained allowance inspection/extension.
+        // Management mode must not prepare a runtime or provider to save it.
+        this.h.assertOpen();
+        const policy = developmentPolicy(options.policy), work = options.workId;
+        if (!options.reason?.trim() || options.reason.length > 32768) throw Error('Bounded owner development-policy reason required');
+        return this.s.tx(() => {
+            const before = this.inspectDevelopmentPolicy(work);
+            if (before.fingerprint !== options.expectedFingerprint || !before.canConfigure)
+                throw Error('Development policy changed or original work is not settled under current rules; inspect again');
+            this.installDevelopment(work, policy, options.reason, false);
+            return this.inspect(work);
+        });
+    }
+    private developmentRunEvidence(work: string, runId: string | null) {
+        if (!runId) return;
+        const run = this.s.one(`SELECT id,work,phase,reservation,
+            CASE WHEN json_valid(data) THEN substr(json_extract(data,'$.cleanup'),1,64) END AS cleanup,
+            CASE WHEN json_valid(data) THEN substr(json_extract(data,'$.error'),1,512) END AS error FROM runs WHERE id=? AND work=?`, runId, work);
+        if (!run || !['SETTLED', 'INTERRUPTED', 'UNKNOWN'].includes(run.phase)) return;
+        const launch = this.s.one("SELECT id,status,CASE WHEN json_valid(data) THEN substr(json_extract(data,'$.cleanup'),1,64) END AS cleanup FROM role_launches WHERE run=? AND work=?", runId, work);
+        const check = this.s.one('SELECT id,status,check_id,candidate FROM check_runs WHERE run=? AND work=?', runId, work);
+        const cleanup = isConfirmedDevelopmentCleanup(run.cleanup) && (!launch || isConfirmedDevelopmentCleanup(launch.cleanup))
+            ? run.cleanup : null;
+        const producerFailed = run.error || ['UNUSABLE', 'INTERRUPTED'].includes(launch?.status) ||
+            check?.status === 'unavailable' || run.phase === 'INTERRUPTED';
+        const technicalCheckpoint = producerFailed
+            ? hash({ work, runId, launchId: launch?.id ?? null, checkId: check?.check_id ?? null }) : undefined;
+        return { runId, run, launch, check, cleanup, technicalCheckpoint };
+    }
+    private developmentProducerDiagnosis(evidence: NonNullable<ReturnType<ChangeCore['developmentRunEvidence']>>): NonNullable<DevelopmentAllowanceView['diagnosis']> {
+        const { runId, run, launch, check, cleanup } = evidence;
+        const issues = run.error ? [String(run.error)] : [];
+        if (launch) for (const row of this.s.all(`SELECT CASE WHEN json_valid(data) THEN substr(json_extract(data,'$.issues'),1,2048) END AS issues
+            FROM role_outputs WHERE launch=? ORDER BY rowid DESC LIMIT 2`, launch.id)) if (row.issues) issues.push(String(row.issues));
+        return { kind: 'retained-host-evidence', failureKind: 'producer', runId, launchId: launch?.id ?? null,
+            checkId: check?.check_id ?? null, receiptId: check?.id ?? null, findingIds: [], omitted: Math.max(0, issues.length - 3),
+            state: launch?.status ?? check?.status ?? run.phase, cleanup, issues: issues.slice(0, 3) };
+    }
+    /** This projection also explains unusable reports and review findings. Only
+     * original run evidence can identify a technical reentry checkpoint. */
+    private developmentDiagnosis(work: string, evidence: ReturnType<ChangeCore['developmentRunEvidence']>): DevelopmentAllowanceView['diagnosis'] {
+        if (!evidence) return null;
+        const { runId, launch, check, cleanup, technicalCheckpoint } = evidence;
+        if(check?.status==='fail'&&check.candidate===this.row(work).candidate){
+            const receipt=this.s.one('SELECT * FROM check_runs WHERE id=?',check.id),data=parse(receipt.data);
+            try{
+                const report=this.completeBoundCheckReport(data.check,this.version(check.candidate),data.boundVersions,receipt),
+                    issues=[...report.failedAssertions.map(id=>'Failed assertion: '+id),...report.mismatchedCases.map(id=>'Mismatched case: '+id)];
+                return {kind:'retained-host-evidence',failureKind:'candidate-check',runId,launchId:null,checkId:check.check_id,receiptId:check.id,
+                    state:'fail',cleanup,issues:issues.slice(0,8),findingIds:[],omitted:Math.max(0,issues.length-8)};
+            }catch{return {kind:'retained-host-evidence',failureKind:'producer',runId,launchId:null,checkId:check.check_id,receiptId:check.id,state:'unavailable',
+                cleanup,issues:['The recorded failure lacks a currently authenticated complete report; inspect its original receipt'],findingIds:[],omitted:0};}
+        }
+        if (technicalCheckpoint) return this.developmentProducerDiagnosis(evidence);
+
+        const r = this.row(work), selected = new Set(Object.values(r.data.selection ?? {})), findings = [];
+        for (const pending of this.pending(work).filter(item => item.kind === 'finding')) {
+            const row = this.s.one(`SELECT f.id,f.data,o.launch,l.run,l.data AS launchData,json_extract(r.data,'$.cleanup') AS runCleanup FROM finding_occurrences f JOIN role_outputs o ON o.id=f.output
+                JOIN role_launches l ON l.id=o.launch JOIN runs r ON r.id=l.run WHERE f.id=? AND f.work=? AND o.status='usable' AND l.role='reviewer' AND l.status='COMPLETE'`, pending.id, work);
+            if (!row || !selected.has(row.launch)) continue;
+            const ld = parse(row.launchData);
+            if (ld.inputVersions?.candidate !== r.candidate || !this.sameNonCandidateBindings(work, ld.inputVersions)) continue;
+            const data = parse(row.data), reason = this.s.one('SELECT data FROM finding_dispositions WHERE occurrence=? AND launch=? ORDER BY rowid DESC LIMIT 1', row.id, launch?.id ?? '');
+            findings.push({ id: row.id, run: row.run, launch: row.launch,
+                cleanup: isConfirmedDevelopmentCleanup(row.runCleanup) && isConfirmedDevelopmentCleanup(ld.cleanup) ? row.runCleanup : null,
+                description: String(data.finding?.description ?? 'Retained pending independent finding').slice(0, 512),
+                reason: reason ? String(parse(reason.data).reason ?? '').slice(0, 512) : '' });
+        }
+        const first = findings[0];
+        if (!first) return null;
+        return { kind: 'retained-host-evidence', failureKind: 'review-findings', runId: first.run, launchId: first.launch,
+            checkId: null, receiptId: null, state: 'pending', cleanup: first.cleanup,
+            findingIds: findings.slice(0, 8).map(row => row.id), omitted: Math.max(0, findings.length - 8),
+            issues: findings.slice(0, 3).map(row => row.description + (row.reason ? ' / Recorded independent reason: ' + row.reason : '')) };
+    }
+    private developmentProgress(work: string, requested?: DevelopmentProgressProof): DevelopmentProgressProof | undefined {
+        const r = this.row(work), state = this.development(work);
+        if (!state?.current || !requested&&(!r.candidate || !r.verification || !r.plan)) return;
+        const inspect = (id: string) => {
+            const row = this.s.one('SELECT * FROM check_runs WHERE id=? AND work=?',id,work);
+            if (!row || !['pass','fail'].includes(row.status)) throw Error('Progress check unavailable');
+            const data = parse(row.data), check = data.check as CheckSpec, candidate = this.version(row.candidate),
+                verification = this.version(row.verification), bound = data.boundVersions;
+            if (candidate.work!==work || candidate.kind!=='candidate' || verification.work!==work || verification.kind!=='verification' ||
+                hash(verification.data.verification)!==verification.hash || bound?.verification!==row.verification || bound?.candidate!==candidate.id ||
+                bound?.base!==r.base || !bound?.contracts || !requested&&bound.contracts!==r.data.contractsVersion || !bound?.requirements || !bound?.plan) throw Error('Progress check premises differ');
+            const requirements = this.version(bound.requirements), report = this.completeBoundCheckReport(check,candidate,bound,row),
+                run = this.s.one("SELECT CASE WHEN json_valid(data) THEN json_extract(data,'$.developmentEpisode') END AS episode FROM runs WHERE id=?",row.run);
+            const plan=this.version(bound.plan),contracts=this.version(bound.contracts);
+            if(requirements.hash!==hash({requirements:requirements.data.requirements,intent:requirements.data.intent})||
+                plan.work!==work||plan.kind!=='plan'||plan.hash!==hash(plan.data.plan)||contracts.work!==work||contracts.kind!=='contracts'||
+                hash(plan.data.plan.requirements)!==hash(requirements.data.requirements)||plan.data.plan.intent!==requirements.data.intent||
+                hash(plan.data.plan.verification)!==verification.hash||!verification.data.verification.checks.some((declared:CheckSpec)=>declared.id===check.id&&hash(declared)===hash(check)))throw Error('Progress required check or requirement body unavailable');
+            const episode = run?.episode && parse(run.episode);
+            const admittedPolicy=episode&&this.developmentPolicySources(work,state).get(episode.policySource);
+            if (!episode || !admittedPolicy || episode.policyHash!==admittedPolicy.policyHash || episode.policyOrigin!==state.origin || !episode.episodeId || requirements.work!==work || requirements.kind!=='requirements' ||
+                data.expectations===null || data.expectations===undefined || hash(data.expectations)!==hash(this.expectations(candidate.id,check)))
+                throw Error('Progress lacks original episode or unchanged oracle evidence');
+            const failed = [...report.failedAssertions.map(id=>'assertion:'+id),...report.mismatchedCases.map(id=>'case:'+id)].sort();
+            return {row,data,candidate,episode,failed,premises:hash({source:this.work(work).source,base:r.base,contracts:bound.contracts,
+                requirements:requirements.hash,check,expectations:data.expectations,runtime:parse(report.run.data).runtimeProfile}),
+                fingerprint:hash([row,report.run,requirements,candidate.hash,verification.hash,episode])};
+        };
+        const pair = (beforeId:string,afterId:string) => {
+            const before=inspect(beforeId),after=inspect(afterId);
+            if(before.candidate.hash===after.candidate.hash||before.episode.episodeId===after.episode.episodeId||before.premises!==after.premises||
+                !before.failed.length||after.failed.length>=before.failed.length||after.failed.some(id=>!before.failed.includes(id)))
+                throw Error('No authenticated comparable check improvement');
+            return {kind:'check-improvement' as const,before:beforeId,after:afterId,fingerprint:hash([before.fingerprint,after.fingerprint])};
+        };
+        if (requested) { const proof=pair(requested.before,requested.after); if(hash(proof)!==hash(requested))throw Error('Original conditional progress changed');return proof; }
+        // Bounded original-work search, not a new history store. Legacy receipts
+        // without a prospective episode cannot mint conditional authority.
+        const rows=this.s.all("SELECT id,candidate,verification,check_id FROM check_runs WHERE work=? AND status IN ('pass','fail') ORDER BY rowid DESC LIMIT 1025",work);
+        if(rows.length>1024)return;
+        const declaration=this.version(r.verification).data.verification;
+        for(const after of rows.filter(row=>row.candidate===r.candidate&&row.verification===r.verification&&declaration.checks.some((check:CheckSpec)=>check.id===row.check_id&&this.selectedCheck(work,r.candidate,r.verification,check)?.id===row.id)))for(const before of rows.filter(row=>row.candidate!==r.candidate&&row.check_id===after.check_id)){
+            try{return pair(before.id,after.id);}catch{/* Unsupported or unchanged evidence grants no slot. */}
+        }
+    }
+    private reserveDevelopment(work: string, runId: string, admitEpisode = true) {
+        const state = this.development(work);
+        if (!state) return;
+        const evidence = this.developmentRunEvidence(work, state.lastRun);
+        const technicalCheckpoint = evidence?.technicalCheckpoint;
+        const diagnosis = evidence && technicalCheckpoint ? this.developmentProducerDiagnosis(evidence) : undefined;
+        const next = reserveDevelopmentEpisode(state, {
+            runId, episodeId: randomUUID(), candidate: this.row(work).candidate, admitEpisode, technicalCheckpoint,
+        }, () => this.developmentProgress(work));
+        const progress = state.conditional === null ? next.conditional : null;
+        this.saveDevelopment(work, next);
+        const capture = {
+            version: 1, policySource: next.source, policyOrigin: next.origin, policyHash: hash(next.policy),
+            episodeId: next.current?.id ?? null, kind: next.current?.kind ?? null, ordinal: next.current?.ordinal ?? null,
+        };
+        this.s.run('INSERT INTO observations VALUES(?,?,?)', randomUUID(), runId, JSON.stringify({
+            type: 'development-episode-reservation', ...capture,
+            ...(technicalCheckpoint ? { technicalCheckpoint, diagnosis } : {}), ...(progress ? { progress } : {}),
+        }));
+        return capture;
+    }
+    private assertDevelopmentRun(work:string,runId:string) {
+        const state=this.development(work);
+        const row=this.s.one("SELECT CASE WHEN json_valid(data) THEN json_extract(data,'$.developmentEpisode') END AS episode FROM runs WHERE id=? AND work=?",runId,work);
+        if(!state){if(row?.episode)throw Error('Original development policy lost');return;}
+        if(!state.current&&(!row?.episode||parse(row.episode).episodeId===null))return; // Capture/check-only work admits no development episode.
+        const captured=row?.episode&&parse(row.episode);
+        if(!state.current||!captured||captured.policySource!==state.source||captured.episodeId!==state.current.id||captured.ordinal!==state.current.ordinal||captured.kind!==state.current.kind)
+            throw Error('Original development episode changed before dispatch');
+        if(state.conditional)this.developmentProgress(work,state.conditional);
+    }
+    private inspectDevelopment(work: string): DevelopmentAllowanceView {
+        const r = this.row(work);
+        const activity: DevelopmentAllowanceView['activity'] = this.h.busy(work) || this.operations.has(work)
+            ? 'owned-operation' : this.developmentSettlementUnconfirmed(work) ? 'unconfirmed' : 'idle';
+        const executionHold = activity === 'unconfirmed' ? uncertainSettlementInspection(work) : null;
+        const nextAction = executionHold?.nextAction ?? (`Inspect original work with change inspect --work ${work}; use change allowance --work ${work} before an explicit owner policy change. ` +
+            'change configure-allowance requires the current inspected fingerprint, finite ceilings and an owner reason; it starts no execution. Existing runtime, original producer recovery, cleanup, criteria and shared role allowances remain required.');
+        const empty = {
+            development: null, repairs: null, technicalReentries: null, current: null,
+            candidateVersion: r.candidate as string | null, activity, activeTimeMs: null, providerRequests: null,
+            cost: 'unavailable' as const, modelDiagnosis: 'disabled' as const,
+            hold: executionHold?.blocker ?? null, diagnosis: null, nextAction,
+        };
+        try {
+            const state = this.development(work);
+            if (!state) return { format: 'legacy-role-allowance', status: executionHold ? 'held' : 'not-started', ...empty };
+            const evidence = this.developmentRunEvidence(work, state.lastRun);
+            const diagnosis = this.developmentDiagnosis(work, evidence);
+            const hold = executionHold?.blocker ?? evaluateDevelopmentAdmission(state, {
+                technicalCheckpoint: evidence?.technicalCheckpoint,
+                readProgress: () => this.developmentProgress(work),
+            }).hold;
+
+            let status: DevelopmentAllowanceView['status'];
+            if (executionHold) status = 'held';
+            else if (hold) status = 'stopped';
+            else if (r.phase === 'REVIEW_READY') status = 'ready';
+            else if (r.phase === 'BLOCKED' || this.work(work).state !== 'ACTIVE') status = 'held';
+            else if (state.current?.needsRepair) status = 'needs-repair';
+            else status = state.current ? 'open' : 'not-started';
+
+            return { ...empty, format: 'development-episodes-v1', status, ...developmentUsage(state), hold, diagnosis };
+        } catch {
+            return { ...empty, format: 'development-episodes-v1', status: 'unavailable',
+                hold: 'Original development allowance evidence unavailable; no new run is authorized' };
+        }
     }
     private workflowCriteriaHold(work: string): {kind: WorkflowCriteriaHold; reason: string} | null {
         try {
@@ -1005,7 +1326,12 @@ export class ChangeCore {
         const planningDiagnosis = r.phase === 'BASE_CAPTURED' && !r.plan && this.pending(workId).some(item => item.kind === 'diagnostic');
         const planningEntryHold = w.state === 'ACTIVE' && r.phase === 'BASE_CAPTURED' && !r.plan && (planningDiagnosis || exhausted.length > 0);
         const settlementHold = workCleanupUnconfirmed(this.s, w) ? uncertainSettlementInspection(workId) : null;
+        const lifecycleSettling = ['CANCELLED', 'INTERRUPTED'].includes(w.state) &&
+            (this.h.busy(workId) || this.operations.has(workId) || this.h.managedOperationActive?.(workId));
+        const settlingAction = `Work is recorded as ${w.state.toLowerCase()}, but its original operation is still active or settling. ` +
+            `Wait for original execution and cleanup to settle, then inspect /work ${workId} or change inspect --work ${workId}. Do not resume while the original operation remains owned.`;
         const producerFailure = this.linkedProducerFailure(workId, r, w);
+        const development = this.inspectDevelopment(workId);
         const recordedReasons = r.data.blocked ?? [];
         const restoredReason = producerFailure && this.restoredProducerReason(workId, producerFailure, accountingCandidates);
         const currentReasons = restoredReason
@@ -1014,13 +1340,19 @@ export class ChangeCore {
         const retainedStage = this.retainedCandidateStage(workId, r, read);
         const retainedHold = retainedStage === 'held' ? 'The accepted planning evidence does not bind the selected candidate' : null;
         let nextAction = r.phase === 'BLOCKED' && r.data.resumeStage === 'plan'
-            ? `Inspect original planning blockers and role records in /work ${workId} before explicitly continuing this same work. Preserve original evidence and consumed allowance.`
+            ? `Inspect the original planning blockers and role records before continuing. ${changeNextAction(workId,w.state,r.phase,'planChange')} Preserve original evidence and consumed allowance.`
             : this.retainedStageNextAction(workId, retainedStage) ?? r.data.nextAction ?? '';
+        // Stored stage selectors are diagnostic history, not CLI commands. Keep
+        // their bytes in recordedNextAction and present the supported entry.
+        nextAction = changeNextAction(workId, w.state, r.phase, nextAction);
         let modelContextFailure: ModelContextFailureCode | undefined;
         let scopeFailure: ChangeView['scopeFailure'];
         let checkRecoveryHold: string | undefined;
         if (settlementHold) {
             nextAction = settlementHold.nextAction;
+        }
+        else if (lifecycleSettling) {
+            nextAction = settlingAction;
         }
         else if (activationHold) {
             nextAction = 'Restore the captured delegation profile; use change activate --work ' + workId +
@@ -1056,6 +1388,12 @@ export class ChangeCore {
                 nextAction += `After settlement, explicitly ${allowanceActions.join('; ')} in /work ${workId}. `;
             nextAction += `Then use /change resume ${workId} to recover this same work before new planning. ` +
                 'Original diagnostics, findings, evidence and consumed usage remain retained; inspection does not retry or resolve them.';
+        }
+        else if (w.state === 'ACTIVE' && r.phase === 'PLAN_READY' && exhausted.includes('execution') &&
+            recordedReasons.includes(executionAllowanceExhausted)) {
+            nextAction = `In /work ${workId}, select Extend shared execution allowance after original execution settles. ` +
+                `Once current holds, model/runtime prerequisites and allowance permit, use /change resume ${workId} or change resume --work ${workId}. ` +
+                'The original plan, findings and consumed usage remain retained.';
         }
         else if (r.phase === 'BLOCKED' || r.phase === 'REPAIR_REQUIRED') {
             const contextHeld = (Array.isArray(r.data.blocked) ? r.data.blocked : []).map(modelContextFailureCode).find((code: ModelContextFailureCode | undefined) => code !== undefined);
@@ -1119,20 +1457,24 @@ export class ChangeCore {
                     'Original identity, consumed usage and findings remain retained.';
             }
         }
-        const readinessHeld = Boolean(settlementHold || activationHold || criteriaHold || materialReason);
+        const readinessHeld = Boolean(settlementHold || activationHold || criteriaHold || materialReason || development.hold);
         const planningClarification = !settlementHold && !activationHold && !criteriaHold && !materialReason
             ? this.currentPlanningClarification(workId, r, w) : undefined;
         if (planningClarification && r.data.resumeStage === 'plan')
             nextAction = `Review the independent planning questions in /result or /work ${workId}. Bring the questions to the owner before continuing the same task.`;
+        if(development.hold&&!settlementHold&&!lifecycleSettling&&!activationHold&&!criteriaHold&&!materialReason)
+            nextAction=development.nextAction;
         const status = {
             ownerActivation: activation ? activationHold ? 'pending' : 'complete' : 'not-recorded',
-            phase: settlementHold || activationHold || criteriaHold || materialReason || retainedHold || planningEntryHold || checkRecoveryHold ? 'BLOCKED' : r.phase,
+            phase: settlementHold || lifecycleSettling || activationHold || criteriaHold || materialReason || retainedHold || planningEntryHold || checkRecoveryHold || development.hold ? 'BLOCKED' : r.phase,
             resolution, execution,
             blocked: [
                 ...(settlementHold ? [settlementHold.blocker] : []),
+                ...(lifecycleSettling ? [settlingAction] : []),
                 ...(activationHold ? ['Original owner delegation activation is incomplete'] : []),
                 ...(criteriaHold ? [criteriaHold] : []),
                 ...(materialReason ? [materialReason] : []),
+                ...(development.hold && development.hold !== settlementHold?.blocker ? [development.hold] : []),
                 ...(planningEntryHold ? [planningDiagnosis ? 'A retained producer failure requires explicit recovery before new planning' : 'Shared planning allowance is exhausted'] : []),
                 ...currentReasons,
                 ...(retainedHold ? [retainedHold] : []),
@@ -1151,7 +1493,9 @@ export class ChangeCore {
         } satisfies Pick<ChangeView, 'ownerActivation' | 'phase' | 'resolution' | 'execution' | 'blocked' | 'nextAction' |
             'modelContextFailure' | 'workflowCriteriaHold' | 'workflowCriteriaBlocksResume' | 'planningFailure' | 'planningClarification' |
             'providerFailure' | 'roleRequestLimit' | 'scopeFailure' | 'restoredRoleMaterialLaunchId'>;
-        return { status, readinessHeld, historicalPhaseHeld: Boolean(settlementHold || criteriaHold || materialReason) };
+        const blocked = status.blocked.map(changeBlockerText);
+        return { status: {...status,blocked,...(blocked.some((reason,index) => reason !== status.blocked[index])
+            ? {recordedBlocked:[...recordedReasons]} : {})}, readinessHeld, historicalPhaseHeld: Boolean(settlementHold || criteriaHold || materialReason) };
     }
     private replanReview(workId: string, scopeAvailable: boolean) {
         if (!this.pendingVerificationPlanRepair(workId)) {
@@ -1218,8 +1562,10 @@ export class ChangeCore {
         return {
             ...status,
             workId,
+            developmentAllowance: this.inspectDevelopment(workId),
             state: w.state,
             recordedPhase: r.phase,
+            recordedNextAction: r.data.nextAction ?? '',
             epoch: w.epoch,
             baseVersion: r.base, candidateVersion: r.candidate, planVersion: r.plan, verificationVersion: r.verification,
             ...(status.phase === 'CANDIDATE_CAPTURED' && r.plan && this.version(r.plan).data.coverageRepair
@@ -1271,6 +1617,7 @@ export class ChangeCore {
             r.phase === 'BLOCKED' && r.data.resumeStage === null
             ? this.inspectConsumerVerificationGap(workId, replan?.kind === 'verification' ? replan.verification.selected : undefined) : undefined;
         const result: ChangeResultView = {
+            developmentAllowance:this.inspectDevelopment(workId),
             ...(assessment?.workflowCriteriaHold ? {workflowCriteriaHold:assessment.workflowCriteriaHold} : {}),
             ...(assessment?.modelContextFailure ? { modelContextFailure: assessment.modelContextFailure } : {}),
             ...(assessment?.planningFailure ? { planningFailure: assessment.planningFailure } : {}),
@@ -1285,7 +1632,8 @@ export class ChangeCore {
                 ? { verificationReplanAccepted: true as const } : {}),
             workId, projectId: w.project, request: clip(source.raw, 32768), requestTruncated: source.raw.length > 32768,
             registeredSourceRoot: project.root, state: w.state, recordedPhase: r.phase, reviewReady: assessment?.reviewReady ?? false,
-            blocked: blockers.slice(0, 16).map((item: unknown) => clip(item, 1024)), blockedOmitted: Math.max(0, blockers.length - 16),
+            blocked: blockers.slice(0, 16).map((item: unknown) => changeBlockerText(clip(item, 1024))), blockedOmitted: Math.max(0, blockers.length - 16),
+            ...(assessment?.recordedBlocked ? {recordedBlocked:[...assessment.recordedBlocked]} : {}),
             ...(assessment ? {sharedAllowance:{execution:assessment.execution,resolution:assessment.resolution}} : {}),
             ...(pendingFindings ? {pendingFindings} : {}),
             ...(retainedCheckFailures ? {retainedCheckFailures} : {}),
@@ -1348,8 +1696,9 @@ export class ChangeCore {
                 const entries: ChangeResultView['checks']['entries'] = verification.checks.map((check: any) => {
                     if (typeof check?.id !== 'string') throw Error('Required check identity unavailable');
                     const baseline = (baselineIds ??= this.baselineCheckIds(workId)).has(check.id);
-                    const row = baseline ? this.selectedBaselineCheck(workId, check) : r.candidate ? this.selectedCheck(workId, r.candidate, r.verification, check) : undefined;
-                    const observed = baseline && !!this.baselineReceipt(workId, check);
+                    const originalBaseline = baseline ? this.baselineReceipt(workId,check) : undefined;
+                    const row = baseline ? originalBaseline ?? this.selectedBaselineCheck(workId, check) : r.candidate ? this.selectedCheck(workId, r.candidate, r.verification, check) : undefined;
+                    const observed = !!originalBaseline;
                     const data = row ? parse(row.data) : null;
                     const outputFailure = row ? outputFailures.get(row.id) : undefined;
                     const outputIssues = outputFailure?.production.report === 'accepted' ? {...outputFailure.diagnosis.counts} : undefined;
@@ -1460,8 +1809,8 @@ export class ChangeCore {
     }
     async begin(options: BeginChangeOptions, invocation?: Record<string, unknown>) {
         options = { ...options, ...(Object.hasOwn(options, 'applicationModelBaseline') ? { applicationModelBaseline: captureWorkModelBaseline(options.applicationModelBaseline) } : {}) };
-        bounded(options.resolutionLimit ?? defaultConversationResolutionLimit, 'resolution allowance');
-        bounded(options.executionLimit ?? defaultConversationExecutionLimit, 'execution allowance');
+        bounded(options.resolutionLimit ?? options.executionLimit ?? defaultConversationExecutionLimit(), 'resolution allowance');
+        bounded(options.executionLimit ?? defaultConversationExecutionLimit(), 'execution allowance');
         if (!options.request.trim())
             throw new Error('Owner request required');
         options.signal?.throwIfAborted();
@@ -1471,15 +1820,19 @@ export class ChangeCore {
             // The owning admission transaction also installs discoverable governed state.
             const w = this.work(work);
             if (w.lineage === w.id) {
-                this.s.run('UPDATE budgets SET lim=? WHERE lineage=? AND kind=?', options.resolutionLimit ?? defaultConversationResolutionLimit, w.lineage, 'resolution');
-                this.s.run('UPDATE budgets SET lim=? WHERE lineage=? AND kind=?', options.executionLimit ?? defaultConversationExecutionLimit, w.lineage, 'execution');
+                this.s.run('UPDATE budgets SET lim=? WHERE lineage=? AND kind=?', options.resolutionLimit ?? options.executionLimit ?? defaultConversationExecutionLimit(), w.lineage, 'resolution');
+                this.s.run('UPDATE budgets SET lim=? WHERE lineage=? AND kind=?', options.executionLimit ?? defaultConversationExecutionLimit(), w.lineage, 'execution');
             }
             else if (options.resolutionLimit !== undefined && options.resolutionLimit !== this.budget(w.id, 'resolution').limit || options.executionLimit !== undefined && options.executionLimit !== this.budget(w.id, 'execution').limit) {
                 throw Error('Shared family allowances cannot be reset by managed entry; use an explicit original-work extension');
             }
+            if(this.s.all('SELECT id,data FROM works WHERE lineage=? AND id!=?',w.lineage,w.id).some(row=>Object.hasOwn(parse(row.data),'developmentAllowanceSource')))
+                throw Error('Original family development policy requires qualified original-work continuation; a new work cannot reset its episode counters');
             this.s.run('INSERT INTO change_state VALUES(?,?,NULL,NULL,NULL,NULL,?,?)', w.id, 'BASE_CAPTURING', w.epoch, JSON.stringify({ blocked: [], nextAction: 'planChange', ownerRequirements: options.ownerRequirements ?? [], request: options.request, selection: {}, pendingNit: null, candidateAmendmentProbe: true }));
             const contracts = this.newVersion(w.id, 'contracts', null, { text: criteria.text, assets: criteria.assets }, criteria.hash);
             this.phase(w.id, 'BASE_CAPTURING', { contractsVersion: contracts });
+            this.installDevelopment(w.id,configuredDevelopmentPolicy(),options.request,true);
+            const state=this.development(w.id)!;state.lastRun=this.s.one('SELECT id FROM runs WHERE work=? ORDER BY rowid DESC LIMIT 1',w.id).id;this.saveDevelopment(w.id,state);
         });
         const handle: Handle = { abort: new AbortController() };
         this.h.register(a.w.id, handle);
@@ -1649,8 +2002,15 @@ export class ChangeCore {
             findings = metadata.harvestedFindings; expectedFinding = materialDiagnosisFinding(output.id,assessment.version);
         } else {
             const raw = capturedRawFindings(output.raw, launch.role, parse(launch.data));
+            if (Object.hasOwn(metadata, 'producerDiagnosisFormat') && metadata.producerDiagnosisFormat !== 2)
+                throw Error('Unsupported original collector diagnosis format');
+            // Keep the exact legacy collector recipe available for independent
+            // diagnosis of retained duties, including an erroneous old suffix.
+            const ambiguous = metadata.producerDiagnosisFormat === 2
+                ? ambiguousRoleJson(output.raw, launch.role, parse(launch.data))
+                : metadata.issues?.some((issue: unknown) => typeof issue === 'string' && /duplicate|JSON/i.test(issue));
             if (output.status !== 'unusable' || metadata.harvestedFindings !== null ||
-                raw.complete && !metadata.issues?.some((issue: unknown) => typeof issue === 'string' && /duplicate|JSON/i.test(issue)))
+                raw.complete && !ambiguous)
                 throw new Error('Occurrence is not the actual host collector diagnosis suffix');
             findings = raw.findings; expectedFinding = producerDiagnosisFinding(output.id);
         }
@@ -2035,8 +2395,8 @@ export class ChangeCore {
             path.dirname(manifest.path) !== path.join(this.h.options.installationHome,'artifacts') ||
             hash(ld.workflowCriteriaInput) !== hash(input.context.workflowCriteriaInput) || hash(ld.workflowCriteria) !== hash(view) ||
             ld.workflowCriteriaHash !== hash({view,operating:input.contracts,refresh:input.context.criteriaRefresh}) ||
-            !Array.isArray(ld.inputEvidenceManifests) || ld.inputEvidenceManifests.filter((item:any)=>item.kind==='workflow-criteria').length !== 1 ||
-            hash(ld.inputEvidenceManifests.find((item:any)=>item.kind==='workflow-criteria')) !== hash(manifest))
+            !Array.isArray(ld.inputEvidenceManifests) ||
+            hash(ld.inputEvidenceManifests.filter((item:any)=>item.kind==='workflow-criteria')) !== hash([manifest,...(historicalOriginalCriteriaManifest(input.context)?[historicalOriginalCriteriaManifest(input.context)]:[])]))
             throw Error('HISTORICAL_CRITERIA_DELIVERY_UNAVAILABLE');
         const identity = () => {
             const stat = lstatSync(manifest.path,{bigint:true});
@@ -2081,6 +2441,23 @@ export class ChangeCore {
             meaning:'Recorded initial operating text and available exact criteria records; no assertion of rendered reads or comprehension.',
             eagerRecordIds:view.catalogue.filter(row=>row.delivery==='eager').map(row=>row.id),sharedCurrentRecords:view.catalogue.filter(row=>row.delivery==='shared-current').map(row=>({id:row.id,sharedWith:row.sharedWith})),readBoundRecordIds:view.catalogue.filter(row=>row.delivery==='read').map(row=>row.id)}};
     }
+    /** Cold synchronous admission needs the same closed original-rule carrier,
+     * bounded bytes and inode/source guards as the asynchronous planning read. */
+    private originalCriteriaSnapshot(work:string,launch:any,context:Record<string,unknown>) {
+        const ld=parse(launch.data),input=readHistoricalBaselineInput(launch.role,context),manifest=historicalOriginalCriteriaManifest(context);
+        if(!manifest){if(input?.version===2||Object.hasOwn(ld,'historicalOriginalCriteriaInput'))throw Error('Original historical criteria delivery unavailable');return null;}
+        const view=context.historicalOriginalCriteria as CriteriaDeliveryView;
+        if(input?.version!==2||manifest.workId!==work||manifest.epoch!==launch.epoch||manifest.role!==launch.role||manifest.stage!==ld.stage||path.dirname(manifest.path)!==path.join(this.h.options.installationHome,'artifacts')||hash(ld.historicalOriginalCriteriaInput)!==hash(context.historicalOriginalCriteriaInput)||hash(ld.historicalOriginalCriteria)!==hash(view)||ld.historicalOriginalCriteriaOperating!==context.historicalOriginalCriteriaOperating||!Array.isArray(ld.inputEvidenceManifests)||ld.inputEvidenceManifests.filter((item:any)=>hash(item)===hash(manifest)).length!==1)throw Error('Original historical criteria receiver changed');
+        const fingerprint=(stat:{dev:bigint;ino:bigint;size:bigint;mtimeNs:bigint;ctimeNs:bigint})=>hash([stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].map(String));
+        const identity=()=>{const stat=lstatSync(manifest.path,{bigint:true});if(!stat.isFile()||stat.nlink!==1n||stat.uid!==BigInt(process.getuid!())||(stat.mode&0o077n)!==0n||stat.size!==BigInt(manifest.bytes)||realpathSync(manifest.path)!==manifest.path)throw Error('Original historical criteria artifact unavailable');return fingerprint(stat);};
+        const initial=identity(),fd=openSync(manifest.path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK),buffer=Buffer.alloc(manifest.bytes+1);let size=0;
+        try{if(fingerprint(fstatSync(fd,{bigint:true}))!==initial)throw Error('Original historical criteria inode changed');while(size<buffer.length){const n=readSync(fd,buffer,size,buffer.length-size,size);if(!n)break;size+=n;}if(size!==manifest.bytes||fingerprint(fstatSync(fd,{bigint:true}))!==initial||identity()!==initial)throw Error('Original historical criteria bytes changed');}finally{closeSync(fd);}
+        const bytes=buffer.subarray(0,size),text=bytes.toString('utf8');if(!bytes.equals(Buffer.from(text)))throw Error('Original historical criteria UTF8 changed');
+        const resolved=resolveCriteriaDelivery(text,view),rules=this.version(input.originalCriteria.versionId),launchHash=hash(launch);
+        if(resolved.operating!==context.historicalOriginalCriteriaOperating||resolved.prior!==null||rules.work!==work||rules.kind!=='contracts'||rules.hash!==input.originalCriteria.digest||hash(resolved.current)!==hash({id:rules.id,hash:rules.hash,text:rules.data.text,assets:rules.data.assets}))throw Error('Original historical criteria definition changed');
+        const assertCurrent=()=>{if(identity()!==initial||hash(this.version(rules.id))!==hash(rules)||hash(this.s.one('SELECT * FROM role_launches WHERE id=?',launch.id))!==launchHash)throw Error('Original historical criteria source changed');};assertCurrent();
+        return{resolved,assertCurrent,exposure:{version:4,manifestId:manifest.id,sha256:manifest.sha256,meaning:'Complete original BASE rules explain a historical fact; they are not current operating authority or proof of model comprehension.'}};
+    }
     /** Derived original initial-message evidence, never a retroactive capture receipt. */
     private async historicalPlanningProducer(work: string, outputId: string) {
         const output = this.s.one('SELECT * FROM role_outputs WHERE id=?', outputId), launch = output && this.s.one('SELECT * FROM role_launches WHERE id=?', output.launch), run = launch && this.s.one('SELECT * FROM runs WHERE id=?', launch.run);
@@ -2089,7 +2466,7 @@ export class ChangeCore {
         const ld = parse(launch.data), rd = parse(run.data), metadata = parse(output.data), tuple: Record<string, string | null> = {};
         assertSupportedRoleProfile(ld);
         const identityCaptureHash = metadataIdentityInput(launch.role,ld) || Object.hasOwn(ld,'subjectActionsInput') ||
-            sourceScopeVersion(ld) === 2 || scopeAmendmentProfile(launch.role, ld) ? hash(launch) : undefined;
+            sourceScopeVersion(ld) === 2 || Object.hasOwn(ld,'sourceDelivery') || Object.hasOwn(ld,'historicalBaselineInput') || Object.hasOwn(ld,'selectedReviewEvidenceInput') || scopeAmendmentProfile(launch.role, ld) ? hash(launch) : undefined;
         const assertIdentityCapture = () => {
             if (identityCaptureHash && hash(this.s.one('SELECT * FROM role_launches WHERE id=?',launch.id)) !== identityCaptureHash)
                 throw Error('HISTORICAL_METADATA_IDENTITIES_CHANGED');
@@ -2172,17 +2549,21 @@ export class ChangeCore {
                 throw new Error('HISTORICAL_SELECTED_OUTPUT_UNAVAILABLE');
             }
         }
-        const user = entries.find(entry => entry.type === 'message' && entry.message.role === 'user'), content = user?.message.content;
-        const text = typeof content === 'string' ? content : Array.isArray(content) && content.length === 1 && content[0].type === 'text' ? content[0].text : null;
-        if (typeof text !== 'string' || Buffer.byteLength(text) > 2 * 1024 * 1024)
-            throw new Error('HISTORICAL_INITIAL_INPUT_UNAVAILABLE');
-        const body = historicalRoleInputBody(text, launch.role);
-        if (body === null)
-            throw new Error('HISTORICAL_INITIAL_INPUT_UNAVAILABLE');
-        let input: any;
+        let input: any, text: string, userEntryId: string;
         try {
-            input = parseUniqueJson(body);
+            ({ input, text, userEntryId } = readSelectedRoleInitialInput(entries, launch.role, ld));
             assertSupportedRoleProfile(input?.context ?? {});
+            const planning = ['planning', 'planning-challenge', 'planning-adjudication'].includes(ld.stage);
+            const superseded = planning && typeof ld.inputVersions.contracts === 'string'
+                ? this.version(ld.inputVersions.contracts).data.supersededUnadoptedCriteria : undefined;
+            const suppliedSupersession = input?.context?.supersededUnadoptedCriteria;
+            const originalSupersession = ld.supersededUnadoptedCriteria;
+            if (hash(originalSupersession ?? null) !== hash(suppliedSupersession ?? null) ||
+                hash(superseded ?? null) !== hash(originalSupersession
+                    ? Object.fromEntries(Object.entries(originalSupersession).filter(([key]) => key !== 'meaning')) : null))
+                throw Error('Original unadopted criteria supersession capture changed');
+            if (hash(sourcePromptInput(launch.role,ld)??null)!==hash(sourcePromptInput(launch.role,input?.context??{})??null))
+                throw Error('Original source prompt assembly declaration changed');
             if (sourceScopeVersion(ld) !== sourceScopeVersion(input?.context ?? {})) throw Error('Original source scope capture changed');
             if (input && typeof input === 'object' && input.context && typeof input.context === 'object' && !Array.isArray(input.context)) {
                 input.context = restorePlanningDomains(launch.role, input.context, readPlanningVerificationProfile(launch.role, ld)?.version,
@@ -2193,8 +2574,13 @@ export class ChangeCore {
                     input.context = restoreMetadataIdentities(launch.role,input.context);
                     if (metadataIdentityFootprint(launch.role,input.context) !== ld.metadataIdentityHash) throw Error('Original metadata identity fields changed');
                 } else if (Object.hasOwn(input.context,'metadataIdentityInput')) throw Error('Original metadata identity capture unavailable');
+                if(hash(readHistoricalBaselineInput(launch.role,ld)??null)!==hash(readHistoricalBaselineInput(launch.role,input.context)??null)||
+                    hash(readPlanningVerificationProfile(launch.role,ld)??null)!==hash(readPlanningVerificationProfile(launch.role,input.context)??null))throw Error('Original historical BASE native input capture unavailable');
                 if (subjectActionInputVersion(launch.role,ld) === 2 && metadataIdentityFootprint(launch.role,input.context) !== ld.metadataIdentityHash)
                     throw Error('Original literal subject metadata fields changed');
+                if(hash(readSelectedReviewTransport(launch.role,ld)??null)!==hash(readSelectedReviewTransport(launch.role,input.context)??null)||
+                    selectedReviewEvidenceFootprint(launch.role,input.context)!==ld.selectedReviewEvidenceHash)throw Error('Original selected-review native input capture unavailable');
+                readSelectedReviewEvidence(launch.role,input.context);
                 const subjectProfile = adjudicationSubjectActions(launch.role,ld);
                 if (hash(reviewResolutionInput(launch.role, ld) ?? null) !== hash(reviewResolutionInput(launch.role, input.context) ?? null))
                     throw Error('Original review resolution input unavailable');
@@ -2245,6 +2631,7 @@ export class ChangeCore {
         if (hash(scopeAmendmentProfile(launch.role,ld) ?? null) !== hash(scopeAmendmentProfile(launch.role,context) ?? null))
             throw Error('HISTORICAL_INITIAL_SCOPE_AMENDMENT_UNAVAILABLE');
         const criteria = await this.historicalCriteria(work,launch,input);
+        const originalCriteria=this.originalCriteriaSnapshot(work,launch,context);
         assertIdentityCapture();
         assertNativeHistory();
 
@@ -2257,10 +2644,27 @@ export class ChangeCore {
                 throw new Error('HISTORICAL_SOURCE_METADATA_UNAVAILABLE');
             return { id: source.id, version: source.version, side: source.side, path: source.path, sha256: source.sha256, exposeInPrompt: source.exposeInPrompt };
         });
+        const sourceDeliveryArtifactGuards: (()=>void)[] = [];
+        if (Object.hasOwn(context,'sourceDelivery') || Object.hasOwn(ld,'sourceDelivery')) {
+            const manifests = assertSourceDeliveryHeaders(context,input.sources);
+            if (hash(context.sourceDelivery??null)!==hash(ld.sourceDelivery??null) || !Array.isArray(ld.inputEvidenceManifests) ||
+                hash(manifests)!==hash(ld.inputEvidenceManifests.filter((manifest:any)=>manifest.kind==='source-text')) ||
+                manifests.some(manifest=>manifest.workId!==work || manifest.epoch!==launch.epoch || manifest.role!==launch.role || manifest.stage!==ld.stage ||
+                    path.dirname(manifest.path)!==path.join(this.h.options.installationHome,'artifacts')))
+                throw Error('HISTORICAL_SOURCE_DELIVERY_UNAVAILABLE');
+            for (const manifest of manifests) {
+                const version=this.version(manifest.sourceVersion),file=version.data.manifest.files.find((file:any)=>file.path===manifest.sourcePath);
+                if (version.work!==work || version.kind!==manifest.sourceSide || !file || file.sha256!==manifest.sha256 || file.size!==manifest.bytes)
+                    throw Error('HISTORICAL_SOURCE_DELIVERY_UNAVAILABLE');
+                sourceDeliveryArtifactGuards.push(await authenticateSourceDeliveryArtifact(manifest));
+            }
+        }
         const assertCurrent = () => {
             assertIdentityCapture();
             assertNativeHistory();
+            for (const guard of sourceDeliveryArtifactGuards) guard();
             criteria?.assertCurrent();
+            originalCriteria?.assertCurrent();
             try { if (materialFence && materialFence !== materialFenceNow()) throw Error('Material source changed'); }
             catch { throw Error('HISTORICAL_MATERIAL_PROOF_UNAVAILABLE'); }
         };
@@ -2268,6 +2672,7 @@ export class ChangeCore {
         const receivedFindings = argumentOrigin ? argumentOrigin.claims.map(claim=>claim.finding) : corroborated ? corroborated.claims.map(claim => claim.finding) : materialOrigin?.metadata.harvestedFindings;
         return {
             output, launch, ld, run, rd, input, context, initialText:text, assertCurrent, criteriaDefinitions:criteria?.resolved,
+            ...(originalCriteria?{originalCriteriaDefinitions:originalCriteria.resolved}:{}),
             ...(receivedFindings ? { receivedFindings: structuredClone(receivedFindings) } : {}),
             witness: {
                 outputId: output.id, launchId: launch.id, runId: run.id, role: launch.role, stage: ld.stage, epoch: launch.epoch,
@@ -2289,9 +2694,10 @@ export class ChangeCore {
                 initialView: {
                     ...(metadataIdentityInput(launch.role,ld) ? {metadataIdentities:{version:metadataIdentityInput(launch.role,ld)!.version,fieldFootprintSha256:ld.metadataIdentityHash,meaning:'Original wire identities used the declared lossless metadata presentation; literal initial text digest and reconstructed identity fields remain separate.'}} : {}),
                     ...(criteria ? {workflowCriteria:criteria.exposure} : {}),
+                    ...(originalCriteria?{historicalOriginalCriteria:originalCriteria.exposure}:{}),
                     ...(Object.hasOwn(context,'historicalProvenanceInput') ? {historicalCustody:{version:context.historicalProvenanceInput.version,delivery:historicalProvenanceManifest(context)?context.historicalProvenanceInput.version===2?'read-bound-memberships':'read-bound':'literal'}} : {}),
                     ...(latestDispositionFootprint(context,launch.role) ? {latestDispositionExplanations:{version:1,delivery:context.latestDispositionView?'read-bound':'literal'}} : {}),
-                    userEntryId: user.id, textUtf8Bytes: Buffer.byteLength(text), textSha256: hash(text),
+                    userEntryId, textUtf8Bytes: Buffer.byteLength(text), textSha256: hash(text),
                     occurrenceIds: occurrences.map((item: any) => item.id),
                     findingBodyOmittedIds: occurrences.filter((item: any) => item.findingBodyOmitted === true).map((item: any) => item.id),
                     findingBodySuppliedIds: occurrences.filter((item: any) => item.data && Object.hasOwn(item.data, 'finding')).map((item: any) => item.id),
@@ -2383,7 +2789,11 @@ export class ChangeCore {
         const framing = roleFraming(role, { ...origin.input, sources: [] });
         const parsed = parseRoleOutput(output.raw, role, framing.sourceFit, framing.constraints);
         if (!parsed.value || parsed.issues.length) throw Error('Planning prefix fails the current strict result contract; retain its original claims');
-        if (ld.nativeRoleIntent && ld.nativeRoleIntent.schemaDigest !== hash(framing.schema)) return null;
+        if (ld.nativeRoleIntent && ld.nativeRoleIntent.schemaDigest !== hash(framing.schema)) {
+            const legacy = legacyCheckTimeoutSchema(framing.schema);
+            if (!legacy || ld.nativeRoleIntent.schemaDigest !== hash(legacy) ||
+                parsed.value.plan?.verification.checks.some(check => check.timeoutMs > legacyCheckTimeoutMaximum)) return null;
+        }
         const inputScope = this.inputScopeReceipt(work, launch.id, output.id, role, stage, metadata.nativeEntryId);
         const sourceFiles = {
             base: new Map<string, string>(baseManifest.files.map((file: any) => [file.path, file.sha256])),
@@ -2588,7 +2998,7 @@ export class ChangeCore {
     }
     private async selectedReviewEvidence(work: string, context: Record<string, unknown>) {
         try {
-            const binding = this.reviewEvidenceBinding(work), w = this.work(work), r = this.row(work);
+            const binding = this.reviewEvidenceBinding(work), w = this.work(work), r = this.row(work), transport=readSelectedReviewTransport('adjudicator',context);
             const plan = r.plan ? this.version(r.plan).data.plan as PlanProposal : null;
             if (!plan || hash(context.reviews) !== hash(r.data.selection ?? {}))
                 reviewEvidenceHold('current accepted roster/selection missing');
@@ -2610,7 +3020,25 @@ export class ChangeCore {
                     run.phase !== 'SETTLED' || run.reservation !== 'consumed' || execution.kind !== 'governed-role' || execution.role !== 'reviewer' || execution.launchId !== launch.id || execution.cleanup !== 'removed')
                     reviewEvidenceHold('current selected semantic inputs or original producer correspondence changed');
                 const outputs = this.s.all('SELECT * FROM role_outputs WHERE launch=? ORDER BY rowid', launch.id);
-                const { bundle } = await this.bundle(work, { stage: 'fresh-review', reviewKey, purpose, requiredPaths, ...(Object.hasOwn(metadata, 'sourceScopeInput') ? { sourceScopeInput: structuredClone(metadata.sourceScopeInput) } : {}) }, 'reviewer');
+                const selected = outputs.filter(output => output.status === 'usable');
+                if (selected.length !== 1)
+                    reviewEvidenceHold('selected usable final missing or ambiguous');
+                // Reconstruction is evidence validation, not a fresh reviewer
+                // dispatch. Keep the exact authenticated original criteria recipe:
+                // silently restoring full criteria can overflow a prompt that the
+                // actual reviewer legitimately received in its compact form.
+                const original = await this.historicalPlanningProducer(work, selected[0].id);
+                this.assertReviewEvidence(work, { binding });
+                if (original.output.id !== selected[0].id || original.output.status !== 'usable' ||
+                    original.launch.id !== launch.id || original.run.id !== run.id)
+                    reviewEvidenceHold('original selected reviewer correspondence changed');
+                original.assertCurrent();
+                const { bundle } = await this.bundle(work, { stage: 'fresh-review', reviewKey, purpose, requiredPaths,
+                    ...(Object.hasOwn(metadata, 'sourceScopeInput') ? { sourceScopeInput: structuredClone(metadata.sourceScopeInput) } : {}),
+                    ...(Object.hasOwn(original.context, 'sourcePromptInput') ? { sourcePromptInput: structuredClone(original.context.sourcePromptInput) } : {}),
+                    ...(Object.hasOwn(original.context, 'rolePromptAdmission') ? { rolePromptAdmission: structuredClone(original.context.rolePromptAdmission) } : {}),
+                    ...(Object.hasOwn(original.context, 'workflowCriteriaInput') ? { workflowCriteriaInput: structuredClone(original.context.workflowCriteriaInput) } : {}) }, 'reviewer', undefined, { retained: true });
+                original.assertCurrent();
                 this.assertReviewEvidence(work, { binding });
                 let entries;
                 try {
@@ -2620,14 +3048,16 @@ export class ChangeCore {
                     reviewEvidenceHold('current selected native checkpoint/history unavailable');
                 }
                 this.assertReviewEvidence(work, { binding });
+                original.assertCurrent();
                 // Selected semantic evidence can survive pure owner recovery. These are
                 // the exact original dispatch coordinates, never current action authority.
                 const projected = projectSelectedReview({ workId: work, epoch: launch.epoch, generation: run.generation, versions, reviewKey, purpose, requiredPaths, launch, run, outputs, entries, bundle });
+                original.assertCurrent();
                 reviews.push(projected);
-                boundSelectedReviews(binding, reviews);
+                boundSelectedReviews(binding, reviews, transport);
                 this.assertReviewEvidence(work, { binding });
             }
-            const evidence = boundSelectedReviews(binding, reviews);
+            const evidence = boundSelectedReviews(binding, reviews, transport);
             this.assertReviewEvidence(work, evidence);
             return evidence;
         }
@@ -2672,9 +3102,12 @@ export class ChangeCore {
                 pending.has(row.occurrence) || parse(obligation?.data ?? '{}').state !== 'resolved') throw Error('Retained disposition changed or is no longer a resolved original row');
         }
     }
-    private async bundle(work: string, context: Record<string, unknown> = {}, role?: Role, model?: PiModelSelection): Promise<{ bundle: InputBundle; evidence: RoleInputEvidenceSnapshot[]; assertCurrent: () => void }> {
+    private async bundle(work: string, context: Record<string, unknown> = {}, role?: Role, model?: PiModelSelection, options?: { retained: true }): Promise<{ bundle: InputBundle; evidence: RoleInputEvidenceSnapshot[]; assertCurrent: () => void; assertFinalPromptFits: (() => void) | undefined }> {
+        if (Object.hasOwn(context,'sourceDelivery')) throw Error('Read-bound source delivery must be prepared by its original host');
+        const sourcePrompt = sourcePromptInput(role,context), sourcePromptHash = hash(sourcePrompt??null);
         if (Object.hasOwn(context, 'sourceScopeInput')) context = { ...context, sourceScopeInput: structuredClone(context.sourceScopeInput) };
         const scopeVersion = sourceScopeVersion(context);
+        const selectedReviewDeclaration=readSelectedReviewTransport(role,context),selectedReviewDeclarationHash=hash(selectedReviewDeclaration??null);
         if (!role && Object.hasOwn(context, 'reviewResolutionInput')) throw Error('Review resolution requires an assigned role');
         const reviewResolution = role ? reviewResolutionInput(role, context) : undefined;
         const planningRepair = role ? planningRepairProfile(role,context) : undefined;
@@ -2732,13 +3165,22 @@ export class ChangeCore {
         // inputs, changed files and explicit receiver requirements stay strict.
         const forced = [...planned.filter(file => !prospective || present.has(file)), ...changed, ...rolePaths];
         const seedBytes = c ? 16 * 1024 : 32 * 1024;
-        const inputSources = [...await sources(b, 'base', forced, !!p, seedBytes), ...(c ? await sources(c, 'candidate', forced, !!p, seedBytes) : [])];
+        let inputSources = [...await sources(b, 'base', forced, !!p, seedBytes,!!role), ...(c ? await sources(c, 'candidate', forced, !!p, seedBytes,!!role) : [])];
         for (const required of forced)
             if (!inputSources.some(source => source.path === required))
                 throw new Error('Required text source unavailable: ' + required);
-        if (inputSources.reduce((size, source) => size + Buffer.byteLength(source.content, 'utf8'), 0) > 1024 * 1024)
-            throw new Error('Selected base/candidate text exceeds supported1MiB role input; narrow accepted source scope');
         const requiredPaths = new Set(forced);
+        if (role && inputSources.reduce((size,source)=>size+Buffer.byteLength(source.content),0)>1024*1024)
+            inputSources=inputSources.filter(source=>requiredPaths.has(source.path));
+        const readLimits = role && !options?.retained
+            ? { maxBytes: operationalDefaults.readBytes, maxLineBytes: (await import('@earendil-works/pi-coding-agent')).DEFAULT_MAX_BYTES }
+            : undefined;
+        const sourceDelivery = role ? prepareSourceDelivery(inputSources,{workId:work,epoch:this.work(work).epoch,role,stage:String(context.stage),
+            artifactRoot:path.join(this.h.options.installationHome,'artifacts'),context:{...context,baseVersion:r.base,candidateVersion:r.candidate},
+            ...(readLimits ? { readLimits } : {})}) : null;
+        if (sourceDelivery) { inputSources=sourceDelivery.sources; evidence.push(...sourceDelivery.evidence); }
+        if (inputSources.filter(source=>source.exposeInPrompt).reduce((size,source)=>size+Buffer.byteLength(source.content),0)>1024*1024)
+            throw new Error('Selected base/candidate text exceeds supported1MiB role input; narrow accepted source scope');
         const requiredScope = inputSources.filter(s => requiredPaths.has(s.path)).map(s => ({ sourceId: s.id, startLine: 1, endLine: assessedLineCount(s.content, context) }));
         const selectedReviewEvidence = role === 'adjudicator' && context.stage === 'review-adjudication' ? await this.selectedReviewEvidence(work, context) : null;
         // Failed, unadjudicated predecessor advocacy is not a factual prerequisite
@@ -2759,7 +3201,12 @@ export class ChangeCore {
         const assetIdentities = (assets: Record<string, {
             sha256: string;
         }>) => Object.fromEntries(Object.entries(assets).map(([name, asset]) => [name, { sha256: asset.sha256 }]));
-        const refresh = r.data.criteriaRefresh;
+        const retainedCurrentBasis=['planning','planning-challenge','planning-adjudication'].includes(String(context.stage))?this.historicalBaselineInput(work):undefined;
+        const supersededUnadoptedCriteria = retainedCurrentBasis && criteria.data.supersededUnadoptedCriteria
+            ? { ...criteria.data.supersededUnadoptedCriteria,
+                meaning: 'The displaced rules were selected by the owner and never adopted. Judge the complete new rules against the last adopted rules shown here. Keep the displaced decision history and every current held input.' }
+            : undefined;
+        const refresh = r.data.criteriaRefresh??(retainedCurrentBasis?{sourceId:retainedCurrentBasis.refresh.sourceId,fromContractsVersion:retainedCurrentBasis.refresh.fromContractsVersion,toContractsVersion:retainedCurrentBasis.refresh.toContractsVersion}:null);
         const previousCriteria = refresh ? this.version(refresh.fromContractsVersion) : null;
         const criteriaRefresh = refresh ? { ...refresh,
             previous: { hash: previousCriteria!.hash, text: sharePreviousCriteriaText(previousCriteria!.data.text, criteria.data.text), assets: assetIdentities(previousCriteria!.data.assets) },
@@ -2767,9 +3214,15 @@ export class ChangeCore {
         } : null;
         const planningProfile = ['planning', 'planning-challenge', 'planning-adjudication'].includes(String(context.stage)) ? this.verificationSupport(work).capability : undefined;
         const baselinePlan = planningProfile && this.verificationMode(work)?.baselinePlanId;
+        const historicalBaseline=[14,15].includes(planningProfile?.version??0)?this.historicalBaselineInput(work):undefined;
+        if([14,15].includes(planningProfile?.version??0)&&!historicalBaseline)throw Error('Prospective historical BASE declaration unavailable');
+        const latestCurrentBaseline=historicalBaseline?this.latestCurrentBaselinePlan(work,historicalBaseline):undefined;
         const retainedBaselineDuties = baselinePlan ? { planId: baselinePlan, requirements: (this.version(baselinePlan).data.plan as PlanProposal).requirements.filter(requirement =>
             (this.version(baselinePlan).data.plan as PlanProposal).verification.strategies?.flatMap(verificationStrategyLeaves).some(strategy => strategy.kind === 'base-execution-duty' && strategy.requirementId === requirement.id)),
-            meaning: 'Actual historical independently accepted before-edit duties. Preserve their meaning/source; no cross-plan historical witness mapping or implicit removal is supported.' } : undefined;
+            ...((planningProfile?.version??0)>=13?{exactOriginalPlan:this.version(baselinePlan).data.plan}:{}),
+            ...(latestCurrentBaseline?{latestAcceptedBaseReviewDuties:{planId:latestCurrentBaseline.plan.id,
+                duties:retainedBaselineProjection(latestCurrentBaseline.plan.data.plan,new Set(this.version(r.base).data.manifest.files.map((file:{path:string})=>file.path))).map(duty=>({requirementId:duty.requirement.id,reviewers:duty.reviewers}))}}:{}),
+            meaning: [14,15].includes(planningProfile?.version??0)?'Complete historical BASE declarations and authentic pre-editor witnesses retain their OWN old criteria. New independent current-criteria adoption and explicit compatible historicalBaselineDecision are required. Preserve the exact old and latest BASE duties; new current requirements require fresh candidate verification. No new before-edit observation.':planningProfile?.version===13?'Exact original BASE declarations and successful pre-editor witnesses may be reused only unchanged under this captured capability. Copy each BASE requirement, subtree, check/case/input declaration and reviewer source duty exactly. Candidate-only checks and review paths may grow; they require fresh checks and review. No new BASE observation is allowed.':'Actual historical independently accepted before-edit duties. Preserve their meaning/source; no cross-plan historical witness mapping or implicit removal is supported.' } : undefined;
         const verificationWitnesses = p && Object.hasOwn(p.verification, 'strategies') && ['fresh-review', 'review-adjudication'].includes(String(context.stage)) ? this.strategyWitnesses(work) : undefined;
         const verificationReviewRequirements = verificationWitnesses ? context.stage === 'fresh-review'
             ? verificationWitnesses.filter(item => this.strategyReviewApplies(item,context.reviewKey))
@@ -2778,15 +3231,61 @@ export class ChangeCore {
         const sourceFitReferences: SourceFitReferences | undefined = role === 'adjudicator' &&
             ['planning-adjudication', 'source-fit', 'review-adjudication'].includes(String(context.stage)) && sourceInputChain.some(input => input.data.effectHold)
             ? {version: 1, stage: context.stage as SourceFitReferences['stage'], inputs: sourceInputChain.filter(input => input.data.effectHold).map(input => ({inputId:input.input_id,directionRevision:input.revision})), requirementIds: (p?.requirements ?? []).map(requirement => requirement.id)} : undefined;
-        const bundle: InputBundle = { requirements: p?.requirements ?? [{ id: 'owner-request', text: r.data.request, source: this.work(work).source }, ...(r.data.ownerRequirements as string[]).map((text, i) => ({ id: `owner-constraint-${i}`, text, source: this.work(work).source }))], contracts: criteria.data.text, sources: inputSources, sourceCatalogue: { format: 1, version: (c ?? b).id, side: c ? 'candidate' : 'base', files: (c ?? b).data.manifest.files.map((file: any) => ({ path: file.path, sha256: file.sha256, size: file.size })) }, requiredScope, context: { requirementSourceIds: this.requirementSources(work), projectProtection: projectProtection(this.s, this.work(work).project), sourceProvenance: parse(this.s.one('SELECT origin FROM sources WHERE id=?', this.work(work).source).origin), delegatingOwnerSource: this.ownerSource(work), derivedCandidateContext: c?.data.derived ? { kind: c.data.derived, native: c.data.native, effectiveDifferences: c.data.effectiveDifferences, publicationInventory: c.data.publicationInventory, predecessor: c.predecessor } : null, ownerRequest: r.data.request, ownerSource: this.work(work).source, baseVersion: r.base, candidateVersion: r.candidate, planVersion: r.plan, verificationVersion: r.verification, ownerRequirements: r.data.ownerRequirements, sourceInventory: { baseSample: b.data.manifest.files.slice(0, 100), candidateSample: (c?.data.manifest.files ?? []).slice(0, 100), baseCount: b.data.manifest.files.length, candidateCount: c?.data.manifest.files.length ?? 0, baseDependencyLinkSample: (b.data.manifest.dependencyLinks ?? []).slice(0, 20), candidateDependencyLinkSample: (c?.data.manifest.dependencyLinks ?? []).slice(0, 20), baseDependencyLinkCount: b.data.manifest.dependencyLinks?.length ?? 0, candidateDependencyLinkCount: c?.data.manifest.dependencyLinks?.length ?? 0, dependencyLinkDeltaSample: (difference?.dependencyLinks ?? []).slice(0, 20), dependencyLinkDeltaCount: difference?.dependencyLinks?.length ?? 0, inventoryComplete: b.data.manifest.files.length <= 100 && (c?.data.manifest.files.length ?? 0) <= 100 && (b.data.manifest.dependencyLinks?.length ?? 0) <= 20 && (c?.data.manifest.dependencyLinks?.length ?? 0) <= 20, completeManifestRefs: [b.id, ...(c ? [c.id] : [])], selectionProfile: 'named-text-v3 at most32KiB optional seeds with captured-model assembly preflight; staged captured workspace metadata enables actual native-read discovery; VCS/dependency/build metadata not prompt-exposed by default; after plan only accepted requiredPaths, checker fixture paths, position-specific paths and all non-VCS changed files are selected', excluded: [...b.data.manifest.files.map((f: any) => `base:${f.path}`), ...(c?.data.manifest.files ?? []).map((f: any) => `candidate:${f.path}`)].filter(id => !inputSources.some(s => s.id === id)).slice(0, 100), exclusionListMayBePartial: true }, ...(context.stage === 'fresh-review' ? { openObligations: this.pending(work).map(o => {
+        const baseFiles: Manifest['files'] = b.data.manifest.files;
+        const candidateFiles: Manifest['files'] = c?.data.manifest.files ?? [];
+        const sourceIds = [...baseFiles.map(file => `base:${file.path}`), ...candidateFiles.map(file => `candidate:${file.path}`)];
+        const excludedSources = (supplied: InputBundle['sources']) => {
+            const suppliedIds = new Set(supplied.map(source => source.id));
+            return sourceIds.filter(id => !suppliedIds.has(id)).slice(0, 100);
+        };
+        const stagedFiles = c ? candidateFiles : baseFiles;
+        const sourceCatalogue: InputBundle['sourceCatalogue'] = {
+            format: 1, version: (c ?? b).id, side: c ? 'candidate' : 'base',
+            files: stagedFiles.map(({ path, sha256, size }) => ({ path, sha256, size })),
+        };
+        const sourceInventory = {
+            baseSample: baseFiles.slice(0, sourceInventoryFileSampleLimit),
+            candidateSample: candidateFiles.slice(0, sourceInventoryFileSampleLimit),
+            baseCount: baseFiles.length, candidateCount: candidateFiles.length,
+            baseDependencyLinkSample: (b.data.manifest.dependencyLinks ?? []).slice(0, 20),
+            candidateDependencyLinkSample: (c?.data.manifest.dependencyLinks ?? []).slice(0, 20),
+            baseDependencyLinkCount: b.data.manifest.dependencyLinks?.length ?? 0,
+            candidateDependencyLinkCount: c?.data.manifest.dependencyLinks?.length ?? 0,
+            dependencyLinkDeltaSample: (difference?.dependencyLinks ?? []).slice(0, 20),
+            dependencyLinkDeltaCount: difference?.dependencyLinks?.length ?? 0,
+            inventoryComplete: baseFiles.length <= sourceInventoryFileSampleLimit && candidateFiles.length <= sourceInventoryFileSampleLimit &&
+                (b.data.manifest.dependencyLinks?.length ?? 0) <= 20 && (c?.data.manifest.dependencyLinks?.length ?? 0) <= 20,
+            completeManifestRefs: [b.id, ...(c ? [c.id] : [])],
+            selectionProfile: 'named-text-v3 at most32KiB optional seeds with captured-model assembly preflight; staged captured workspace metadata enables actual native-read discovery; VCS/dependency/build metadata not prompt-exposed by default; after plan only accepted requiredPaths, checker fixture paths, position-specific paths and all non-VCS changed files are selected',
+            excluded: excludedSources(inputSources),
+            exclusionListMayBePartial: true,
+        };
+        const bundle: InputBundle = { requirements: p?.requirements ?? [{ id: 'owner-request', text: r.data.request, source: this.work(work).source }, ...(r.data.ownerRequirements as string[]).map((text, i) => ({ id: `owner-constraint-${i}`, text, source: this.work(work).source }))], contracts: criteria.data.text, sources: inputSources, sourceCatalogue, requiredScope, context: { requirementSourceIds: this.requirementSources(work), projectProtection: projectProtection(this.s, this.work(work).project), sourceProvenance: parse(this.s.one('SELECT origin FROM sources WHERE id=?', this.work(work).source).origin), delegatingOwnerSource: this.ownerSource(work), derivedCandidateContext: c?.data.derived ? { kind: c.data.derived, native: c.data.native, effectiveDifferences: c.data.effectiveDifferences, publicationInventory: c.data.publicationInventory, predecessor: c.predecessor } : null, ownerRequest: r.data.request, ownerSource: this.work(work).source, baseVersion: r.base, candidateVersion: r.candidate, planVersion: r.plan, verificationVersion: r.verification, ownerRequirements: r.data.ownerRequirements, sourceInventory, ...(context.stage === 'fresh-review' ? { openObligations: this.pending(work).map(o => {
                         const raw = this.inspect(work).occurrences.find((f: any) => f.id === o.id) as any;
                         return { id: o.id, kind: o.kind, state: o.state, ...(Object.hasOwn(o, 'disposition') ? { disposition: o.disposition } : {}), ...(Object.hasOwn(o, 'equivalentTo') ? { equivalentTo: o.equivalentTo } : {}), requirementId: raw?.data.finding?.requirementId ?? null, evidence: raw?.data.finding?.evidence ?? [], ...(o.kind === 'reproduction-unresolved' ? { command: o.command, assertions: o.assertions, candidateHash: o.candidateHash } : {}), ...(o.kind === 'check' ? { actualFailure: o, amendment: this.currentAmendments(work).find(a => a.obligationId === o.id), proofs: r.data.amendmentProofs ?? [] } : {}), severity: raw?.data.finding?.severity ?? null };
-                    }) } : { occurrences, dispositions: this.inspect(work).dispositions, pendingObligations: this.pending(work) }), checkAmendments: this.currentAmendments(work), amendmentProofs: r.data.amendmentProofs ?? [], criteriaRefresh, checks: this.inspect(work).checks, ...context, sourceInputChain, ...(sourceFitReferences ? {sourceFitReferences} : {}), ...(planningProfile ? { planningVerificationProfile: planningProfile, ...(retainedBaselineDuties ? { retainedBaselineDuties } : {}) } : {}), ...(verificationReviewRequirements ? { verificationReviewRequirements, verificationEvidence } : {}), ...(diagnostics ? { producerDiagnostics: diagnostics, decisionReferences: this.adjudicationReferences(work, occurrences) } : {}), ...(historical ? { historicalPlanningOperands: historical.value } : {}), ...(selectedReviewEvidence ? { selectedReviewEvidence } : {}) } };
+                    }) } : { occurrences, dispositions: this.inspect(work).dispositions, pendingObligations: this.pending(work) }), checkAmendments: this.currentAmendments(work), amendmentProofs: r.data.amendmentProofs ?? [], criteriaRefresh, checks: this.inspect(work).checks, ...context, ...(sourceDelivery?.delivery ? {sourceDelivery:sourceDelivery.delivery} : {}), sourceInputChain, ...(sourceFitReferences ? {sourceFitReferences} : {}), ...(planningProfile ? { planningVerificationProfile: planningProfile, ...(historicalBaseline ? {historicalBaselineInput:historicalBaseline} : {}), ...(retainedBaselineDuties ? { retainedBaselineDuties } : {}) } : {}), ...(verificationReviewRequirements ? { verificationReviewRequirements, verificationEvidence } : {}), ...(diagnostics ? { producerDiagnostics: diagnostics, decisionReferences: this.adjudicationReferences(work, occurrences) } : {}), ...(historical ? { historicalPlanningOperands: historical.value } : {}), ...(selectedReviewEvidence ? { selectedReviewEvidence } : {}) } };
         if (rawAssessment) {
             const subjects = new Set(rawAssessment.knownOccurrenceIds);
             bundle.context.dispositions = this.inspect(work).dispositions.filter((row:any)=>subjects.has(row.occurrence));
             bundle.context.pendingObligations = this.pending(work).filter(row=>subjects.has(row.id));
         }
+        if (supersededUnadoptedCriteria) bundle.context.supersededUnadoptedCriteria = supersededUnadoptedCriteria;
+        const selectedReviewHash=role?selectedReviewEvidenceFootprint(role,bundle.context):undefined;
+        const assertSelectedReviewCurrent=()=>{
+            if(hash(readSelectedReviewTransport(role,context)??null)!==selectedReviewDeclarationHash||hash(readSelectedReviewTransport(role,bundle.context)??null)!==selectedReviewDeclarationHash||
+                (role?selectedReviewEvidenceFootprint(role,bundle.context):undefined)!==selectedReviewHash)throw Error('Original selected-review input changed during preparation');
+        };
+        let sourceDeliveryHash=hash(bundle.context.sourceDelivery??null);
+        let sourceDeliverySourcesHash=sourceDelivery?.delivery ? hash(bundle.sources) : undefined;
+        const assertSourceDeliveryCurrent = () => {
+            if(hash(sourcePromptInput(role,context)??null)!==sourcePromptHash||hash(sourcePromptInput(role,bundle.context)??null)!==sourcePromptHash)
+                throw Error('Original source prompt assembly declaration changed');
+            if (hash(bundle.context.sourceDelivery??null)!==sourceDeliveryHash || sourceDeliverySourcesHash && hash(bundle.sources)!==sourceDeliverySourcesHash)
+                throw Error('Original read-bound source presentation changed');
+            const manifests=validateSourceDelivery(bundle);
+            if (role && manifests.some(manifest=>manifest.workId!==work || manifest.epoch!==this.work(work).epoch || manifest.role!==role || manifest.stage!==context.stage))
+                throw Error('Original read-bound source receiver changed');
+        };
         if (role === 'adjudicator' && ['planning-adjudication','review-adjudication'].includes(String(context.stage))) {
             if (history) {
                 const pending = new Set(this.pending(work).map(item => item.id));
@@ -2821,18 +3320,26 @@ export class ChangeCore {
             const definition = (version: typeof criteria): CriteriaDefinition => ({id:version.id,hash:version.hash,text:version.data.text,assets:version.data.assets});
             const prepared = prepareCriteriaDelivery(definition(criteria), previousCriteria ? definition(previousCriteria) : null,
                 {id:declaration.id,workId:work,epoch:this.work(work).epoch,role,stage:String(context.stage),artifactRoot:path.join(this.h.options.installationHome,'artifacts'),version:declaration.version as CriteriaDeliveryView['version']});
-            const sourceHash = hash([criteria,previousCriteria]), epoch = this.work(work).epoch, refreshHash = hash(refresh ?? null);
-            assertCriteriaCurrent = () => {
+            const originalCriteria=historicalBaseline?.version===2?this.version(historicalBaseline.originalCriteria.versionId):null;
+            const sourceHash = hash([criteria,previousCriteria,originalCriteria]), epoch = this.work(work).epoch, refreshHash = hash(r.data.criteriaRefresh ?? null),retainedBasisHash=retainedCurrentBasis?hash(retainedCurrentBasis):undefined;
+            assertCriteriaCurrent = () => this.validateHistoricalBaseline(work,()=>{
                 if (this.work(work).epoch !== epoch || this.row(work).data.contractsVersion !== criteria.id || hash(this.row(work).data.criteriaRefresh ?? null) !== refreshHash ||
-                    hash([this.version(criteria.id),previousCriteria ? this.version(previousCriteria.id) : null]) !== sourceHash || loadCriteriaSync().hash !== criteria.hash)
+                    retainedBasisHash!==undefined&&hash(this.historicalBaselineInput(work))!==retainedBasisHash||
+                    hash([this.version(criteria.id),previousCriteria ? this.version(previousCriteria.id) : null,originalCriteria?this.version(originalCriteria.id):null]) !== sourceHash || loadCriteriaSync().hash !== criteria.hash)
                     throw Error('Original workflow criteria source changed after capture');
-            };
+            });
             bundle.contracts = prepared.operating;
             bundle.context.workflowCriteria = prepared.view;
             if (criteriaRefresh) bundle.context.criteriaRefresh = {...criteriaRefresh,
                 previous:{hash:previousCriteria!.hash,textSource:'context.workflowCriteria prior records',assets:assetIdentities(previousCriteria!.data.assets)},
                 current:{hash:criteria.hash,textSource:'context.workflowCriteria current records',assets:assetIdentities(criteria.data.assets)}};
             evidence.push(prepared.evidence);
+            if(originalCriteria){
+                const originalDeclaration=context.historicalOriginalCriteriaInput as {version?:unknown;id?:unknown}|undefined;
+                if(!originalDeclaration||originalDeclaration.version!==4||typeof originalDeclaration.id!=='string'||Object.keys(originalDeclaration).sort().join(',')!=='id,version'||historicalBaseline?.version!==2||originalCriteria.hash!==historicalBaseline.originalCriteria.digest)throw Error('Original historical criteria declaration unavailable');
+                const fact=prepareCriteriaDelivery(definition(originalCriteria),null,{id:originalDeclaration.id,workId:work,epoch,role,stage:String(context.stage),artifactRoot:path.join(this.h.options.installationHome,'artifacts'),version:4});
+                bundle.context.historicalOriginalCriteria=fact.view;bundle.context.historicalOriginalCriteriaOperating=fact.operating;evidence.push(fact.evidence);
+            }else if(Object.hasOwn(context,'historicalOriginalCriteriaInput'))throw Error('Historical criteria carrier requires captured grammar15');
             assertCriteriaCurrent();
         }
         let carryHash:string|undefined, carrySourcesHash:string|undefined;
@@ -2868,6 +3375,7 @@ export class ChangeCore {
                 findingDeclared && bundle.context.stage !== findingStage || (role ? findingBodyFootprint(bundle.context,role) : undefined) !== preparedFindingFootprint)
                 throw Error('Original finding bodies changed during preparation');
         };
+        let assertFinalPromptFits: (() => void) | undefined;
         if (role) {
             const { assertModelContextBudget, declaredModelContextLimits } = await import('../pi/context-budget.js');
             let capabilities: unknown = model?.managed?.evidence.capabilities;
@@ -2894,12 +3402,37 @@ export class ChangeCore {
                     return undefined;
                 if (!capabilities || typeof capabilities !== 'object')
                     throw new ModelContextBudgetError('MODEL_CONTEXT_UNAVAILABLE', 'Captured model capacities are invalid; resolve the original selection before retrying.');
-                const framingContext = { systemPrompt: framing.systemPrompt, messages: [{ role: 'user' as const, content: framing.prompt, timestamp: 0 }] };
+                // Deferred reads remain in the same owned role: automatic compaction
+                // is disabled. Add only their mandatory line-content lower bound
+                // to this detached SDK estimate, never to the producer's prompt.
+                // One message rounds once and adds no invented tool/header cost.
+                const pendingSource=mandatoryDeferredSourceContent(bundle);
+                const framingContext = { systemPrompt: framing.systemPrompt, messages: [{ role: 'user' as const,
+                    content: [{type:'text' as const,text:framing.prompt},...pendingSource], timestamp: 0 }] };
                 return assertModelContextBudget(
                     capabilities as Parameters<typeof assertModelContextBudget>[0],
                     native ? structuredOutputContext(framingContext,native.intent) : framingContext);
             };
+            assertFinalPromptFits = () => { estimate(); };
             const optional = bundle.sources.some(source => !requiredPaths.has(source.path));
+            const fitSources = () => {
+                const maximum = bundle.sources.filter(source=>source.exposeInPrompt).length;
+                for(let moved=0;;moved++) {
+                    try { return estimate(); }
+                    catch(error) {
+                        if(!sourcePrompt || !(error instanceof RolePromptSizeError) || moved>=maximum) throw error;
+                        const next=deferSourcePrompt(bundle,{workId:work,epoch:this.work(work).epoch,role,stage:String(context.stage),
+                            artifactRoot:path.join(this.h.options.installationHome,'artifacts'), ...(readLimits ? { readLimits } : {})});
+                        if(!next)throw error;
+                        bundle.sources=next.sources;
+                        bundle.context.sourceDelivery=next.delivery;
+                        evidence.push(next.evidence);
+                        sourceDeliveryHash=hash(bundle.context.sourceDelivery);
+                        sourceDeliverySourcesHash=hash(bundle.sources);
+                        prepareCarry();
+                    }
+                }
+            };
             let omitOptional = false;
             try {
                 const budget = estimate();
@@ -2907,48 +3440,51 @@ export class ChangeCore {
                 omitOptional = optional && budget !== undefined && budget.availableInput - budget.estimatedInput < 8192;
             }
             catch (error) {
-                if (!optional || !(error instanceof ModelContextBudgetError && error.code === 'MODEL_CONTEXT_LIMIT' ||
-                    error instanceof Error && error.message === 'Role prompt exceeds2MiB profile'))
-                    throw error;
-                omitOptional = true;
+                if (optional && (error instanceof ModelContextBudgetError && error.code === 'MODEL_CONTEXT_LIMIT' || error instanceof RolePromptSizeError))
+                    omitOptional = true;
+                else if(sourcePrompt && error instanceof RolePromptSizeError)fitSources();
+                else throw error;
             }
             if (omitOptional) {
                 bundle.sources = bundle.sources.filter(source => requiredPaths.has(source.path));
                 prepareCarry();
                 const inventory = bundle.context.sourceInventory as Record<string, unknown>;
-                inventory.excluded = [...b.data.manifest.files.map((file: any) => `base:${file.path}`), ...(c?.data.manifest.files ?? []).map((file: any) => `candidate:${file.path}`)]
-                    .filter(id => !bundle.sources.some(source => source.id === id)).slice(0, 100);
+                inventory.excluded = excludedSources(bundle.sources);
                 // Never refuse mandatory inputs merely for lacking speculative
                 // headroom. An unavoidable known lower-bound overflow does hold
                 // before INITIAL, reservation or any native allocation.
-                estimate();
+                fitSources();
             }
         }
         historical?.assertCurrent();
-        const assertCurrent = () => {
+        const assertCurrent = () => this.validateHistoricalBaseline(work,()=>{
+            if(role&&hash(readHistoricalBaselineInput(role,bundle.context)??null)!==hash(historicalBaseline??null)||historicalBaseline&&hash(this.historicalBaselineInput(work))!==hash(historicalBaseline))throw Error('Historical BASE source/declaration changed during role preparation');
             if (sourceScopeVersion(context) !== scopeVersion || sourceScopeVersion(bundle.context) !== scopeVersion)
                 throw Error('Original source scope declaration changed');
+            assertSourceDeliveryCurrent();
             assertReviewResolution(context); assertReviewResolution(bundle.context);
             assertPlanningRepair(context); assertPlanningRepair(bundle.context);
             assertSourceFitReceiver(context); assertSourceFitReceiver(bundle.context);
             if (hash(bundle.context.sourceInputChain) !== sourceInputChainHash || hash(this.h.sourceImpacts(work, true)) !== sourceInputChainHash)
                 throw Error('Original source direction or provenance changed during role preparation');
             assertCarryCurrent();
-            assertFindingCurrent(); assertSubjectCurrent(); assertProvenanceCurrent(); history?.assertCurrent(); historical?.assertCurrent(); assertCriteriaCurrent();
-        };
+            assertSelectedReviewCurrent(); assertFindingCurrent(); assertSubjectCurrent(); assertProvenanceCurrent(); history?.assertCurrent(); historical?.assertCurrent(); assertCriteriaCurrent();
+        });
         assertCurrent();
-        return { bundle, evidence, assertCurrent };
+        return { bundle, evidence, assertCurrent, assertFinalPromptFits };
     }
     /** Read-only preflight; reservation must repeat this under its transaction. */
     private assertAvailableAllowance(work: string, role: Role | null, stage?: unknown) {
         const execution = this.budget(work, 'execution');
         if (execution.consumed + execution.reserved >= execution.limit)
-            throw new ExecutionAdmissionRefusal('BUDGET_EXHAUSTED', 'Execution allowance exhausted', 'Extend retained execution allowance', work);
+            throw new ExecutionAdmissionRefusal('BUDGET_EXHAUSTED', executionAllowanceExhausted, 'Extend retained execution allowance', work);
         if (roleUsesResolutionAllowance(role) || role === 'planner' && stage === 'planning') {
             const resolution = this.budget(work, 'resolution');
             if (resolution.consumed + resolution.reserved >= resolution.limit)
                 throw new ControllerError('RESOLUTION_EXHAUSTED', 'Resolution allowance exhausted', 'Extend retained resolution allowance; pending findings remain', work);
         }
+        const development=this.inspectDevelopment(work);
+        if(development.hold)throw new ControllerError('DEVELOPMENT_ALLOWANCE_HELD',development.hold,development.nextAction,work);
     }
     private reserve(work: string, role: Role | null, context: Record<string, unknown>, staging: string, captureOnly = false) {
         if (this.operations.get(work)?.admittedState === 'DELIVERED') throw Error('Delivered material coverage recovery cannot allocate execution');
@@ -2968,6 +3504,7 @@ export class ChangeCore {
             if (w.state !== 'ACTIVE')
                 throw new Error('Explicit drive/resume required; stages cannot reactivate work');
             const current = this.work(work);
+            if(role==='implementer'||role==='repairer')this.assertEditingVerification(work);
             this.assertAvailableAllowance(work, role, context.stage);
             const resolution = roleUsesResolutionAllowance(role);
             if (resolution) {
@@ -2976,8 +3513,10 @@ export class ChangeCore {
             this.s.run('UPDATE budgets SET reserved=reserved+1 WHERE lineage=? AND kind=?', current.lineage, 'execution');
             const runId = randomUUID(), launchId = randomUUID();
             this.s.run('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)', runId, work, current.epoch, current.generation, 'CREATED', staging, 'reserved', JSON.stringify({ kind: role ? 'governed-role' : 'governed-check', projectProtection: projectProtection(this.s, current.project), runtimeProfile, role, launchId, controllerPid: process.pid, ...(role ? { modelIdentity: context.modelIdentity, modelMode: context.modelMode } : {}) }));
+            const developmentEpisode=this.reserveDevelopment(work,runId,role!==null);
+            if(developmentEpisode)this.h.patchRun(runId,'CREATED',{developmentEpisode});
             if (role)
-                this.s.run('INSERT INTO role_launches VALUES(?,?,?,?,?,?,?,?)', launchId, work, runId, role, current.epoch, 'CREATED', resolution ? 'reserved' : 'none', JSON.stringify({ inputVersions: { contracts: this.row(work).data.contractsVersion, requirements: this.row(work).data.requirementVersion ?? null, base: this.row(work).base, candidate: this.row(work).candidate, plan: this.row(work).plan, verification: this.row(work).verification }, ...context }));
+                this.s.run('INSERT INTO role_launches VALUES(?,?,?,?,?,?,?,?)', launchId, work, runId, role, current.epoch, 'CREATED', resolution ? 'reserved' : 'none', JSON.stringify({ inputVersions: { contracts: this.row(work).data.contractsVersion, requirements: this.row(work).data.requirementVersion ?? null, base: this.row(work).base, candidate: this.row(work).candidate, plan: this.row(work).plan, verification: this.row(work).verification }, ...context, ...(developmentEpisode?{developmentEpisode}:{}) }));
             // Assessing retained raw is not a replacement attempt for an earlier
             // task-stage producer, even when both actors are adjudicators.
             for (const row of context.stage === 'raw-assessment' ? [] : this.s.all('SELECT * FROM obligations WHERE work=?', work)) {
@@ -3080,15 +3619,20 @@ export class ChangeCore {
             }
         }
         const output = randomUUID();
+        const launchMetadata = parse(this.s.one('SELECT data FROM role_launches WHERE id=?', launchId)?.data ?? '{}');
+        const raw = capturedRawFindings(execution.rawFinal, execution.role, launchMetadata);
+        const producerDiagnosis = !accountingOnly && !usable && !!execution.rawFinal &&
+            (!raw.complete || ambiguousRoleJson(execution.rawFinal, execution.role, launchMetadata));
         this.s.run('INSERT INTO role_outputs VALUES(?,?,?,?,?)', output, launchId, execution.rawFinal, accountingOnly ? 'accounted-intermediate' : usable ? 'usable' : 'unusable', JSON.stringify({ ...(execution.accountingKey ? { accountingKey: execution.accountingKey } : {}), ...(execution.nativeTextProjection ? {nativeTextProjection:execution.nativeTextProjection} : {}), ...(execution.materialAssessment ? {materialAssessment:execution.materialAssessment} : {}), ...(execution.providerFailure && !accountingOnly && execution.terminal === 'error' ? { providerFailure: execution.providerFailure } : {}), ...(execution.requestLimit && !accountingOnly && execution.terminal === 'error' ? {requestLimit: execution.requestLimit} : {}), ...(execution.evidenceReads ? { evidenceReads: execution.evidenceReads } : {}), protocol: execution.protocol, issues: execution.issues, exposures: execution.exposures, terminal: execution.terminal, historyRef: execution.historyRef, providerRequests: execution.providerRequests, rawFinalTruncated: execution.rawFinalTruncated, nativeEntryId: execution.nativeEntryId ?? null, nativeSource: accountingOnly ? null : execution.nativeSource ?? null, harvestedFindings: execution.harvestedFindings ?? null, materialSources: execution.materialSources ?? null, omittedFindingCount: execution.omittedFindingCount ?? 0 }));
         if (execution.omittedFindingCount)
             this.s.run('INSERT OR IGNORE INTO obligations VALUES(?,?,?)', `raw-incomplete-${launchId}-${execution.nativeEntryId}`, work, JSON.stringify({ kind: 'raw-findings-incomplete', state: 'pending', launchId, output, nativeEntryId: execution.nativeEntryId, historyRef: execution.historyRef, omittedFindingCount: execution.omittedFindingCount, recovery: 'Known findings exceed the initial bounded extraction profile; retain exact native history and restore a supported bounded extraction before eligibility. Replacement clear output or ordinary disposition cannot discharge this producer completeness obligation.' }));
-        const raw = capturedRawFindings(execution.rawFinal, execution.role, parse(this.s.one('SELECT data FROM role_launches WHERE id=?', launchId)?.data ?? '{}'));
+        if (producerDiagnosis)
+            this.s.run("UPDATE role_outputs SET data=json_set(data,'$.producerDiagnosisFormat',2) WHERE id=?", output);
         const findings = [...(execution.harvestedFindings ?? raw.findings)];
         if (execution.omittedFindingCount)
             findings.push({ requirementId: 'producer-integrity', severity: 'blocking', repair: 'unknown', description: `Intermediate native entry contains ${execution.omittedFindingCount} findings exceeding the bounded extraction profile; required diagnosis must inspect the retained full native entry before claiming those observations resolved`, evidence: [output, execution.historyRef ?? 'missing-native-history', execution.nativeEntryId ?? 'missing-native-entry'] });
         if (execution.materialAssessment) findings.push(materialDiagnosisFinding(output,execution.materialAssessment.version));
-        if (!accountingOnly && !usable && execution.rawFinal && (!raw.complete || execution.issues.some(i => /duplicate|JSON/i.test(i))))
+        if (producerDiagnosis)
             findings.push(producerDiagnosisFinding(output));
         for (const [ordinal, finding] of findings.entries()) {
             const occurrence = randomUUID();
@@ -3412,14 +3956,29 @@ export class ChangeCore {
         return expandNativeTransport(snapshot.entries);
     }
     private async role(options: ChangeOperation, role: Role, context: Record<string, unknown> = {}, writable = false, assertPrefix?: () => void) {
+        const maxReadBytes = operationalDefaults.readBytes;
+        this.roleBounds(); // Validate known configuration before any charged role reservation.
+        const rolePromptAdmission = captureRolePromptAdmission();
+        context={...context,rolePromptAdmission,sourcePromptInput:Object.hasOwn(context,'sourcePromptInput')?structuredClone(context.sourcePromptInput):{version:1}};
+        sourcePromptInput(role,context);
+        const allowance=this.development(options.workId);
+        if(allowance)context={...context,developmentAllowanceInput:{version:1,policySource:allowance.source,policy:allowance.policy,
+            episode:allowance.current?{kind:allowance.current.needsRepair?'repair':allowance.current.kind,ordinal:allowance.current.ordinal+(allowance.current.needsRepair?1:0)}:{kind:'development',ordinal:1},
+            meaning:'One episode includes planning, authoring, checks and independent review. A source/read/host hold retains this episode and spent resources; it grants no blind retry. Only original supported recovery may continue. Exhaustion stops with retained host diagnosis; model-assisted broad diagnosis is disabled.'}};
+        const developmentInputHash=hash(context.developmentAllowanceInput??null);
         context = { ...context, sourceScopeInput: Object.hasOwn(context, 'sourceScopeInput') ? structuredClone(context.sourceScopeInput) : { version: 2 } };
         const scopeVersion = sourceScopeVersion(context);
         const checkRecoveryHash=hash(context.checkOutputRecovery??null);
         const scopeDiagnosticHash = hash(context.scopeDiagnostic ?? null);
         assertSupportedRoleProfile(context);
         reviewResolutionInput(role, context);
-        if (role === 'adjudicator' && context.stage === 'review-adjudication') context = { ...context, reviewResolutionInput: { version: 4 }, subjectActionsInput: Object.hasOwn(context, 'subjectActionsInput') ? context.subjectActionsInput : { version: 2 } };
+        if (role === 'adjudicator' && context.stage === 'review-adjudication') context = { ...context, reviewResolutionInput: { version: 4 }, subjectActionsInput: Object.hasOwn(context, 'subjectActionsInput') ? context.subjectActionsInput : { version: 2 }, selectedReviewEvidenceInput: Object.hasOwn(context,'selectedReviewEvidenceInput')?context.selectedReviewEvidenceInput:{version:3} };
+        const selectedReviewDeclaration=readSelectedReviewTransport(role,context),selectedReviewDeclarationHash=hash(selectedReviewDeclaration??null);
+        const assertSelectedReviewDeclaration=(value:Record<string,unknown>)=>{if(hash(readSelectedReviewTransport(role,value)??null)!==selectedReviewDeclarationHash)throw Error('Original selected-review input declaration changed');};
         const literalSubjectActions = (context.subjectActionsInput as any)?.version === 2;
+        if (role === 'adjudicator' && context.stage === 'review-adjudication' && literalSubjectActions)
+            context = { ...context, sourceInventoryInput: { version: 1 } };
+        const inventoryInput = sourceInventoryInput(role, context);
         const reviewResolution = reviewResolutionInput(role, context);
         const planningRepair = planningRepairProfile(role,context);
         if (planningRepair) context = {...context,planningRepair};
@@ -3476,6 +4035,8 @@ export class ChangeCore {
         const criteriaVersion = freshCriteriaDeliveryVersion(role, context.stage);
         if (criteriaVersion)
             context = {...context,workflowCriteriaInput:{version:criteriaVersion,id:randomUUID()}};
+        if(criteriaVersion===4&&['planning','planning-challenge','planning-adjudication'].includes(String(context.stage))&&this.historicalBaselineInput(options.workId)?.version===2)
+            context={...context,historicalOriginalCriteriaInput:{version:4,id:randomUUID()}};
         if (!literalSubjectActions && ['planning','planning-challenge','planning-adjudication'].includes(String(context.stage))) {
             const planningJudge = role === 'adjudicator' && context.stage === 'planning-adjudication';
             context = {...context,metadataIdentityInput:planningJudge && Object.hasOwn(context,'metadataIdentityInput') ? context.metadataIdentityInput : {version:planningJudge?4:1}};
@@ -3507,7 +4068,9 @@ export class ChangeCore {
         };
         assertSourceFit();
         this.assertAvailableAllowance(options.workId, role, context.stage);
+        assertSelectedReviewDeclaration(context);
         const selection = await this.selectRoleModel(options, role);
+        assertSelectedReviewDeclaration(context);
         if (hash(reviewResolutionInput(role, context) ?? null) !== hash(reviewResolution ?? null)) throw Error('Original review resolution declaration changed');
         if (hash(sourceFitInput(role, context) ?? null) !== hash(sourceFitReceiver ?? null)) throw Error('Original source-fit declaration changed');
         if (hash(planningRepairProfile(role,context) ?? null) !== hash(planningRepair ?? null)) throw Error('Original planning repair declaration changed');
@@ -3523,7 +4086,10 @@ export class ChangeCore {
         }
         const r = this.row(options.workId), input = this.version(r.candidate ?? r.base), project = this.s.one('SELECT profile FROM projects WHERE id=?', this.work(options.workId).project), staging = path.join(this.h.options.installationHome, 'inputs', randomUUID());
         assertSourceFit();
-        const { bundle: inputBundle, evidence, assertCurrent: assertInputCurrent } = await this.bundle(options.workId, context, role, model);
+        const { bundle: inputBundle, evidence, assertCurrent: assertInputCurrent, assertFinalPromptFits } =
+            await this.bundle(options.workId, context, role, model);
+        assertSelectedReviewDeclaration(context);assertSelectedReviewDeclaration(inputBundle.context);
+        if (Object.hasOwn(inputBundle.context,'sourceDelivery')) context={...context,sourceDelivery:inputBundle.context.sourceDelivery};
         assertScopeAmendment(inputBundle.context);
         const sourceFitReferenceCapture = sourceFitReferencesInput(role, inputBundle.context);
         const sourceFitSourceIds = sourceFitReferenceCapture ? readRequirementSourceIds(inputBundle.context) : undefined;
@@ -3550,10 +4116,16 @@ export class ChangeCore {
         const planningFeedbackHash = planningFeedback(inputBundle.context);
         const workflowCriteriaHash = inputBundle.context.workflowCriteria ? hash({view:inputBundle.context.workflowCriteria,operating:inputBundle.contracts,refresh:inputBundle.context.criteriaRefresh}) : undefined;
         const planningRequirementsHash = hash(inputBundle.requirements);
+        const historicalBaselineCapture=readHistoricalBaselineInput(role,inputBundle.context);
+        if(historicalBaselineCapture)context={...context,historicalBaselineInput:historicalBaselineCapture,planningVerificationProfile:inputBundle.context.planningVerificationProfile,criteriaRefresh:inputBundle.context.criteriaRefresh,...(historicalBaselineCapture.version===2?{historicalOriginalCriteria:inputBundle.context.historicalOriginalCriteria,historicalOriginalCriteriaInput:inputBundle.context.historicalOriginalCriteriaInput,historicalOriginalCriteriaOperating:inputBundle.context.historicalOriginalCriteriaOperating}:{})};
+        const historicalBaselineHash=historicalBaselineCapture?hash(historicalBaselineCapture):undefined;
+        const supersessionInput = inputBundle.context.supersededUnadoptedCriteria;
+        if (supersessionInput) context = { ...context, supersededUnadoptedCriteria: structuredClone(supersessionInput) };
         const planningDomainHash = planningDomainFootprint(role, inputBundle.context, planningRequirementsHash, inputBundle.context.planVersion);
         const metadataIdentityHash = metadataIdentityFootprint(role,inputBundle.context);
         const subjectActionHash = subjectActionFootprint(role,inputBundle.context);
         const findingBodyHash = findingBodyFootprint(inputBundle.context,role);
+        const selectedReviewHash=selectedReviewEvidenceFootprint(role,inputBundle.context);
         const latestDispositionHash = latestDispositionFootprint(inputBundle.context,role);
         const historicalInputHash = historicalPlanInputId(context) || historicalRequirementsInput(role,context) || historicalProvenanceInputId(context) ? hash(inputBundle.context.historicalPlanningOperands ?? null) : undefined;
         assertInputCurrent();
@@ -3573,12 +4145,23 @@ export class ChangeCore {
         const verificationInputBinding = inputBundle.context.verificationReviewRequirements !== undefined
             ? this.verificationInputBinding(options.workId, String(context.stage), context.reviewKey, inputBundle.context.verificationReviewRequirements as { requirementId: string; strategyDigest: string; witnessIds: string[] }[]) : undefined;
         const bounds = this.roleBounds();
-        const a = this.reserve(options.workId, role, { ...context, ...(planningDomainHash ? { planningDomainHash, planningRequirementsHash } : {}), ...(subjectActionHash?{subjectActionCaptureHash:subjectActionHash,subjectActionsProfile:inputBundle.context.subjectActionsProfile,subjectActionsView:inputBundle.context.subjectActionsView,occurrences:inputBundle.context.occurrences}:{}), ...(findingBodyHash?{findingBodyHash}:{}), ...(latestDispositionHash?{latestDispositionHash,latestDispositionView:inputBundle.context.latestDispositionView??null}:{}), ...(metadataIdentityHash?{metadataIdentityHash}:{}), ...(workflowCriteriaHash?{workflowCriteriaHash,workflowCriteria:inputBundle.context.workflowCriteria}:{}), inputEvidenceManifests, ...(historicalInputHash ? { historicalInputHash } : {}), ...(decisionReferences ? { decisionReferences } : {}), ...(inputBundle.context.dispositionHistory ? { dispositionHistory: inputBundle.context.dispositionHistory } : {}), ...(inputBundle.context.planningVerificationProfile ? { planningVerificationProfile: inputBundle.context.planningVerificationProfile } : {}), ...(verificationInputBinding ? { verificationInputBinding } : {}), ...(compositeInputHash?{compositeInputHash}:{}), modelMode: selection.mode, modelIdentity: hash(modelConfigurationIdentity(model)), bounds }, staging), handle = this.operations.get(options.workId)!.handle;
+        const a = this.reserve(options.workId, role, { ...context, ...(planningDomainHash ? { planningDomainHash, planningRequirementsHash } : {}), ...(subjectActionHash?{subjectActionCaptureHash:subjectActionHash,subjectActionsProfile:inputBundle.context.subjectActionsProfile,subjectActionsView:inputBundle.context.subjectActionsView,occurrences:inputBundle.context.occurrences}:{}), ...(findingBodyHash?{findingBodyHash}:{}), ...(selectedReviewHash?{selectedReviewEvidenceHash:selectedReviewHash}:{}), ...(latestDispositionHash?{latestDispositionHash,latestDispositionView:inputBundle.context.latestDispositionView??null}:{}), ...(metadataIdentityHash?{metadataIdentityHash}:{}), ...(workflowCriteriaHash?{workflowCriteriaHash,workflowCriteria:inputBundle.context.workflowCriteria}:{}), inputEvidenceManifests, ...(historicalInputHash ? { historicalInputHash } : {}), ...(decisionReferences ? { decisionReferences } : {}), ...(inputBundle.context.dispositionHistory ? { dispositionHistory: inputBundle.context.dispositionHistory } : {}), ...(inputBundle.context.planningVerificationProfile ? { planningVerificationProfile: inputBundle.context.planningVerificationProfile } : {}), ...(verificationInputBinding ? { verificationInputBinding } : {}), ...(compositeInputHash?{compositeInputHash}:{}), modelMode: selection.mode, modelIdentity: hash(modelConfigurationIdentity(model)), bounds }, staging), handle = this.operations.get(options.workId)!.handle;
         if (context.stage === 'raw-assessment') this.operations.get(options.workId)!.rawAssessmentActor = a.launchId;
-        const assertCapturedInput = () => {
+        const assertCapturedInput = () => this.validateHistoricalBaseline(options.workId,()=>{
             const captured = parse(this.s.one('SELECT data FROM role_launches WHERE id=?', a.launchId).data);
+            if ([context,inputBundle.context,captured].some(value => readRolePromptAdmission(value)?.maximumBytes !== rolePromptAdmission.maximumBytes))
+                throw Error('Original role prompt resource selection changed after capture');
+            if ([inputBundle.context, captured].some(value => sourceInventoryInput(role, value) !== inventoryInput))
+                throw Error('Original source inventory declaration changed after capture');
+            for(const value of [context,inputBundle.context,captured])if(hash(readHistoricalBaselineInput(role,value)??null)!==hash(historicalBaselineCapture??null))throw Error('Original historical BASE declaration changed after capture');
+            if(historicalBaselineHash&&hash(this.historicalBaselineInput(options.workId))!==historicalBaselineHash)throw Error('Historical BASE original source changed during role execution');
+            if (hash(captured.supersededUnadoptedCriteria ?? null) !== hash(supersessionInput ?? null) ||
+                hash(inputBundle.context.supersededUnadoptedCriteria ?? null) !== hash(supersessionInput ?? null))
+                throw Error('Original unadopted criteria supersession input changed');
             if (hash(captured.diagnosisEligibility ?? null) !== hash(inputBundle.context.diagnosisEligibility ?? null))
                 throw Error('Original diagnosis eligibility changed after capture');
+            if([context,inputBundle.context,captured].some(value=>hash(value.developmentAllowanceInput??null)!==developmentInputHash))
+                throw Error('Original owner development guidance changed after capture');
             if ([context,inputBundle.context,captured].some(value=>hash(value.checkOutputRecovery??null)!==checkRecoveryHash)) throw Error('Original check-output recovery assignment changed');
             if ([context,inputBundle.context,captured].some(value=>hash(value.scopeDiagnostic ?? null)!==scopeDiagnosticHash)) throw Error('Original scope diagnostic changed');
             if (compositeInputHash && (compositeInput(inputBundle.context)!==compositeInputHash || captured.compositeInputHash!==compositeInputHash)) throw Error('Original composite verification parts changed after capture');
@@ -3600,6 +4183,8 @@ export class ChangeCore {
             assertCarryReceiver(captured);assertCarryReceiver(inputBundle.context);
             assertMetadataDeclaration();assertMetadataDeclaration(captured);assertMetadataDeclaration(inputBundle.context);
             assertFindingDeclaration();assertFindingDeclaration(captured);assertFindingDeclaration(inputBundle.context);
+            assertSelectedReviewDeclaration(context);assertSelectedReviewDeclaration(inputBundle.context);assertSelectedReviewDeclaration(captured);
+            if(selectedReviewEvidenceFootprint(role,inputBundle.context)!==selectedReviewHash||captured.selectedReviewEvidenceHash!==selectedReviewHash)throw Error('Original selected-review evidence capture changed');
             if (hash(planningDecisionCarry(role,captured)??null)!==hash(planningDecisionCarry(role,inputBundle.context)??null) ||
                 hash(captured.decisionCarryInput??null)!==hash(inputBundle.context.decisionCarryInput??null))
                 throw Error('Original implementation carry recipe changed after capture');
@@ -3621,18 +4206,22 @@ export class ChangeCore {
                 hash(workflowCriteriaManifest(captured)) !== hash(workflowCriteriaManifest(inputBundle.context)) ||
                 hash({view:inputBundle.context.workflowCriteria,operating:inputBundle.contracts,refresh:inputBundle.context.criteriaRefresh}) !== workflowCriteriaHash))
                 throw Error('Original workflow criteria delivery changed after capture');
+            if(captured.historicalOriginalCriteriaOperating!==inputBundle.context.historicalOriginalCriteriaOperating||hash(captured.historicalOriginalCriteria??null)!==hash(inputBundle.context.historicalOriginalCriteria??null)||hash(captured.historicalOriginalCriteriaInput??null)!==hash(inputBundle.context.historicalOriginalCriteriaInput??null))throw Error('Original historical criteria delivery changed after capture');
             if (hash(adjudicationDecisionReferences(role, inputBundle.context) ?? null) !== hash(decisionReferences ?? null) ||
                 hash(adjudicationDecisionReferences(role, captured) ?? null) !== hash(decisionReferences ?? null))
                 throw Error('Original role decision references changed after capture');
 
-            for (const key of ['dispositionHistoryInput','historicalPlansInput','dispositionHistory','historicalRequirementsInput','historicalProvenanceInput'])
+            for (const key of ['dispositionHistoryInput','historicalPlansInput','dispositionHistory','historicalRequirementsInput','historicalProvenanceInput','sourceDelivery'])
                 if (hash(captured[key] ?? null) !== hash(inputBundle.context[key] ?? null)) throw Error('Original role input evidence declaration changed after capture');
             if (hash(roleInputEvidenceManifests(inputBundle.context)) !== hash(inputEvidenceManifests) ||
                 hash(captured.inputEvidenceManifests) !== hash(inputEvidenceManifests) ||
                 historicalInputHash && (hash(inputBundle.context.historicalPlanningOperands ?? null) !== historicalInputHash || captured.historicalInputHash !== historicalInputHash))
                 throw Error('Original role input evidence changed after capture');
-        };
-        const assertRoleCapture = () => { this.h.entry(a.runId); assertCapturedInput(); if (writable || context.stage === 'raw-assessment' || context.currentPlanningDiagnostics !== undefined || context.currentProposalDiagnostics !== undefined) assertPrefix?.(); };
+        });
+        const assertRoleCaptureBody = () => { this.h.entry(a.runId); this.assertDevelopmentRun(options.workId,a.runId); assertCapturedInput(); if (writable || context.stage === 'raw-assessment' || context.currentPlanningDiagnostics !== undefined || context.currentProposalDiagnostics !== undefined) assertPrefix?.(); };
+        const readonlyPlanningGuard=()=>!writable&&['planning','planning-challenge','planning-adjudication'].includes(String(context.stage));
+        const assertRoleCapture=()=>{if(readonlyPlanningGuard())this.validateHistoricalBaseline(options.workId,assertRoleCaptureBody);else assertRoleCaptureBody();};
+        const assertRoleInputCurrent=()=>{const check=()=>{assertRoleCapture();assertInputCurrent();};if(readonlyPlanningGuard())this.validateHistoricalBaseline(options.workId,check);else check();};
         const captureScope = (role === 'planner' && context.stage === 'planning') || (role === 'challenger' && context.stage === 'planning-challenge');
         const onAbort = () => handle.abort.abort();
         options.signal?.addEventListener('abort', onAbort, { once: true });
@@ -3645,18 +4234,20 @@ export class ChangeCore {
             const host = await initializePiHost({ stateRoot: this.h.state, artifactRoot: path.join(this.h.options.installationHome, 'artifacts') });
             this.h.entry(a.runId); handle.abort.signal.throwIfAborted();
             for (const snapshot of evidence) {
-                assertRoleCapture(); assertInputCurrent(); handle.abort.signal.throwIfAborted();
+                assertRoleInputCurrent(); handle.abort.signal.throwIfAborted();
                 if (hash(snapshot.contents) !== snapshot.manifest.sha256 || Buffer.byteLength(snapshot.contents) !== snapshot.manifest.bytes)
                     throw Error('Original role input evidence content changed');
                 const file = await fs.open(snapshot.manifest.path, 'wx', 0o600);
-                try { assertRoleCapture(); assertInputCurrent(); handle.abort.signal.throwIfAborted(); await file.writeFile(snapshot.contents); } finally { await file.close(); }
+                try { assertRoleInputCurrent(); handle.abort.signal.throwIfAborted(); await file.writeFile(snapshot.contents); } finally { await file.close(); }
             }
-            assertRoleCapture(); assertInputCurrent(); handle.abort.signal.throwIfAborted();
+            assertRoleInputCurrent(); handle.abort.signal.throwIfAborted();
             identity = this.h.allocateRole({ workId: options.workId, runId: a.runId, launchId: a.launchId, role, stage: context.stage, ...(typeof context.purpose === 'string' ? { purpose: context.purpose } : typeof context.reviewKey === 'string' ? { purpose: context.reviewKey } : {}) });
             if (captureScope)
                 this.captureInputScope(options.workId, a.launchId, inputBundle);
-            if (role === 'adjudicator' && ['planning-adjudication', 'review-adjudication','raw-assessment'].includes(String(context.stage)))
+            if (role === 'adjudicator' && ['planning-adjudication', 'review-adjudication','raw-assessment'].includes(String(context.stage))) {
                 await this.captureDiagnosticInput(options.workId, a.launchId, inputBundle);
+                assertFinalPromptFits?.();
+            }
             assertRoleCapture();
 
             lease = await this.h.acquireCapacity({ workId: options.workId, runId: a.runId, epoch: this.work(options.workId).epoch, kind: 'role', signal: handle.abort.signal });
@@ -3690,17 +4281,15 @@ export class ChangeCore {
                     writeEntry();
                     return scope!.mkdir(...args);
                 } } : scope;
-            execution = await runRole({ nativeIdentity: identity, nativeLifecycle: this.h.nativeLifecycle, coordination: this.h.coordination(identity), launchId: a.launchId, role, ...(inputEvidenceManifests.length ? { inputEvidence: { launchId: a.launchId, manifests: inputEvidenceManifests } } : {}), ...bounds, inputBundle, operations, host, model: model, signal: handle.abort.signal, assertEntry: assertRoleCapture, beforeModelRequest: async (manager, nativeIntent) => {
-                    assertRoleCapture();
-                    assertInputCurrent();
+            execution = await runRole({ maxReadBytes, nativeIdentity: identity, nativeLifecycle: this.h.nativeLifecycle, coordination: this.h.coordination(identity), launchId: a.launchId, role, ...(inputEvidenceManifests.length ? { inputEvidence: { launchId: a.launchId, manifests: inputEvidenceManifests } } : {}), ...bounds, inputBundle, operations, host, model: model, signal: handle.abort.signal, assertEntry: assertRoleCapture, beforeModelRequest: async (manager, nativeIntent) => {
+                    assertRoleInputCurrent();
                     this.assertReviewEvidence(options.workId, inputBundle.context.selectedReviewEvidence);
                     const cp = await nativeCheckpoint(manager.getSessionFile()!);
                     this.assertReviewEvidence(options.workId, inputBundle.context.selectedReviewEvidence);
                     const leafId = manager.getLeafId();
                     if (!leafId)
                         throw new Error('Native role checkpoint absent');
-                    assertRoleCapture();
-                    assertInputCurrent();
+                    assertRoleInputCurrent();
                     this.captureNativeRoleIntent(a.launchId, nativeIntent, {...cp,leafId});
                     this.h.recordModelDispatch(a.runId, { ...cp, leafId });
                     providerAdmissions++;
@@ -3771,12 +4360,14 @@ export class ChangeCore {
         if (!usable)
             throw new ControllerError('ROLE_UNAVAILABLE', execution!.issues.join('; ') || cleanup, `Inspect role ${a.launchId}; explicit charged retry`, options.workId, a.runId);
         return { launchId: a.launchId, runId: a.runId, output, protocol: execution!.protocol!, staging, execution: execution!, assertInputCurrent:()=>{
+            const check=()=>{
             assertCapturedInput();
             if (planningSubjects) {
                 this.assertRetainedDispositions(options.workId, a.launchId, execution!.protocol!);
                 if (planningSubjects() !== planningSubjectsHash) throw Error('Original planning decision subjects changed after capture');
             }
             assertInputCurrent();assertPrefix?.();
+            };if(readonlyPlanningGuard())this.validateHistoricalBaseline(options.workId,check);else check();
         },
             inputScope: captureScope ? this.inputScopeReceipt(options.workId, a.launchId, output, role, String(context.stage), execution!.selectedFinalEntryId) : null };
     }
@@ -3881,7 +4472,10 @@ export class ChangeCore {
         selection.assertCurrent();
         assertOwnedCurrent();
         const model = selection.model;
+        const maxReadBytes = operationalDefaults.readBytes;
         const bundle = structuredClone(options.inputBundle), runId = randomUUID(), launchId = randomUUID(), bounds = this.roleBounds();
+        const rolePromptAdmission = captureRolePromptAdmission();
+        bundle.context.rolePromptAdmission = rolePromptAdmission;
         const staging = path.join(this.h.options.installationHome, 'control', 'publication', launchId), handle: Handle = { abort: new AbortController() };
         const role = 'adjudicator' as const;
         if (model?.bridge || model?.bridgeProfile) assertNativeResponseSchema(nativeRoleFraming(role,bundle,launchId,nativeRoleTurnLimit(bounds.maxProviderRequests),undefined,bounds.maxProviderRequests).intent);
@@ -3897,7 +4491,7 @@ export class ChangeCore {
                     this.s.run('UPDATE budgets SET reserved=reserved+1 WHERE lineage=? AND kind=?', work.lineage, kind);
                 }
                 this.s.run('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)', runId, work.id, work.epoch, work.generation, 'CREATED', staging, 'reserved', JSON.stringify({ kind: 'publication-judgment', bounds, modelMode: selection.mode, modelIdentity: hash(modelConfigurationIdentity(model)), operationId: options.operationId, controllerPid: process.pid, sourceFingerprint: options.sourceFingerprint, unbound: true }));
-                this.s.run('INSERT INTO role_launches VALUES(?,?,?,?,?,?,?,?)', launchId, work.id, runId, role, work.epoch, 'CREATED', 'reserved', JSON.stringify({ stage: 'publication-payload-fit', bounds, modelMode: selection.mode, modelIdentity: hash(modelConfigurationIdentity(model)), operationId: options.operationId, actionFamily: bundle.context.actionFamily, inputVersions: { contracts: hash(bundle.contracts), sourceFingerprint: options.sourceFingerprint, payloadHash: bundle.context.payloadHash }, bundleHash: hash(bundle) }));
+                this.s.run('INSERT INTO role_launches VALUES(?,?,?,?,?,?,?,?)', launchId, work.id, runId, role, work.epoch, 'CREATED', 'reserved', JSON.stringify({ stage: 'publication-payload-fit', bounds, rolePromptAdmission, modelMode: selection.mode, modelIdentity: hash(modelConfigurationIdentity(model)), operationId: options.operationId, actionFamily: bundle.context.actionFamily, inputVersions: { contracts: hash(bundle.contracts), sourceFingerprint: options.sourceFingerprint, payloadHash: bundle.context.payloadHash }, bundleHash: hash(bundle) }));
                 this.h.register(work.id, handle);
                 registered = true;
             });
@@ -3930,7 +4524,7 @@ export class ChangeCore {
             this.s.run('UPDATE role_launches SET status=? WHERE id=?', 'RUNNING', launchId);
             const { initializePiHost } = await import('../pi/index.js'), { runRole } = await import('../workflow/index.js');
             const host = await initializePiHost({ stateRoot: this.h.state, artifactRoot: path.join(this.h.options.installationHome, 'artifacts') });
-            execution = await runRole({ launchId, role, inputBundle: bundle, operations, host, model: model, signal: handle.abort.signal, ...bounds, nativeIdentity: identity, nativeLifecycle: this.h.nativeLifecycle, assertEntry: entry, beforeModelRequest: async (manager, nativeIntent) => {
+            execution = await runRole({ maxReadBytes, launchId, role, inputBundle: bundle, operations, host, model: model, signal: handle.abort.signal, ...bounds, nativeIdentity: identity, nativeLifecycle: this.h.nativeLifecycle, assertEntry: entry, beforeModelRequest: async (manager, nativeIntent) => {
                     entry();
                     const cp = await nativeCheckpoint(manager.getSessionFile()!);
                     const leafId = manager.getLeafId();
@@ -4041,6 +4635,7 @@ export class ChangeCore {
             if (!content) throw Error('BASE classification bytes unavailable');
             return [id,qualifyInitialInlineBaseSource({workId:work,role:'adjudicator',originalBaseVersion:j.ld.inputVersions.base,
                 initialText:j.initialText,initialTextSha256:j.witness.initialView.textSha256,source,
+                rolePromptAdmission:readRolePromptAdmission(j.ld),
                 base:{...base,manifest:base.data.manifest},sourceText:content.content})] as const;
         }));
         const origins = new Map<string,Awaited<ReturnType<ChangeCore['historicalPlanningProducer']>>>();
@@ -4570,7 +5165,7 @@ export class ChangeCore {
         this.s.tx(this.prepareInputDecisions(work, launch, protocol));
     }
     /** Validate without clearing source holds. The caller owns the apply transaction. */
-    private prepareInputDecisions(work: string, launch: string, protocol: RoleResult, scopeReplan = false) {
+    private prepareInputDecisions(work: string, launch: string, protocol: RoleResult, scopeReplan = false, assertJudgeCurrent?: () => void) {
         this.guard(work);
         const producer = this.s.one('SELECT * FROM role_launches WHERE id=?', launch);
         if (!producer || producer.work !== work || producer.role !== 'adjudicator' || producer.status !== 'COMPLETE')
@@ -4578,6 +5173,10 @@ export class ChangeCore {
         const stage = parse(producer.data).stage;
         const heldInputs = () => this.h.sourceImpacts(work, true).filter(input => input.data.effectHold);
         const pending = heldInputs(), pendingDigest = hash(pending);
+        if ((protocol.inputDecisions ?? []).length !== pending.length || (protocol.inputDecisions ?? []).some(decision =>
+            pending.filter(input => input.input_id === decision.inputId && input.revision === decision.directionRevision).length !== 1) ||
+            new Set((protocol.inputDecisions ?? []).map(decision => hash([decision.inputId,decision.directionRevision]))).size !== pending.length)
+            throw new Error('Independent source-fit decisions must cover exactly the actual held input domain');
         const currentPlan = this.row(work).plan, accepted = stage === 'planning-adjudication' ? (protocol.acceptedPlan?.requirements ?? (currentPlan ? this.version(currentPlan).data.plan.requirements : [])) : (currentPlan ? this.version(currentPlan).data.plan.requirements : []);
         const decisions = pending.map(input => {
             const decision = protocol.inputDecisions?.find(d => d.inputId === input.input_id && d.directionRevision === input.revision);
@@ -4591,17 +5190,55 @@ export class ChangeCore {
             if (sourceIssue) throw new Error(sourceIssue);
             if (scopeReplan && decision.impact !== 'explanation')
                 throw new Error('Scope replan cannot adopt a change to the original requirements. The direction and original scope remain pending.');
-            if (decision.impact === 'scope-change' && !['source-fit', 'planning-adjudication'].includes(stage))
-                throw new SourceScopeChangeRequiresPlanning();
             return { input, decision };
         });
+        if (decisions.some(({decision}) => decision.impact === 'scope-change') && !['source-fit', 'planning-adjudication'].includes(stage)) {
+            // C193 leaves every judgment effect unapplied. A fully classified
+            // current owner change still starts a new episode at the next P.
+            // Validate the whole domain first: a changed first row cannot hide
+            // a later missing, ambiguous or unauthorized direction.
+            const selected = this.historicalSelectedOutputs(launch), output = selected.length === 1 ? selected[0] : undefined;
+            const run = this.s.one('SELECT * FROM runs WHERE id=?',producer.run), rd = run && parse(run.data), md = output && parse(output.data);
+            const current = this.row(work), owner = this.work(work), input = parse(producer.data).inputVersions;
+            const historyIdentity = nativeHistoryIdentity(rd?.historyRef);
+            if (stage !== 'review-adjudication' || !assertJudgeCurrent || !current.candidate ||
+                producer.epoch !== owner.epoch || run?.work !== work || run.epoch !== owner.epoch || run.generation !== owner.generation ||
+                run.phase !== 'SETTLED' || run.reservation !== 'consumed' || rd.cleanup !== 'removed' ||
+                parse(producer.data).cleanup !== 'removed' || !historyIdentity || !output || output.status !== 'usable' ||
+                md.terminal !== 'complete' || md.rawFinalTruncated !== false || hash(md.protocol) !== hash(protocol) ||
+                md.historyRef !== rd.historyRef || parse(producer.data).historyRef !== rd.historyRef ||
+                input?.candidate !== current.candidate || !this.sameNonCandidateBindings(work,input,current))
+                throw new Error('Current completed final adjudication required for changed-scope planning checkpoint');
+            const bindings = () => {
+                const row = this.row(work), w = this.work(work);
+                return hash([w.epoch,w.generation,row.base,row.candidate,row.plan,row.verification,row.data.requirementVersion,row.data.contractsVersion,row.data.selection,
+                    this.s.one('SELECT * FROM role_launches WHERE id=?',launch),this.s.one('SELECT * FROM runs WHERE id=?',producer.run),this.historicalSelectedOutputs(launch)]);
+            };
+            const before = bindings();
+            const assertCurrent = () => {
+                this.guard(work);assertJudgeCurrent();
+                if (bindings() !== before || hash(heldInputs()) !== pendingDigest || nativeHistoryIdentity(rd.historyRef) !== historyIdentity)
+                    throw new Error('Final adjudication scope-change checkpoint changed before planning hold');
+            };
+            assertCurrent();
+            throw new SourceScopeChangeRequiresPlanning(current.candidate,assertCurrent);
+        }
         return () => {
             this.guard(work);
             if (hash(heldInputs()) !== pendingDigest)
                 throw new Error('Pending source tuple changed before source-fit application');
             for (const { input, decision } of decisions)
                 this.s.run('UPDATE conversation_directions SET data=? WHERE conversation=? AND revision=?', JSON.stringify({ ...input.data, effectHold: false, decision: { ...decision, launch } }), input.conversation, input.revision);
-            if (stage === 'source-fit' && decisions.some(({ decision }) => decision.impact === 'scope-change')) {
+            const changedScope=decisions.some(({decision})=>decision.impact==='scope-change');
+            // A criteria refresh has already cleared the old plan, so its new
+            // owner scope is judged directly by planning J rather than source-fit.
+            // Both applied judgments must reserve the next implementation as a
+            // repair of the retained produced candidate, without charging J twice.
+            if ((stage === 'source-fit' || stage === 'planning-adjudication') && changedScope) {
+                const allowance=this.development(work);
+                if(allowance?.current&&allowance.current.producedCandidate!==null&&allowance.current.producedCandidate===this.row(work).candidate){allowance.current.needsRepair=true;this.saveDevelopment(work,allowance);}
+            }
+            if (stage === 'source-fit' && changedScope) {
                 this.s.run('UPDATE change_state SET plan=NULL,verification=NULL WHERE work=?', work);
                 this.acceptOwnVersions(work);
                 this.phase(work, 'BASE_CAPTURED', { resumeStage: 'plan', selection: {}, pendingNit: null, carry: null, nextAction: 'Replan retained changed owner source' });
@@ -4648,7 +5285,21 @@ export class ChangeCore {
         const baselineIds = new Set((baselinePlan?.verification.strategies ?? []).flatMap(verificationStrategyLeaves)
             .filter(strategy => strategy.kind === 'base-execution-duty').map(strategy => strategy.checkId));
         const legacyBaselineDeclarations = baselinePlan?.verification.checks.some(check => baselineIds.has(check.id) && !Array.isArray(check.expectationPaths)) ?? false;
-        return finiteVerificationSupport(this.work(work), !!this.s.one("SELECT id FROM role_launches WHERE work=? AND role IN ('implementer','repairer') LIMIT 1", work), mode !== undefined, !!mode?.baselinePlanId, legacyBaselineDeclarations, r.data.candidateAmendmentProbe === true ? 12 : r.data.consumerControlPass === true ? 11 : 10);
+        let exactRetainedBaseline=false;
+        try {
+            const original=this.retainedBaselineSource(work);
+            if(original){
+                const reference=this.retainedBaselineReference(work);
+                assertExactRetainedBaseline(original.plan.data.plan,reference.plan.data.plan,new Set(this.version(r.base).data.manifest.files.map((file:{path:string})=>file.path)));
+                exactRetainedBaseline=true;
+            }
+        } catch { /* A capability never repairs missing or changed original evidence. */ }
+        const support=finiteVerificationSupport(this.work(work), !!this.s.one("SELECT id FROM role_launches WHERE work=? AND role IN ('implementer','repairer') LIMIT 1", work), mode !== undefined, !!mode?.baselinePlanId, legacyBaselineDeclarations, r.data.candidateAmendmentProbe === true ? 12 : r.data.consumerControlPass === true ? 11 : 10, exactRetainedBaseline);
+        if(mode?.baselinePlanId&&support.originalIndependent&&!support.beforeFirstAuthor&&!legacyBaselineDeclarations){
+            const historical=this.historicalBaselineInput(work);
+            if(historical)return {...support,capability:{version:historical.version===2?15 as const:14 as const,supported:true,allowedKinds:['consumer-cases','base-execution-duty','manifest-scope-duty','all-of'] as VerificationStrategy['kind'][],baseline:{newObservation:false,crossPlanReuse:true,priorDuty:true}}};
+        }
+        return support;
     }
     /** One synchronous evaluation only; never retain this read across an await or action boundary. */
     private createVerificationRead(work: string): VerificationRead {
@@ -4685,6 +5336,8 @@ export class ChangeCore {
             run.phase !== 'SETTLED' || run.reservation !== 'consumed' || !runData || runData.cleanup !== 'removed' || !parsed?.planAccepted || !effectivePlan ||
             hash(effectivePlan) !== selected.hash || hash(parse(output.data).protocol) !== hash(parsed)) throw new Error('Typed verification lacks its actual independent planning producer');
         if (verification.strategies.flatMap(verificationStrategyLeaves).some(strategy => strategy.kind === 'base-execution-duty') && !mode.baselinePlanId) throw new Error('Owned before-edit baseline duty binding was lost');
+        if([14,15].includes(capability?.version??0))this.assertHistoricalBaselineCarry(work,selected);
+        else if(Object.hasOwn(selected.data,'historicalBaselineCarry'))throw Error('Historical BASE carry requires its original captured grammar14');
         if (!this.verificationSupport(work).originalIndependent) throw new Error('Finite mixed verification requires original independent work; inherited before-edit history is unsupported');
         const issue = coverageIssue(plan);
         if (issue) throw new Error(issue);
@@ -4701,14 +5354,343 @@ export class ChangeCore {
     private baselineCheckIds(work: string, read = this.createVerificationRead(work)) {
         return new Set((read.strategies() ?? []).flatMap(verificationStrategyLeaves).filter(strategy => strategy.kind === 'base-execution-duty').map(strategy => strategy.checkId));
     }
-    private selectedBaselineCheck(work: string, check: any) {
+    /** Authenticate an accepted typed plan using its own original producer and
+     * tuple. Never relabel old witness premises as the current candidate plan. */
+    private retainedBaselinePlan(work:string, tuple:{plan:string;verification:string;requirements:string}, contracts=this.row(work).data.contractsVersion) {
+        const r=this.row(work),plan=this.version(tuple.plan),verification=this.version(tuple.verification),requirements=this.version(tuple.requirements);
+        const rules=this.version(contracts);
+        const marker=plan.data.verificationProfile,judge=typeof plan.data.decisionLaunch==='string'
+            ? this.s.one('SELECT * FROM role_launches WHERE id=? AND work=?',plan.data.decisionLaunch,work):null;
+        const outputs=judge?this.s.all("SELECT * FROM role_outputs WHERE launch=? AND status='usable'",judge.id):[];
+        const metadata=judge&&parse(judge.data),run=judge&&this.s.one('SELECT * FROM runs WHERE id=?',judge.run),rd=run&&parse(run.data);
+        if(rules.work!==work||rules.kind!=='contracts'||plan.work!==work||plan.kind!=='plan'||plan.hash!==hash(plan.data.plan)||verification.work!==work||verification.kind!=='verification'||
+            verification.hash!==hash(plan.data.plan.verification)||verification.hash!==hash(verification.data.verification)||
+            !marker||Object.keys(marker).some(key=>!['version','kind','strategyDigest','decisionLaunch'].includes(key))||marker.version!==1||marker.kind!=='finite-mixed'||marker.decisionLaunch!==judge?.id||marker.strategyDigest!==hash(plan.data.plan.verification.strategies)||
+            hash(verification.data.verificationProfile)!==hash(marker)||requirements.work!==work||requirements.kind!=='requirements'||
+            requirements.data.decisionLaunch!==judge?.id||hash(requirements.data.requirements)!==hash(plan.data.plan.requirements)||
+            requirements.hash!==hash({requirements:plan.data.plan.requirements,intent:plan.data.plan.intent})||
+            !judge||judge.role!=='adjudicator'||judge.status!=='COMPLETE'||outputs.length!==1||metadata.stage!=='planning-adjudication'||metadata.cleanup!=='removed'||
+            metadata.inputVersions?.base!==r.base||metadata.inputVersions?.contracts!==contracts||
+            !run||run.work!==work||run.epoch!==judge.epoch||run.phase!=='SETTLED'||run.reservation!=='consumed'||
+            rd.kind!=='governed-role'||rd.role!=='adjudicator'||rd.launchId!==judge.id||rd.cleanup!=='removed')throw Error('Retained BASE plan adoption unavailable');
+        const capability=readPlanningVerificationProfile('adjudicator',metadata),protocol=originalPlanningProtocol(outputs[0],metadata);
+        if(!capability?.supported||!protocol.planAccepted||protocol.ownerDecisionRequired?.length||
+            hash(this.acceptedPlanningProposal(work,judge.id,protocol,plan.data.authorLaunch)??null)!==plan.hash)
+            throw Error('Retained BASE independent acceptance changed');
+        return {plan,verification,requirements,capability,judge,output:outputs[0]};
+    }
+    /** The existing locator must name the first original owned BASE-duty plan.
+     * Successful later or failed observations cannot substitute for its witness. */
+    private retainedBaselineSource(work:string, contracts=this.row(work).data.contractsVersion) {
+        try {
+            const owner=this.work(work),r=this.row(work),mode=this.verificationMode(work);
+            if(!mode?.baselinePlanId||parse(owner.data).kind!=='governed-change'||!finiteVerificationSupport(owner,true,true).originalIndependent)return;
+            const base=this.version(r.base),project=this.s.one('SELECT profile FROM projects WHERE id=?',owner.project);
+            if(base.work!==work||base.kind!=='base'||!project)return;
+            validateScopeManifest(base,parse(project.profile));
+            const history=this.s.all("SELECT * FROM change_versions WHERE work=? AND kind='plan' ORDER BY rowid LIMIT 1025",work);
+            if(history.length>1024)return;
+            let first:string|undefined;
+            for(const row of history){
+                const data=parse(row.data),typed=Object.hasOwn(data,'verificationProfile')||Object.hasOwn(data.plan?.verification??{},'strategies');
+                if(!typed)continue;
+                if(hash(data.plan)!==row.hash||!data.verificationProfile||!Array.isArray(data.plan?.verification?.strategies))return;
+                const marker=data.verificationProfile,judge=typeof data.decisionLaunch==='string'?this.s.one('SELECT * FROM role_launches WHERE id=? AND work=?',data.decisionLaunch,work):null;
+                const outputs=judge?this.s.all("SELECT * FROM role_outputs WHERE launch=? AND status='usable'",judge.id):[];
+                if(Object.keys(marker).some(key=>!['version','kind','strategyDigest','decisionLaunch'].includes(key))||marker.version!==1||marker.kind!=='finite-mixed'||marker.decisionLaunch!==judge?.id||marker.strategyDigest!==hash(data.plan.verification.strategies)||
+                    !judge||judge.role!=='adjudicator'||judge.status!=='COMPLETE'||outputs.length!==1)return;
+                const protocol=originalPlanningProtocol(outputs[0],parse(judge.data));
+                if(!protocol.planAccepted||protocol.ownerDecisionRequired?.length||hash(this.acceptedPlanningProposal(work,judge.id,protocol,data.authorLaunch)??null)!==row.hash)return;
+                if(data.plan.verification.strategies.flatMap(verificationStrategyLeaves).some((leaf:VerificationStrategy)=>leaf.kind==='base-execution-duty')){first=row.id;break;}
+            }
+            if(first!==mode.baselinePlanId)return;
+            const plan=this.version(first),checks=(plan.data.plan as PlanProposal).verification.checks.filter(check=>
+                (plan.data.plan as PlanProposal).verification.strategies!.flatMap(verificationStrategyLeaves).some(leaf=>leaf.kind==='base-execution-duty'&&leaf.checkId===check.id));
+            if(!checks.length||checks.some(check=>!Array.isArray(check.expectationPaths)))return;
+            let tuple:{plan:string;verification:string;requirements:string}|undefined;
+            const receipts=[];
+            for(const check of checks){
+                const rows=this.s.all('SELECT * FROM check_runs WHERE work=? AND candidate=? AND check_id=? ORDER BY rowid DESC LIMIT 1025',work,r.base,check.id);
+                if(rows.length>1024)return;
+                const row=rows.find(row=>{const data=parse(row.data);return data.purpose==='baseline'&&data.boundVersions?.plan===first&&hash(data.check)===hash(check);});
+                const binding=row&&parse(row.data).boundVersions;
+                if(!binding||typeof binding.verification!=='string'||typeof binding.requirements!=='string')return;
+                const selected={plan:first,verification:binding.verification,requirements:binding.requirements};
+                if(tuple&&hash(tuple)!==hash(selected))return;tuple=selected;
+                const witness=this.baselineReceipt(work,check,selected,true,contracts);
+                if(!witness||witness.id!==row.id)return;receipts.push(witness);
+            }
+            const authenticated=this.retainedBaselinePlan(work,tuple!,contracts);
+            if(!authenticated.capability.baseline.newObservation||authenticated.capability.baseline.crossPlanReuse)return;
+            return {...authenticated,tuple:tuple!,checks,receipts};
+        } catch { return; }
+    }
+    /** A cleared selection can retain its last accepted BASE duties only through
+     * the actual applied owner source-fit producer. This is planning context,
+     * never a restored plan selection or permission to execute old work. */
+    private retainedBaselineReference(work:string) {
+        const r=this.row(work),owner=this.work(work);
+        if(r.plan)return this.retainedBaselinePlan(work,{plan:r.plan,verification:r.verification,requirements:r.data.requirementVersion});
+        if(r.verification||owner.state!=='ACTIVE')throw Error('Cleared retained plan correspondence unavailable');
+        if(r.candidate){
+            const candidate=this.version(r.candidate),project=this.s.one('SELECT profile FROM projects WHERE id=?',owner.project);
+            if(candidate.work!==work||candidate.kind!=='candidate'||!candidate.artifact||!project||!inside(path.join(this.h.options.installationHome,'inputs'),candidate.artifact))throw Error('Retained source-fit candidate unavailable');
+            validateScopeManifest(candidate,parse(project.profile));
+            const artifact=lstatSync(candidate.artifact);
+            if(!artifact.isDirectory()||artifact.isSymbolicLink()||artifact.uid!==process.getuid?.()||(artifact.mode&0o077)!==0||realpathSync(candidate.artifact)!==candidate.artifact)throw Error('Retained source-fit candidate artifact unavailable');
+        }
+        const inputs=this.h.sourceImpacts(work,true);
+        if(!inputs.length||inputs.some(input=>input.data.effectHold))throw Error('Retained source-fit decisions unavailable');
+        const changed=inputs.filter(input=>input.data.decision?.impact==='scope-change');
+        const last=changed.at(-1),id=last?.data.decision?.launch;
+        if(typeof id!=='string'||!id)throw Error('Retained scope-change producer unavailable');
+        const launch=this.s.one('SELECT * FROM role_launches WHERE id=? AND work=?',id,work),run=launch&&this.s.one('SELECT * FROM runs WHERE id=?',launch.run);
+        const ld=launch&&parse(launch.data),rd=run&&parse(run.data),outputs=launch?this.s.all("SELECT * FROM role_outputs WHERE launch=? AND status='usable'",id):[];
+        const output=outputs.length===1?outputs[0]:null,metadata=output&&parse(output.data),protocol=output&&parseCapturedRoleOutput(output.raw,'adjudicator',ld).value;
+        const versions=ld?.inputVersions,tuple={plan:versions?.plan,verification:versions?.verification,requirements:versions?.requirements};
+        if(Object.values(tuple).some(value=>typeof value!=='string'||!value)||r.data.requirementVersion!==tuple.requirements||
+            !launch||!run||!output||launch.role!=='adjudicator'||launch.status!=='COMPLETE'||ld.stage!=='source-fit'||
+            launch.epoch!==owner.epoch||run.work!==work||run.epoch!==owner.epoch||run.phase!=='SETTLED'||run.reservation!=='consumed'||ld.cleanup!=='removed'||rd.cleanup!=='removed'||
+            rd.kind!=='governed-role'||rd.launchId!==launch.id||rd.role!=='adjudicator'||
+            hash(versions)!==hash({contracts:r.data.contractsVersion,requirements:tuple.requirements,base:r.base,candidate:r.candidate,plan:tuple.plan,verification:tuple.verification})||
+            rd.sourceInputHash!==hash(inputs.map(input=>[input.input_id,input.revision,input.source]))||
+            !metadata.nativeEntryId||metadata.terminal!=='complete'||metadata.rawFinalTruncated!==false||
+            !rd.nativeSessionId||ld.nativeSessionId!==rd.nativeSessionId||!rd.historyRef||ld.historyRef!==rd.historyRef||metadata.historyRef!==rd.historyRef||
+            !protocol||protocol.ownerDecisionRequired?.length||hash(metadata.protocol)!==hash(protocol))throw Error('Original applied source-fit producer unavailable');
+        const cohort=inputs.filter(input=>input.data.decision?.launch===id);
+        if(!cohort.length||protocol.inputDecisions?.length!==cohort.length||cohort.some(input=>{
+            const {launch:decisionLaunch,...decision}=input.data.decision??{};
+            return decisionLaunch!==id||decision.inputId!==input.input_id||decision.directionRevision!==input.revision||
+                decision.impact==='scope-change'&&input.sourceOrigin!=='owner-conversation-input'||
+                !protocol.inputDecisions?.some((entry:NonNullable<RoleResult['inputDecisions']>[number])=>hash(entry)===hash(decision));
+        }))throw Error('Applied owner source-fit decision changed');
+        const history=this.s.all("SELECT * FROM change_versions WHERE work=? AND kind='plan' ORDER BY rowid DESC LIMIT 1025",work);
+        if(history.length>1024||history[0]?.id!==tuple.plan)throw Error('Latest accepted retained plan unavailable');
+        const reference=this.retainedBaselinePlan(work,tuple);
+        const entries=readExpandedNativeCheckpointEntries(rd.historyRef,rd.nativeCheckpoint);
+        if(readSelectedRoleOutput(entries,{entryId:metadata.nativeEntryId,sessionId:rd.nativeSessionId,launchId:id,role:'adjudicator',checkpointLeafId:rd.nativeCheckpoint?.leafId,nativeIntent:ld.nativeRoleIntent,stage:ld.stage},metadata.nativeSource)!==output.raw)
+            throw Error('Original source-fit selected native output changed');
+        return reference;
+    }
+    /** Authenticate the original native planning message before using a typed
+     * historical tuple. A stored interpretation or removable declaration alone
+     * cannot supply this proof. */
+    private historicalBaselineTuple(reference:ReturnType<ChangeCore['retainedBaselinePlan']>):HistoricalBaselinePlanningTuple {
+        const {plan,verification,requirements,judge,output}=reference,ld=parse(judge.data),run=this.s.one('SELECT * FROM runs WHERE id=?',judge.run),rd=run&&parse(run.data),md=parse(output.data);
+        if(!rd?.historyRef||!rd.nativeCheckpoint||!rd.nativeSessionId||ld.historyRef!==rd.historyRef||ld.nativeSessionId!==rd.nativeSessionId||md.historyRef!==rd.historyRef||md.terminal!=='complete'||md.rawFinalTruncated!==false||md.omittedFindingCount!==0)throw Error('Historical BASE native planning custody unavailable');
+        const entries=readExpandedNativeCheckpointEntries(rd.historyRef,rd.nativeCheckpoint);
+        if(readSelectedRoleOutput(entries,{entryId:md.nativeEntryId,sessionId:rd.nativeSessionId,launchId:judge.id,role:'adjudicator',checkpointLeafId:rd.nativeCheckpoint.leafId,nativeIntent:ld.nativeRoleIntent,stage:ld.stage},md.nativeSource)!==output.raw)throw Error('Historical BASE selected native judgment changed');
+        let input: ReturnType<typeof readSelectedRoleInitialInput>['input'];
+        try { ({input}=readSelectedRoleInitialInput(entries,'adjudicator',ld)); }
+        catch (cause) { throw Error('Historical BASE original planning input unavailable',{cause}); }
+        let context=restorePlanningDomains('adjudicator',input.context,readPlanningVerificationProfile('adjudicator',ld)?.version,ld.inputVersions?.plan,ld.plannerPlanReference);
+        if(metadataIdentityInput('adjudicator',ld))context=restoreMetadataIdentities('adjudicator',context);
+        this.originalCriteriaSnapshot(plan.work,judge,context);
+        if(context.workflowCriteria){
+            const view=context.workflowCriteria as CriteriaDeliveryView,rules=this.version(ld.inputVersions.contracts);
+            if(view.current.id!==rules.id||view.current.hash!==rules.hash||hash(view)!==hash(ld.workflowCriteria)||
+                ld.workflowCriteriaHash!==hash({view,operating:input.contracts,refresh:context.criteriaRefresh}))throw Error('Historical BASE native criteria capture changed');
+        }else if(Object.hasOwn(ld,'workflowCriteriaInput')||Object.hasOwn(ld,'workflowCriteriaHash'))throw Error('Historical BASE original criteria delivery unavailable');
+        if(hash(readPlanningVerificationProfile('adjudicator',context)??null)!==hash(readPlanningVerificationProfile('adjudicator',ld)??null)||
+            hash(readHistoricalBaselineInput('adjudicator',context)??null)!==hash(readHistoricalBaselineInput('adjudicator',ld)??null)||
+            context.baseVersion!==ld.inputVersions.base||context.planVersion!==ld.inputVersions.plan||context.verificationVersion!==ld.inputVersions.verification||context.candidateVersion!==ld.inputVersions.candidate)throw Error('Historical BASE native planning capture changed');
+        return {planVersion:plan.id,verificationVersion:verification.id,requirementsVersion:requirements.id,contractsVersion:ld.inputVersions.contracts,
+            planHash:plan.hash,planningLaunchId:judge.id,planningOutputId:output.id,planningOutputHash:hash(output)};
+    }
+    /** One actual latest native adoption, not transitive applicability or a
+     * recursively embedded chain. Original observations are rechecked directly. */
+    private previousHistoricalCarry(work:string,latest:ReturnType<ChangeCore['retainedBaselinePlan']>,facts:{original:HistoricalBaselineInput['original'];witnesses:HistoricalBaselineInput['witnesses']}) {
+        const carry=latest.plan.data.historicalBaselineCarry;
+        if(!carry||Object.keys(carry).sort().join(',')!=='decision,decisionLaunchId,decisionOutputId,input,version')throw Error('Latest historical BASE carry unavailable');
+        const input=captureHistoricalBaselineInput(carry.input),decision=captureHistoricalBaselineDecision(carry.decision,input);
+        if(carry.version!==input.version||latest.capability.version!==input.version+13||decision.verdict!=='compatible'||carry.decisionLaunchId!==latest.judge.id||carry.decisionOutputId!==latest.output.id)throw Error('Latest historical BASE native adoption differs');
+        this.historicalBaselineTuple(latest);
+        const ld=parse(latest.judge.data),protocol=originalPlanningProtocol(latest.output,ld),rules=this.version(ld.inputVersions.contracts),source=this.s.one('SELECT * FROM sources WHERE id=?',input.refresh.sourceId),origin=source&&parse(source.origin),selection=origin?.historicalBaselineSelection;
+        if(!selection||source.conversation!==null||origin.kind!=='owner-criteria-refresh'||origin.uid!==process.getuid?.()||origin.work!==work||origin.fromContractsVersion!==input.refresh.fromContractsVersion||origin.toHash!==rules.hash||rules.predecessor!==input.refresh.fromContractsVersion||rules.data.refreshSource!==source.id||rules.id!==input.refresh.toContractsVersion||rules.hash!==input.refresh.toContractsHash||this.version(input.refresh.fromContractsVersion).hash!==input.refresh.fromContractsHash)throw Error('Latest historical BASE owner source differs');
+        const {fromContractsVersion,fromContractsHash,...selected}=selection;
+        const declared=sealHistoricalBaselineInput({...selected,refresh:{sourceId:source.id,fromContractsVersion,fromContractsHash,toContractsVersion:rules.id,toContractsHash:rules.hash}});
+        if(declared.inputHash!==input.inputHash||hash(readHistoricalBaselineInput('adjudicator',ld))!==hash(input)||hash(protocol.historicalBaselineDecision)!==hash(decision)||protocol.criteriaDecision?.verdict!=='adopt'||protocol.criteriaDecision.sourceId!==source.id||protocol.criteriaDecision.fromContractsVersion!==input.refresh.fromContractsVersion||protocol.criteriaDecision.toContractsVersion!==rules.id||hash(input.original)!==hash(facts.original)||hash(input.witnesses)!==hash(facts.witnesses))throw Error('Latest historical BASE captured fact/source/decision differs');
+        return {sourceId:source.id,sourceHash:hash(source),inputHash:input.inputHash,carryHash:hash(carry)};
+    }
+    private historicalBaselineSelection(work:string,contracts:string,previous:{plan:string;verification:string;requirements:string},version:1|2=1) {
+        const owner=this.work(work),r=this.row(work),first=this.verificationMode(work)?.baselinePlanId;
+        if(version===2&&!first)throw Error('Original BASE plan unavailable');
+        const originalContracts=version===2?parse(this.s.one('SELECT data FROM role_launches WHERE id=? AND work=?',this.version(first!).data.decisionLaunch,work)?.data??'{}').inputVersions?.contracts:contracts;
+        if(typeof originalContracts!=='string')throw Error('Original BASE criteria unavailable');
+        const original=this.retainedBaselineSource(work,originalContracts);
+        if(!original)throw Error('Complete original before-edit BASE evidence unavailable for criteria refresh');
+        const latest=this.retainedBaselinePlan(work,previous,contracts),paths=new Set<string>(this.version(r.base).data.manifest.files.map((file:{path:string})=>file.path));
+        assertExactRetainedBaseline(original.plan.data.plan,latest.plan.data.plan,paths);
+        const duties=(original.plan.data.plan as PlanProposal).verification.strategies!.flatMap(verificationStrategyLeaves).filter(leaf=>leaf.kind==='base-execution-duty').map(leaf=>{
+            if(leaf.kind!=='base-execution-duty')throw Error('Historical BASE duty unavailable');
+            const receipt=original.receipts.find(row=>row.check_id===leaf.checkId);if(!receipt)throw Error('Historical BASE witness unavailable');
+            return {requirementId:leaf.requirementId,checkId:leaf.checkId,caseIds:[...leaf.caseIds],reviewKey:leaf.reviewKey,receiptId:receipt.id};
+        });
+        const witnesses=original.receipts.map(receipt=>{const data=parse(receipt.data),run=this.s.one('SELECT * FROM runs WHERE id=?',receipt.run);return {checkId:receipt.check_id,receiptId:receipt.id,receiptHash:hash(receipt),runId:run.id,runHash:hash(run),observation:data.parsed.value,stdoutSha256:hash(data.actual.stdout),stdoutBytes:Buffer.byteLength(data.actual.stdout)};});
+        const selection={version,workId:work,taskSourceId:owner.source,base:{versionId:r.base,digest:this.version(r.base).hash},fromContractsVersion:contracts,fromContractsHash:this.version(contracts).hash,
+            original:this.historicalBaselineTuple(original),previous:this.historicalBaselineTuple(latest),duties,witnesses,dutyProjectionHash:hash(retainedBaselineProjection(latest.plan.data.plan,paths))};
+        const complete=version===2?{...selection,originalCriteria:{versionId:originalContracts,digest:this.version(originalContracts).hash},previousCarry:this.previousHistoricalCarry(work,latest,selection)}:selection;
+        if(Buffer.byteLength(JSON.stringify(complete))>2*1024*1024)throw Error('Complete historical BASE selection exceeds role input bound');
+        return complete;
+    }
+    private unadoptedCriteriaBasis(work: string, displacedVersionId: string) {
+        const displaced = this.version(displacedVersionId);
+        const sourceId = displaced.data.refreshSource;
+        const source = this.s.one('SELECT * FROM sources WHERE id=?', sourceId);
+        const origin = source && parse(source.origin), selected = origin?.historicalBaselineSelection;
+        if (displaced.work !== work || displaced.kind !== 'contracts' || !source || source.conversation !== null ||
+            origin?.kind !== 'owner-criteria-refresh' || origin.uid !== process.getuid?.() || origin.work !== work ||
+            origin.toHash !== displaced.hash || origin.fromContractsVersion !== displaced.predecessor ||
+            hash(displaced.data.assets) !== displaced.hash || displaced.data.supersededUnadoptedCriteria ||
+            origin.supersededUnadoptedCriteria || selected?.version !== 2 ||
+            selected.fromContractsVersion !== displaced.predecessor)
+            throw Error('The unadopted criteria refresh lacks its original owner and historical BASE selection');
+        const previous = selected.previous;
+        const selection = this.historicalBaselineSelection(work, selected.fromContractsVersion,
+            { plan: previous.planVersion, verification: previous.verificationVersion, requirements: previous.requirementsVersion }, 2);
+        if (hash(selection) !== hash(selected))
+            throw Error('The unadopted criteria refresh historical BASE selection changed');
+        return { selection, superseded: { version: 1, displacedVersionId, displacedHash: displaced.hash,
+            displacedOwnerSource: source.id, displacedOwnerSourceHash: hash(source), displacedVersionHash: hash(displaced),
+            adoptionBasisVersionId: selection.fromContractsVersion, adoptionBasisHash: selection.fromContractsHash,
+            previousPlanVersionId: selection.previous.planVersion } };
+    }
+    private currentHistoricalBaselineSelection(work:string) {
+        // Before any editor, ordinary current-criteria planning can still make
+        // a genuine BASE observation. It needs no historical reuse permission.
+        if(!this.verificationMode(work)?.baselinePlanId||!this.s.one("SELECT id FROM role_launches WHERE work=? AND role IN ('implementer','repairer') LIMIT 1",work))return;
+        const row = this.row(work);
+        const latest=this.s.one("SELECT id FROM change_versions WHERE work=? AND kind='plan' ORDER BY rowid DESC LIMIT 1",work);
+        if (row.plan === null && row.verification === null && row.data.criteriaRefresh && row.phase === 'BLOCKED' && row.data.resumeStage === 'plan') {
+            const owner = this.work(work), refresh = row.data.criteriaRefresh;
+            if (owner.state !== 'ACTIVE' || refresh.toContractsVersion !== row.data.contractsVersion ||
+                this.developmentSettlementUnconfirmed(work) ||
+                workFamilyUnsettled(this.s, owner.lineage, id => this.h.busy(id)))
+                throw Error('The unadopted criteria refresh has not settled on the original work');
+            const basis = this.unadoptedCriteriaBasis(work, row.data.contractsVersion);
+            if (latest?.id !== basis.selection.previous.planVersion ||
+                row.data.requirementVersion !== basis.selection.previous.requirementsVersion ||
+                refresh.sourceId !== basis.superseded.displacedOwnerSource ||
+                refresh.fromContractsVersion !== basis.superseded.adoptionBasisVersionId)
+                throw Error('The unadopted criteria refresh no longer follows the latest accepted planning tuple');
+            return basis;
+        }
+        const selected=this.retainedBaselineReference(work);
+        if(latest?.id!==selected.plan.id)throw Error('Criteria refresh must preserve the latest accepted BASE-duty selection');
+        const contracts=this.row(work).data.contractsVersion,version=selected.plan.data.historicalBaselineCarry?2:1;
+        return { selection: this.historicalBaselineSelection(work,contracts,{plan:selected.plan.id,verification:selected.verification.id,requirements:selected.requirements.id},version), superseded: undefined };
+    }
+    private historicalBaselineInput(work:string):HistoricalBaselineInput|undefined {
+        const frame=this.historicalBaselineRead;
+        if(!frame?.active||frame.work!==work)return this.readHistoricalBaselineInput(work);
+        if(frame.value!==undefined)return frame.value;
+        if(frame.reading)throw Error('Recursive historical BASE source validation');
+        frame.reading=true;
+        try{const value=this.readHistoricalBaselineInput(work);if(value!==undefined)frame.value=value;return value;}finally{frame.reading=false;}
+    }
+    private readHistoricalBaselineInput(work:string):HistoricalBaselineInput|undefined {
+        const r=this.row(work),current=this.version(r.data.contractsVersion),refresh=r.data.criteriaRefresh;
+        const sourceId=refresh?.sourceId??current.data.refreshSource;
+        if(!sourceId)return;
+        const source=this.s.one('SELECT * FROM sources WHERE id=?',sourceId),origin=source&&parse(source.origin),selection=origin?.historicalBaselineSelection;
+        if(!selection)return;
+        if(source.conversation!==null||origin.kind!=='owner-criteria-refresh'||origin.uid!==process.getuid?.()||origin.work!==work||
+            origin.fromContractsVersion!==selection.fromContractsVersion||origin.toHash!==current.hash||current.predecessor!==selection.fromContractsVersion||current.data.refreshSource!==source.id||
+            refresh&&(refresh.fromContractsVersion!==selection.fromContractsVersion||refresh.toContractsVersion!==current.id))throw Error('Historical BASE owner refresh correspondence unavailable');
+        if(selection.version!==1&&selection.version!==2)throw Error('Historical BASE selected version unavailable');
+        const previous=selection.previous,actual=this.historicalBaselineSelection(work,selection.fromContractsVersion,{plan:previous?.planVersion,verification:previous?.verificationVersion,requirements:previous?.requirementsVersion},selection.version);
+        if(hash(actual)!==hash(selection))throw Error('Historical BASE original or latest selection changed');
+        if (Object.hasOwn(current.data, 'supersededUnadoptedCriteria') || Object.hasOwn(origin, 'supersededUnadoptedCriteria')) {
+            const receipt = current.data.supersededUnadoptedCriteria;
+            const check = this.unadoptedCriteriaBasis(work, receipt?.displacedVersionId);
+            if (hash(receipt) !== hash(check.superseded) || hash(origin.supersededUnadoptedCriteria) !== hash(receipt) ||
+                hash(check.selection) !== hash(selection))
+                throw Error('Original owner supersession of unadopted criteria changed');
+        }
+        return sealHistoricalBaselineInput({version:selection.version,workId:work,taskSourceId:actual.taskSourceId,base:actual.base,
+            refresh:{sourceId,fromContractsVersion:actual.fromContractsVersion,fromContractsHash:actual.fromContractsHash,toContractsVersion:current.id,toContractsHash:current.hash},
+            original:actual.original,previous:actual.previous,duties:actual.duties,witnesses:actual.witnesses,dutyProjectionHash:actual.dutyProjectionHash,
+            ...('originalCriteria' in actual?{originalCriteria:actual.originalCriteria,previousCarry:actual.previousCarry}:{})});
+    }
+    private historicalBaselineAdoption(work:string,adopted:ReturnType<ChangeCore['retainedBaselinePlan']>,input:HistoricalBaselineInput) {
+        const plan=adopted.plan,ld=parse(adopted.judge.data);
+        const record=plan.data.historicalBaselineCarry;
+        if(!record||Object.keys(record).sort().join(',')!=='decision,decisionLaunchId,decisionOutputId,input,version'||record.version!==input.version)throw Error('Qualified historical BASE carry unavailable');
+        if(hash(captureHistoricalBaselineInput(record.input))!==hash(input))throw Error('Qualified historical BASE current criteria/source changed');
+        this.historicalBaselineTuple(adopted);
+        const protocol=originalPlanningProtocol(adopted.output,ld),decision=captureHistoricalBaselineDecision(protocol.historicalBaselineDecision,input),old=this.retainedBaselinePlan(work,{plan:input.previous.planVersion,verification:input.previous.verificationVersion,requirements:input.previous.requirementsVersion},input.refresh.fromContractsVersion);
+        if(adopted.capability.version!==input.version+13||record.decisionLaunchId!==adopted.judge.id||record.decisionOutputId!==adopted.output.id||hash(record.decision)!==hash(decision)||decision.verdict!=='compatible'||
+            hash(readHistoricalBaselineInput('adjudicator',ld))!==hash(input)||protocol.criteriaDecision?.verdict!=='adopt'||protocol.criteriaDecision.sourceId!==input.refresh.sourceId||protocol.criteriaDecision.fromContractsVersion!==input.refresh.fromContractsVersion||protocol.criteriaDecision.toContractsVersion!==input.refresh.toContractsVersion)throw Error('Qualified historical BASE independent adoption changed');
+        assertExactRetainedBaseline(old.plan.data.plan,plan.data.plan,new Set(this.version(this.row(work).base).data.manifest.files.map((file:{path:string})=>file.path)));
+    }
+    /** Current mandatory BASE duties can grow after the owner refresh. Their
+     * authentic latest adoption is separate from the fixed historical basis. */
+    private latestCurrentBaselinePlan(work:string,input:HistoricalBaselineInput,beforePlan?:string) {
+        const r=this.row(work),start=this.s.one("SELECT rowid AS ordinal FROM change_versions WHERE id=? AND work=? AND kind='plan'",input.previous.planVersion,work),
+            end=beforePlan?this.s.one("SELECT rowid AS ordinal FROM change_versions WHERE id=? AND work=? AND kind='plan'",beforePlan,work):undefined;
+        if(!start||beforePlan&&!end||end&&end.ordinal<=start.ordinal)throw Error('Latest current BASE plan order unavailable');
+        const rows=this.s.all("SELECT id FROM change_versions WHERE work=? AND kind='plan' AND rowid>? AND (? IS NULL OR rowid<?) ORDER BY rowid DESC LIMIT 1025",work,start.ordinal,end?.ordinal??null,end?.ordinal??null);
+        if(rows.length>1024)throw Error('Latest current BASE plan history exceeds bounded support');
+        const latest=rows[0];
+        if(!latest){
+            if(!beforePlan&&(r.plan||r.data.criteriaRefresh?.sourceId!==input.refresh.sourceId))throw Error('Latest accepted current BASE plan unavailable');
+            return;
+        }
+        // Never skip a malformed/newer accepted tuple in favour of an older one.
+        const plan=this.version(latest.id),judge=typeof plan.data.decisionLaunch==='string'?this.s.one('SELECT data FROM role_launches WHERE id=? AND work=?',plan.data.decisionLaunch,work):null,
+            contracts=judge&&parse(judge.data).inputVersions?.contracts;
+        if(contracts!==r.data.contractsVersion)throw Error('Latest accepted BASE plan uses an unaccounted criteria tuple');
+        const verification=this.s.all("SELECT id FROM change_versions WHERE work=? AND kind='verification' AND json_extract(data,'$.verificationProfile.decisionLaunch')=? AND hash=?",work,plan.data.decisionLaunch,hash(plan.data.plan.verification)),
+            requirements=this.s.all("SELECT id FROM change_versions WHERE work=? AND kind='requirements' AND json_extract(data,'$.decisionLaunch')=? AND hash=?",work,plan.data.decisionLaunch,hash({requirements:plan.data.plan.requirements,intent:plan.data.plan.intent}));
+        if(verification.length!==1||requirements.length!==1)throw Error('Latest accepted current BASE tuple is missing or ambiguous');
+        const reference=this.retainedBaselinePlan(work,{plan:plan.id,verification:verification[0].id,requirements:requirements[0].id});
+        this.historicalBaselineAdoption(work,reference,input);
+        if(!beforePlan){
+            if(r.plan){if(r.plan!==plan.id||r.verification!==reference.verification.id||r.data.requirementVersion!==reference.requirements.id)throw Error('A newer accepted current BASE tuple is unaccounted');}
+            else if(this.retainedBaselineReference(work).plan.id!==plan.id)throw Error('Cleared current BASE selection lacks its applied source-fit provenance');
+        }
+        return reference;
+    }
+    private assertHistoricalBaselineCarry(work:string,plan:any) {
+        const input=this.historicalBaselineInput(work);
+        if(!input)throw Error('Qualified historical BASE current criteria/source changed');
+        const adopted=this.retainedBaselinePlan(work,{plan:plan.id,verification:this.row(work).verification,requirements:this.row(work).data.requirementVersion});
+        this.historicalBaselineAdoption(work,adopted,input);
+        const previous=this.latestCurrentBaselinePlan(work,input,plan.id),binding=parse(adopted.judge.data).inputVersions;
+        if(previous){
+            if(binding.requirements!==previous.requirements.id||binding.plan!==null&&(binding.plan!==previous.plan.id||binding.verification!==previous.verification.id)||binding.plan===null&&binding.verification!==null)throw Error('Current BASE predecessor differs from the original native planning tuple');
+            assertExactRetainedBaseline(previous.plan.data.plan,plan.data.plan,new Set(this.version(this.row(work).base).data.manifest.files.map((file:{path:string})=>file.path)));
+        }else if(binding.plan!==null)throw Error('Initial current-criteria BASE adoption has an unaccounted predecessor');
+        return input;
+    }
+    private selectedBaselineCheck(work: string, check: any, verification=this.row(work).verification) {
         const r = this.row(work);
-        return this.s.all('SELECT * FROM check_runs WHERE work=? AND candidate=? AND verification=? AND check_id=? ORDER BY rowid DESC', work, r.base, r.verification, check.id)
+        return this.s.all('SELECT * FROM check_runs WHERE work=? AND candidate=? AND verification=? AND check_id=? ORDER BY rowid DESC', work, r.base, verification, check.id)
             .find(row => { const data = parse(row.data); return data.purpose === 'baseline' && hash(data.check) === hash(check); });
     }
-    private baselineReceipt(work: string, check: any) {
-        const r = this.row(work), base = this.version(r.base), premises = this.verificationPremises(work, false);
-        const row = this.selectedBaselineCheck(work, check);
+    private baselineReceipt(work: string, check: any, original?:{plan:string;verification:string;requirements:string}, requireExactOracle=original!==undefined, contracts=this.row(work).data.contractsVersion): ReturnType<Store['one']> | undefined {
+        const current=this.row(work);
+        if(!original){
+            const direct=this.baselineReceipt(work,check,{plan:current.plan,verification:current.verification,requirements:current.data.requirementVersion},false);
+            if(direct)return direct;
+            const mode=this.verificationMode(work);
+            if(!mode?.baselinePlanId||current.plan===mode.baselinePlanId)return;
+            if(mode.baselinePlanId&&current.plan!==mode.baselinePlanId){
+                const currentPlan=this.version(current.plan),profile=parse(this.s.one('SELECT data FROM role_launches WHERE id=?',currentPlan.data.decisionLaunch)?.data).planningVerificationProfile;
+                const historical=[14,15].includes(profile?.version??0)?this.assertHistoricalBaselineCarry(work,currentPlan):undefined;
+                const source=this.retainedBaselineSource(work,historical?.original.contractsVersion);
+                if(!source)return;
+                try {
+                    const adopted=this.retainedBaselinePlan(work,{plan:current.plan,verification:current.verification,requirements:current.data.requirementVersion});
+                    if(![13,14,15].includes(adopted.capability.version)||!adopted.capability.baseline.crossPlanReuse||[14,15].includes(adopted.capability.version)&&!historical)return;
+                    assertExactRetainedBaseline(source.plan.data.plan,adopted.plan.data.plan,new Set(this.version(current.base).data.manifest.files.map((file:{path:string})=>file.path)));
+                    original=source.tuple;requireExactOracle=true;contracts=historical?.original.contractsVersion??contracts;
+                } catch {return;}
+            }
+        }
+        const r=original?{...current,plan:original.plan,verification:original.verification,data:{...current.data,contractsVersion:contracts,requirementVersion:original.requirements}}:current;
+        const base=this.version(r.base),premises={workId:work,sourceId:this.work(work).source,base:r.base,baseDigest:base.hash,contracts:r.data.contractsVersion,requirements:r.data.requirementVersion??null,plan:r.plan,verification:r.verification};
+        const row = this.selectedBaselineCheck(work, check,r.verification);
         if (!row) return undefined;
         try {
             const data = parse(row.data), run = this.s.one('SELECT * FROM runs WHERE id=?', row.run);
@@ -4720,6 +5702,7 @@ export class ChangeCore {
                 hash(data.argv) !== hash(['/bin/bash', '-lc', check.command]) || data.cwd !== '/work' ||
                 data.actual?.exitCode !== 0 || data.actual.termination || data.parsed?.issues?.length || !data.parsed?.value) return undefined;
             const actualParsed = parseCheckOutput(data.actual.stdout);
+            if (requireExactOracle && (this.expectations(r.base,check)===null || hash(data.expectations)!==hash(this.expectations(r.base,check)))) return undefined;
             if (!actualParsed.value || actualParsed.issues.length || hash(actualParsed) !== hash(data.parsed) ||
                 this.s.one("SELECT l.id FROM role_launches l JOIN runs r ON r.id=l.run WHERE l.work=? AND l.role IN ('implementer','repairer') AND r.rowid<(SELECT rowid FROM runs WHERE id=?) LIMIT 1", work, row.run)) return undefined;
             if (data.target.candidateAtDispatch !== null) {
@@ -5251,7 +6234,18 @@ export class ChangeCore {
                 throw new Error('Material failed baseline premise amendment is unsupported; retain the original requirement, base and exact check declaration. No qualified baseline-amendment or authorized requirement mapping is available.');
         }
         if (freshProfile && mode?.baselinePlanId) {
-            if (!freshProfile.baseline.newObservation) throw new Error('Original before-edit witness mapping across a new plan is unsupported; retain the original duty and evidence');
+            if (!freshProfile.baseline.newObservation && !freshProfile.baseline.crossPlanReuse) throw new Error('Original before-edit witness mapping across a new plan is unsupported; retain the original duty and evidence');
+            if(freshProfile.baseline.crossPlanReuse){
+                const historical=[14,15].includes(freshProfile.version)?this.historicalBaselineInput(work):undefined;
+                const original=this.retainedBaselineSource(work,historical?.original.contractsVersion);
+                if(![13,14,15].includes(freshProfile.version)||!original||[14,15].includes(freshProfile.version)&&!historical)throw Error('Original exact BASE witness unavailable');
+                const paths=new Set<string>(this.version(this.row(work).base).data.manifest.files.map((file:{path:string})=>file.path));
+                assertExactRetainedBaseline(original.plan.data.plan,plan,paths);
+                const previous=historical?this.retainedBaselinePlan(work,{plan:historical.previous.planVersion,verification:historical.previous.verificationVersion,requirements:historical.previous.requirementsVersion},historical.refresh.fromContractsVersion):this.retainedBaselineReference(work);
+                assertExactRetainedBaseline(previous.plan.data.plan,plan,paths);
+                const latest=historical?this.latestCurrentBaselinePlan(work,historical):undefined;
+                if(latest)assertExactRetainedBaseline(latest.plan.data.plan,plan,paths);
+            }
             const old = this.version(mode.baselinePlanId).data.plan as PlanProposal;
             for (const strategy of (old.verification.strategies ?? []).flatMap(verificationStrategyLeaves)) if (strategy.kind === 'base-execution-duty') {
                 const original = old.requirements.find(requirement => requirement.id === strategy.requirementId)!;
@@ -5666,13 +6660,16 @@ export class ChangeCore {
         };
         try {
             if (coverageReplan) {
-                const evidence = await this.selectedReviewEvidence(work, { reviews: originalCheckpoint.data.selection });
+                const evidence = await this.selectedReviewEvidence(work, {
+                    stage:'review-adjudication', selectedReviewEvidenceInput:{version:3},
+                    rolePromptAdmission:captureRolePromptAdmission(), reviews:originalCheckpoint.data.selection,
+                });
                 this.guard(work);
                 coverageReplan.assertCurrent();
                 if (!evidence.reviews.some(review => review.outputId === coverageReplan.subject.producerOutputId))
                     throw Error('Original verification finding has no selected native reviewer evidence');
             }
-            if (planningProfile.baseline.priorDuty && !planningProfile.baseline.newObservation) throw new Error('Original before-first-edit duty has no supported cross-plan mapping; no new planning producer admitted');
+            if (planningProfile.baseline.priorDuty && !planningProfile.baseline.newObservation && !planningProfile.baseline.crossPlanReuse) throw new Error('Original before-first-edit duty has no supported cross-plan mapping; no new planning producer admitted');
             const r = this.row(work);
             if (!r.base)
                 throw new Error('Base unavailable');
@@ -5861,8 +6858,17 @@ export class ChangeCore {
             if (judgeRows() !== judgeHash) throw Error('Selected planning judgment changed before adoption');
             if (hash(this.acceptedPlanningProposal(work, j.launchId, j.protocol, a.launchId) ?? null) !== hash(accepted) || hash(this.verificationSupport(work).capability) !== hash(planningProfile)) throw Error('Selected planning approval changed before adoption');
             const scopeAmendments = scopeReplan && this.planScopeAmendments(scopeReplan, accepted, originalJudge.context, j.protocol);
+            const historicalBaseline=readHistoricalBaselineInput('adjudicator',originalJudge.context);
+            let historicalBaselineCarry:unknown;
+            if([14,15].includes(planningProfile.version)){
+                const current=this.historicalBaselineInput(work);
+                if(!historicalBaseline||!current||hash(current)!==hash(historicalBaseline))throw Error('Current historical BASE compatibility source unavailable');
+                const decision=captureHistoricalBaselineDecision(j.protocol.historicalBaselineDecision,historicalBaseline);
+                if(decision.verdict!=='compatible')throw Error('Historical BASE requires independent current-criteria compatibility');
+                historicalBaselineCarry={version:historicalBaseline.version,input:historicalBaseline,decision,decisionLaunchId:j.launchId,decisionOutputId:j.output};
+            }else if(historicalBaseline||j.protocol.historicalBaselineDecision)throw Error('Historical BASE carry cannot reinterpret an older grammar');
             // No asynchronous work follows before the plan and its dispositions are committed.
-            this.adoptCriteria(work, j.protocol);
+            this.adoptCriteria(work, j.protocol,historicalBaseline);
             const applyInputDecisions = this.prepareInputDecisions(work, j.launchId, { ...j.protocol, acceptedPlan: accepted }, !!scopeReplan);
             this.planningValid(accepted, work, planningProfile);
             // Adoption still requires the complete post-harvest census. In
@@ -5899,7 +6905,7 @@ export class ChangeCore {
                 const carryProfile=planningDecisionCarry('adjudicator',parse(this.s.one('SELECT data FROM role_launches WHERE id=?',j.launchId).data));
                 const scopeTransition = scopeReplan && scopeAmendments ? { profile: scopeReplan.profile, originalPlan: scopeReplan.priorPlan,
                     adjudicatorOutput: j.output, amendments: scopeAmendments.map(({decision, failure}) => ({decision, originalDuty: failure.row})) } : undefined;
-                const plan = this.newVersion(work, 'plan', null, { ...(verificationProfile ? { verificationProfile } : {}), ...(carryProfile?.version===3?{implementationCarryProfile:carryProfile}:{}), plan: accepted, amendments, implementationCarries, ...(scopeTransition ? { scopeTransition } : {}), ...(planRepairs.size ? {planningRepairs:[...planRepairs.values()]} : {}), ...(coverageRepair ? {coverageRepair} : {}), criteriaDecision: j.protocol.criteriaDecision ?? null, authorLaunch: a.launchId, challengeLaunch: b.launchId, decisionLaunch: j.launchId }, hash(accepted));
+                const plan = this.newVersion(work, 'plan', null, { ...(verificationProfile ? { verificationProfile } : {}), ...(historicalBaselineCarry?{historicalBaselineCarry}:{}), ...(carryProfile?.version===3?{implementationCarryProfile:carryProfile}:{}), plan: accepted, amendments, implementationCarries, ...(scopeTransition ? { scopeTransition } : {}), ...(planRepairs.size ? {planningRepairs:[...planRepairs.values()]} : {}), ...(coverageRepair ? {coverageRepair} : {}), criteriaDecision: j.protocol.criteriaDecision ?? null, authorLaunch: a.launchId, challengeLaunch: b.launchId, decisionLaunch: j.launchId }, hash(accepted));
                 if (planRepairs.size) {
                     this.dispositions(work,j.launchId,{...j.protocol,decisions:repairDecisions,retainedDispositions:[]},
                         {occurrenceIds:references.occurrenceIds,pendingUnjudged:'planning-accounting'},occurrence=>{
@@ -6034,7 +7040,9 @@ export class ChangeCore {
                 return this.blocked(work, 'Repair left the candidate unchanged. ' + unchangedHold.reason, unchangedHold.nextAction, unchangedHold.continuation);
             }
             const candidate = this.newVersion(work, 'candidate', target, { manifest: receipt.manifest, producer: author.launchId, delta: delta(this.version(r.base).data.manifest, receipt.manifest) }, receipt.digest, before.id);
-            this.s.run('UPDATE change_state SET candidate=?,phase=?,data=? WHERE work=?', candidate, 'CANDIDATE_CAPTURED', JSON.stringify({ ...r.data, blocked: [], nextAction: 'checkChange', selection: {}, verificationJudge: null, authorLaunches: [...(r.data.authorLaunches ?? []), author.launchId], pendingNit: null }), work);
+            const allowance=this.development(work);if(allowance?.current)allowance.current.producedCandidate=candidate;
+            this.s.run('UPDATE change_state SET candidate=?,phase=?,data=? WHERE work=?', candidate, 'CANDIDATE_CAPTURED', JSON.stringify({ ...this.row(work).data, blocked: [], nextAction: 'checkChange', selection: {}, verificationJudge: null, authorLaunches: [...(r.data.authorLaunches ?? []), author.launchId], pendingNit: null,
+                ...(allowance?{developmentAllowance:allowance}:{}) }), work);
             this.acceptOwnVersions(work);
             return this.inspect(work);
         }
@@ -6043,7 +7051,7 @@ export class ChangeCore {
                 // Budget admission failed before any run/launch/reservation. Recheck
                 // the registered epoch/source/version binding; never restore BLOCKED.
                 this.guard(work);
-                this.phase(work, 'PLAN_READY', { blocked: ['Execution allowance exhausted'], nextAction: 'Extend retained execution allowance; explicit resume implementChange', resumeStage: null });
+                this.phase(work, 'PLAN_READY', { blocked: [executionAllowanceExhausted], nextAction: 'implementChange', resumeStage: null });
                 const held = this.inspect(work);
                 this.executionAdmissionHolds.add(held);
                 return held;
@@ -6112,6 +7120,7 @@ export class ChangeCore {
             handle.scope = scope;
             this.h.patchRun(a.runId, 'RUNNING', { containerId: scope.containerId });
             this.h.entry(a.runId);
+            this.assertDevelopmentRun(work,a.runId);
             activity.phase = 'running';
             const began = performance.now(), actual = await scope.execute(check.command, { cwd: '/work', timeoutMs: check.timeoutMs, signal: handle.abort.signal });
             const { parseCheckOutput } = await import('../workflow/index.js');
@@ -6232,7 +7241,7 @@ export class ChangeCore {
             stage:metadata.stage, nativeIntent:metadata.nativeRoleIntent};
         const fingerprint = hash([identity,producer.nativeCheckpoint,selection,collected.nativeSource]);
         if (this.consumerProposalSource?.fingerprint !== fingerprint) {
-            const entries = expandNativeTransport(readNativeCheckpointEntries(producer.historyRef, producer.nativeCheckpoint));
+            const entries = readExpandedNativeCheckpointEntries(producer.historyRef, producer.nativeCheckpoint);
             const raw = readSelectedRoleOutput(entries, selection, collected.nativeSource);
             if (nativeHistoryIdentity(producer.historyRef) !== identity)
                 throw new Error('Original independent consumer replacement history changed during validation');
@@ -6853,8 +7862,9 @@ export class ChangeCore {
                 throw new Error('All required fresh review outputs required');
             const nit = await this.nitPreview(work);
             const judge = await this.role(options, 'adjudicator', { stage: 'review-adjudication', reviews: r.data.selection, nitProposal: nit, occurrences: this.inspect(work).occurrences });
+            judge.assertInputCurrent();
             this.assertRetainedDispositions(work, judge.launchId, judge.protocol);
-            const applyInputDecisions = this.prepareInputDecisions(work, judge.launchId, judge.protocol);
+            const applyInputDecisions = this.prepareInputDecisions(work, judge.launchId, judge.protocol, false, judge.assertInputCurrent);
             const read = this.createVerificationRead(work);
             const typedReview = !!read.strategies();
             let unavailable: NonNullable<RoleResult['verificationDecisions']>[number] | undefined;
@@ -6923,8 +7933,19 @@ export class ChangeCore {
             return this.ready(work);
         }
         catch (error) {
-            if (error instanceof SourceScopeChangeRequiresPlanning)
-                return this.blocked(work, String(error), 'planChange', 'plan');
+            if (error instanceof SourceScopeChangeRequiresPlanning) {
+                try {
+                    return this.s.tx(() => {
+                        error.assertCurrent();
+                        const allowance = this.development(work);
+                        if (allowance?.current && allowance.current.producedCandidate === error.candidate) {
+                            allowance.current.needsRepair = true;
+                            this.saveDevelopment(work,allowance);
+                        }
+                        return this.blocked(work, String(error), 'planChange', 'plan');
+                    });
+                } catch (changed) { return this.blocked(work,String(changed),'resolveChange'); }
+            }
             return this.blocked(work, String(error), 'resolveChange');
         }
     }
@@ -7175,7 +8196,20 @@ export class ChangeCore {
         const names = ['MISSION.md', 'PRINCIPLES.md', 'DESIGN.md', 'CONTRACTS.md'];
         const retained = version.data.assets as Record<string, { sha256: string; selected: string }> | undefined;
         const retainedAvailable = !!retained && names.every(name => typeof retained[name]?.selected === 'string' && /^[a-f0-9]{64}$/u.test(retained[name]!.sha256)) && Buffer.byteLength(JSON.stringify(retained)) <= 2 * 1024 * 1024 && hash(retained) === version.hash;
+        let historicalBaselineUnavailable=false,historicalBaseDiagnostic:string|undefined;
+        let supersededUnadoptedCriteria: NonNullable<ReturnType<ChangeCore['currentHistoricalBaselineSelection']>>['superseded'];
+        if(current&&current.hash!==version.hash&&this.verificationMode(work)?.baselinePlanId){
+            try {
+                supersededUnadoptedCriteria = this.currentHistoricalBaselineSelection(work)?.superseded;
+                if (supersededUnadoptedCriteria && (current.hash === supersededUnadoptedCriteria.adoptionBasisHash ||
+                    captureCriteriaRefreshFailure(this.s, work, context.work.epoch + 1, current.hash, version.id) ||
+                    captureCriteriaResume(this.s, work)))
+                    throw Error('Supersession requires distinct new rules and a reconciled original wait or resume receipt');
+            }
+            catch(error){historicalBaselineUnavailable=true;historicalBaseDiagnostic=String(error).slice(0,2048);}
+        }
         const holds = [context.busy ? 'busy' : null, ['CANCELLED', 'UNKNOWN'].includes(context.work.state) ? 'work-state' : null,
+            historicalBaselineUnavailable?'historical-base-unavailable':null,
             !current ? 'current-unavailable' : null, !retainedAvailable ? 'retained-unavailable' : null].filter((value): value is string => !!value);
         const changed = !!current && current.hash !== version.hash;
         const allowance = (kind: 'execution' | 'resolution') => {
@@ -7185,9 +8219,11 @@ export class ChangeCore {
         const execution = allowance('execution'), resolution = allowance('resolution');
         return { workId: work, projectId: context.work.project, sourceId: context.work.source, epoch: context.work.epoch,
             state: context.work.state, fromContractsVersion: version.id, previousHash: version.hash, currentHash: current?.hash ?? null,
-            fingerprint: hash({ context, version, currentHash: current?.hash ?? null, unavailable }),
+            fingerprint: hash({ context, version, currentHash: current?.hash ?? null, unavailable,...(historicalBaseDiagnostic?{historicalBaseDiagnostic}:{}),
+                ...(supersededUnadoptedCriteria ? {supersededUnadoptedCriteria} : {}) }),
+            ...(supersededUnadoptedCriteria ? {supersededUnadoptedCriteria} : {}),
             ...(execution && resolution ? {sharedAllowance:{execution,resolution}} : {}),
-            changed, eligible: changed && !holds.length, holds, unavailable,
+            changed, eligible: changed && !holds.length, holds, unavailable,...(historicalBaseDiagnostic?{historicalBaseDiagnostic}:{}),
             assets: retainedAvailable ? names.map(name => ({ name, previousSha256: retained![name]!.sha256, previousSelected: retained![name]!.selected,
                 currentSha256: current?.assets[name]?.sha256 ?? null, currentSelected: current?.assets[name]?.selected ?? null,
                 selectedChanged: !!current && retained![name]!.selected !== current.assets[name]!.selected,
@@ -7217,7 +8253,23 @@ export class ChangeCore {
         const reviewed = options.expectedFingerprint === undefined ? null : this.inspectCriteriaRefresh(work);
         if (reviewed && (reviewed.fingerprint !== options.expectedFingerprint || reviewed.holds.length))
             throw new Error('Reviewed workflow rules or original work changed; reopen /work');
+        let historicalBaselineSelection:ReturnType<ChangeCore['historicalBaselineSelection']>|undefined;
+        let historicalBasis: ReturnType<ChangeCore['currentHistoricalBaselineSelection']>;
+        const historicalGuards:(()=>void)[]=[];
+        const captureHistoricalSelection=()=>this.currentHistoricalBaselineSelection(work);
         const current = await loadCriteria();
+        if(current.hash!==this.version(old.data.contractsVersion).hash){
+            historicalBasis=captureHistoricalSelection();
+            historicalBaselineSelection=historicalBasis?.selection;
+            if (historicalBasis?.superseded && (!reviewed?.supersededUnadoptedCriteria ||
+                hash(reviewed.supersededUnadoptedCriteria) !== hash(historicalBasis.superseded)))
+                throw Error('Review the displaced criteria and changed adoption basis before superseding the unadopted refresh');
+            for(const tuple of historicalBaselineSelection?[historicalBaselineSelection.original,historicalBaselineSelection.previous]:[]){
+                const producer=await this.historicalPlanningProducer(work,tuple.planningOutputId);historicalGuards.push(producer.assertCurrent);
+                producer.assertCurrent();
+                if(producer.launch.id!==tuple.planningLaunchId||hash(producer.output)!==tuple.planningOutputHash)throw Error('Historical BASE refresh native producer changed');
+            }
+        }
         const fresh = () => {
             this.h.assertOpen();
             this.h.assertApplicationAdmission?.(work);
@@ -7228,6 +8280,8 @@ export class ChangeCore {
             // Re-read after it, including on no-op and inside the existing commit.
             if (hash(this.criteriaRefreshContext(work)) !== token || loadCriteriaSync().hash !== current.hash || reviewed && this.inspectCriteriaRefresh(work).fingerprint !== reviewed.fingerprint)
                 throw new Error('Criteria refresh input changed');
+            for(const assertCurrent of historicalGuards)assertCurrent();
+            if(historicalBasis&&hash(captureHistoricalSelection()??null)!==hash(historicalBasis))throw Error('Complete historical BASE selection changed before owner refresh');
         };
         fresh();
         return this.s.tx(() => {
@@ -7237,16 +8291,22 @@ export class ChangeCore {
             const sourceId = randomUUID();
             const failedWaitDiagnostic = captureCriteriaRefreshFailure(this.s, work, before.epoch + 1, current.hash, old.data.contractsVersion);
             const assignmentResume = captureCriteriaResume(this.s, work);
+            const supersededUnadoptedCriteria = historicalBasis?.superseded;
+            if (supersededUnadoptedCriteria && (failedWaitDiagnostic || assignmentResume))
+                throw Error('Reconcile the original wait or resume receipt before superseding unadopted criteria');
+            const fromContractsVersion = supersededUnadoptedCriteria?.adoptionBasisVersionId ?? old.data.contractsVersion;
+            const supersession = supersededUnadoptedCriteria ? {supersededUnadoptedCriteria} : {};
             const priorPlanningFailure = old.phase === 'BLOCKED' ? this.priorPlanningFailure(work, old) : undefined;
-            this.s.run('INSERT INTO sources VALUES(?,?,?,?)', sourceId, null, JSON.stringify({ kind: 'owner-criteria-refresh', uid: process.getuid?.(), pid: process.pid, work, fromContractsVersion: old.data.contractsVersion, toHash: current.hash, ...(failedWaitDiagnostic ? { failedWaitDiagnostic } : {}), ...(assignmentResume ? { assignmentResume } : {}), ...(priorPlanningFailure ? { priorPlanningFailure } : {}) }), options.reason);
-            const next = this.newVersion(work, 'contracts', null, { text: current.text, assets: current.assets, refreshSource: sourceId }, current.hash, old.data.contractsVersion);
+            this.s.run('INSERT INTO sources VALUES(?,?,?,?)', sourceId, null, JSON.stringify({ kind: 'owner-criteria-refresh', uid: process.getuid?.(), pid: process.pid, work, fromContractsVersion, toHash: current.hash, ...supersession, ...(historicalBaselineSelection?{historicalBaselineSelection}:{}), ...(failedWaitDiagnostic ? { failedWaitDiagnostic } : {}), ...(assignmentResume ? { assignmentResume } : {}), ...(priorPlanningFailure ? { priorPlanningFailure } : {}) }), options.reason);
+            const next = this.newVersion(work, 'contracts', null, { text: current.text, assets: current.assets, refreshSource: sourceId, ...supersession }, current.hash, fromContractsVersion);
             this.s.run('UPDATE works SET epoch=epoch+1,state=?,current_result=NULL WHERE id=?', 'ACTIVE', work);
-            this.s.run('UPDATE change_state SET epoch=?,plan=NULL,verification=NULL,phase=?,data=? WHERE work=?', before.epoch + 1, 'BASE_CAPTURED', JSON.stringify({ ...old.data, candidateAmendmentProbe: true, contractsVersion: next, criteriaRefresh: { sourceId, fromContractsVersion: old.data.contractsVersion, toContractsVersion: next }, selection: {}, pendingNit: null, carry: null, amendmentProofs: [], blocked: [], nextAction: 'planChange', resumeStage: 'plan' }), work);
+            this.s.run('UPDATE change_state SET epoch=?,plan=NULL,verification=NULL,phase=?,data=? WHERE work=?', before.epoch + 1, 'BASE_CAPTURED', JSON.stringify({ ...old.data, candidateAmendmentProbe: true, contractsVersion: next, criteriaRefresh: { sourceId, fromContractsVersion, toContractsVersion: next }, selection: {}, pendingNit: null, carry: null, amendmentProofs: [], blocked: [], nextAction: 'planChange', resumeStage: 'plan' }), work);
             return this.inspect(work);
         });
     }
-    private adoptCriteria(work: string, result: RoleResult) {
-        const refresh = this.row(work).data.criteriaRefresh;
+    private adoptCriteria(work: string, result: RoleResult, historicalBaseline?:HistoricalBaselineInput) {
+        if(historicalBaseline&&hash(this.historicalBaselineInput(work))!==hash(historicalBaseline))throw Error('Current historical BASE adoption source changed');
+        const refresh = this.row(work).data.criteriaRefresh??(historicalBaseline?historicalBaseline.refresh:null);
         if (!refresh) {
             if (result.criteriaDecision)
                 throw new Error('No owned criteria refresh to adopt');
@@ -7259,8 +8319,8 @@ export class ChangeCore {
     extend(work: string, additional: number, reason: string, validate?: () => void) {
         this.h.assertOpen();
         this.row(work);
-        if (!Number.isSafeInteger(additional) || additional < 1 || additional > 100 || !reason.trim())
-            throw new Error('Finite owner extension1..100 and reason required');
+        if (!Number.isSafeInteger(additional) || additional < 1 || !reason.trim())
+            throw new Error('Positive safe integer owner extension and reason required');
         return this.s.tx(() => {
             validate?.();
             const w = this.work(work);
@@ -7464,12 +8524,11 @@ export class ChangeCore {
         for (const previous of cohort.previous) {
             const data=parse(previous.row.data), rd=parse(previous.run.data), entries=await this.nativeEntries(previous.row.run);
             const users=entries.flatMap(entry=>entry.type === 'message' && entry.message.role === 'user' ? [entry.message] : []);
-            const content=users[0]?.content, first=Array.isArray(content) && content.length === 1 ? content[0] : undefined;
-            const text=typeof content === 'string' ? content : first?.type === 'text' ? first.text : null;
-            const body=typeof text === 'string' ? historicalRoleInputBody(text,'adjudicator') : null;
-            if (users.length !== 1 || body === null || hash((parseUniqueJson(body) as {context?:{rawAssessment?:unknown}}).context?.rawAssessment) !== hash(data.rawAssessment))
+            if (users.length !== 1) throw Error('Prior raw assessor captured input is unavailable or changed');
+            const {input}=readSelectedRoleInitialInput(entries,'adjudicator',data);
+            if (hash(input.context?.rawAssessment) !== hash(data.rawAssessment))
                 throw Error('Prior raw assessor captured input is unavailable or changed');
-            if (sourceScopeVersion(data) !== sourceScopeVersion((parseUniqueJson(body) as {context:Record<string,unknown>}).context))
+            if (sourceScopeVersion(data) !== sourceScopeVersion(input.context))
                 throw Error('Prior raw assessor source scope capture changed');
             const selected=previous.outputs.filter(row=>['usable','unusable'].includes(row.status));
             const meta=parse(selected[0]?.data);
@@ -7724,7 +8783,7 @@ export class ChangeCore {
     async drive(options: DriveChangeOptions) {
         options = this.captureOperation(options);
         options.signal?.throwIfAborted();
-        const limit = bounded(options.maximumSteps ?? 24, 'drive steps'), work = options.workId;
+        const limit = bounded(options.maximumSteps ?? operationalDefaults.driveSteps, 'drive steps'), work = options.workId;
         this.h.assertOpen();
         this.h.assertApplicationAdmission?.(work);
         this.applicationBinding(options);
@@ -7801,7 +8860,10 @@ export class ChangeCore {
                 const outcome = r.phase === 'BLOCKED'
                     ? await this.operation(options, 'implement', async () => {
                         if (r.data.nextAction === 'Explicit resume within retained allowance' && hash(r.data.blocked) === hash(['Bounded drive step limit reached'])) this.restoreBoundedPlan(work);
-                        else if (this.hasUnstartedAcceptedPlan(work)) this.restoreAcceptedPlan(work, digest => this.retrySourceCorresponds(work, digest));
+                        else if (this.hasUnstartedAcceptedPlan(work)) {
+                            if (r.candidate) await this.restoreUnstartedRetainedPlan(work);
+                            else this.restoreAcceptedPlan(work, digest => this.retrySourceCorresponds(work, digest));
+                        }
                         else this.restoreUnusableAuthorPlan(work);
                         return this.implementInner(options);
                     })

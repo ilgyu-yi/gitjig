@@ -81,7 +81,7 @@ export const ko: Record<keyof typeof en, string> = {
     "workRecovery.restoredOrigin": "원래 대화를 복원했습니다 · #{conversation}",
     "workRecovery.restoredOriginOpenFailed": "원래 대화를 복원했습니다 · #{conversation}. /resume {conversation}으로 열 수 있습니다.",
     "workRecovery.actionUnknown": "제공되지 않은 작업 복구 항목입니다.",
-    "workRecovery.unitsInvalid": "1~100 사이의 정수를 입력하세요.",
+    "workRecovery.unitsInvalid": "양의 안전한 정수를 입력하세요.",
     "workRecovery.reasonRequired": "한도를 늘릴 소유자 사유를 입력하세요.",
     "workRecovery.selectionChanged": "선택한 작업이 바뀌었습니다. /work를 다시 여세요.",
     "workRecovery.contextRecoveredNoticeFailed": "원래 문맥 작업 {id} 실행 허용 복구 완료. 실행이나 권한 갱신은 시작하지 않았습니다.",
@@ -833,6 +833,7 @@ export const ko: Record<keyof typeof en, string> = {
     "criteria.title": "gitjig 작업 절차 규칙 · 소유자 검토",
     "criteria.work": "원래 작업",
     "criteria.previous": "이전에 선택된 규칙",
+    "criteria.supersedesUnadopted": "채택되지 않은 갱신을 교체하고 마지막으로 채택된 규칙을 기준으로 검토",
     "criteria.installed": "현재 설치된 규칙",
     "criteria.scope": "이 작업으로 바뀌는 내용",
     "criteria.assets": "규칙 출처와 변경 내용",
@@ -843,6 +844,8 @@ export const ko: Record<keyof typeof en, string> = {
     "criteria.unchanged": "변경 없음",
     "criteria.noExecution": "실행하거나 재개하지 않음",
     "criteria.held": "규칙 적용이 보류됨",
+    "criteria.historicalUnavailable": "기존 BASE 증거·계획 연결을 인증할 수 없어 기준 갱신과 실행이 중단됐습니다. 원래 작업의 증거와 진단을 확인하세요.",
+    "criteria.historicalDiagnostic": "원래 BASE 인증 진단",
     "criteria.busy": "원래 작업이 실행 중이거나 정리 중입니다. 원래 실행의 정리 상태를 먼저 확인하세요.",
     "criteria.workHeld": "취소되었거나 상태가 불확실한 작업은 원래 작업의 별도 복구가 필요합니다.",
     "criteria.currentUnavailable": "설치된 규칙이 없거나 형식이 잘못되었거나 검토 범위를 초과했습니다. 규칙을 복원한 뒤 적용하세요.",
@@ -1175,6 +1178,7 @@ export const ko: Record<keyof typeof en, string> = {
     "result.nextAttention": "/work {id}에서 이 작업의 진행 상황, 막힌 원인과 가능한 동작을 확인하세요. 확인만으로 작업이 실행되지 않습니다.",
     "result.nextDirectRecovery": "원래 작업을 열어 진행 상황, 막힌 원인과 가능한 동작을 확인하세요. 작업은 별도 동작으로 실행합니다.",
     "result.recordedNextAction": "기록된 다음 행동: {action}",
+    "result.recordedStageSelector": "기록된 SDK 단계 식별자(명령이 아님): {selector}",
     "result.details": "전체 절차 상세: /change inspect {id}. /repo에서 기존 반영·게시·PR 병합 기록을 찾을 수 있습니다.",
     "result.carried": "단순 수정 확인 후 유지된 리뷰",
     "result.limits": "이 화면이 확인한 범위",
@@ -2431,7 +2435,7 @@ export const ko: Record<keyof typeof en, string> = {
 
 애플리케이션 저장 위치: {home}. 프로젝트 등록 시 현재 폴더와 짧은 이름이 제안됩니다. 새 대화는 저장된 기본 모델을 사용하고 역할별 모델은 작업 모델을 따릅니다. 입력은 기본적으로 한 번에 하나씩 처리합니다. 첫 태스크를 위해 표시·고급 설정을 바꿀 필요는 없습니다.
 
-기본 실행 제한은 메모리 512 MiB, CPU 1개, 프로세스 128개, 임시 공간 64 MiB, 명령당 60초, 출력 2 MiB입니다. 기존 사용자 설정은 유지됩니다. 프로젝트에 필요한 경우에만 고급 제한을 조정하세요.
+기본 실행 제한은 메모리 2,048 MiB, CPU 2개, 프로세스 1,024개, 임시 공간 1,024 MiB, 명령당 600초, 출력 16 MiB입니다. 기존 사용자 설정은 유지됩니다. 프로젝트에 필요한 경우에만 고급 제한을 조정하세요.
 
 생략할 수 있는 설정
 
@@ -2852,6 +2856,14 @@ export const ko: Record<keyof typeof en, string> = {
     "delegated.recordedUnconfirmed": "기록된 결과: 정리 상태 미확인",
     "delegated.assignmentIdentity": "원래 위임 작업 {id}",
     "delegated.waitWithoutResult": "이 대기 요청에서 해당 위임 작업의 원래 결과를 읽을 수 없습니다.",
+    "delegated.noPublishedResult": "현재 발행된 결과가 없습니다. 원래 작업을 확인하세요.",
+    "delegated.executionStopped": "실행 중단 · 원래 작업 보존됨",
+    "delegated.executionStoppedUnconfirmed": "실행 중단 · 정리 확인 필요",
+    "delegated.unpublishedCoordinatorNext": "원래 코디네이터를 열어 중단된 작업을 확인하세요. 작업을 재시도하거나 새 작업으로 바꾸지 않습니다.",
+    "delegated.originalCandidate": "원래 작업에 후보가 기록되어 있습니다.",
+    "delegated.originalNoCandidate": "원래 작업에 기록된 후보가 없습니다.",
+    "delegated.originalCandidateUnknown": "원래 후보 기록을 확인할 수 없습니다.",
+    "delegated.recordedLaunchDiagnostic": "원래 기록된 시작 실패 진단:",
     "delegated.launchFailed": "gitjig가 이 위임 작업의 시작 실패를 기록했습니다.",
     "delegated.ownerCancellation": "사용자가 취소한 기록이 있습니다. 원래 작업에서 정리 상태와 가능한 복구 방법을 확인하세요.",
     "delegated.waitWorkUnavailable": "대기 중인 원래 작업을 확인하지 못했습니다. 작업을 보류하세요. 기록을 계속 확인할 수 없으면 이 화면에 표시된 부모 대화와 원래 위임의 ID를 지원 담당자에게 알려 주세요.",

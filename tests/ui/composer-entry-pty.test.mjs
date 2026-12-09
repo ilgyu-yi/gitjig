@@ -316,7 +316,7 @@ test('a cancelled unstarted Goal keeps the original draft and its own setup and 
     const f = await world(t, 'en', 80, async c => {
         await modelFixture(c, {provider});
         const {conversationId: cid} = c.createConversation();
-        const goal = c.createGoal({conversationId: cid, objective, criteria: ['Keep the original outcome'], turnLimit: 5});
+        const goal = c.createGoal({endpoint:'response',conversationId: cid, objective, criteria: ['Keep the original outcome'], turnLimit: 5});
         const keys = new ApplicationKeybindings(c).file;
         await fs.mkdir(path.dirname(keys), {recursive: true, mode: 0o700});
         await fs.writeFile(keys, JSON.stringify({'tui.input.submit': 'ctrl+t'}), {mode: 0o600});

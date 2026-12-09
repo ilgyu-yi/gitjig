@@ -672,7 +672,7 @@ test('restart guidance uses the actual source/npm entry or bound bundle launcher
 for(const locale of ['en','ko']) test('paused goal exposes missing model repair while preserving its original continuation · '+locale,async t=>{
  const f=await world(t),cid=f.a.conversationId;
  f.c.setConversationLanguage({conversationId:cid,expectedGeneration:0,expectedRevision:0,replyLanguage:locale});
- const goal=f.c.createGoal({conversationId:cid,objective:'Recover the original goal',criteria:['Retain explicit start'],turnLimit:3});
+ const goal=f.c.createGoal({endpoint:'response',conversationId:cid,objective:'Recover the original goal',criteria:['Retain explicit start'],turnLimit:3});
  await f.c.pauseGoal({goalId:goal.goalId,expectedRevision:goal.revision,reason:'Owner pause'});
  const before=f.c.inspectGoal(goal.goalId);let menus=0;const calls=[];
  const ready=new HostCommands(readinessCommands({controller:f.c,models:f.models,isCurrent:()=>true,
@@ -687,7 +687,7 @@ for(const locale of ['en','ko']) test('paused goal exposes missing model repair 
 
 for (const state of ['PAUSED','BUDGET_EXHAUSTED']) test('goal turn allowance takes priority over missing-model setup · '+state,async t=>{
  const f=await world(t),cid=f.a.conversationId;
- const goal=f.c.createGoal({conversationId:cid,objective:'Continue within the original allowance',criteria:['Decide the original next turn'],turnLimit:2});
+ const goal=f.c.createGoal({endpoint:'response',conversationId:cid,objective:'Continue within the original allowance',criteria:['Decide the original next turn'],turnLimit:2});
  f.c.store.run("UPDATE goals SET state=?,data=json_set(data,'$.startedAttempts',2) WHERE id=?",state,goal.goalId);
  let menus=0;const calls=[];
  await new HostCommands(readinessCommands({controller:f.c,models:f.models,isCurrent:()=>true,
@@ -700,7 +700,7 @@ for (const state of ['PAUSED','BUDGET_EXHAUSTED']) test('goal turn allowance tak
 
 for(const contextual of [false,true])test('retained goal setup repairs its known model only within the original goal guard · '+contextual,async t=>{
  const f=await world(t),cid=f.a.conversationId;
- const goal=f.c.createGoal({conversationId:cid,objective:'Recover the same queued goal',criteria:['Keep original direction']});
+ const goal=f.c.createGoal({endpoint:'response',conversationId:cid,objective:'Recover the same queued goal',criteria:['Keep original direction']});
  await f.c.queueConversationInput({conversationId:cid,expectedGeneration:0,text:'Original queued direction',mode:'idle'});
  const before=f.c.inspectGoal(goal.goalId),calls=[];let menus=0;
  await new HostCommands(readinessCommands({controller:f.c,models:f.models,isCurrent:()=>true,
@@ -715,7 +715,7 @@ for(const contextual of [false,true])test('retained goal setup repairs its known
 
 test('pending goal and strict role inputs route to their original owners instead of ordinary recovery',async t=>{
  const f=await world(t),cid=f.a.conversationId;
- const goal=f.c.createGoal({conversationId:cid,objective:'Retain goal ownership',criteria:['Use its original continuation'],turnLimit:2});
+ const goal=f.c.createGoal({endpoint:'response',conversationId:cid,objective:'Retain goal ownership',criteria:['Use its original continuation'],turnLimit:2});
  let freshRoute;await new HostCommands(readinessCommands({controller:f.c,externalModel:{provider:'fixture',modelId:'explicit'},isCurrent:()=>true,choose:async(_title,rows)=>freshRoute?rows.at(-1):rows[0],execute:async command=>{freshRoute=command;return'cancelled';}})).execute('/ready',cid);assert.equal(freshRoute,'/goal','A project-unbound READY goal needs no project binding or Docker runtime');
  await f.c.queueConversationInput({conversationId:cid,expectedGeneration:0,text:'Owner input for the goal',mode:'idle'});
  assert.ok(f.c.inspectConversationInputs(cid).every(row=>!row.eligible));
@@ -1012,7 +1012,7 @@ for(const change of ['selection','queued-input','resource','goal','original-work
   if(change==='selection')current=false;
   if(change==='queued-input')await c.queueConversationInput({conversationId:cid,expectedGeneration:c.inspectConversation(cid).generation,text:'Newer request',mode:'idle'});
   if(change==='resource')c.store.run("UPDATE conversation_state SET resource='RUNNING' WHERE conversation=?",cid);
-  if(change==='goal')c.createGoal({conversationId:cid,objective:'New goal',criteria:['Retain original'],turnLimit:3});
+  if(change==='goal')c.createGoal({endpoint:'response',conversationId:cid,objective:'New goal',criteria:['Retain original'],turnLimit:3});
   if(change==='draft-kind')c.setDraft({conversationId:cid,expectedRevision:c.inspectConversation(cid).draft.revision,text:'/help'});
   if(change==='original-work'){
    const w=await c.beginChange({projectId:'P',request:'New managed request'});

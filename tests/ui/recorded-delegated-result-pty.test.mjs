@@ -16,7 +16,11 @@ import {uiText} from '../../dist/ui/i18n.js';
 import {explicitWaitResultPrefix} from '../../dist/controller/consumed-wait.js';
 const execute=promisify(execFile);
 
-for(const {navigate,locale,missingResult,cleanupUnknown,cancelled,nested,unreadableLive,quota,dependencyDelivered,dependencyBlocked,prompted} of [
+for(const {navigate,locale,missingResult,cleanupUnknown,cancelled,nested,unreadableLive,quota,dependencyDelivered,dependencyBlocked,prompted,steered,noWait,partialPlanning,columns=100} of [
+ {navigate:false,locale:'en',missingResult:true,noWait:true},
+ {navigate:true,locale:'ko',missingResult:true,cancelled:true,noWait:true},
+ {navigate:false,locale:'ko',missingResult:true,nested:true,noWait:true},
+ {navigate:false,locale:'ko',partialPlanning:true,noWait:true,columns:40},
  {navigate:false,locale:'en'}, {navigate:true,locale:'en'},
  {navigate:false,locale:'en',missingResult:true}, {navigate:false,locale:'ko',missingResult:true},
  {navigate:false,locale:'en',missingResult:true,cleanupUnknown:true},
@@ -31,13 +35,17 @@ for(const {navigate,locale,missingResult,cleanupUnknown,cancelled,nested,unreada
  {navigate:false,locale:'ko',nested:true,quota:true},
  {navigate:true,locale:'en',dependencyDelivered:true},
  {navigate:false,locale:'ko',dependencyDelivered:true},
+ {navigate:false,locale:'ko',dependencyDelivered:true,steered:true},
+ {navigate:false,locale:'ko',dependencyBlocked:'startup',steered:true},
  {navigate:true,locale:'en',dependencyBlocked:'profile'},
  {navigate:false,locale:'ko',dependencyBlocked:'startup'},
  {navigate:true,locale:'en',dependencyBlocked:'profile',nested:true},
  {navigate:false,locale:'ko',dependencyBlocked:'startup',nested:true},
  {navigate:false,locale:'en',nested:true,quota:true,prompted:true},
  {navigate:false,locale:'ko',nested:true,quota:true,prompted:true},
-])test(prompted?'owner prompts the originating parent about an exact nested stop in '+locale
+])test(noWait?'owner without WAIT sees '+(partialPlanning?'stopped planning checkpoint':nested?'nested unpublished failure':cancelled?'cancelled original':'unpublished failure')+' in '+locale
+ : steered?'consumed steering retains '+(dependencyDelivered?'automatic parent diagnosis':'visible stopped work with unavailable parent dispatch')+' in '+locale
+ : prompted?'owner prompts the originating parent about an exact nested stop in '+locale
  : dependencyBlocked?'parent continuation startup hold appears in '+locale+(nested?' through an intermediate wait':'')
  : dependencyDelivered?'parent records automatic handoff of failed delegated outcomes in '+locale
  : quota?'nested provider quota and depleted execution allowance in '+locale
@@ -47,8 +55,9 @@ for(const {navigate,locale,missingResult,cleanupUnknown,cancelled,nested,unreada
  : 'delegated local cap appears '+(navigate?'when returning to its parent':'while its parent is visible'),{timeout:17000},async t=>{
  const root=await temporaryDirectory('live-delegated-cap');
  let passed=false;
- t.after(async()=>{if(passed)await fs.rm(root,{recursive:true,force:true});else t.diagnostic('Retained live cap fixture '+root);});
+ t.after(async()=>{if(passed&&process.env.GITJIG_RETAIN_UI_FIXTURE!=='1')await fs.rm(root,{recursive:true,force:true});else t.diagnostic('Retained live cap fixture '+root);});
  const file=path.join(root,'config.json'),output=path.join(root,'terminal'),ready=path.join(root,'settled'),liveRelease=path.join(root,'release'),receipt=path.join(root,'receipt');
+ const observation=partialPlanning&&columns===40?path.join(root,'planning-frame'):undefined;
  const copy=(id,values)=>uiText(locale,id,...(values?[values]:[]));
  const pick=(wait,send)=>({wait,send});
  const nestedDiagnosis=prompted ? (locale==='ko' ? {
@@ -62,7 +71,7 @@ for(const {navigate,locale,missingResult,cleanupUnknown,cancelled,nested,unreada
   explanation:'The provider reported a usage limit on the original task.',
   direction:'Review current continuation with the original coordinator.',
  }) : undefined;
- const fixtureRoot=nestedDiagnosis ? path.join(root,'prompt-fixture') : undefined;
+ const fixtureRoot=nestedDiagnosis || noWait ? path.join(root,'prompt-fixture') : undefined;
  const unavailableActions=[pick(copy('result.back'),'\x1b[B\r'),pick(copy('delegated.waitUnverifiedRecheck'),'\x1b'),
   pick(copy('delegated.waitUnverifiedAction'),'\x1b')];
  const quotaNote=locale==='ko'?copy('planningFailure.quotaUnknownReset'):copy('planningFailure.quotaReset',{reset:''}).trim();
@@ -91,12 +100,29 @@ for(const {navigate,locale,missingResult,cleanupUnknown,cancelled,nested,unreada
   pick(copy('delegated.parentReadiness'),dependencyBlocked==='profile'?'\x1b[B\x1b[B\r':'\x1b[B\r'),
   pick(copy(dependencyBlocked==='profile'?'delegated.resultsTitle':'ready.title'),'\x1b'),
  ];
+ const noWaitState=copy(cancelled?'task.awaitedCancelled':'delegated.executionStopped');
+ const noWaitActions=partialPlanning ? [
+  {...pick(noWaitState,'\x07'),...(observation?{frame:{contains:[noWaitState,copy('delegated.partial'),copy('task.stage.planning'),copy('delegated.noCandidate'),'Preserved owner draft'],draft:'Preserved owner draft',editorFocused:true}}:{})},
+  pick(copy('command.recovery'),'\r'),pick(copy('delegated.partial'),'\r'),
+  pick(copy('workRecovery.title',{id:'',state:''}).split(' · ')[0],'\x1b'),pick(copy('delegated.resultTitle'),'\x1b'),
+ ] : [
+  pick(noWaitState,'\x07'),pick(copy('delegated.resultsTitle'),'\r'),pick(copy('result.back'),noWaitState+'\r'),
+  ...(nested ? [pick(copy('delegated.unpublishedCoordinatorNext'),'\r'),
+   {...pick('Preserved middle draft','\x07r'),atMiddle:true},
+   {...pick(copy('result.back'),noWaitState+'\r'),atMiddle:true},
+  ] : []),
+  {...pick(copy('delegated.noPublishedResult'),'\r'),...(nested?{atMiddle:true}:{})},
+  {...pick(copy('workRecovery.title',{id:'',state:''}).split(' · ')[0],'\x1b'),...(nested?{atMiddle:true}:{})},
+  {...pick(copy('result.back'),'\x1b'),...(nested?{atMiddle:true}:{})},
+  ...(nested ? [{...pick('Preserved middle draft','\x07'),atMiddle:true},
+   {...pick(copy('delegated.inputReturn'),'\r'),atMiddle:true}]:[]),
+ ];
  const steps=[
-  ...(navigate?[{wait:'Preserved owner draft',send:'\x07c'},{wait:'Conversations',send:'Unrelated workspace\r'},
+  ...(navigate?[{wait:'Preserved owner draft',send:'\x07c'},{wait:copy('navigation.title'),send:'Unrelated workspace\r'},
    {wait:'Unrelated workspace',releaseFile:liveRelease,send:''},
-   {wait:'',waitFiles:[{path:ready,value:'settled'}],send:'\x07c'},{wait:'Conversations',send:'Original coordinator\r'}]
+   {wait:'',waitFiles:[{path:ready,value:'settled'}],send:'\x07c'},{wait:copy('navigation.title'),send:'Original coordinator\r'}]
    :[{wait:'Preserved owner draft',releaseFile:liveRelease,send:''}]),
-  ...(nestedDiagnosis ? [
+  ...(noWait ? noWaitActions : nestedDiagnosis ? [
    {wait:copy('planningFailure.quotaTitle'),waitFiles:[{path:ready,value:'settled'}],send:'\x15'+nestedDiagnosis.ask+'\r'},
    {...pick(nestedDiagnosis.explanation,nestedDiagnosis.resume+'\r'),waitIdle:true},
    {...pick(nestedDiagnosis.direction,'Preserved owner draft'),waitIdle:true},
@@ -111,16 +137,16 @@ for(const {navigate,locale,missingResult,cleanupUnknown,cancelled,nested,unreada
    pick(cancelled?copy('delegated.ownerCancellation').split('.')[0]:copy('delegated.waitWithoutResult'),'\r'),
    pick(copy('workRecovery.title',{id:'',state:''}).split(' · ')[0],'\x1b'),pick(copy('result.back'),'\x1b')]:[pick(copy('notice.inspectOriginal'),'\x1b')]),
   ]),
-  ...(dependencyDelivered || nestedDiagnosis ? [] : [pick(copy('footer.leave',{key:'Ctrl+G'}),'\x07q')]),
+  ...(dependencyDelivered || nestedDiagnosis ? [] : [pick(columns===40?'Preserved owner draft':copy('footer.leave',{key:'Ctrl+G'}),'\x07q')]),
  ];
- await fs.writeFile(file,JSON.stringify({locale,missingResult,cleanupUnknown,cancelled,nested,unreadableLive,quota,nestedDiagnosis,fixtureRoot,dependencyDelivered,dependencyBlocked,steps,output,ready,liveRelease,receipt,timeoutSeconds:9,columns:100,rows:30,
+ await fs.writeFile(file,JSON.stringify({locale,missingResult,cleanupUnknown,cancelled,nested,unreadableLive,quota,nestedDiagnosis,fixtureRoot,dependencyDelivered,dependencyBlocked,steered,noWait,partialPlanning,observation,steps,output,ready,liveRelease,receipt,timeoutSeconds:9,columns,rows:30,
   ...(fixtureRoot ? {database:path.join(fixtureRoot,'home','state/controller.sqlite')} : {}),
-  command:[process.execPath,...nodePreloads(),path.resolve('tests/ui/recorded-delegated-result-child.mjs'),file],
-  env:{HOME:root,TMPDIR:root,PATH:path.dirname(process.execPath)+':/usr/bin:/bin',TERM:'xterm-256color',LANG:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:''}}));
+  command:[process.execPath,...nodePreloads(),...(observation?['--import',path.resolve('tests/ui/inspection-pty-observer.mjs')]:[]),path.resolve('tests/ui/recorded-delegated-result-child.mjs'),file],
+  env:{HOME:root,TMPDIR:root,PATH:path.dirname(process.execPath)+':/usr/bin:/bin',TERM:'xterm-256color',LANG:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:'',...(observation?{GITJIG_RESULT_OBSERVATION:observation}:{})}}));
  const observed=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:13000,maxBuffer:2**20})).stdout);
  assert.deepEqual([observed.exitCode,observed.stages,observed.terminalRestored],[0,steps.length,true]);
  const result=JSON.parse(await fs.readFile(receipt,'utf8'));
- assert.equal(result.role,missingResult || quota || nested && dependencyBlocked ? undefined : 'challenger');
+ assert.equal(result.role,missingResult || partialPlanning || quota || nested && dependencyBlocked ? undefined : 'challenger');
  assert.equal(result.selected,result.parent);
  const cancelWorkTitle=cancelled ? copy('workRecovery.title',{id:result.workId,state:'CANCELLED'}) : undefined;
  const expectUnavailable = async (terminal, actions) => {
@@ -136,6 +162,8 @@ for(const {navigate,locale,missingResult,cleanupUnknown,cancelled,nested,unreada
  };
  const expectOriginal = async terminal => {
   const screen=stripVTControlCharacters(await fs.readFile(terminal,'utf8'));
+  if(noWait){assert.ok(screen.includes(noWaitState));assert.ok(screen.includes(copy(partialPlanning?'delegated.partial':'delegated.noPublishedResult')));
+   if(partialPlanning)assert.ok(screen.includes(copy('delegated.noCandidate')));}
   if (dependencyDelivered) {
    assert.ok(screen.includes(delivery));
    assert.ok(screen.includes('Received the original unavailable result'));
@@ -166,7 +194,7 @@ for(const {navigate,locale,missingResult,cleanupUnknown,cancelled,nested,unreada
  };
  if (unreadableLive) await expectUnavailable(output,steps);
  else await expectOriginal(output);
- if((missingResult && !unreadableLive) || quota && !nestedDiagnosis || dependencyDelivered || dependencyBlocked){
+ if(noWait || (missingResult && !unreadableLive) || quota && !nestedDiagnosis || dependencyDelivered || dependencyBlocked){
   const cold=path.join(root,'reopen.json');
   const [first,...actions]=steps.slice(navigate?5:1);
   const staleCancellation = cancelled && locale==='en' ? [
@@ -205,6 +233,10 @@ for(const {navigate,locale,missingResult,cleanupUnknown,cancelled,nested,unreada
   ] : [];
   const stale=[...staleCancellation,...staleNestedWait,...staleQuota,...staleContinuation];
   let reopenedActions=stale.length ? [...actions.slice(0,-1),...stale] : actions;
+  if(partialPlanning){
+   const work=reopenedActions.findIndex(step=>step.wait===copy('workRecovery.title',{id:'',state:''}).split(' · ')[0]);
+   reopenedActions=[...reopenedActions.slice(0,work),pick(copy('delegated.ownerActions'),'\x1b[B\r'),...reopenedActions.slice(work)];
+  }
   if (quota && locale==='ko') {
    const confirmation=actions.findIndex(step=>step.wait===quotaConfirmation);
    const updated=result.queries.map(query=>query.sql==='SELECT * FROM budgets ORDER BY rowid'
@@ -217,18 +249,18 @@ for(const {navigate,locale,missingResult,cleanupUnknown,cancelled,nested,unreada
     ...[pick(copy('workRecovery.extended',{kind:executionKind}),'\x1b'),pick(footer,'\x07'),
      pick(copy('command.recovery'),'\r'),pick(quotaNote,'\x1b'),pick(footer,'\x07q')].map(step=>({...step,queries:updated}))];
   }
-  const reopened=(dependencyDelivered ? [pick(delivery,'\x07q')] : [{wait:first.wait,send:first.send},...reopenedActions])
+  const reopened=(dependencyDelivered ? [pick(delivery,'\x07q')] : [{wait:first.wait,send:first.send,...(first.frame?{frame:first.frame}:{})},...reopenedActions])
    .map(step=>({assertDraft:step.atMiddle?'Preserved middle draft':'Preserved owner draft',
     expectedSelected:step.atMiddle?result.heldConversation:result.parent,queries:result.queries,...step}));
-  await fs.writeFile(cold,JSON.stringify({steps:reopened,output:cold+'.terminal',database:path.join(result.home,'state/controller.sqlite'),
-   expectedInputs:result.expectedInputs,columns:100,rows:30,timeoutSeconds:9,
-   command:[process.execPath,'--import',path.resolve('tests/ui/reopen-no-dispatch.mjs'),
+  await fs.writeFile(cold,JSON.stringify({steps:reopened,output:cold+'.terminal',observation:observation?cold+'.frame':undefined,database:path.join(result.home,'state/controller.sqlite'),
+   expectedInputs:result.expectedInputs,columns,rows:30,timeoutSeconds:9,
+   command:[process.execPath,'--import',path.resolve('tests/ui/reopen-no-dispatch.mjs'),...(observation?['--import',path.resolve('tests/ui/inspection-pty-observer.mjs')]:[]),
     process.env.GITJIG_TEST_CLI_ENTRY??path.resolve('dist/cli/entry.js'),'conversation','ui','--home',result.home,'--conversation',result.parent],
-   env:{HOME:root,PATH:path.dirname(process.execPath)+':/usr/bin:/bin',TERM:'xterm-256color',LANG:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:''}}));
+   env:{HOME:root,PATH:path.dirname(process.execPath)+':/usr/bin:/bin',TERM:'xterm-256color',LANG:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:'',...(observation?{GITJIG_RESULT_OBSERVATION:cold+'.frame'}:{})}}));
   const coldResult=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',cold],{timeout:13000,maxBuffer:2**20})).stdout);
   assert.deepEqual([coldResult.exitCode,coldResult.stages,coldResult.terminalRestored],[0,reopened.length,true]);
   await expectOriginal(cold+'.terminal');
-  if (missingResult && !nested && !cancelled && !cleanupUnknown && locale==='en') {
+  if (!noWait && missingResult && !nested && !cancelled && !cleanupUnknown && locale==='en') {
    const cfg=JSON.parse(await fs.readFile(cold,'utf8'));
    const db=new DatabaseSync(cfg.database);
    const source=db.prepare('SELECT s.id,s.origin FROM works w JOIN sources s ON s.id=w.source WHERE w.id=?').get(result.workId);
@@ -256,7 +288,7 @@ for(const {navigate,locale,missingResult,cleanupUnknown,cancelled,nested,unreada
     try { repair.prepare(update).run(source.origin,source.id); } finally { repair.close(); }
    }
   }
-  if (!dependencyDelivered && !dependencyBlocked && !quota && !cancelled && !cleanupUnknown && (nested || locale==='en')) {
+  if (!noWait && !dependencyDelivered && !dependencyBlocked && !quota && !cancelled && !cleanupUnknown && (nested || locale==='en')) {
    const cfg=JSON.parse(await fs.readFile(cold,'utf8'));
    if (!staleNestedWait.length) {
     const db=new DatabaseSync(cfg.database);
