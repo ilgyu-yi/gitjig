@@ -98,24 +98,27 @@ test('verification includes D6 and unsupported role/stage pairs cannot acquire a
     rejection(()=>prepareCriteriaDelivery(current,null,input({role:'reviewer',stage:'planning'})));
 });
 
-test('fresh review v3 supplies verification and review criteria with exact deferred and changed definitions', async () => {
+test('fresh review retains the v3 operating core in carrier4 and exact bounded literal historical recipes', async () => {
     const current = {id: randomUUID(), ...await loadCriteria()};
     const prior = definition({
         ...Object.fromEntries(names.map(name => [name, current.assets[name].selected])),
         'DESIGN.md': current.assets['DESIGN.md'].selected.replace(/(^## D6\.[^\n]+\n)/m, '$1\nOriginal replaced verification exception.\n'),
     });
     const reviewer = {role: 'reviewer', stage: 'fresh-review'};
-    const legacy = prepareCriteriaDelivery(current, prior, input(reviewer));
-    const fresh = prepareCriteriaDelivery(current, prior, input({...reviewer, version: 3}));
+    const legacy = prepareCriteriaDelivery(current, null, input(reviewer));
+    const captured3 = prepareCriteriaDelivery(current, null, input({...reviewer, version: 3}));
+    const fresh = prepareCriteriaDelivery(current, prior, input({...reviewer, version: 4}));
     assert.equal(fresh.view.profile, 'fresh-review-v3');
-    assert.equal(fresh.view.manifest.version, 1);
+    assert.equal(fresh.view.manifest.version, 2);
+    assert.equal(captured3.view.manifest.version,1);assert.equal(captured3.operating,fresh.operating);
+    assert.deepEqual(restore(captured3),{current,prior:null,operating:captured3.operating});
     assert.ok(Buffer.byteLength(fresh.operating) < Buffer.byteLength(legacy.operating) * 0.6);
     const eager = fresh.view.catalogue.filter(row => row.delivery === 'eager').map(row => row.id);
     assert.deepEqual(new Set(eager), new Set(['current:MISSION.md:all', 'current:PRINCIPLES.md:all', 'current:CONTRACTS.md:C0', 'current:CONTRACTS.md:C3', 'current:CONTRACTS.md:C4']));
     assert.ok(fresh.view.additionalChangedBlocks.some(block => block.recordId === 'prior:DESIGN.md:D6' && block.text.includes('Original replaced verification exception.')));
     assert.match(fresh.operating, /Read every omitted definition or exception needed for your judgment, or hold/);
     assert.deepEqual(restore(fresh), {current, prior, operating: fresh.operating});
-    assert.deepEqual(restore(legacy), {current, prior, operating: legacy.operating});
+    assert.deepEqual(restore(legacy), {current, prior:null, operating: legacy.operating});
     rejection(() => workflowCriteriaManifest({...context(fresh.view), workflowCriteriaInput: {version: 1, id: fresh.view.manifest.id}}));
     rejection(() => prepareCriteriaDelivery(current, prior, input({version: 3})));
 });
@@ -130,31 +133,37 @@ test('fresh planner and challenger use one compact criteria core and retain exac
         'current:CONTRACTS.md:C0', 'current:CONTRACTS.md:C1', 'current:CONTRACTS.md:C2', 'current:CONTRACTS.md:C3']);
     for (const [role, stage] of [['planner', 'planning'], ['challenger', 'planning-challenge']]) {
         const version = freshCriteriaDeliveryVersion(role, stage);
-        assert.equal(version, 3);
+        assert.equal(version, 4);
         const fresh = prepareCriteriaDelivery(current, prior, input({role, stage, version}));
-        const legacy = prepareCriteriaDelivery(current, prior, input({role, stage, version: 1}));
+        const legacy = prepareCriteriaDelivery(current, null, input({role, stage, version: 1}));
+        const captured3 = prepareCriteriaDelivery(current,null,input({role,stage,version:3}));
+        assert.equal(captured3.view.manifest.version,1);assert.equal(captured3.operating,fresh.operating);
+        assert.deepEqual(restore(captured3),{current,prior:null,operating:captured3.operating});
         assert.equal(fresh.view.profile, 'planning-v3');
         assert.equal(legacy.view.profile, 'planning-v1');
         assert.deepEqual(new Set(fresh.view.catalogue.filter(row => row.delivery === 'eager').map(row => row.id)), eager);
         assert.ok(Buffer.byteLength(fresh.operating) < Buffer.byteLength(legacy.operating) * 0.55);
         assert.ok(fresh.view.additionalChangedBlocks.some(block => block.recordId === 'prior:CONTRACTS.md:C4' && block.text.includes('Original review exception.')));
         assert.deepEqual(restore(fresh), {current, prior, operating: fresh.operating});
-        assert.deepEqual(restore(legacy), {current, prior, operating: legacy.operating});
+        assert.deepEqual(restore(legacy), {current, prior:null, operating: legacy.operating});
         rejection(() => workflowCriteriaManifest({...context(fresh.view), stage: role === 'planner' ? 'planning-challenge' : 'planning'}));
         rejection(() => workflowCriteriaManifest({...context(fresh.view), workflowCriteriaInput: {version: 1, id: fresh.view.manifest.id}}));
     }
 });
 
-test('source-fit v3 binds its independent receiver and preserves the exact deferred definitions', async () => {
+test('source-fit keeps its v3 receiver in carrier4 and preserves exact deferred and literal historical definitions', async () => {
     const current = {id: randomUUID(), ...await loadCriteria()};
     const prior = definition({
         ...Object.fromEntries(names.map(name => [name, current.assets[name].selected])),
         'CONTRACTS.md': current.assets['CONTRACTS.md'].selected.replace(/(^## C3\.[^\n]+\n)/m, '$1\nOriginal verification rule pending replacement.\n'),
     });
     const receiver = {role: 'adjudicator', stage: 'source-fit'};
-    const prepared = prepareCriteriaDelivery(current, prior, input({...receiver, version: 3}));
+    const prepared = prepareCriteriaDelivery(current, prior, input({...receiver, version: 4}));
+    const captured3=prepareCriteriaDelivery(current,null,input({...receiver,version:3}));
+    assert.equal(captured3.view.manifest.version,1);assert.equal(captured3.operating,prepared.operating);
+    assert.deepEqual(restore(captured3),{current,prior:null,operating:captured3.operating});
     assert.equal(prepared.view.profile, 'source-fit-v3');
-    assert.equal(prepared.view.manifest.version, 1);
+    assert.equal(prepared.view.manifest.version, 2);
     const eager = new Set(prepared.view.catalogue.filter(row => row.delivery === 'eager').map(row => row.id));
     assert.deepEqual(eager, new Set(['current:MISSION.md:all', 'current:PRINCIPLES.md:all', 'current:CONTRACTS.md:C0', 'current:CONTRACTS.md:C1', 'current:CONTRACTS.md:C2']));
     assert.ok(prepared.view.additionalChangedBlocks.some(block => block.recordId === 'prior:CONTRACTS.md:C3' && block.text.includes('Original verification rule pending replacement.')));
@@ -257,7 +266,7 @@ test('malformed canonical snapshots and oversized artifacts refuse before dispat
 
 test('current maintained normative assets round-trip exactly without changing canonical identity', async () => {
     const current={id:randomUUID(),...await loadCriteria()},prior=structuredClone(current);prior.id=randomUUID();
-    const prepared=prepareCriteriaDelivery(current,prior,input()),resolved=restore(prepared);
+    const prepared=prepareCriteriaDelivery(current,prior,input({version:4})),resolved=restore(prepared);
     assert.deepEqual(resolved.current,current);assert.deepEqual(resolved.prior,prior);
     assert.deepEqual(prepared.view.additionalChangedBlocks,[]);
     assert.ok(Buffer.byteLength(prepared.operating)<Buffer.byteLength(current.text));

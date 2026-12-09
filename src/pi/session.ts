@@ -1,3 +1,4 @@
+import {maximumReadBytes} from '../app/operational-limits.js';
 import { assertNativeResponseSchema, assertNativeResponseInput, freezeStructuredOutput, structuredOutputContext, structuredOutputMetadataKey, roleSubmissionToolName, type StructuredOutputIntent } from './structured-output.js';
 import { assertModelContextBudget, ModelContextBudgetError } from './context-budget.js';
 import { captureProviderDefinition } from './model-identity.js';
@@ -6,7 +7,7 @@ import { clampThinkingLevel, getCurrentTools, getCurrentSystemMessage } from '@e
 import { createHash } from 'node:crypto';
 import { createNativeProviderActivityReporter, type NativeProviderActivity } from './native-provider-activity.js';
 import { isAbsolute, join, resolve } from "node:path";
-import { createAgentSession, ModelRuntime, SessionManager, SettingsManager, type ProviderConfig, type ResourceLoader, type AgentSession, } from "@earendil-works/pi-coding-agent";
+import { createAgentSession, ModelRuntime, SessionManager, SettingsManager, type ProviderConfig, type ResourceLoader, type AgentSession, type AgentBeforeSettleEvent, } from "@earendil-works/pi-coding-agent";
 import { assertPiHost, assertOwnedStateFile, assertPiHistoryPath, ensurePiSessionDirectory, inside, PiArtifacts, type PiHostEnvironment } from "./host.js";
 import { createOwnedPiProvider } from './native-provider.js';
 import { createOwnedResources, inlineExtension } from './resources.js';
@@ -68,9 +69,12 @@ export interface CreatePiSessionOptions {
     onProjectRead?: ProjectReadObserver;
     /** Trusted original-role evidence only; never ambient/user-file admission. */
     inputEvidence?: { artifacts: readonly { path: string; sha256: string; bytes: number }[]; onRead: ProjectReadObserver };
-    /** Governed conversational requests only; ordinary/auxiliary policy is unchanged. */
+    /** Owned governed requests and strict Goal completion review; other
+     * ordinary/auxiliary requests retain their own policy. */
     roleContextBudget?: {
         assertEntry(): void;
+        /** One original-role correction decision at Pi's atomic settlement boundary. */
+        completionFeedback?(raw: string): string | undefined;
         structuredOutput?: {
             intent: StructuredOutputIntent;
             observe(data: unknown, manager: SessionManager): void | Promise<void>;
@@ -121,6 +125,9 @@ export async function createPiSession(options: CreatePiSessionOptions): Promise<
         throw new Error("Project read observer must be a function");
     const beforeModelRequest = options.beforeModelRequest;
     const budgetOwner = options.roleContextBudget;
+    const completionFeedback = budgetOwner?.completionFeedback;
+    if (completionFeedback !== undefined && typeof completionFeedback !== 'function')
+        throw Error('Role completion feedback requires its original synchronous owner');
     const inputEvidence = options.inputEvidence;
     if (inputEvidence && (!budgetOwner || !Array.isArray(inputEvidence.artifacts) || typeof inputEvidence.onRead !== 'function')) throw Error('Input evidence requires its captured governed role owner and observer');
     const evidence = inputEvidence && Object.freeze({ artifacts: Object.freeze(inputEvidence.artifacts.map(a => Object.freeze({ path: a.path, sha256: a.sha256, bytes: a.bytes }))), onRead: inputEvidence.onRead });
@@ -212,8 +219,8 @@ export async function createPiSession(options: CreatePiSessionOptions): Promise<
     if (await realpath(cwd) !== cwd)
         throw new Error("Executor workspace must be its canonical real path");
     assertPiHost(host, cwd);
-    if (!Number.isSafeInteger(options.maxReadBytes) || options.maxReadBytes < 1 || options.maxReadBytes > 32 * 1024 * 1024) {
-        throw new Error("maxReadBytes must be an explicit positive bound no larger than 32MiB");
+    if (!Number.isSafeInteger(options.maxReadBytes) || options.maxReadBytes < 1 || options.maxReadBytes > maximumReadBytes) {
+        throw new Error(`maxReadBytes must be an explicit whole byte bound from 1 to ${maximumReadBytes}`);
     }
     if (!options.systemPrompt.trim() || !model.provider || !model.modelId)
         throw new Error("Explicit prompt/provider/model are required");
@@ -324,6 +331,24 @@ export async function createPiSession(options: CreatePiSessionOptions): Promise<
         resources = createOwnedResources([
             ...(bridgeSession ? [inlineExtension('claude-bridge', bridgeSession.handlers)] : []),
             inlineExtension('project-bash', new Map([['user_bash', [async () => ({operations: projectBash(operations, undefined, () => assertPiHost(host, cwd))})]]])),
+            ...(completionFeedback ? [inlineExtension('role-completion', new Map([['agent_before_settle', [async value => {
+                const event = value as AgentBeforeSettleEvent;
+                assertExecution(); budgetEntry!();
+                if (event.outcome !== 'completed') return;
+                const message = event.context.llmMessages.findLast(message => message.role === 'assistant');
+                if (!message || message.role !== 'assistant' || message.stopReason !== 'stop' ||
+                    message.content.filter(block => block.type === 'text').length !== 1 ||
+                    message.content.some(block => !['text', 'thinking'].includes(block.type))) return;
+                const raw = message.content.find(block => block.type === 'text')!.text;
+                const feedback = completionFeedback.call(budgetOwner, raw);
+                assertExecution(); budgetEntry!();
+                if (feedback === undefined) return;
+                if (typeof feedback !== 'string' || !feedback || Buffer.byteLength(feedback) > 16384)
+                    throw Error('Role completion feedback exceeds its bounded text profile');
+                // Pi computes continuation eligibility after appending this context.
+                return {entries:[{type:'custom_message' as const, customType:'gitjig.source-scope-feedback',
+                    content:feedback, display:false}], continue:true};
+            }]]]))] : []),
         ], options.systemPrompt);
         const {resourceLoader} = resources;
         const sessionDir = await ensurePiSessionDirectory(host);

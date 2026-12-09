@@ -10,9 +10,9 @@ import {readSelectedRoleOutput} from '../../dist/controller/history.js';
 import {assertNativeResponseInput} from '../../dist/pi/structured-output.js';
 const sha=text=>createHash('sha256').update(text).digest('hex');
 const raw=JSON.stringify({version:1,summary:'Literal submitted role payload',findings:[],assessedScope:[]});
-function fixture({policy,hookMiB=0,counterMiB=0,select=true,secondSuccess=false,duplicateRejected=false,assistantEarly=false,assistantBeforeStart=false,receiptEarly=null,rejectedReceiptEarly=null,selectedRaw=raw,splitAssistant=false,duplicateOwner=false,siblingFault=null}={}){
- const manager=SessionManager.inMemory('/controlled-submission-codec'),launchId=randomUUID(),input='One original captured input';
- const request={version:3,carrier:'tool-submission/v1',requestId:launchId,binding:{launchId,role:'planner',stage:'planning',inputDigest:sha(input),...(policy===undefined?{}:{nativeEvidencePolicy:policy})},schema:{type:'object',properties:{}},maxNativeTurns:4};
+function fixture({policy,hookMiB=0,counterMiB=0,select=true,secondSuccess=false,duplicateRejected=false,assistantEarly=false,assistantBeforeStart=false,receiptEarly=null,rejectedReceiptEarly=null,selectedRaw=raw,splitAssistant=false,duplicateOwner=false,siblingFault=null,input='One original captured input',rolePromptMaximumBytes}={}){
+ const manager=SessionManager.inMemory('/controlled-submission-codec'),launchId=randomUUID();
+ const request={version:3,carrier:'tool-submission/v1',requestId:launchId,binding:{launchId,role:'planner',stage:'planning',inputDigest:sha(input),...(policy===undefined?{}:{nativeEvidencePolicy:policy}),...(rolePromptMaximumBytes===undefined?{}:{rolePromptMaximumBytes})},schema:{type:'object',properties:{}},maxNativeTurns:4};
  const collector=new NativeRoleCollector(manager,request),sid='native-'+randomUUID();manager.appendMessage({role:'user',content:input,timestamp:1});
  const observe=message=>collector.observe({uuid:randomUUID(),session_id:sid,parent_tool_use_id:null,...message});
  const event=e=>observe({type:'stream_event',event:e});
@@ -122,6 +122,17 @@ const mutations={
 for(const [label,mutate]of Object.entries(mutations))test('source3 cold proof refuses '+label,()=>{const f=fixture();mutate(f);refresh(f);assert.throws(()=>read(f),/NATIVE_FORMAT_SOURCE_UNAVAILABLE/);});
 test('prospective source3 checks the original text input independently of codec selection',()=>{
  const f=fixture();assert.doesNotThrow(()=>assertNativeResponseInput({messages:[{role:'user',content:f.input}]},f.request));assert.throws(()=>assertNativeResponseInput({messages:[{role:'user',content:f.input+' changed'}]},f.request),/INPUT_MISMATCH/);
+});
+
+test('large source3 input is authenticated against the captured allowance at dispatch and cold selection',()=>{
+ const input='x'.repeat(2097243),rolePromptMaximumBytes=String(4*1024**2);
+ const f=fixture({input,rolePromptMaximumBytes});
+ assert.doesNotThrow(()=>assertNativeResponseInput({messages:[{role:'user',content:input}]},f.request));
+ assert.equal(read(f),raw);
+ assert.throws(()=>assertNativeResponseInput({messages:[{role:'user',content:input+'!'}]},f.request),/INPUT_MISMATCH/);
+ for(const maximum of [undefined,'2097152','8388609','04']){
+  assert.throws(()=>fixture({input,rolePromptMaximumBytes:maximum}),/original input changed|role prompt resource selection/);
+ }
 });
 
 for(const assistantEarly of [false,true])test('source3 supports typed assistant '+(assistantEarly?'before':'after')+' stream closure when receipt follows both',()=>assert.equal(read(fixture({assistantEarly})),raw));

@@ -4,6 +4,7 @@ import { optionalReviewSubjects, assertSupportedRoleProfile, captureDecisionCarr
 import { ownedInputPathSchemaPattern } from './owned-input-path.js';
 import { subjectActionSchema } from './subject-actions.js';
 import type { PlanningGrammar, Role, SourceFitRequirement, RoleOutputConstraints } from './types.js';
+import { captureHistoricalBaselineInput } from './historical-baseline.js';
 /** Structural guidance only. Strict protocol checks retain byte/path/identity and cross-field semantics. */
 export type Shape = Readonly<{
     type: string;
@@ -64,7 +65,18 @@ const requirement = object({ id: text, text, source: text });
 const observation = object({ kind: enumeration(protocolEnums.observation), value: { ...literal, description: 'Exact string emitted by the check command in decoded CheckOutput.cases[].observed.value. JSON transport quoting is not extra data. If the command emits an empty string, use an empty value, not two quote characters. Do not JSON.stringify an observed string unless the command itself emits that serialized text.' } });
 const caseInput = object({ literalUtf8: { ...literal, description: 'Exact input text consumed by the declared check command. Inspect its decoder: JSON.parse requires one JSON value encoded here; a raw-text consumer need not use JSON. This input encoding does not determine expected.value encoding.' }, fixturePaths: ownedPaths });
 const verificationCase = object({ id: { ...text, description: 'Unique across all cases in every check in this plan, including baseline and candidate checks.' }, kind: enumeration(protocolEnums.caseKind), guaranteeIds: { ...texts, description: 'Exact requirement IDs declared in this plan and also included in this containing check.guaranteeIds.' }, derivation: text, consumerPaths: ownedPaths, input: caseInput, expected: observation });
-const check = object({ id: text, guaranteeIds: { ...texts, description: 'Exact IDs from this plan.requirements. A check may cover several actual requirements; each case declares its relevant subset.' }, command: text, assertions: { ...texts, description: 'Actual logical assertion IDs emitted by this executable command in CheckOutput.assertions. Case membership alone does not establish an assertion; identical spelling is valid only when the command actually emits that ID in both domains. Inspect an existing command before naming its assertions. One logical assertion may cover multiple cases; do not invent one assertion per case.' }, timeoutMs: integer(300000), fixturePaths: ownedPaths, expectationPaths: ownedPaths, cases: list(verificationCase, 64) }, ['id', 'guaranteeIds', 'command', 'assertions', 'timeoutMs', 'fixturePaths']);
+const check = object({ id: text, guaranteeIds: { ...texts, description: 'Exact IDs from this plan.requirements. A check may cover several actual requirements; each case declares its relevant subset.' }, command: text, assertions: { ...texts, description: 'Actual logical assertion IDs emitted by this executable command in CheckOutput.assertions. Case membership alone does not establish an assertion; identical spelling is valid only when the command actually emits that ID in both domains. Inspect an existing command before naming its assertions. One logical assertion may cover multiple cases; do not invent one assertion per case.' }, timeoutMs: integer(2147483647), fixturePaths: ownedPaths, expectationPaths: ownedPaths, cases: list(verificationCase, 64) }, ['id', 'guaranteeIds', 'command', 'assertions', 'timeoutMs', 'fixturePaths']);
+export const legacyCheckTimeoutMaximum = 300_000;
+
+/** Reconstruct the one prior plan schema for an authenticated digest comparison. */
+export function legacyCheckTimeoutSchema(schema: Shape): Shape | undefined {
+    const legacy = structuredClone(schema);
+    const plan = legacy.properties?.plan ?? legacy.properties?.acceptedPlan;
+    const timeout = plan?.properties?.verification?.properties?.checks?.items?.properties?.timeoutMs;
+    if (!timeout || timeout.maximum !== check.properties!.timeoutMs!.maximum) return;
+    Object.assign(timeout, { maximum: legacyCheckTimeoutMaximum });
+    return legacy;
+}
 const checkAmendment = object({ obligationId: text, failedCheckRunId: text, basis: enumeration(protocolEnums.amendmentBasis), correctedCheckId: text, fixturePaths: ownedPaths, negativeAssertions: texts, caseIds: texts, negativeCaseIds: texts, ownerInputId: text, reason: text }, ['obligationId', 'failedCheckRunId', 'basis', 'correctedCheckId', 'fixturePaths', 'negativeAssertions', 'reason']);
 const candidateProbeAmendment = {...checkAmendment, properties: {...checkAmendment.properties,
     negativeReplacement: {...object({path: ownedPath, text: {...literal, minLength:1, maxLength:65536}}),
@@ -157,6 +169,14 @@ export const roleShapes: Readonly<Record<Role, Shape>> = freeze({
     implementer: object({ ...common }), reviewer: object({ ...common, verificationDecisions: list(verificationDecision), outcome: enumeration(protocolEnums.outcome) }, Object.keys(common)),
     repairer: object({ ...common }), confirmer: object({ ...common, confirmed: bool, witnesses: texts }),
 });
+/** Prospective parser extension; the frozen role shapes retain grammar1–13 semantics. */
+export function withHistoricalBaselineDecision(schema: Shape, input: import('./types.js').HistoricalBaselineInput): Shape {
+    const captured = captureHistoricalBaselineInput(input);
+    return { ...schema, properties: { ...schema.properties, historicalBaselineDecision: object({
+        version: { type: 'integer', const: captured.version }, inputHash: { type: 'string', const: captured.inputHash },
+        verdict: enumeration(['compatible', 'incompatible', 'needs-owner']), reason: text,
+    }) } };
+}
 export function scopeAmendmentShape(schema: Shape, profile: ScopeAmendmentProfile): Shape {
     const ids = profile.subjects.map(subject => subject.evidenceId);
     const decisions = list(object({
@@ -171,6 +191,11 @@ export function scopeAmendmentShape(schema: Shape, profile: ScopeAmendmentProfil
 export function roleOutputSchema(role: Role, stage?: string, sourceFit: readonly SourceFitRequirement[] = [], constraints: RoleOutputConstraints = {}): Shape {
     assertSupportedRoleProfile(constraints as Record<string, unknown>);
     const { verificationFit, sourceIds, planningProfile, criteriaRefresh } = constraints;
+    const historicalBaseline = constraints.historicalBaselineInput === undefined ? undefined : captureHistoricalBaselineInput(constraints.historicalBaselineInput);
+    if (([14,15].includes(planningProfile?.version??0)) !== Boolean(historicalBaseline)) throw Error('Grammar14 historical BASE schema declaration unavailable');
+    if(historicalBaseline&&historicalBaseline.version!==(planningProfile?.version===14?1:2))throw Error('Historical BASE schema version differs from its captured grammar');
+    if (historicalBaseline && ({ planner: 'planning', challenger: 'planning-challenge', adjudicator: 'planning-adjudication' } as Record<string, string>)[role] !== stage)
+        throw Error('Historical BASE schema belongs only to its captured planning role/stage');
     const sourceFitReferences = constraints.sourceFitReferences === undefined ? undefined : captureSourceFitReferences(constraints.sourceFitReferences);
     if (sourceFitReferences && (role !== 'adjudicator' || stage !== sourceFitReferences.stage)) throw Error('Source-fit reference schema requires its captured adjudicator stage');
     if (sourceFitReferences) {
@@ -274,6 +299,7 @@ export function roleOutputSchema(role: Role, stage?: string, sourceFit: readonly
                     description: 'Use one exact supplied retained owner-source identity, never prose composites or invented file aliases.' } } } } } } } };
         }
     }
+    if (historicalBaseline && role === 'adjudicator' && stage === 'planning-adjudication') schema = withHistoricalBaselineDecision(schema, historicalBaseline);
     if (criteriaRefresh && role === 'adjudicator' && stage === 'planning-adjudication') {
         const field = schema.properties!.criteriaDecision!;
         schema = { ...schema, properties: { ...schema.properties, criteriaDecision: { ...field,
@@ -282,7 +308,7 @@ export function roleOutputSchema(role: Role, stage?: string, sourceFit: readonly
             description: 'Independently assess the actual previous/current criteria. An accepting plan without an explicit owner-decision request requires this decision. Echo the supplied identities exactly; choose adopt or needs-owner honestly. This never changes task requirements or grants execution.' } },
             if: { type: 'object', required: ['planAccepted'], properties: { planAccepted: { type: 'boolean', const: true },
                 ownerDecisionRequired: { type: 'array', maxItems: 0 } } },
-            then: { type: 'object', required: ['criteriaDecision'] } };
+            then: { type: 'object', required: ['criteriaDecision', ...(historicalBaseline ? ['historicalBaselineDecision'] : [])] } };
     }
     if (verificationFit !== undefined) {
         if (role !== 'reviewer' && role !== 'adjudicator') throw new Error('Verification fit schema requires independent inspection role');
@@ -361,7 +387,7 @@ export function roleOutputSchema(role: Role, stage?: string, sourceFit: readonly
             ? { ...verification, properties: { ...verification.properties, strategies: { ...verification.properties!.strategies!, items: { type: 'object', anyOf: planningProfile.allowedKinds.map(kind => kind !== 'all-of' ? profileStrategies[kind] : {...profileStrategies['all-of'],properties:{...profileStrategies['all-of'].properties,parts:{...profileStrategies['all-of'].properties!.parts!,items:{type:'object',anyOf:planningProfile.allowedKinds.filter(kind=>kind!=='all-of').map(kind=>profileParts[kind as keyof typeof profileParts])}}}}) } } }, required: [...verification.required!, 'strategies'], description: planningProfile.version >= 6 ? 'Account for every verificationRequirements entry using the supported closed strategies. Operating duties remain in the original source and their actual check/review/report/delegation channels; do not manufacture BASE or consumer evidence for them. A well-formed partial proposal still needs a blocking finding and independent correction. Acceptance requires complete accounting and preservation of all owner intent.' : 'Account for every accepted requirement using the supported closed strategies. A planner may retain an incomplete proposal only with an explicit blocking finding; do not invent a strategy or remove owner requirements. Acceptance requires complete accounting.' }
             : { ...verification, properties: Object.fromEntries(Object.entries(verification.properties!).filter(([key]) => key !== 'strategies')), description: planningProfile.reason ?? 'Finite mixed planning capability unavailable' } } };
         if (role === 'planner') schema = { ...schema, properties: { ...schema.properties, plan: constrained } };
-        else if (planningProfile.supported && !(planningProfile.baseline.priorDuty && !planningProfile.baseline.newObservation)) {
+        else if (planningProfile.supported && !(planningProfile.baseline.priorDuty && !planningProfile.baseline.newObservation && !planningProfile.baseline.crossPlanReuse)) {
             // Native tool input rejects root unions. Factor the same two boolean
             // branches into the existing conditional vocabulary: only acceptance
             // requires a constrained plan and the captured criteria decision.

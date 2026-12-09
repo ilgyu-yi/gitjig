@@ -1,6 +1,7 @@
+import {maximumAllowance, operationalDefaults, wholeNumber} from '../app/operational-limits.js';
 /** Requests are bounded; elapsed time alone does not end a governed role.
  * Callers may supply a deadline. Cancellation and owned cleanup stay separate. */
-export const defaultRoleBounds = Object.freeze({ timeoutMs: null, maxProviderRequests: 1000 });
+export const defaultRoleBounds = Object.freeze({ timeoutMs: null, get maxProviderRequests() {return operationalDefaults.providerRequests;} });
 /** Ordinary dialogue shares the no-deadline default; explicit host deadlines must fit Node timers. */
 export function validResponseTimeoutMs(value: unknown): value is number {
     return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= 2147483647;
@@ -17,19 +18,14 @@ export function nativeRoleTurnLimit(providerRequestLimit: number): number {
 }
 
 export function validProviderRequestLimit(value: unknown): value is number {
-    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= defaultRoleBounds.maxProviderRequests;
+    return wholeNumber(value, 1, maximumAllowance);
 }
 
 export function configuredProviderRequestLimit(explicit?: number): number {
-    const raw = process.env.GITJIG_MAX_PROVIDER_REQUESTS;
-    let limit = explicit;
-    if (limit === undefined) {
-        limit = raw === undefined ? defaultRoleBounds.maxProviderRequests :
-            raw.length > 0 && !/[^0-9]/.test(raw) ? Number(raw) : NaN;
-    }
+    const limit = explicit ?? defaultRoleBounds.maxProviderRequests;
     if (!validProviderRequestLimit(limit)) {
         const name = explicit === undefined ? 'GITJIG_MAX_PROVIDER_REQUESTS' : 'maxProviderRequests';
-        throw Error(`${name} must be an integer from 1 to ${defaultRoleBounds.maxProviderRequests}`);
+        throw Error(`${name} must be an integer from 1 to ${maximumAllowance}`);
     }
     return limit;
 }

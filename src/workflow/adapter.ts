@@ -1,3 +1,5 @@
+import { SourceReadObservations, assertSourceReadObservations } from './source-read-observations.js';
+import {maximumReadBytes, operationalDefaults} from '../app/operational-limits.js';
 import { roleInputEvidenceManifests } from './role-input-evidence.js';
 import { renderedReadRange } from '../pi/read-range.js';
 import { assessedLineCount } from './source-scope.js';
@@ -18,7 +20,7 @@ import { latestDispositionFootprint } from './disposition-history.js';
 import { consumerControlInputConflict, coverageIssue, hasCompleteStrategyAccounting, pendingCheckForAmendment, verificationReferenceDiagnostics } from './verification-strategy.js';
 import { changedPlanningRepairHash } from './planning-repair.js';
 import { protocolEnums } from './role-output-shape.js';
-import { exposureIssues, hashText, promptExposures, readExposure, validateBundle } from './exposure.js';
+import { exposureFeedback, exposureIssues, hashText, promptExposures, readExposure, validateBundle } from './exposure.js';
 import type { RunRoleOptions, RoleExecution, RoleObservation, SourceFitRequirement, SourceCatalogue, ObservedSourceIdentity } from './types.js';
 function boundedPrefix(raw: string): string {
     const bytes = Buffer.from(raw).subarray(0, MAX_FINAL_BYTES);
@@ -39,6 +41,7 @@ export async function runRole(options: RunRoleOptions): Promise<RoleExecution> {
     if (options.nativeLifecycle)
         o.nativeLifecycle = { ready: options.nativeLifecycle.ready.bind(options.nativeLifecycle), settling: options.nativeLifecycle.settling.bind(options.nativeLifecycle), released: options.nativeLifecycle.released.bind(options.nativeLifecycle), ...(options.nativeLifecycle.activity ? { activity: options.nativeLifecycle.activity.bind(options.nativeLifecycle) } : {}) };
     const result: RoleExecution = { launchId: o.launchId, role: o.role, selectedFinalEntryId: null, rawFinal: null, rawFinalTruncated: false, protocol: null, usable: false, issues: [], historyRef: null, nativeSessionId: null, nativeCheckpoint: null, terminal: 'incomplete', providerRequests: 0, events: [], exposures: [] };
+    let readObservations: SourceReadObservations | undefined;
     let pi: PiSession | undefined, unsubscribe: (() => void) | undefined, settled = false, settledAborted = false, eventBytes = 0, collectorFailed = false;
     let sourceFit: readonly SourceFitRequirement[] = [];
     let nativeCollector: NativeRoleCollector | undefined;
@@ -46,6 +49,7 @@ export async function runRole(options: RunRoleOptions): Promise<RoleExecution> {
     const observedSources = new Map<string, ObservedSourceIdentity>();
     let catalogueFiles = new Map<string, SourceCatalogue['files'][number]>();
     let nativeRegistered = false, nativeSettling = false;
+    let exposureCorrectionUsed = false;
     const closeNativeAdmission = () => {
         if (nativeRegistered && !nativeSettling) {
             nativeSettling = true;
@@ -66,8 +70,11 @@ export async function runRole(options: RunRoleOptions): Promise<RoleExecution> {
     };
     const observe = (event: RoleObservation) => {
         try {
+            const originalBytes=Buffer.byteLength(JSON.stringify(event));
+            if(originalBytes>2*1024*1024)throw new Error('Role observation exceeds declared bounds');
+            event=readObservations?.project(event)??event;
             const bytes = Buffer.byteLength(JSON.stringify(event));
-            if (bytes > 2 * 1024 * 1024 || eventBytes + bytes > 8 * 1024 * 1024)
+            if (eventBytes + bytes > 8 * 1024 * 1024)
                 throw new Error('Role observation exceeds declared bounds');
             eventBytes += bytes;
             result.events.push(event);
@@ -90,17 +97,17 @@ export async function runRole(options: RunRoleOptions): Promise<RoleExecution> {
         entry();
         if (o.nativeCarrier && !nativeStructured) throw Error('NATIVE_SUBMISSION_PROVIDER_UNSUPPORTED: an explicit submission carrier requires the owned Claude bridge');
         if (!validProviderRequestLimit(maxProviderRequests))
-            throw new Error(`Provider request cap must be an integer from 1 to ${defaultRoleBounds.maxProviderRequests}`);
+            throw new Error('Provider request cap must be a positive safe integer');
         if (!Number.isSafeInteger(maxNativeTurns) || maxNativeTurns < 1 || maxNativeTurns > maxNativeRoleTurns || o.maxNativeTurns !== undefined && !nativeStructured)
             throw new Error('Native turn bound1..100 requires an owned Claude role');
         if (timeoutMs !== null) {
-            if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 600000)
-                throw new Error('Role timeout must be null or1..600000ms');
+            if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2147483647)
+                throw new Error('Role timeout must be null or1..2147483647ms');
             timer = setTimeout(() => deadline.abort(new Error('Role deadline exceeded')), timeoutMs);
             timer.unref();
         }
-        if (o.maxReadBytes !== undefined && (!Number.isSafeInteger(o.maxReadBytes) || o.maxReadBytes < 1 || o.maxReadBytes > 1024 * 1024))
-            throw new Error('Role read bound must be1..1MiB');
+        if (o.maxReadBytes !== undefined && (!Number.isSafeInteger(o.maxReadBytes) || o.maxReadBytes < 1 || o.maxReadBytes > maximumReadBytes))
+            throw new Error(`Role read bound must be1..${maximumReadBytes} bytes`);
         if (!o.launchId || typeof o.beforeModelRequest !== 'function')
             throw new Error('Assigned launch and durable checkpoint callback required');
         if (Boolean(o.nativeIdentity) !== Boolean(o.nativeLifecycle))
@@ -179,6 +186,8 @@ export async function runRole(options: RunRoleOptions): Promise<RoleExecution> {
         }
         const outputAdmissionIssues = (protocol: NonNullable<RoleExecution['protocol']>): string[] => {
             const issues:string[]=[];
+            if ((protocol.implementationCarries !== undefined || protocol.implementationCarryGroups !== undefined || protocol.decisions?.some(decision => Object.hasOwn(decision, 'implementationCarry'))) && o.inputBundle.context.stage !== 'planning-adjudication')
+                issues.push('PROTOCOL: implementation carry is only valid in planning-adjudication');
             try { assertCurrentPendingAccounting(protocol, currentPending); }
             catch (error) { issues.push(`PLANNING_ACCOUNTING: ${String(error)}`); }
             // Only a submission tool can return this feedback to the original planner.
@@ -252,15 +261,26 @@ export async function runRole(options: RunRoleOptions): Promise<RoleExecution> {
                 const parsed = parseRoleOutput(raw, o.role, sourceFit, constraints);
                 result.protocol = parsed.value;
                 result.issues.push(...parsed.issues);
-                if (parsed.value && (parsed.value.implementationCarries !== undefined || parsed.value.implementationCarryGroups !== undefined || parsed.value.decisions?.some(d => Object.hasOwn(d, 'implementationCarry'))) && o.inputBundle.context.stage !== 'planning-adjudication')
-                    result.issues.push('PROTOCOL: implementation carry is only valid in planning-adjudication');
                 if (parsed.value) result.issues.push(...outputAdmissionIssues(parsed.value));
                 if (parsed.value) result.issues.push(...exposureIssues(parsed.value.assessedScope, o.inputBundle.requiredScope, o.inputBundle, result.exposures, observedSources));
             }
         };
         pi = await createPiSession({ host: o.host, operations: ops, model: o.model,
             ...(o.nativeIdentity && o.nativeLifecycle?.activity ? { onProviderActivity: activity => o.nativeLifecycle!.activity!(o.nativeIdentity!, activity) } : {}),
-            roleContextBudget: { assertEntry: entry, ...(intent ? {structuredOutput:{intent,async observe(data: unknown, manager) {
+            roleContextBudget: { assertEntry: entry, ...(!nativeStructured ? {completionFeedback(raw: string) {
+                entry();
+                if (exposureCorrectionUsed || result.providerRequests >= maxProviderRequests || Buffer.byteLength(raw) > MAX_FINAL_BYTES) return;
+                const parsed = parseRoleOutput(raw,o.role,sourceFit,constraints);
+                if (!parsed.value || parsed.issues.length || outputAdmissionIssues(parsed.value).length) return;
+                const exposures = [...result.exposures,...promptExposures(o.launchId,o.inputBundle)];
+                const issues = exposureIssues(parsed.value.assessedScope,o.inputBundle.requiredScope,o.inputBundle,exposures,observedSources);
+                if (!issues.length) return;
+                exposureCorrectionUsed = true;
+                const feedback = exposureFeedback(parsed.value.assessedScope,o.inputBundle.requiredScope,o.inputBundle,exposures,observedSources);
+                observe({type:'source-exposure-correction',issues,providerRequests:result.providerRequests});
+                entry();
+                return feedback;
+            }} : {}), ...(intent ? {structuredOutput:{intent,async observe(data: unknown, manager) {
                 if (!nativeCollector || nativeCollector.manager !== manager) throw Error('Native role observer has no original dispatch checkpoint');
                 try { await nativeCollector.observe(data); }
                 catch (error) {
@@ -285,7 +305,7 @@ export async function runRole(options: RunRoleOptions): Promise<RoleExecution> {
                         return [...outputAdmissionIssues(parsed.value),...exposureIssues(parsed.value.assessedScope,o.inputBundle.requiredScope,o.inputBundle,
                             [...result.exposures,...promptExposures(o.launchId,o.inputBundle)],observedSources)];
                     },toolSignal?AbortSignal.any([signal,toolSignal]):signal);
-                }} : {})}} : {}) }, maxReadBytes: o.maxReadBytes ?? 1024 * 1024,
+                }} : {})}} : {}) }, maxReadBytes: o.maxReadBytes ?? operationalDefaults.readBytes,
             systemPrompt,
             ...(evidence ? { inputEvidence: { artifacts: evidence.manifests, onRead: observation => {
                 entry();
@@ -293,8 +313,17 @@ export async function runRole(options: RunRoleOptions): Promise<RoleExecution> {
                 if (!expected || hashText(observation.text) !== expected.sha256 || Buffer.byteLength(observation.text) !== expected.bytes) throw Error('Original role evidence content changed');
                 const range = renderedReadRange(observation.text, observation.args, observation.result);
                 if (!range) return;
+                if ('kind' in expected && expected.kind === 'source-text') {
+                    const source = o.inputBundle.sources.find(source=>source.id===expected.sourceId);
+                    if (!source || source.version!==expected.sourceVersion || source.side!==expected.sourceSide || source.path!==expected.sourcePath ||
+                        source.sha256!==expected.sha256 || source.exposeInPrompt!==false) throw Error('Original read-bound source identity changed');
+                    const exposure = readExposure(o.launchId,source,observation.args,observation.result,observation.toolCallId);
+                    if (!exposure) throw Error('Original read-bound source rendering changed');
+                    entry(); result.exposures.push(exposure);
+                }
                 const receipt = { boundary: 'host-rendered' as const, launchId: o.launchId, manifestId: expected.id, sha256: expected.sha256, toolCallId: observation.toolCallId, ...range };
-                pi!.sessionManager.appendCustomEntry('gitjig.role-input-evidence-read', receipt);
+                const receiptEntryId=pi!.sessionManager.appendCustomEntry('gitjig.role-input-evidence-read', receipt);
+                readObservations?.capture(observation,{kind:'registered-input',receiptEntryId,receipt});
                 result.evidenceReads!.push(receipt);
                 o.onObservation?.({ type: 'role-input-evidence-read', ...receipt });
                 entry();
@@ -339,6 +368,7 @@ export async function runRole(options: RunRoleOptions): Promise<RoleExecution> {
                     if (discovered)
                         observedSources.set(discovered.id, discovered);
                     result.exposures.push(...exposures);
+                    if(exposures.length)readObservations?.capture(observation,{kind:'project-source',exposures});
                 }
                 catch (error) {
                     collectorFailed = true;
@@ -361,6 +391,7 @@ export async function runRole(options: RunRoleOptions): Promise<RoleExecution> {
                 }
                 if (intent && !nativeCollector) nativeCollector = await NativeRoleCollector.create(manager, intent, o.host);
                 entry();
+                readObservations?.validatePersisted();
                 await o.beforeModelRequest(manager, intent ? nativeRoleIntentReceipt(intent) : undefined);
                 entry();
                 result.providerRequests++;
@@ -369,6 +400,7 @@ export async function runRole(options: RunRoleOptions): Promise<RoleExecution> {
         // restrictions; only author filesystem affordances are omitted.
         if (o.role !== 'implementer' && o.role !== 'repairer')
             pi.session.setActiveToolsByName(pi.session.getActiveToolNames().filter(name => name !== 'write' && name !== 'edit'));
+        if(!nativeStructured)readObservations=new SourceReadObservations(pi.sessionManager,o.launchId);
         result.historyRef = pi.sessionManager.getSessionFile()!;
         result.nativeSessionId = pi.sessionManager.getSessionId();
         o.onHistory?.(result.historyRef, result.nativeSessionId);
@@ -402,6 +434,7 @@ export async function runRole(options: RunRoleOptions): Promise<RoleExecution> {
         // Receipt means these exact bytes were supplied to native prompt, not that
         // an unreachable provider has read them. Usability additionally requires completion.
         await pi.session.prompt(prompt);
+        readObservations?.seal();
         result.exposures.push(...promptExposures(o.launchId, o.inputBundle));
         const finalEntry = pi.sessionManager.getBranch().findLast(entry => entry.type === 'message' && entry.message.role === 'assistant');
         const last = finalEntry?.type === 'message' && finalEntry.message.role === 'assistant' ? finalEntry.message : undefined;
@@ -465,10 +498,12 @@ export async function runRole(options: RunRoleOptions): Promise<RoleExecution> {
             try { await pi.closeOwned(); }
             catch(error) { result.issues.push(`NATIVE_CLOSE:${String(error)}`); }
             try {
+                readObservations?.seal();
                 await nativeCollector?.seal();
                 nativeCollector?.materialize();
                 const snapshot = await readNativeHistorySnapshot(pi.sessionManager.getSessionFile()!);
                 result.nativeCheckpoint = snapshot.checkpoint;
+                assertSourceReadObservations(snapshot.entries,{launchId:o.launchId,sessionId:result.nativeSessionId!,checkpointLeafId:result.nativeCheckpoint.leafId});
                 if (result.nativeSource && result.selectedFinalEntryId) {
                     if (readNativeRoleOutput(snapshot.entries, result.selectedFinalEntryId,
                         {sessionId:result.nativeSessionId!,launchId:o.launchId,role:o.role,checkpointLeafId:result.nativeCheckpoint.leafId,...(intent ? nativeRoleIntentReceipt(intent) : {})}, result.nativeSource) !== result.rawFinal && !result.rawFinalTruncated)

@@ -2,6 +2,7 @@ import { createBashToolDefinition, createReadToolDefinition, createWriteToolDefi
 import { resolve } from "node:path";
 import type { PiProjectOperations } from "./operations.js";
 import { PiArtifacts } from "./host.js";
+import { firstOverlongReadLine } from './read-range.js';
 import { captureProjectExecutionContext } from '../execution/project-context.js';
 const projectCoordinates = "Project file paths and shell commands use the captured project workspace. Use project-relative paths; the native connection directory is a separate host context.";
 function textOnly(bytes: Buffer, maxBytes: number): Buffer {
@@ -97,7 +98,7 @@ export function createProjectTools(operations: PiProjectOperations, artifacts: P
                 readFile: async (path) => {
                     const bytes = textOnly(artifact ? await artifacts.read(same(path)) :
                         await operations.readFile(same(path), { maxBytes: maxReadBytes, ...(signal ? { signal } : {}) }), maxReadBytes);
-                    if (artifact && bytes.toString("utf8").split("\n").some(line => Buffer.byteLength(line) > DEFAULT_MAX_BYTES)) {
+                    if (artifact && firstOverlongReadLine(bytes.toString('utf8'), DEFAULT_MAX_BYTES) !== undefined) {
                         throw new Error("Helper artifact has a line beyond Pi's native read limit; host-artifact shell access is unsupported. Produce a bounded multiline result or inspect the retained local artifact as its owner.");
                     }
                     // Copy before yielding: executor buffers may be reused by another call.

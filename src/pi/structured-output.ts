@@ -1,5 +1,6 @@
 import type { Context } from '@earendil-works/pi-ai';
 import { createHash } from 'node:crypto';
+import { nativeRolePromptMaximum } from '../workflow/role-prompt-admission.js';
 
 /** Public maintained-bridge metadata contract; the binding is host-selected. */
 export const roleSubmissionToolName = 'gitjig_submit_role_result';
@@ -48,7 +49,7 @@ export function assertNativeResponseInput(context: { messages: readonly {role: s
     if (typeof content !== 'string' && (!Array.isArray(content) || Array.from(content).some(block=>block?.type !== 'text' || typeof block.text !== 'string')))
         throw Error('NATIVE_ROLE_INPUT_MISMATCH: original input is not text-only');
     const text = typeof content === 'string' ? content : content.map(block=>block.text).join('');
-    if (Buffer.byteLength(text) > 2 * 1024 * 1024 || createHash('sha256').update(text).digest('hex') !== intent.binding.inputDigest)
+    if (Buffer.byteLength(text) > nativeRolePromptMaximum(intent.binding) || createHash('sha256').update(text).digest('hex') !== intent.binding.inputDigest)
         throw Error('NATIVE_ROLE_INPUT_MISMATCH: original text differs from frozen request');
 }
 export function freezeStructuredOutput(intent: StructuredOutputIntent): StructuredOutputIntent {

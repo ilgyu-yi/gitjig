@@ -1,4 +1,15 @@
 import { createHash } from 'node:crypto';
+
+export function firstOverlongReadLine(text: string, maxLineBytes: number): number | undefined {
+    let start = 0;
+    for (let line = 1; ; line++) {
+        const end = text.indexOf('\n', start);
+        if (Buffer.byteLength(end === -1 ? text.slice(start) : text.slice(start, end)) > maxLineBytes)
+            return line;
+        if (end === -1) return;
+        start = end + 1;
+    }
+}
 /** Exact native read rendering only. A truncated or failed result supplies no range. */
 export function renderedReadRange(text: string, args: { offset?: unknown; limit?: unknown }, result: unknown) {
     if (!result || typeof result !== 'object') return null;

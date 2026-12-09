@@ -6,6 +6,7 @@ import type { InputBundle, SourceCatalogue } from './types.js';
 function exactKeys(value: object, keys: string[]): boolean {
     return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 }
+
 /** Validate trusted captured metadata; membership alone certifies no source exposure. */
 export function sourceCatalogue(bundle: InputBundle): SourceCatalogue | undefined {
     const catalogue = bundle.sourceCatalogue;
@@ -13,7 +14,7 @@ export function sourceCatalogue(bundle: InputBundle): SourceCatalogue | undefine
         return undefined;
     if (!catalogue || typeof catalogue !== 'object' || !exactKeys(catalogue, ['format', 'version', 'side', 'files']) || catalogue.format !== 1 ||
         typeof catalogue.version !== 'string' || !catalogue.version || !['base', 'candidate'].includes(catalogue.side) ||
-        !Array.isArray(catalogue.files) || catalogue.files.length > 100000)
+        !Array.isArray(catalogue.files))
         throw new Error('Invalid captured source catalogue');
     const expected = bundle.context.candidateVersion ?? bundle.context.baseVersion;
     if (catalogue.version !== expected || catalogue.side !== (bundle.context.candidateVersion ? 'candidate' : 'base'))
@@ -28,7 +29,7 @@ export function sourceCatalogue(bundle: InputBundle): SourceCatalogue | undefine
             throw new Error('Invalid captured source catalogue file');
         files.set(file.path, file);
         bytes += file.size;
-        if (!Number.isSafeInteger(bytes) || bytes > 512 * 1024 * 1024)
+        if (!Number.isSafeInteger(bytes))
             throw new Error('Source catalogue exceeds captured byte profile');
     }
     const inventory = bundle.context.sourceInventory;
