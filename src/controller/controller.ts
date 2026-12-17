@@ -3703,11 +3703,10 @@ export class Controller {
             }
             else {
                 const { runConversation } = await import('./conversation.js');
-                const response = await runConversation({ controller: this, runId, workId: w.id, scope, model: options.model, message: options.message, stateRoot: this.state, artifactRoot: path.join(this.options.installationHome, 'artifacts'), signal: handle.abort.signal, ...(a.previousHistory ? { historyRef: a.previousHistory } : {}), ...(a.previousSessionId ? { sessionId: a.previousSessionId } : {}) });
+                const signal = AbortSignal.any([handle.abort.signal, scope.storageSignal]);
+                const response = await runConversation({ controller: this, runId, workId: w.id, scope, model: options.model, message: options.message, stateRoot: this.state, artifactRoot: path.join(this.options.installationHome, 'artifacts'), signal, ...(a.previousHistory ? { historyRef: a.previousHistory } : {}), ...(a.previousSessionId ? { sessionId: a.previousSessionId } : {}) });
                 result = { ...result, status: 'delivered', exitCode: null, stdout: response.text, historyRef: response.historyRef, limitations: [...result.limitations, ...response.limitations] };
                 this.patchRun(runId, 'RUNNING', { historyRef: response.historyRef });
-                if (a.conversation)
-                    this.store.run('UPDATE conversations SET history=?,generation=?,state=? WHERE id=?', response.historyRef, w.generation, 'SETTLED', a.conversation);
             }
         }
         catch (error) {
@@ -3737,6 +3736,12 @@ export class Controller {
                 }
             }
             result.cleanup = cleanup;
+            if (scope?.storageSignal?.aborted) {
+                const reason = String(scope.storageSignal.reason);
+                if (!result.stderr.includes(reason)) result.stderr = [result.stderr, reason].filter(Boolean).join('\n');
+                if (result.status === 'delivered') result.stdout = '';
+                result.status = 'unavailable';
+            }
             if (cleanup.startsWith('quarantined') && !handle.abort.signal.aborted)
                 result.status = 'unavailable';
             if (handle.abort.signal.aborted)
@@ -3746,6 +3751,8 @@ export class Controller {
         settleWithCapacity(lease, cleanup, () => this.store.tx(() => {
             if (this.work(w.id).state === 'CANCELLED')
                 result.status = 'cancelled';
+            if (result.status === 'delivered' && result.historyRef && a.conversation)
+                this.store.run('UPDATE conversations SET history=?,generation=?,state=? WHERE id=?', result.historyRef, w.generation, 'SETTLED', a.conversation);
             this.settleBudget(runId);
             const resultId = randomUUID();
             this.store.run('INSERT INTO results VALUES(?,?,?,?)', resultId, w.id, runId, JSON.stringify(result));

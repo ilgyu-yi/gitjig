@@ -7284,6 +7284,10 @@ export class ChangeCore {
                     cleanup = 'quarantined';
                 }
             }
+            if (scope?.storageSignal?.aborted) {
+                status = 'unavailable';
+                data.error = String(scope.storageSignal.reason);
+            }
             if (cleanup !== 'removed')
                 status = 'unavailable';
             else if (purpose === 'baseline' && status === 'pass') status = 'baseline-observed';
