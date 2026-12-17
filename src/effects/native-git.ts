@@ -746,7 +746,7 @@ class OwnedNativeGit {
         this.assertPreparedSourceDescriptor(command);
         // Exact final handoff is this synchronous installed LAUNCHER spawn.
         // Actual Git start is separately journalled by that supervisor.
-        const child = spawn(process.execPath, [fileURLToPath(new URL('./git-process-child.js', import.meta.url)), command.descriptor], { cwd: this.root, env: this.env, stdio: command.auth ? ['ignore', 'ignore', 'pipe', 'ipc', 'pipe'] : ['ignore', 'ignore', 'pipe', 'ipc'] });
+        const child = spawn(process.execPath, [fileURLToPath(new URL('./git-process-child.js', import.meta.url)), command.descriptor], { cwd: this.root, env: this.env, detached: process.platform !== 'win32', stdio: command.auth ? ['ignore', 'ignore', 'pipe', 'ipc', 'pipe'] : ['ignore', 'ignore', 'pipe', 'ipc'] });
         if (command.auth) {
             const pipe = child.stdio[4] as import('node:stream').Writable;
             pipe.on('error', () => {
