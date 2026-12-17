@@ -5,6 +5,7 @@ import { translator, type UiLocale } from './i18n.js';
 import { showReviewAction, type ReviewPrimaryAction } from './exact-review.js';
 import type { HostCommandOutcome } from './host-commands.js';
 import { failurePresentation } from './failure-details.js';
+import { isObservationCancellation } from '../execution/native-observation.js';
 
 interface Host extends UiChoiceHost {
     locale: UiLocale;
@@ -25,7 +26,7 @@ export async function connectBridge(host: Host, edit: Awaited<ReturnType<Applica
         const run = async (signal: AbortSignal) => {
             try { return await action(signal); }
             catch (error) {
-                if (!signal.aborted || error !== signal.reason) throw error;
+                if (!isObservationCancellation(error,signal)) throw error;
             }
         };
         return host.runPreparation ? host.runPreparation(title, run, {

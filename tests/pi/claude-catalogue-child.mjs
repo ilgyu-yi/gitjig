@@ -15,6 +15,15 @@ const executable={file:fs.realpathSync(process.execPath),sha256:createHash('sha2
 const owner=await createOwnedClaudeHost({environment: {...process.env},cwd,agentDir,executable});let sessions=[];
 try{
  const legacyMarker=globalThis[Symbol.for('claude-bridge:activeStreamSimple')];
+ if (mode === 'catalogue') {
+  const policy = path.join(agentDir,'claude-bridge.json'), original = fs.readFileSync(policy);
+  fs.writeFileSync(policy,'{}');
+  try {
+   const first = owner.models();
+   assert.equal(owner.models(), first);
+   await assert.rejects(first,/fixed no-helper/);
+  } finally {fs.writeFileSync(policy,original);}
+ }
  const models=await owner.models();assert.ok(models.length>1);assert.equal(Object.isFrozen(models),true);
  for(const model of models){assert.equal(Object.isFrozen(model),true);assert.equal(Object.isFrozen(model.input),true);assert.equal(model.maxTokens,32000);}
  const alternate=models.find(model=>model.id!==owner.modelSelection.modelId&&getSupportedThinkingLevels(model).includes('high'));assert.ok(alternate);

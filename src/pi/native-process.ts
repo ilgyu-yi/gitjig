@@ -100,7 +100,7 @@ export async function createOwnedNativeProducer(identity: NativeProcessIdentity,
         localNonces.add(nonce);
         const guardian = spawn(node, [helper, root, nonce, owner.ownerSessionId, owner.purpose, String(process.pid), identity.sha256], { cwd: path.dirname(helper), env: {}, detached: true, stdio: ['pipe', 'pipe', 'pipe', 'pipe', 'ipc'] });
         let nativePid: number | undefined, nativeExited = false, pipeClosed = false, guardianClosed = false, failed = false, finished = false, stopped = false;
-        let terminal: Terminal | undefined, guardianCode: number | null = null;
+        let terminal: Terminal | undefined, guardianCode: number | null = null, guardianBirthFailed = false;
         let resolveSettlement!: (value: NativeSettlement) => void;
         const settled = new Promise<NativeSettlement>(resolve => { resolveSettlement = resolve; });
         active.add(settled);
@@ -185,7 +185,15 @@ export async function createOwnedNativeProducer(identity: NativeProcessIdentity,
             else
                 failed = true;
         });
-        guardian.once('error', () => { failed = true; facade.emit('error', Error('NATIVE_GUARDIAN_FAILED')); stop(); });
+        guardian.once('error', cause => {
+            failed = true;
+            guardianBirthFailed = guardian.pid === undefined;
+            const error = guardianBirthFailed
+                ? Object.assign(new Error('Claude bridge unavailable: the local guardian could not start', {cause}), {code:'BRIDGE_NATIVE_UNAVAILABLE'})
+                : new Error('NATIVE_GUARDIAN_FAILED', {cause});
+            facade.emit('error', error);
+            stop();
+        });
         guardian.once('exit', (code) => {
             guardianCode = code;
             // 'close' waits for native-inherited pipes; do not wait for it to
@@ -206,7 +214,12 @@ export async function createOwnedNativeProducer(identity: NativeProcessIdentity,
                 failed = true;
             if (!nativeExited) {
                 failed = true;
-                facade.emit('error', Error('NATIVE_PROCESS_EXIT_UNAVAILABLE'));
+                if (!guardianBirthFailed) {
+                    const refusedBirth = !nativePid && terminal?.nativeCreated === false && terminal.reason === 'NATIVE_SPAWN_ERROR';
+                    facade.emit('error', refusedBirth
+                        ? Object.assign(new Error('Claude bridge unavailable: the native process could not start'), {code:'BRIDGE_NATIVE_UNAVAILABLE'})
+                        : new Error('NATIVE_PROCESS_EXIT_UNAVAILABLE'));
+                }
             }
             if (nativePid && !absent(nativePid, true)) {
                 failed = true;

@@ -60,10 +60,16 @@ test('original native identity environment selects Team, cleanly checks and save
     const again = await f.edit.check(candidate.id, route.id); assert.equal(again.review.managedDirectory, checked.review.managedDirectory);
     assert.equal(f.saved, undefined); assert.deepEqual(await f.edit.connect(checked.id), { saved: true });
     assert.equal(f.saved.nativeAccountHome, f.operatorHome); assert.equal(f.saved.nativeAccountDirectory, path.join(f.operatorHome, '.claude'));
+    const sdk = '@anthropic-ai/claude-agent-sdk';
+    const manifest = JSON.parse(await fs.readFile(new URL('../../third_party/pi-claude-bridge/package.json',import.meta.url)));
+    const lock = JSON.parse(await fs.readFile(new URL('../../package-lock.json',import.meta.url)));
+    const sdkVersion = manifest.dependencies[sdk];
+    assert.equal(lock.packages['node_modules/@gitjig/pi-claude-bridge-host'].dependencies[sdk], sdkVersion);
+    assert.equal(lock.packages['node_modules/'+sdk].version, sdkVersion);
     for (const call of await f.calls()) {
         assert.equal(call.env.HOME, f.operatorHome); assert.equal(Object.hasOwn(call.env, 'CLAUDE_CONFIG_DIR'), false);
         for (const [key, value] of Object.entries({ USER: 'fixture-user', LOGNAME: 'fixture-login', PATH: f.host.operator.path, SHELL: '/bin/sh', LANG: 'ko_KR.UTF-8', LC_ALL: '', TERM: 'xterm' })) assert.equal(call.env[key], value);
-        for (const [key, value] of Object.entries({ ENABLE_CLAUDEAI_MCP_SERVERS: '0', DISABLE_AUTO_COMPACT: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_ENTRYPOINT: 'sdk-ts', CLAUDE_AGENT_SDK_VERSION: '0.3.284' })) assert.equal(call.env[key], value);
+        for (const [key, value] of Object.entries({ ENABLE_CLAUDEAI_MCP_SERVERS: '0', DISABLE_AUTO_COMPACT: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_ENTRYPOINT: 'sdk-ts', CLAUDE_AGENT_SDK_VERSION: sdkVersion })) assert.equal(call.env[key], value);
         assert.equal(call.env.TMPDIR, path.join(f.home, 'artifacts')); assert.equal(call.env.ANTHROPIC_API_KEY, undefined);
     }
 });

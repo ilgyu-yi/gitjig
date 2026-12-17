@@ -2,11 +2,27 @@ import type { AgentSession } from '@earendil-works/pi-coding-agent';
 type AgentMessage = AgentSession['messages'][number];
 type ToolResultMessage = Extract<AgentMessage, {role: 'toolResult'}>;
 import { UserMessageComponent, AssistantMessageComponent, ToolExecutionComponent, BashExecutionComponent, CustomMessageComponent, BranchSummaryMessageComponent, CompactionSummaryMessageComponent, } from '@earendil-works/pi-coding-agent';
-import type { ToolRenderers } from '@earendil-works/pi-coding-agent';
-import { Container, Text, TruncatedText, stripTerminalSequences, type TUI } from '@earendil-works/pi-tui';
+import type { ToolRenderers, TruncationResult } from '@earendil-works/pi-coding-agent';
+import { Container, Text, TruncatedText, type TUI } from '@earendil-works/pi-tui';
 import { uiText, type UiLocale } from './i18n.js';
+// Conversation text is shown as text: terminal commands and other controls never reach the terminal. Display only.
+import { displayLine, displayOutput, displayText } from './display-text.js';
 import { escapeDisplayControls, escapeJsonControls } from './inspection-text.js';
 import { nativeToolResultSummary } from './native-tool-result.js';
+/** A display copy; the original message stays untouched for native context and history. */
+function displayAssistant<T extends Extract<AgentMessage, {role: 'assistant'}>>(message: T): T {
+    return { ...message,
+        content: message.content.map(block => block.type === 'text' ? { ...block, text: displayText(block.text) }
+            : block.type === 'thinking' ? { ...block, thinking: displayText(block.thinking) } : block),
+        ...(typeof message.errorMessage === 'string' ? { errorMessage: displayText(message.errorMessage) } : {}) };
+}
+/** A display copy of a custom message with its text content cleaned. */
+function displayCustom<T extends Extract<AgentMessage, {role: 'custom'}>>(message: T): T {
+    const content = message.content as unknown;
+    return { ...message, customType: escapeDisplayControls(message.customType), content: typeof content === 'string' ? displayText(content)
+        : Array.isArray(content) ? content.map(block => block && typeof block === 'object' && (block as {type?: unknown}).type === 'text' && typeof (block as {text?: unknown}).text === 'string'
+            ? { ...block, text: displayText((block as {text: string}).text) } : block) : content } as T;
+}
 const fileActions = {
     read: 'tool.read', write: 'tool.write', edit: 'tool.edit', bash: 'tool.shell', powershell: 'tool.shell',
     grep: 'tool.search', find: 'tool.find', ls: 'tool.list',
@@ -94,12 +110,12 @@ export function nativeMessageGroups(messages: readonly AgentMessage[], tui: TUI,
                 break;
             case 'user': {
                 const text = userText?.(message) ?? (typeof message.content === 'string' ? message.content : message.content.map(c => c.type === 'text' ? c.text : '[Image input unavailable in this profile]').join('\n'));
-                group.addChild(typeof text === 'string' ? new UserMessageComponent(text) : new Text(text.hostText, 0, 0));
+                group.addChild(typeof text === 'string' ? new UserMessageComponent(displayText(text)) : new Text(text.hostText, 0, 0));
                 break;
             }
             case 'assistant': {
                 hasToolDetails ||= message.content.some(block => block.type === 'thinking' && !!block.thinking.trim());
-                group.addChild(new AssistantMessageComponent(message, hideThinking && !expanded, undefined, uiText(locale, 'tool.thinkingFolded')));
+                group.addChild(new AssistantMessageComponent(displayAssistant(message), hideThinking && !expanded, undefined, uiText(locale, 'tool.thinkingFolded')));
                 for (const [ordinal, call] of message.content.entries())
                     if (call.type === 'toolCall') {
                         const action = Object.hasOwn(toolActions, call.name) ? toolActions[call.name as keyof typeof toolActions] : undefined;
@@ -113,11 +129,12 @@ export function nativeMessageGroups(messages: readonly AgentMessage[], tui: TUI,
                             renderShell: 'self',
                             renderCall: (args, theme, context) => {
                                 toolExpansion?.set(identity, context.expanded);
-                                const title = action || fileAction ? uiText(locale, (action ?? fileAction)!) : call.name;
+                                const name = escapeDisplayControls(call.name);
+                                const title = action || fileAction ? uiText(locale, (action ?? fileAction)!) : name;
                                 const summary = receipt && !context.isPartial && !context.isError
                                     ? title + ' · ' + uiText(locale, 'tool.goalReportRecorded') : title;
                                 if (context.expanded)
-                                    return new Text(theme.fg('toolTitle', theme.bold('▾ ' + call.name)) + '\n\n' +
+                                    return new Text(theme.fg('toolTitle', theme.bold('▾ ' + name)) + '\n\n' +
                                         escapeJsonControls(JSON.stringify(args, null, 2) ?? 'undefined'), 0, 0);
                                 const argument = fileAction && args && typeof args === 'object'
                                     ? (args as Record<string, unknown>)[call.name === 'bash' || call.name === 'powershell' ? 'command' : 'path'] : undefined;
@@ -135,8 +152,7 @@ export function nativeMessageGroups(messages: readonly AgentMessage[], tui: TUI,
                                 if (!options.expanded && !options.isPartial && !context.isError)
                                     return resultSummary === undefined ? new Container() : new TruncatedText(theme.fg('toolOutput', resultSummary), 0, 0);
                                 const text = content.filter(block => block.type === 'text').map(block => block.text ?? '').join('\n');
-                                return new Text(theme.fg(context.isError ? 'error' : 'toolOutput', stripTerminalSequences(text)
-                                    .replace(/\r/g, '').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/gu, ' ')), 0, 0);
+                                return new Text(theme.fg(context.isError ? 'error' : 'toolOutput', displayText(text)), 0, 0);
                             };
                         const component = new ToolExecutionComponent(call.name, call.id, call.arguments,
                             { showImages: false }, presentation, tui, cwd);
@@ -152,30 +168,40 @@ export function nativeMessageGroups(messages: readonly AgentMessage[], tui: TUI,
                 // Rendering repeated IDs is separate from proof joins. Match only an
                 // actual preceding call; no host execution or semantic certification.
                 if (unmatched.has(index))
-                    group.addChild(new Text(`Unmatched native tool result ${message.toolCallId}`, 0, 0));
+                    group.addChild(new Text(`Unmatched native tool result ${escapeDisplayControls(message.toolCallId)}`, 0, 0));
                 break;
             }
             case 'bashExecution': {
                 hasToolDetails = true;
-                const component = new BashExecutionComponent(message.command, tui, message.excludeFromContext);
-                component.appendOutput(message.output);
-                component.setComplete(message.exitCode, message.cancelled, undefined, message.fullOutputPath);
+                // Display copies only; the recorded command and output stay unchanged.
+                const component = new BashExecutionComponent(displayText(message.command), tui, message.excludeFromContext);
+                component.appendOutput(displayOutput(message.output));
+                // Pi's history renderer passes this marker when only the truncated excerpt survives.
+                const truncation = message.truncated ? {truncated: true} as TruncationResult : undefined;
+                component.setComplete(message.exitCode, message.cancelled, truncation,
+                    message.fullOutputPath && escapeDisplayControls(message.fullOutputPath),
+                    message.fullOutputError && displayLine(message.fullOutputError));
                 component.setExpanded(expanded);
                 group.addChild(component);
                 break;
             }
             case 'custom':
                 if (message.display) {
+                    // customText returns plain catalogue text with recorded identities; clean it as well.
                     const text = customText?.(message);
-                    group.addChild(text === undefined ? new CustomMessageComponent(message) : new Text(text, 0, 0));
+                    group.addChild(text === undefined ? new CustomMessageComponent(displayCustom(message)) : new Text(displayText(text), 0, 0));
                 }
                 break;
             case 'branchSummary':
-                group.addChild(new BranchSummaryMessageComponent(message));
+            case 'compactionSummary': {
+                hasToolDetails = true;
+                const component = message.role === 'branchSummary'
+                    ? new BranchSummaryMessageComponent({ ...message, summary: displayText(message.summary) })
+                    : new CompactionSummaryMessageComponent({ ...message, summary: displayText(message.summary) });
+                component.setExpanded(expanded);
+                group.addChild(component);
                 break;
-            case 'compactionSummary':
-                group.addChild(new CompactionSummaryMessageComponent(message));
-                break;
+            }
             default: group.addChild(new Text('Native message type unavailable in this presentation profile', 0, 0));
         }
     }

@@ -424,3 +424,14 @@ test('pane binds the new run before its original SDK events and a later state re
   assert.match(pane.activity.render(120).map(tui.stripTerminalSequences).join(' '),/Writing response/);
  }finally{pane.dispose();await p.closeOwned();}
 });
+test('conversation text cannot issue terminal commands; the stored messages stay untouched',()=>{
+ const hostile='before\x1b]52;c;ZXZpbA==\x07\x1b[2Jafter\x1b]8;;https://example.invalid\x07link\x1b]8;;\x07\x9b31m\x1b[201~';
+ const messages=[{role:'user',content:hostile,timestamp:1},
+  {role:'assistant',content:[{type:'thinking',thinking:hostile},{type:'text',text:hostile}],api:'fixture-api',provider:'fixture',model:'fixture',usage,stopReason:'error',errorMessage:hostile,timestamp:2}];
+ const original=structuredClone(messages);
+ const rendered=nativeMessageGroups(messages,screen,workRoot,true).content.render(100).join('\n');
+ assert.match(rendered,/before/);assert.match(rendered,/after/);assert.match(rendered,/link/);
+ // The components add their own styling and prompt-zone marks, so look for the hostile commands and their payloads.
+ for(const command of ['\x1b]52','ZXZpbA==','\x1b[2J','\x1b]8;;https','example.invalid','\x9b','\x1b[201~'])assert.ok(!rendered.includes(command),JSON.stringify(command));
+ assert.deepEqual(messages,original);
+});

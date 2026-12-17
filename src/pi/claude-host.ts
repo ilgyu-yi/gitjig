@@ -174,14 +174,20 @@ async function openOwnedClaudeHost(input: ClaudeHostInput): Promise<OwnedClaudeH
                 if (limit === undefined) throw Error('BRIDGE_HOST_OUTPUT_LIMIT_UNAVAILABLE');
                 assertOwnedClaudeResponseOutput(message, limit);
             } });
-    })();
+    })().catch(error => {
+        if (!closed && !host) initializing = undefined;
+        throw error;
+    });
     let producerInitialization: Promise<void> | undefined;
     const initializeProducer = () => producerInitialization ??= (async () => {
         const { createOwnedNativeProducer } = await import('./native-process.js');
         assertOpen();
         producer = await createOwnedNativeProducer(executable, undefined, nativeStateRoot);
         assertOpen();
-    })();
+    })().catch(error => {
+        if (!closed && !producer) producerInitialization = undefined;
+        throw error;
+    });
     let catalogue: Promise<readonly Model<Api>[]> | undefined;
     const registration = () => {
         const original = host!.registration({askClaude: {enabled: false}, provider: {strictMcpConfig: true, autoMemoryEnabled: false}});
@@ -238,7 +244,10 @@ async function openOwnedClaudeHost(input: ClaudeHostInput): Promise<OwnedClaudeH
         })();
         catalogue = task;
         preparations.add(task);
-        void task.then(() => preparations.delete(task), () => preparations.delete(task));
+        void task.then(() => preparations.delete(task), () => {
+            if (catalogue === task) catalogue = undefined;
+            preparations.delete(task);
+        });
         return task;
     };
     const result: OwnedClaudeHost = {
