@@ -58,6 +58,11 @@ process.on('message', m => {
         stop();
     }
 });
+// A terminal or direct signal stops the worker group and still writes terminal.json;
+// a repeated signal does not exit early because stop() is idempotent.
+let signalled: NodeJS.Signals | undefined;
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
+    process.on(signal, () => { signalled ??= signal; disconnected = true; stop(); });
 try {
     const descriptor = process.argv[2]!, bytes = read(descriptor), d = JSON.parse(bytes.toString()), directory = path.dirname(descriptor), descriptorHash = hash(bytes);
     if (d.format !== 1 || !['migrate', 'handshake', 'stable-health', 'loaded-health'].includes(d.kind) || !/^[a-f0-9-]{36}$/.test(d.commandId) || !/^[a-f0-9-]{36}$/.test(d.ownerId) || !/^[a-f0-9]{64}$/.test(d.payloadId) || d.timeoutMs !== 30000 || d.directory !== directory || fs.realpathSync(d.home) !== d.home || directory !== path.join(d.home, 'state', 'installation-children', d.ownerId, d.commandId) || fs.realpathSync(process.execPath) !== path.join(d.home, 'bootstrap/node'))
@@ -98,7 +103,7 @@ try {
             return;
         stopping = true;
         if (reason === 'completed')
-            reason = disconnected ? 'Parent lifeline ended' : 'Deadline or output limit';
+            reason = signalled ? 'Supervisor received ' + signalled : disconnected ? 'Parent lifeline ended' : 'Deadline or output limit';
         kill('SIGTERM');
         killTimer = setTimeout(() => kill('SIGKILL'), 500);
         boundDrain();

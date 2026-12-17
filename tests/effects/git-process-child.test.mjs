@@ -11,7 +11,7 @@ function absent(group) {
     try { process.kill(-group, 0); return false; }
     catch (error) { if (error.code === 'ESRCH') return true; throw error; }
 }
-async function fixture(t, inheritedPipes) {
+async function fixture(t, inheritedPipes, signal) {
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'gitjig-supervisor-group-')));
     await fs.chmod(root, 0o700);
     let group, supervisor, passed = false;
@@ -37,7 +37,8 @@ async function fixture(t, inheritedPipes) {
     await fs.writeFile(descendant, `process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); process.send('ready');`);
     await fs.writeFile(leader, `import {spawn} from 'node:child_process'; import fs from 'node:fs';
 const child = spawn(process.execPath, [${JSON.stringify(descendant)}], {stdio: ['ignore', ${JSON.stringify(inheritedPipes ? 'inherit' : 'ignore')}, ${JSON.stringify(inheritedPipes ? 'inherit' : 'ignore')}, 'ipc']});
-child.once('message', () => { fs.writeFileSync(${JSON.stringify(path.join(root, 'pids.json'))}, JSON.stringify({leader:process.pid,descendant:child.pid})); child.disconnect(); child.unref(); });`);
+child.once('message', () => { fs.writeFileSync(${JSON.stringify(path.join(root, 'pids.json'))}, JSON.stringify({leader:process.pid,descendant:child.pid})); child.disconnect(); child.unref(); });
+${signal ? 'setInterval(() => {},1000);' : ''}`);
     const descriptor = path.join(root, 'descriptor.json');
     await fs.writeFile(path.join(root, 'stdin.bin'), '', {mode: 0o600});
     await fs.writeFile(descriptor, JSON.stringify({version: 1, parentPid: process.pid, commandId: 'group-cleanup', directory: root,
@@ -55,6 +56,7 @@ child.once('message', () => { fs.writeFileSync(${JSON.stringify(path.join(root, 
     }
     assert.ok(pids, 'Native fixture did not start: ' + diagnostic);
     group = pids.leader;
+    if (signal) supervisor.kill(signal);
     await closed;
     const outcome = JSON.parse(await fs.readFile(path.join(root, 'result.json'), 'utf8'));
     return {root, group, pids, outcome, diagnostic, pass() { passed = true; }};
@@ -69,6 +71,17 @@ for (const inheritedPipes of [false, true]) {
         assert.equal(f.outcome.aborted, false);
         assert.ok(absent(f.group), 'Closed stdio must not certify a live native group');
         assert.throws(() => process.kill(f.pids.descendant, 0), error => error.code === 'ESRCH');
+        f.pass();
+    });
+}
+
+for (const signal of ['SIGINT', 'SIGHUP', 'SIGTERM']) {
+    test('Git supervisor records confirmed cleanup after ' + signal, {timeout:10000}, async t => {
+        const f = await fixture(t, false, signal);
+        assert.equal(f.outcome.aborted, true, f.diagnostic);
+        assert.equal(f.outcome.settled, true);
+        assert.equal(f.outcome.cleanup, 'confirmed');
+        assert.ok(absent(f.group));
         f.pass();
     });
 }

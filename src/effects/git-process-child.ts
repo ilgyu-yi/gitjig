@@ -44,6 +44,10 @@ process.on('message', value => {
         stopChild();
     }
 });
+// A terminal or direct signal is a cancellation: stop Git and write the owned
+// receipt instead of dying without one (cleanup would otherwise stay UNKNOWN).
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
+    process.on(signal, () => { cancelled = true; stopChild(); });
 const descriptorPath = process.argv[2];
 let admitted: Descriptor | undefined, admittedIdentity: Record<string, unknown> | undefined, actualGitStarted = false;
 function ownedFile(file: string, max: number): Buffer {

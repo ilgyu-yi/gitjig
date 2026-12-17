@@ -512,6 +512,8 @@ async function main(args: readonly string[]): Promise<number> {
     // Keep the handler throughout async teardown, including repeated signals.
     process.on('SIGINT', onSignal);
     process.on('SIGTERM', onSignal);
+    // Closing the terminal takes the same abort-and-close path, so close() still settles owned work.
+    process.on('SIGHUP', onSignal);
     try {
         if (['local check', 'conversation start', 'work resume', 'change start', 'change run', 'change resume', 'change replan', 'effect prepare-integration'].includes(command) && !profile)
             throw new UsageError('Execution requires saved setup or complete RUNTIME options; use setup inspect or --help.');
@@ -1230,6 +1232,7 @@ async function main(args: readonly string[]): Promise<number> {
         finally {
             process.removeListener('SIGINT', onSignal);
             process.removeListener('SIGTERM', onSignal);
+            process.removeListener('SIGHUP', onSignal);
         }
     }
 }

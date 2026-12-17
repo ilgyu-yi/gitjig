@@ -96,7 +96,7 @@ export async function runInstallationCommand(input: InstallationCommand): Promis
     const file = path.join(directory, 'descriptor.json');
     await syncJson(file, descriptor);
     const descriptorHash = hash(await fs.readFile(file));
-    const child = spawn(path.join(d.home, 'bootstrap/node'), [path.join(d.home, 'bootstrap/child-supervisor.js'), file], { cwd: d.home, env: { ...process.env, NODE_OPTIONS: '', NODE_PATH: '', PI_PACKAGE_DIR: '' }, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+    const child = spawn(path.join(d.home, 'bootstrap/node'), [path.join(d.home, 'bootstrap/child-supervisor.js'), file], { cwd: d.home, detached: true, env: { ...process.env, NODE_OPTIONS: '', NODE_PATH: '', PI_PACKAGE_DIR: '' }, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
     let storageFull = false;
     child.on('message', message => {
         if (message === 'installation-storage-full')
