@@ -12,6 +12,7 @@ import { truncateToWidth } from '@earendil-works/pi-tui';
 import { observeRecovery } from './recovery-navigation.js';
 import { acceptsSingleLineInput, readSingleLineInput } from './product-input.js';
 import { availableWorkAllowance } from '../controller/work-recovery.js';
+import { ControllerError } from '../controller/types.js';
 interface GoalCommandHost {
     controller: Controller;
     isCurrent(target: string): boolean;
@@ -402,8 +403,11 @@ export function goalCommands(host: GoalCommandHost): HostCommand[] {
                 reason: action === 'pause' ? 'Owner requested pause from /goal' : 'Owner cancelled goal coordination from /goal',
                 cancel: action === 'cancel'
             });
-            host.notice(action === 'pause' ? t('goal.pausedNotice') : stopped.startedAttempts === 0
-                ? '' : t('goal.cancelledNotice'));
+            const status = action === 'pause' ? t('goal.pausedNotice') : stopped.startedAttempts === 0
+                ? '' : t('goal.cancelledNotice');
+            host.notice('historyUnavailable' in stopped
+                ? [status, t('goal.historyUnavailable')].filter(Boolean).join('\n')
+                : status);
             return 'completed';
         }
         if (action === 'revise') {
@@ -456,7 +460,19 @@ export function goalCommands(host: GoalCommandHost): HostCommand[] {
         let moreOptions = false;
         while (true) {
             unchanged();
-            const view = controller.inspectGoal(goal.goalId);
+            let view: GoalView;
+            try { view = controller.inspectGoal(goal.goalId); }
+            catch (error) {
+                if (!(error instanceof ControllerError) || error.code !== 'GOAL_RECORD_UNAVAILABLE') throw error;
+                if (goal.state === 'COMPLETED' || goal.state === 'CANCELLED') {
+                    host.notice(t('goal.historyUnavailable'));
+                    return 'completed';
+                }
+                const selected = await choose(t('goal.historyUnavailable'), [t('goal.back'), t('goal.confirmCancel')]);
+                unchanged();
+                if (selected !== t('goal.confirmCancel')) return 'cancelled';
+                return act('cancel', target, '', context);
+            }
             const conversation = controller.inspectConversation(target);
             const { terminal, coordinating, canStart } = goalActivity(view, conversation);
             const status = view.externalWait ? t('goal.externalWait') : t(`goal.state.${view.state}`);

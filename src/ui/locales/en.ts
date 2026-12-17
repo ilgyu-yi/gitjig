@@ -1132,6 +1132,7 @@ export const en = {
     "goal.externalWait": "Waiting for an external result",
     "goal.state.BLOCKED": "Needs recovery",
     "goal.recordUnavailable": "Original goal record unavailable · inspect /goal",
+    "goal.historyUnavailable": "Part of this goal's history is unreadable. Restore the original record before continuing.",
     "goal.requestHeld": "Request kept · original goal record unavailable · inspect /goal",
     "goal.state.BUDGET_EXHAUSTED": "Goal turns exhausted",
     "goal.state.INTERRUPTED": "Interrupted",

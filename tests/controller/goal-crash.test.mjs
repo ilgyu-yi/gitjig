@@ -6,7 +6,9 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { openController } from '../../dist/controller/index.js';
+import { queuedWaitContinuation } from '../../dist/controller/consumed-wait.js';
 import { temporaryDirectory } from '../helpers/temporary-directory.mjs';
+import { failedWaitWorld } from './original-failed-wait-fixture.mjs';
 const coldCli = root => async (...args) => JSON.parse((await promisify(execFile)(process.execPath,
   [process.env.GITJIG_TEST_CLI_ENTRY ?? path.resolve('dist/cli/entry.js'), ...args, '--home', path.join(root, 'home')],
   { timeout: 5000, env: { PATH: process.env.PATH, HOME: root, TMPDIR: root } })).stdout);
@@ -110,5 +112,93 @@ test('cold CLI reads isolate a damaged Goal and valid recovery records one atomi
   finally { await recovered.close(); }
   assert.equal(events(healthy.goalId).length, originalEvents.length + 1);
   assert.deepEqual(row(damaged.goalId), originalDamaged);
+  passed = true;
+});
+
+test('cold CLI and terminal retain a queued Goal WAIT across cancellation and history restoration', { timeout: 145000 }, async t => {
+  const root = await temporaryDirectory('goal-queued-author'), home = path.join(root, 'home');
+  const receiptFile = process.env.GITJIG_CLI_FINAL_BUILD_RECEIPT;
+  let passed = false;
+  t.after(async () => {
+    if (passed && !receiptFile) await fs.rm(root, { recursive: true, force: true });
+    else t.diagnostic('Retained queued Goal WAIT fixture: ' + root);
+  });
+  const env = { PATH: '/usr/bin:/bin', HOME: root, TMPDIR: root, LANG: 'C.UTF-8', TERM: 'xterm-256color',
+    ...(!receiptFile ? { GITJIG_HOME: home } : {}) };
+  const run = (file, args, timeout = 10000) => promisify(execFile)(file, args, { cwd: root, env, timeout, maxBuffer: 2 ** 20 });
+  const fixture = await failedWaitWorld(t, { goal: true, fixtureRoot: root });
+  const completed = fixture.c.ordinary.h.completed, beforeFresh = completed.beforeFresh;
+  completed.beforeFresh = async () => { throw Error('Stop before the queued dependency result can dispatch'); };
+  try { await fixture.settle(); }
+  finally { completed.beforeFresh = beforeFresh; }
+  const goal = fixture.c.inspectGoal(fixture.goal.goalId);
+  const state = fixture.c.store.one('SELECT data FROM conversation_state WHERE conversation=?', fixture.parent);
+  const inputId = JSON.parse(state.data).explicitContinuation.inputId;
+  assert.ok(queuedWaitContinuation(fixture.c.store, fixture.parent, inputId));
+  const database = path.join(home, 'state/controller.sqlite');
+  const attempt = fixture.c.store.one('SELECT * FROM goal_attempts WHERE id=?', goal.attempts[0].attemptId);
+  await fixture.c.close();
+  const sql = (query, args = [], write = false) => {
+    const db = new DatabaseSync(database, { readOnly: !write });
+    try { return write ? db.prepare(query).run(...args) : db.prepare(query).all(...args); }
+    finally { db.close(); }
+  };
+  const retained = () => [
+    sql('SELECT * FROM conversation_inputs WHERE id=?', [inputId]),
+    ...['runs', 'budgets', 'capacity_leases', 'conversation_dependencies'].map(table =>
+      sql(`SELECT * FROM ${table} ORDER BY rowid`))
+  ];
+  const before = retained();
+  let entry = [process.execPath, path.resolve('dist/cli/entry.js')];
+  if (receiptFile) {
+    const { destination, payloadId } = JSON.parse(await fs.readFile(receiptFile, 'utf8'));
+    const activated = JSON.parse((await run(path.join(destination, 'install'),
+      ['activate', '--home', home, '--bundle', destination], 95000)).stdout);
+    assert.equal(activated.payloadId, payloadId);
+    entry = [path.join(home, 'gitjig')];
+    assert.equal(JSON.parse((await run(entry[0], ['health'])).stdout).payloadId, payloadId);
+    assert.deepEqual(retained(), before);
+  }
+  sql('UPDATE goal_attempts SET data=? WHERE id=?', ['{', attempt.id], true);
+  const cli = async (...args) => JSON.parse((await run(entry[0], [...entry.slice(1), ...args])).stdout);
+  const submit = text => text + '\x1b[27u\r';
+  const terminal = async (label, steps) => {
+    const file = path.join(root, label + '.json'), output = file + '.terminal';
+    await fs.writeFile(file, JSON.stringify({
+      command: [...entry, 'conversation', 'ui', '--conversation', fixture.parent],
+      env, steps, database, output, timeoutSeconds: 7
+    }));
+    const result = JSON.parse((await run('/usr/bin/python3', [path.resolve('tests/cli/managed-ui-pty.py'), file])).stdout);
+    assert.deepEqual([result.exitCode, result.stages, result.terminalRestored], [0, steps.length, true]);
+    return fs.readFile(output, 'utf8');
+  };
+  const unreadable = "Part of this goal's history is unreadable.";
+  const held = await terminal('history-held', [
+    { wait: 'INPUT', send: submit('/goal') },
+    { wait: 'End this goal coordination permanently', send: '\r' },
+    { wait: 'Command cancelled · draft kept', send: submit('\x15/quit') }
+  ]);
+  assert.ok(held.includes(unreadable));
+  const [{ revision }] = sql('SELECT revision FROM goals WHERE id=?', [goal.goalId]);
+  const stopped = await cli('goal', 'cancel', '--goal', goal.goalId, '--revision', String(revision),
+    '--reason', 'Stop while retaining the original queued input');
+  assert.equal(stopped.state, 'CANCELLED');
+  assert.equal(stopped.startedAttempts, goal.startedAttempts);
+  assert.match(stopped.historyUnavailable.reason, new RegExp(attempt.id));
+  assert.deepEqual(retained(), before);
+  assert.equal((await cli('goal', 'list')).find(item => item.goalId === goal.goalId).state, 'UNAVAILABLE');
+  sql('UPDATE goal_attempts SET data=? WHERE id=?', [attempt.data, attempt.id], true);
+  const restored = await cli('goal', 'inspect', '--goal', goal.goalId);
+  assert.equal(restored.state, 'CANCELLED');
+  assert.equal(restored.attempts[0].attemptId, attempt.id);
+  const visible = await terminal('history-restored', [
+    { wait: 'INPUT', send: submit('/goal') },
+    { wait: 'Goal · Cancelled', send: '\x1b' },
+    { wait: 'Command cancelled · draft kept', send: submit('\x15/quit') }
+  ]);
+  assert.doesNotMatch(visible, /history is unreadable/);
+  assert.deepEqual(retained(), before);
+  assert.deepEqual(fixture.continuations, []);
+  fixture.pass();
   passed = true;
 });
