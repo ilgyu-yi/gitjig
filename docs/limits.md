@@ -23,6 +23,7 @@ GITJIG_GOAL_TURNS=200 GITJIG_BASE_REPAIRS=100 GITJIG_MAX_PROVIDER_REQUESTS=5000 
 | `GITJIG_BASE_REPAIRS` | 128 | Substantive repair episodes per new development policy |
 | `GITJIG_TECHNICAL_REENTRIES` | 128 | Qualified technical recoveries per new development policy |
 | `GITJIG_MAX_PROVIDER_REQUESTS` | 1,000 | Provider requests per ordinary response or governed role |
+| `GITJIG_HOSTED_OPERATION_MS` | 120,000 | Milliseconds per GitHub configuration, publication, capability or policy observation operation; maximum 600,000 |
 | `GITJIG_CAPTURE_MAX_ENTRIES` | 1,000,000 | Entries per new project capture profile |
 | `GITJIG_CAPTURE_MAX_BYTES` | 8,589,934,592 | Bytes per new project capture profile |
 | `GITJIG_CAPTURE_TIMEOUT_MS` | 600,000 | Milliseconds per capture |

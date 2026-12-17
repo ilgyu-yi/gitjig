@@ -1,7 +1,7 @@
 import { createNativePublicOwnerCapabilityObserver } from './github-capability.js';
 import { createHash } from 'node:crypto';
 import { nextGitHubPage } from './github-read-client.js';
-import { nativeJsonTransport, type NativeJsonTransport, type ReadLimits, type ReadResponse } from './github-transport.js';
+import { hostedOperationSignal, hostedPreflightFreshnessMs, nativeJsonTransport, type NativeJsonTransport, type ReadLimits, type ReadResponse } from './github-transport.js';
 import { acceptanceContextResources, type CreatedAcceptanceContext } from './hosted-context.js';
 export type PublicationAction = {
     kind: 'create-issue';
@@ -114,6 +114,7 @@ interface Saved {
     route: string;
     signal: AbortSignal;
     preflight: PublicationResponseReceipt[];
+    preflightExpiresAt: number;
     used: boolean;
 }
 const digest = (bytes: string | Uint8Array) => createHash('sha256').update(bytes).digest('hex');
@@ -378,11 +379,12 @@ class FinitePublisher {
     }
     async preparePublication(input: PublicationInput, signal: AbortSignal): Promise<PreparedPublication> {
         const captured = structuredClone(input), sealed = carrier(captured), preflight: PublicationResponseReceipt[] = [];
-        await this.preflight(captured, preflight, AbortSignal.any([signal, AbortSignal.timeout(this.limits.requestTimeoutMs)]));
+        signal = hostedOperationSignal(signal);
+        await this.preflight(captured, preflight, signal);
         if (signal.aborted)
             throw Error('Publication preparation cancelled');
         const handle: PreparedPublication = Object.freeze({ operationId: captured.operationId, actionKind: captured.action.kind, targetDigest: digest(JSON.stringify(captured.target)), payloadHash: digest(sealed.bytes), payloadBytes: sealed.bytes.length, policyVersion: captured.carrierPolicy.version });
-        this.prepared.set(handle, { input: captured, ...sealed, signal, preflight, used: false });
+        this.prepared.set(handle, { input: captured, ...sealed, signal, preflight, preflightExpiresAt: performance.now() + hostedPreflightFreshnessMs, used: false });
         return handle;
     }
     inspectPreparedPayload(handle: PreparedPublication) {
@@ -400,8 +402,10 @@ class FinitePublisher {
         const base = { operationId: saved.input.operationId, payloadHash: handle.payloadHash, resource: null, receipts, request: null as PublicationAttempt['request'], creationHint: null as PublicationResource | null };
         if (saved.signal.aborted)
             return Promise.resolve({ ...base, handoff: 'not-started', outcome: 'refused', reason: 'Cancelled before native invocation' });
+        if (performance.now() >= saved.preflightExpiresAt)
+            return Promise.resolve({ ...base, handoff: 'not-started', outcome: 'refused', reason: 'Publication preflight expired; prepare again' });
         // No await or caller hook between handle consumption and the native request/end.
-        const dispatchSignal = AbortSignal.any([saved.signal, AbortSignal.timeout(this.limits.requestTimeoutMs)]);
+        const dispatchSignal = saved.signal;
         const started = this.start(new URL(saved.route, this.origin), { method: 'POST', body: saved.bytes }, dispatchSignal);
         if (started.handoff === 'request-created')
             base.request = { method: 'POST', route: saved.route, payloadHash: handle.payloadHash, payloadBytes: saved.bytes.length, invokedAt: new Date().toISOString() };
@@ -470,7 +474,7 @@ class FinitePublisher {
     }
     async reconcilePublication(retained: RetainedPublicationOperation, signal: AbortSignal): Promise<PublicationReconciliation> {
         const captured = structuredClone(retained), input = captured.input, operationId = input.operationId, receipts: PublicationResponseReceipt[] = [];
-        signal = AbortSignal.any([signal, AbortSignal.timeout(this.limits.requestTimeoutMs)]);
+        signal = hostedOperationSignal(signal);
         let complete = false;
         try {
             const sealed = carrier(input);

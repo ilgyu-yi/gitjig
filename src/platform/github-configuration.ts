@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { acceptanceContextResources, type CreatedAcceptanceContext } from './hosted-context.js';
 import { GitHubReadClient } from './github-read-client.js';
-import { nativeConfigurationTransport, type NativeConfigurationTransport, type ReadLimits, type ReadTransport } from './github-transport.js';
+import { hostedOperationSignal, hostedPreflightFreshnessMs, nativeConfigurationTransport, type NativeConfigurationTransport, type ReadLimits, type ReadTransport } from './github-transport.js';
 import { createNativeCapabilityObserver, createNativePublicOwnerCapabilityObserver } from './github-capability.js';
 import { createNativePolicyObserver } from './github-policy.js';
 import { normalizePolicyRule, normalizePolicySet, policyCanonical, policyHash, policyObject, policyText, policyId } from './github-policy-schema.js';
@@ -101,6 +101,7 @@ interface SavedConfiguration {
     step: ConfigurationStep;
     bytes: Uint8Array;
     context: ConfigurationContext;
+    preflightExpiresAt: number;
     used: boolean;
     revisionId: string;
 }
@@ -112,7 +113,7 @@ class ConfigurationReader {
     readonly #publicOwner: boolean;
     constructor(private readonly native: NativeConfigurationTransport, private readonly bounds: ReadLimits, readonly activation: 'disabled' | 'owned-fixture-only' | 'created-private-local-acceptance' | 'public-personal-owner/v1') { this.#fixtureWrites = activation !== 'disabled'; this.#publicOwner = activation === 'public-personal-owner/v1'; }
     private context(callerSignal?: AbortSignal): ConfigurationContext {
-        const signal = AbortSignal.any([...(callerSignal ? [callerSignal] : []), AbortSignal.timeout(this.bounds.requestTimeoutMs)]), receipts: ConfigurationReceipt[] = [];
+        const signal = hostedOperationSignal(callerSignal), receipts: ConfigurationReceipt[] = [];
         let calls = 0, bytes = 0, items = 0;
         const start: NativeConfigurationTransport = (url, request, requestedSignal) => {
             signal.throwIfAborted();
@@ -122,7 +123,8 @@ class ConfigurationReader {
             if (calls >= this.bounds.pages)
                 throw Error('Configuration global request allowance exhausted');
             calls++;
-            const result = this.native(url, request, signal);
+            const requestSignal = requestedSignal && requestedSignal !== signal ? AbortSignal.any([signal, requestedSignal]) : signal;
+            const result = this.native(url, request, requestSignal);
             return { handoff: result.handoff, response: result.response.then(r => {
                     receipts.push({ route: url.pathname + url.search, method: request.method, status: r.status, bodyHash: r.bodyHash, bodyBytes: r.bodyBytes, requestId: r.requestId });
                     bytes += r.bodyBytes;
@@ -283,7 +285,7 @@ class ConfigurationReader {
         }
         context.signal.throwIfAborted();
         const handle = Object.freeze({ operationId: captured.plan.operationId, stepId: step.id, payloadHash: step.payloadHash, credentialSessionId: this.credentialSessionId, revisionId });
-        this.prepared.set(handle, { plan: captured.plan, step, bytes: configurationPayloadBytes(step), context, used: false, revisionId });
+        this.prepared.set(handle, { plan: captured.plan, step, bytes: configurationPayloadBytes(step), context, preflightExpiresAt: performance.now() + hostedPreflightFreshnessMs, used: false, revisionId });
         return handle;
     }
     private invocationKey(plan: ConfigurationPlan, step: ConfigurationStep, revisionId: string) { return plan.operationId + ':' + step.id + (step.kind === 'create-ruleset' ? '' : ':' + revisionId); }
@@ -406,6 +408,8 @@ class ConfigurationReader {
             throw Error('HOSTED_CONFIGURATION_DISABLED');
         if (context.signal.aborted || this.invoked.has(key))
             return Promise.resolve({ ...base, handoff: 'not-started', outcome: 'refused', reason: 'Cancelled or previously invoked configuration; no resend' });
+        if (performance.now() >= saved.preflightExpiresAt)
+            return Promise.resolve({ ...base, handoff: 'not-started', outcome: 'refused', reason: 'Configuration preflight expired; prepare again' });
         let request: ReturnType<NativeConfigurationTransport>;
         try {
             request = context.start(new URL(step.route, canonicalOrigin), { method: step.method, body: saved.bytes }, context.signal);

@@ -38,6 +38,7 @@ async function fixture(options={}){
  if(req.method==='PATCH'){for(const[k,v]of Object.entries(p))if(!state.partial||k!=='allow_rebase_merge')state.repo[k]=v;if(state.drop){req.socket.destroy();return;}send(state.repo);return;}
  send({},404);return;}
  state.reads.push(path+url.search);
+ if(options.readDelayMs) await new Promise(resolve=>setTimeout(resolve,options.readDelayMs));
  if(options.guidance){const oid='b'.repeat(40),ref={__typename:'Ref',id:'REF-main',name:'main',prefix:'refs/heads/',target:{__typename:'Commit',oid}};
  if(path==='/repos/owner/repo/git/ref/heads/main'){send({ref:'refs/heads/main',node_id:'REF-main',url:'https://api.github.com/repos/owner/repo/git/refs/heads/main',object:{type:'commit',sha:oid}});return;}
  if(path==='/repos/owner/repo/rules/branches/main'){send(state.rules.filter(r=>r.target==='branch'&&r.enforcement==='active').flatMap(r=>r.rules.map(rule=>({...rule,ruleset_id:r.id,ruleset_source_type:r.source_type,ruleset_source:r.source}))));return;}
@@ -134,4 +135,35 @@ test('043 real native returned mismatches/extensions stay UNKNOWN and are never 
  for(const prFault of ['count','dismiss_stale_reviews_on_push','require_last_push_approval','require_code_owner_review','required_review_thread_resolution','false','string','null','unknown','reviewer','subset','duplicate-method','duplicate-rule','missing-rule','extra-rule']){
  const f=await fixture({prFault});try{const r=f.reader(),p=await r.previewConfiguration(planInput('native-pr-fault',prProfile())),h=await r.prepareConfigurationStep(step(p),new AbortController().signal),a=await r.invokePreparedConfigurationStep(h);assert.equal(a.outcome,'unknown',prFault);assert.ok(a.creationHint);const current=await r.reconcileConfigurationStep({plan:p,stepId:'create-ruleset',creationHint:a.creationHint});assert.equal(current.outcome,'unknown',prFault);assert.equal(f.state.writes.length,1);await assert.rejects(r.prepareConfigurationStep(step(p),new AbortController().signal),/previously invoked/);assert.equal(f.state.writes.length,1);
  }finally{await f.close();}}
+});
+
+test('configuration preflight may span several separately bounded requests', async () => {
+ const f = await fixture({readDelayMs: 90});
+ try {
+    const r = f.reader({requestTimeoutMs: 260});
+    const p = await r.previewConfiguration(planInput('bounded-reads', {version:'p1',mergeMethods:{merge:false}}));
+    const handle = await r.prepareConfigurationStep(step(p));
+    assert.equal(handle.operationId, p.operationId);
+    assert.equal(f.state.writes.length, 0);
+ } finally { await f.close(); }
+});
+
+test('expired configuration preflight requires a fresh prepare before any native write', async t => {
+ const f = await fixture();
+ try {
+    const r = f.reader();
+    const p = await r.previewConfiguration(planInput('fresh-write', {version:'p1',mergeMethods:{merge:false}}));
+    const handle = await r.prepareConfigurationStep(step(p));
+    const later = performance.now() + 10_001;
+    const clock = t.mock.method(performance, 'now', () => later);
+    try {
+        const refused = await r.invokePreparedConfigurationStep(handle);
+        assert.equal(refused.handoff, 'not-started');
+        assert.match(refused.reason, /preflight/i);
+        assert.equal(f.state.writes.length, 0);
+    } finally { clock.mock.restore(); }
+    const prepared = await r.prepareConfigurationStep(step(p));
+    assert.equal((await r.invokePreparedConfigurationStep(prepared)).outcome, 'confirmed');
+    assert.equal(f.state.writes.length, 1);
+ } finally { await f.close(); }
 });

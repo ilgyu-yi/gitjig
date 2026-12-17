@@ -26,6 +26,7 @@ const definitions = {
     technicalReentries: ['GITJIG_TECHNICAL_REENTRIES', 128, maximumAllowance],
     providerRequests: ['GITJIG_MAX_PROVIDER_REQUESTS', 1000, maximumAllowance],
     captureEntries: ['GITJIG_CAPTURE_MAX_ENTRIES', 1000000, maximumAllowance],
+    hostedOperationMs: ['GITJIG_HOSTED_OPERATION_MS', 120000, 600000],
     captureBytes: ['GITJIG_CAPTURE_MAX_BYTES', 8 * 1024 ** 3, maximumAllowance],
     captureTimeoutMs: ['GITJIG_CAPTURE_TIMEOUT_MS', 600000, maximumTimerMs],
     readBytes: ['GITJIG_MAX_READ_BYTES', 16 * 1024 ** 2, maximumReadBytes],

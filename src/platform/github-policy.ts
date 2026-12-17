@@ -1,4 +1,4 @@
-import { nativeJsonTransport, type NativeJsonTransport, type ReadLimits } from './github-transport.js';
+import { hostedOperationSignal, nativeJsonTransport, type NativeJsonTransport, type ReadLimits } from './github-transport.js';
 import { GitHubReadClient } from './github-read-client.js';
 import { fixedClassicTransport, type ClassicObservation } from './github-classic.js';
 import { createNativeCapabilityObserver, createNativeRepositoryWriterObserver, type CapabilityTarget, type CapabilityObservation } from './github-capability.js';
@@ -147,7 +147,7 @@ class PolicyReader {
             branch(captured.referencedHead.branch);
             commit(captured.referencedHead.expectedCommit);
         }
-        const signal = AbortSignal.any([...(callerSignal ? [callerSignal] : []), AbortSignal.timeout(this.limits.requestTimeoutMs)]);
+        const signal = hostedOperationSignal(callerSignal);
         const receipts: PolicyReceipt[] = [];
         let requests = 0, bytes = 0, items = 0, latestRepo: unknown, capability: CapabilityObservation | null = null, before: Collection | null = null;
         let budgetFailure: string | null = null;
@@ -161,7 +161,8 @@ class PolicyReader {
                 throw Error(budgetFailure);
             }
             requests++;
-            const native = this.native(url, request, signal);
+            const requestSignal = requestedSignal && requestedSignal !== signal ? AbortSignal.any([signal, requestedSignal]) : signal;
+            const native = this.native(url, request, requestSignal);
             return { handoff: native.handoff, response: native.response.then(response => {
                     receipts.push({ route: url.pathname + url.search, method: request.method, status: response.status, bodyHash: response.bodyHash, bodyBytes: response.bodyBytes, requestId: response.requestId });
                     bytes += response.bodyBytes;

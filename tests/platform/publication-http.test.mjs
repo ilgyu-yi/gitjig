@@ -119,3 +119,17 @@ test('validated201 hint survives failed detail and recovers by exactGET despite 
 test('observable same-path repository replacement never CONFIRMED on invoke or nohint/knownhint recovery',async()=>{
  for(const options of [{replaceRepoAfterPost:true},{drop:true,replaceRepoOnDetail:true},{detailFailOnce:true,replaceRepoOnDetail:true}]){const f=await fixture(options);try{const c=f.client(),i=input(),p=await c.preparePublication(i,new AbortController().signal),saved=retained(i,p,c),a=await c.invokePreparedPublication(p);assert.equal(a.outcome,'unknown');if(a.creationHint)saved.creationHint=a.creationHint;const lookup=await f.client().reconcilePublication(saved,new AbortController().signal);assert.equal(lookup.outcome,'unknown');assert.equal(f.posts.length,1);}finally{await f.close();}}
 });
+
+test('an expired publication preflight sends nothing', async t => {
+ const f = await fixture();
+ try {
+    const client = f.client();
+    const prepared = await client.preparePublication(input(), new AbortController().signal);
+    const later = performance.now() + 10_001;
+    t.mock.method(performance, 'now', () => later);
+    const attempt = await client.invokePreparedPublication(prepared);
+    assert.equal(attempt.handoff, 'not-started');
+    assert.match(attempt.reason, /preflight/i);
+    assert.equal(f.posts.length, 0);
+ } finally { await f.close(); }
+});

@@ -3,6 +3,14 @@ import https from 'node:https';
 import { createHash } from 'node:crypto';
 import { isUtf8 } from 'node:buffer';
 import { parseUniqueJson } from '../workflow/json.js';
+import { operationalDefaults } from '../app/operational-limits.js';
+
+export function hostedOperationSignal(caller?: AbortSignal): AbortSignal {
+    const deadline = AbortSignal.timeout(operationalDefaults.hostedOperationMs);
+    return caller ? AbortSignal.any([caller, deadline]) : deadline;
+}
+export const hostedPreflightFreshnessMs = 10_000;
+
 export interface ReadLimits {
     requestTimeoutMs: number;
     responseBytes: number;
