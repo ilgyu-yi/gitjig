@@ -31,6 +31,35 @@ function command(f,choices,inputs=[],hooks={}){
  return {shown,notices,run:()=>h.execute('/work '+f.wid,f.cid)};
 }
 
+test('ordinary recovery binds an oversized capture without admitting ambiguous or oversized execution metadata',async t=>{
+ const f=await world(t);
+ const run=f.s.one('SELECT id,data FROM runs WHERE work=?',f.wid);
+ const files=Array.from({length:14000},(_,n)=>({path:'source/'+n+'.ts',sha256:'a'.repeat(64)}));
+ const metadata=JSON.parse(run.data);
+ const raw=JSON.stringify({...metadata,raw:'original input '.repeat(6000),manifest:{files}});
+ const lastPath=files.at(-1).path;
+ assert.ok(Buffer.byteLength(raw.slice(0,raw.indexOf(lastPath)))>1024*1024);
+ const write=value=>f.s.run('UPDATE runs SET data=? WHERE id=?',value,run.id);
+ const inspect=()=>f.c.inspectOrdinaryWorkRecovery(f.wid);
+ write(raw);
+ const original=f.request();
+ assert.equal(inspect().eligible,true);
+ write(raw.replace(lastPath,lastPath.replace('9','X')));
+ assert.equal(inspect().eligible,true);
+ assert.throws(()=>f.c.recoverOrdinaryWorkAdmission(original,()=>{}),/changed/);
+ for(const invalid of [raw.slice(0,-1),raw.slice(0,-1)+',"clea\\u006eup":"removed"}',
+     raw.replace('"path":','"p\\u0061th":"duplicate","path":'),
+     JSON.stringify({...metadata,manifest:{files},historyRef:'/'+ 'x'.repeat(65536)}),
+     JSON.stringify({...metadata,manifest:{files},attainedNative:1})]){
+     write(invalid);
+     assert.equal(inspect().eligible,false);
+ }
+ write(raw);
+ assert.equal(f.c.recoverOrdinaryWorkAdmission(original,()=>{}).workId,f.wid);
+ assert.equal(f.s.one('SELECT data FROM runs WHERE id=?',run.id).data,raw);
+ f.pass();
+});
+
 test('actual ordinary cancellation has explicit same-original admission recovery, then a separate real Pi turn',async t=>{
  const f=await world(t),context=f.c.inspectOrdinaryWorkRecovery(f.wid);assert.equal(context.eligible,true,JSON.stringify(context.holds));
  const work=f.c.inspectWork(f.wid),view=f.c.inspectConversation(f.cid),budgets=f.s.all('SELECT * FROM budgets'),sources=f.s.all('SELECT * FROM sources'),runs=f.s.all('SELECT * FROM runs'),inputs=f.s.all('SELECT * FROM conversation_inputs');
@@ -136,8 +165,9 @@ for(const kind of ['foreign duplicate dependency','pending dependency','unsettle
 
 test('actual source terminal recovers the original admission, preserves draft and has no execution',async t=>{
  const f=await world(t),draft='KEEP 한국어',work=f.c.inspectWork(f.wid),budgets=f.s.all('SELECT * FROM budgets ORDER BY rowid'),runs=f.s.all('SELECT * FROM runs ORDER BY rowid');await f.c.close();const file=path.join(f.root,'ordinary-recovery-ui.json');
- const steps=[{wait:'Model: not selected',send:draft+'\x07t'},{wait:'Setup and next actions',send:'More settings and details\r'},{wait:'More settings and details · current and saved configuration',send:'Work recovery\r'},{wait:'Original work and allowances',send:f.wid+'\r'},{wait:'Work recovery · #',send:'Review original conversation admission\r'},{wait:'Owner reason to recover original conversation admission',send:'Explicit original admission recovery\r'},{wait:'Review exact original conversation admission',send:'\r'},{wait:'Confirm original conversation admission recovery',send:'Recover this original conversation admission\r'},{wait:'More settings and details · current and saved configuration',queries:[{sql:'SELECT state,epoch FROM works WHERE id=?',params:[f.wid],rows:[['ACTIVE',work.epoch+1]]},{sql:'SELECT * FROM budgets ORDER BY rowid',rows:budgets.map(Object.values)},{sql:'SELECT * FROM runs ORDER BY rowid',rows:runs.map(Object.values)}],send:'Return to request\r'},{wait:draft,assertDraft:draft,send:'\x15/quit\x1b\r'}];
- const env={...process.env,HOME:f.root,GITJIG_HOME:f.home,TMPDIR:f.root,PATH:path.dirname(process.execPath),TERM:'xterm-256color',NODE_OPTIONS:'',NODE_PATH:''};delete env.NODE_TEST_CONTEXT;
+ const steps=[{wait:'Model: not selected',send:draft+'\x07t'},{wait:'Setup and next actions',send:'More settings and details\r'},{wait:'More settings and details · current and saved configuration',send:'Work recovery\r'},{wait:'Original work and allowances',send:f.wid+'\r'},{wait:'Work recovery · '+work.state+' · #'+f.wid,send:'Review original conversation admission\r'},{wait:'Owner reason to recover original conversation admission',send:'Explicit original admission recovery\r'},{wait:'Review exact original conversation admission',send:'\r'},{wait:'Confirm original conversation admission recovery',send:'Recover this original conversation admission\r'},{wait:'More settings and details · current and saved configuration',queries:[{sql:'SELECT state,epoch FROM works WHERE id=?',params:[f.wid],rows:[['ACTIVE',work.epoch+1]]},{sql:'SELECT * FROM budgets ORDER BY rowid',rows:budgets.map(Object.values)},{sql:'SELECT * FROM runs ORDER BY rowid',rows:runs.map(Object.values)}],send:'Return to request\r'},{wait:draft,assertDraft:draft,send:'\x15/quit\x1b[27u\r'}];
+ // This transcript follows the English labels, regardless of the runner's locale.
+ const env={...process.env,HOME:f.root,GITJIG_HOME:f.home,TMPDIR:f.root,PATH:path.dirname(process.execPath),TERM:'xterm-256color',LANG:'en_US.UTF-8',LC_ALL:'en_US.UTF-8',NODE_OPTIONS:'',NODE_PATH:''};delete env.NODE_TEST_CONTEXT;
  await fs.writeFile(file,JSON.stringify({command:[process.execPath,'--import','./tests/ui/reopen-no-dispatch.mjs','dist/cli/entry.js','conversation','ui','--conversation',f.cid],env,steps,timeoutSeconds:5,gracefulShutdownSeconds:2,expectedInputs:1,database:path.join(f.home,'state/controller.sqlite'),output:file+'.terminal'}));
  const result=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{env,timeout:7500,maxBuffer:1048576})).stdout);assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);assert.equal(f.calls(),1);f.pass();
 });

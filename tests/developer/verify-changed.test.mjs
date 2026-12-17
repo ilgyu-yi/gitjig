@@ -2,7 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {snapshotCheckoutFixtures, compareCheckoutFixtures} from '../../tools/checkout-fixtures.mjs';
-import {selectChanged,aliasPlan,requirements,missingPrerequisites,feedbackCommands,parseGitPaths,assertCurrentBundle,feedbackBudgetMs} from '../../tools/verify-changed.mjs';
+import {selectChanged,aliasPlan,requirements,missingPrerequisites,feedbackCommands,parseGitPaths,assertCurrentBundle,feedbackBudgetMs,GROUPS} from '../../tools/verify-changed.mjs';
+import {readdirSync} from 'node:fs';
 
 test('novice delivery retains finite model-free source/terminal consumers without engine or paid prerequisites',()=>{
  const plan=aliasPlan('noviceDelivery');assert.deepEqual(requirements(plan),['python']);assert.equal(feedbackBudgetMs(plan),90000);
@@ -513,7 +514,7 @@ test('assignment envelopes and integer operands retain original composed consume
 
 
 test('finite verification and immutable result feedback reaches original consumers with explicit runtime prerequisites',()=>{
- for(const file of ['tests/controller/goal-owner-continuation-context.test.mjs','tests/controller/goal-explicit-wait-resume.test.mjs','src/controller/governed-result.ts','src/controller/conversation-results.ts','src/controller/goal-evidence.ts','tests/controller/governed-result-publication.test.mjs','tests/pi/conversation-result-detail.test.mjs','tests/controller/criteria-refresh-failed-wait.test.mjs']){
+ for(const file of ['tests/controller/goal-owner-continuation-context.test.mjs','tests/controller/goal-explicit-wait-resume.test.mjs','src/controller/governed-detail-format.ts','src/controller/governed-result.ts','src/controller/conversation-results.ts','src/controller/goal-evidence.ts','tests/controller/governed-result-publication.test.mjs','tests/pi/conversation-result-detail.test.mjs','tests/controller/criteria-refresh-failed-wait.test.mjs']){
   const plan=selectChanged([file]);for(const group of ['unit','sdk'])assert.ok(plan.groups.includes(group),file);
   const args=feedbackCommands(plan).filter(c=>c.kind==='focused').flatMap(c=>c.args);
   for(const consumer of ['tests/controller/goal-owner-continuation-context.test.mjs','tests/controller/goal-explicit-wait-resume.test.mjs','tests/controller/governed-result-publication.test.mjs','tests/pi/conversation-result-detail.test.mjs','tests/controller/goal-linked-completion.test.mjs','tests/controller/criteria-refresh-failed-wait.test.mjs'])assert.equal(args.filter(arg=>arg===consumer).length,1);
@@ -886,4 +887,11 @@ test('development episodes and qualified historical BASE retain actual core, par
  for(const file of ['tests/controller/development-allowance.test.mjs','tests/controller/historical-baseline-refresh.test.mjs','tests/workflow/historical-baseline-profile.test.mjs','tests/workflow/criteria-delivery-alias.test.mjs','tests/controller/retained-baseline-reuse.test.mjs','tests/controller/role-input-budget.test.mjs'])assert.ok(files.includes(file));
  const selected=selectChanged(['src/controller/development-allowance.ts']);assert.equal(selected.unknown,false);assert.ok(selected.groups.includes('developmentAllowanceCore'));assert.ok(selected.groups.includes('developmentAllowanceConsumers'));assert.ok(selected.groups.includes('unit'));
  for(const file of ['src/workflow/historical-baseline.ts','tests/controller/historical-baseline-refresh.test.mjs','tests/workflow/historical-baseline-profile.test.mjs']){const plan=selectChanged([file]);assert.equal(plan.unknown,false);assert.ok(plan.groups.includes('developmentAllowanceCore'));}
+});
+test('every Pi and Claude bridge test file is selected by a feedback group',()=>{
+ // A bridge or provider test that no group selects silently stops running.
+ const selected=new Set(Object.values(GROUPS).flatMap(group=>group.tests));
+ const files=readdirSync(new URL('../pi/',import.meta.url)).filter(name=>name.endsWith('.test.mjs')).map(name=>'tests/pi/'+name);
+ assert.ok(files.length>0);
+ assert.deepEqual(files.filter(file=>!selected.has(file)),[]);
 });

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { nativeReadTransport, type ReadLimits, type ReadResponse, type ReadTransport } from './github-transport.js';
+import { hostedOperationSignal, nativeReadTransport, type ReadLimits, type ReadResponse, type ReadTransport } from './github-transport.js';
 export interface CapabilityTarget {
     owner: string;
     repository: string;
@@ -153,7 +153,7 @@ class CapabilityReader {
     private readonly credentialInstanceId = randomUUID();
     constructor(private readonly origin: string, private readonly read: ReadTransport, private readonly timeoutMs: number, private readonly allowShared = false) { }
     private async get(route: string, context: Context, signal: AbortSignal) {
-        const response = await this.read(new URL(route, this.origin), signal);
+        const response = await this.read(new URL(route, this.origin), AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)]));
         context.receipts.push({ route, status: response.status, requestId: response.requestId, bodyHash: response.bodyHash, bodyBytes: response.bodyBytes,
             grantedScopeHeader: header(response, 'x-oauth-scopes'), acceptedScopeHeader: header(response, 'x-accepted-oauth-scopes'), acceptedPermissionHeader: header(response, 'x-accepted-github-permissions') });
         if (response.status !== 200)
@@ -195,7 +195,7 @@ class CapabilityReader {
         const captured = structuredClone(input);
         validate(captured);
         const context: Context = { input: captured, receipts: [], userId: null, scopes: null };
-        signal = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(this.timeoutMs)]);
+        signal = hostedOperationSignal(signal);
         try {
             const sharedAction = captured.action === 'merge-pull-request' || captured.action === 'existing-ref-forward';
             const actual = await this.repositoryTarget(context, signal, this.allowShared && sharedAction);
@@ -229,7 +229,7 @@ class CapabilityReader {
         const ordinary: CapabilityRequest = { expectedUserId: captured.expectedUserId, target: captured.target, action: 'create-comment' };
         validate(ordinary);
         const context: Context = { input: ordinary, receipts: [], userId: null, scopes: null };
-        signal = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(this.timeoutMs)]);
+        signal = hostedOperationSignal(signal);
         const result = (state: CapabilityObservation['state'], conditions: string[]): CapabilityObservation => ({ ...this.result(context, state, conditions, 'existing-ruleset-history-gate/v1'), action: 'repository-ruleset-administration' });
         try {
             const actual = await this.repositoryTarget(context, signal), source = `${captured.target.owner}/${captured.target.repository}`;

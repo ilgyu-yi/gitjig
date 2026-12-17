@@ -1,5 +1,6 @@
 import { createBashToolDefinition, createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition, DEFAULT_MAX_BYTES, type BashOperations, type ToolDefinition, } from "@earendil-works/pi-coding-agent";
 import { resolve } from "node:path";
+import { Type } from "typebox";
 import type { PiProjectOperations } from "./operations.js";
 import { PiArtifacts } from "./host.js";
 import { firstOverlongReadLine } from './read-range.js';
@@ -45,6 +46,12 @@ export function createProjectTools(operations: PiProjectOperations, artifacts: P
     const execution = operations.executionContext && captureProjectExecutionContext(operations.executionContext);
     const checkEnvironment = () => artifacts.assertEnvironment(cwd);
     const bash = createBashToolDefinition(cwd, { operations: projectBash(operations, undefined, checkEnvironment), exposeSessionEnvironment: false });
+    const bashFields = bash.parameters.properties;
+    bash.parameters = Type.With(bash.parameters, {
+        properties: {...bashFields, timeout: Type.With(bashFields.timeout, {
+            description: "Timeout in seconds. Omit to use the project runtime's default command timeout.",
+        })},
+    });
     bash.description = "Execute a shell command in the captured project workspace. Returns bounded standard output and error; large output is retained as a registered tool-output artifact. An optional timeout is in seconds.";
     bash.promptSnippet = "Run shell commands in the captured project workspace using project-relative paths.";
     if (execution) {

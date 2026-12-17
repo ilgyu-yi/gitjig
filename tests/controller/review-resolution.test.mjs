@@ -74,3 +74,14 @@ for (const version of [1, 2, 3]) test(`grammar${version} pending root keeps 74 d
     }
 
 });
+
+test('a decision resolution must be one of the declared strings, not a value that only prints like one', () => {
+    const output = resolution => JSON.stringify({version: 1, summary: 's', findings: [], assessedScope: [],
+        decisions: [{occurrenceId: 'o1', disposition: 'upheld', reason: 'r', witnesses: ['w'], resolution}]});
+    assert.ok(parseRoleOutput(output('repaired'), 'adjudicator').value);
+    for (const malformed of [['repaired'], ['diagnosed'], ['pending'], null, 1]) {
+        const parsed = parseRoleOutput(output(malformed), 'adjudicator');
+        assert.ok(!parsed.value, JSON.stringify(malformed));
+        assert.ok(parsed.issues.some(issue => /Resolution lifecycle requires upheld validity/.test(issue)), JSON.stringify(parsed.issues));
+    }
+});

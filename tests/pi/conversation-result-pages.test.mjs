@@ -11,6 +11,18 @@ const value = { resultId:'exact-result', conversationId:'original-child', workId
 function subject(read=()=>value) { let calls=0; const tool=createCoordinationTools({status:()=>({}),address:()=>({}),assign:()=>({}),acknowledgeInput:()=>({}),result(input){calls++;assert.deepEqual(input,{resultId:'exact-result'});return read();}},()=>{}).find(t=>t.name==='conversation_result'); return {tool,get calls(){return calls}}; }
 const validated=(tool,args)=>validateToolArguments(tool,{type:'toolCall',name:tool.name,id:'original-call',arguments:args});
 const text=result=>{assert.equal(result.content.length,1);const s=result.content[0].text;assert.ok(Buffer.byteLength(s)<=nativeResultBytes);return s};
+test('large summaries only advertise readable detail references and retain v1 extension fields', () => {
+    const sha256 = 'a'.repeat(64);
+    const single = {kind:'governed-work-detail/v1',sha256,bytes:4096,legacy:true};
+    const chunked = {kind:'governed-work-detail/v2',sha256,bytes:16*1024*1024+1,indexSha256:sha256,indexBytes:512};
+    const summary = detailRef => JSON.parse(nativeConversationResult({
+        ...value, result:{...value.result,kind:'governed-work-observation/v1',detailRef},
+    },{resultId:value.resultId})).result;
+    for (const ref of [single,chunked]) assert.deepEqual(summary(ref).detailRef,ref);
+    for (const ref of [{...single,sha256:[sha256]},{...chunked,indexSha256:[sha256]},{...chunked,extra:true}])
+        assert.equal(summary(ref).detailRead,undefined);
+});
+
 test('small legacy result is byte-identical and large summary preserves full blockers and paging identity',()=>{
  const small={resultId:'x',result:{phase:'BLOCKED',blocked:['reason']}};assert.equal(nativeConversationResult(small,{resultId:'x'}),JSON.stringify(small));
  const s=JSON.parse(nativeConversationResult(value,{resultId:'exact-result'}));assert.equal(s.kind,'conversation-result-summary/v1');assert.deepEqual(s.result.blocked,value.result.blocked);assert.equal(s.result.nextAction,value.result.nextAction);assert.equal(s.result.reviewReady,false);assert.equal(s.omitted.blocked,0);assert.equal(s.fullJSON.bytes,Buffer.byteLength(JSON.stringify(value)));assert.equal(s.fullJSON.fingerprint,createHash('sha256').update(JSON.stringify(value)).digest('hex'));

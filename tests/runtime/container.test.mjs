@@ -47,7 +47,7 @@ async function fixture(t, extra = {}) {
 }
 
 test('actual helper, useful test, protected aliases, inherited resources and outside state', {timeout: 30000}, async t => {
-  const f = await fixture(t);
+  const f = await fixture(t, {memoryMiB:512, cpus:1, pidsLimit:128});
   await fs.writeFile(path.join(f.workRoot, '.env'), 'owner-config');
   await fs.mkdir(path.join(f.workRoot, 'settings'));
   await fs.writeFile(path.join(f.workRoot, 'settings', '.env'), 'nested-owner-config');
@@ -82,6 +82,7 @@ test('actual helper, useful test, protected aliases, inherited resources and out
   assert.equal(inspected.HostConfig.NetworkMode, 'none');
   assert.equal(inspected.HostConfig.ReadonlyRootfs, true);
   assert.equal(inspected.HostConfig.Memory, 512 * 1024 * 1024);
+  assert.equal(inspected.HostConfig.MemorySwap, inspected.HostConfig.Memory);
   assert.equal(inspected.HostConfig.NanoCpus, 1000000000);
   assert.equal(inspected.HostConfig.PidsLimit, 128);
   const actual = await scope.execute('cat /proc/self/status /sys/fs/cgroup/memory.max /sys/fs/cgroup/pids.max /sys/fs/cgroup/cpu.max');

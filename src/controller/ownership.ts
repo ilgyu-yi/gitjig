@@ -6,9 +6,11 @@ import { ControllerError } from './types.js';
 /** ROOT-FIRST containment for canonical absolute paths, including filesystem roots. */
 export const inside = (root: string, target: string) => target === root || target.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
 export async function privateDirectory(directory: string, { create = true } = {}) {
+    let created = false;
     if (create) {
         try {
             await fs.mkdir(directory, { mode: 0o700 });
+            created = true;
         }
         catch (e) {
             if ((e as NodeJS.ErrnoException).code !== 'EEXIST')
@@ -27,6 +29,7 @@ export async function privateDirectory(directory: string, { create = true } = {}
     const canonical = await fs.realpath(directory);
     if (canonical !== directory)
         throw new ControllerError('UNOWNED_STATE', `State directory ${directory} is not canonical`, `The resolved path is ${canonical}. Use the canonical path for this directory. For the application home, supply its canonical path with --home; do not substitute an internal state/artifacts directory. Leaf symlinks remain unsupported`);
+    return created ? stat : undefined;
 }
 export async function privateFile(file: string) {
     try {

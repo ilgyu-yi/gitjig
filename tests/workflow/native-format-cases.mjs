@@ -59,7 +59,7 @@ export function nativeRoleFraming(role,bundle,id,turns,carrier,requests){
         value={...value,schema,intent:{...value.intent,schema}};
     }
     if(globalThis.__nativeCapturePolicy)value={...value,intent:{...value.intent,binding:{...value.intent.binding,nativeEvidencePolicy:globalThis.__nativeCapturePolicy}}};
-    globalThis.__nativeFramingCalls?.push({role,id,version:value.intent.version,prompt:value.prompt,systemPrompt:value.systemPrompt,schema:JSON.stringify(value.schema),inputDigest:value.intent.binding.inputDigest});
+    globalThis.__nativeFramingCalls?.push({role,id,hasDiagnosisInput:Object.hasOwn(bundle.context,'diagnosisEligibility'),version:value.intent.version,prompt:value.prompt,systemPrompt:value.systemPrompt,schema:JSON.stringify(value.schema),inputDigest:value.intent.binding.inputDigest});
     return value;
 }`,{mode:0o600});
 registerHooks({resolve(s,c,n){if(s.endsWith('/role-framing.js')&&(c.parentURL?.endsWith('/dist/controller/change-core.js')||c.parentURL?.endsWith('/dist/workflow/adapter.js')))return {url:pathToFileURL(framingShim).href,shortCircuit:true};return n(s,c);}});
@@ -2072,10 +2072,16 @@ for(const carrier of ['formatter/v1','tool-submission/v1','current-default'])for
    assert.equal(globalThis.__nativeRoleCarrier,undefined);
    const frames=globalThis.__nativeFramingCalls.filter(frame=>frame.role===row.role);
    assert.ok(frames.some(frame=>frame.id==='preallocation-estimate'));assert.ok(frames.some(frame=>frame.id===row.id));
+   if(row.role==='adjudicator'){
+    const estimates=frames.filter(frame=>frame.id==='preallocation-estimate');
+    assert.equal(estimates[0].hasDiagnosisInput,false);
+    assert.equal(estimates.at(-1).hasDiagnosisInput,true);
+    assert.ok(frames.filter(frame=>frame.id===row.id).every(frame=>frame.hasDiagnosisInput));
+   }
    for(const frame of frames){
     assert.equal(frame.version,3);
     const expected=structuredClone(intent.schema);
-    if(row.role==='adjudicator'&&frame.id==='preallocation-estimate'){
+    if(row.role==='adjudicator'&&!frame.hasDiagnosisInput){
      // Launch-bound diagnosis operands are captured after the lower-bound
      // preparation estimate. The final SDK schema adds their exact constraint.
      assert.equal(expected.properties.decisions.items.allOf[0].if.properties.resolution.const,'diagnosed');

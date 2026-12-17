@@ -13,6 +13,13 @@ export function unsupportedProjectLinkEntry(entry: unknown): entry is string {
     return typeof entry === 'string' && Buffer.byteLength(entry) <= 4096 && !entry.includes('\0') && !inDependencyTree(entry) &&
         entry.split(path.sep).every(part => part && part !== '.' && part !== '..');
 }
+/**
+ * Capture order: UTF-8 byte order of the relative path, independent of the
+ * process locale. Captures stored before this order used localeCompare and
+ * remain acceptable through sameEffectiveCapture/matchesRetained (change-files.ts).
+ */
+export const pathOrder = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
+export const entryOrder = (a: { path: string }, b: { path: string }) => pathOrder(a.path, b.path);
 export const captureNormalization = 'private-owner-read-write-preserve-file-exec;directories0700';
 export const dependencyLinkNormalization = captureNormalization + ';relative-dependency-links-v1';
 function unsupportedLink(name: string): never {

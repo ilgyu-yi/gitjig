@@ -196,11 +196,19 @@ async function main() { try {
         const originalRequest=request();
         let result;
         if (recovery === 'ui') {
-            const command=(choices,inputs)=>new HostCommands(workCommands({controller,isCurrent:()=>true,choose:async(title,rows)=>{if(title==='Confirm retained context admission recovery')assert.equal(rows[0],'Back without recovery');const selected=choices.shift();return rows.find(row=>row.startsWith(selected??'NO_SELECTION'));},input:async()=>inputs.shift(),show:async(_title,_text,primary)=>{await primary?.run();},notice:()=>{},activate:async()=>assert.fail('Admission recovery cannot navigate')}));
+            const command=(choices,inputs)=>new HostCommands(workCommands({controller,isCurrent:()=>true,choose:async(title,rows)=>{
+                if(title==='Confirm retained context admission recovery')assert.equal(rows[0],'Back without recovery');
+                const selected=choices.shift();
+                assert.ok(rows.includes(selected), `Missing ${selected} in ${title}: ${rows.join(', ')}`);
+                return selected;
+            },input:async()=>inputs.shift(),show:async(_title,_text,primary)=>{await primary?.run();},notice:()=>{},activate:async()=>assert.fail('Admission recovery cannot navigate')}));
+            // The clone is still ACTIVE after root recovery. Its context repair
+            // is in the extended work menu, beside the other original actions.
+            const review=['More work options','Review retained context admission recovery'];
             const before=ledger();
-            await command(['Review retained context admission recovery','Back without recovery','Back to work registry'],['Explicit reason']).execute('/work '+cloneWork,clone.conversationId);assert.equal(ledger(),before);
-            await command(['Review retained context admission recovery','Back to work registry'],[undefined]).execute('/work '+cloneWork,clone.conversationId);assert.equal(ledger(),before);
-            await command(['Review retained context admission recovery','Recover this retained context admission'],['Explicit exact context recovery']).execute('/work '+cloneWork,clone.conversationId);
+            await command([...review,'Back without recovery','Back'],['Explicit reason']).execute('/work '+cloneWork,clone.conversationId);assert.equal(ledger(),before);
+            await command([...review,'Back'],[undefined]).execute('/work '+cloneWork,clone.conversationId);assert.equal(ledger(),before);
+            await command([...review,'Recover this retained context admission'],['Explicit exact context recovery']).execute('/work '+cloneWork,clone.conversationId);
             result={workId:cloneWork,sourceId:JSON.parse(store.one('SELECT data FROM works WHERE id=?',cloneWork).data).contextAdmissionRecoverySource,physicalHistory:'verified',execution:'not dispatched'};
         } else if (recovery === 'concurrent') {
             const results=await Promise.allSettled([controller.recoverContextWorkAdmission(originalRequest,()=>{}),controller.recoverContextWorkAdmission(originalRequest,()=>{})]);

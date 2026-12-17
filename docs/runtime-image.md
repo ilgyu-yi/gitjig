@@ -14,6 +14,8 @@ The distributed `runtime` directory contains a self-contained recipe: `Dockerfil
 
 ## Locate the recipe
 
+Images built with I/O helper version 2 check the opened file or directory before reading, writing, or creating an entry. Rebuild the recipe and select its new immutable image ID to get this behavior in an existing installation. The image label `io.gitjig.runtime.io-version` identifies the helper version.
+
 | Installation | Recipe directory |
 | --- | --- |
 | Global npm installation | Run `npm root --global` with the installation's prefix, then append `/gitjig/runtime`. For a custom prefix, use `npm root --global --prefix /absolute/prefix`. |

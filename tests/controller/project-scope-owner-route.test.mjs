@@ -85,7 +85,8 @@ test('root project transitions retain ordinary history without inventing a manag
         assert.equal(proof.transition.priorWorkId, original);
         assert.equal(JSON.parse(proof.source.origin).kind, 'owner-scope-transition');
         const rows = [];
-        await new HostCommands(readinessCommands({controller: c, accounts, models, isCurrent: () => true,
+        // The asserted label is English copy; pin the interface language instead of inheriting the host locale.
+        await new HostCommands(readinessCommands({controller: c, accounts, models, hostLanguage: 'en', isCurrent: () => true,
             chooseItems: async (_title, items) => {rows.push(...items); return 'return-request';},
             execute: async () => assert.fail('Inspection dispatched an action'),
         })).execute('/ready', cid);

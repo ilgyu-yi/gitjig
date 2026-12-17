@@ -1,4 +1,5 @@
-import {maximumReadBytes, maximumTimerMs} from '../app/operational-limits.js';
+import {maximumReadBytes, maximumTimerMs, operationalDefaults, wholeNumber} from '../app/operational-limits.js';
+import {ScopeStorageMonitor, type WorkspaceLimits} from './scope-storage.js';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -18,6 +19,7 @@ export interface ScopeConfig extends RuntimeProfile {
     inputRoot?: string;
     protectedPaths?: string[];
     readOnlyWork?: boolean;
+    storageLimits?: Partial<WorkspaceLimits>;
 }
 export interface ExecutionResult {
     stdout: string;
@@ -38,6 +40,10 @@ interface RunOptions {
     limit?: number;
 }
 const inside = (p: string, r: string) => p === r || p.startsWith(r + path.sep);
+/** Spellings a protected entry cannot carry through `--mount` (quote, C0/C1 controls, line separators). */
+export const unsupportedProtectedMountSpelling = /["\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+const visibleControls = (value: string) => JSON.stringify(value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g,
+    character => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'))).replace(/\\\\u/g, '\\u');
 const dockerRoute = (directory?: string) => directory ? ['--config', directory] : [];
 async function journalWrite(file: string, value: unknown, exclusive = false) {
     const text = JSON.stringify(value) + '\n';
@@ -215,7 +221,10 @@ type NativeCleanupUnknown = {
 };
 class NativeCleanupError extends Error {
     readonly checkpoint: NativeCleanupUnknown;
-    constructor(pid: number | undefined) { super(`Native process cleanup unconfirmed; inspect original process group ${pid ?? 'not-started'} and inherited native helpers`); this.checkpoint = { version: 1, processGroup: pid ?? null, reason: this.message }; }
+    constructor(pid: number | undefined, cause?: Error) {
+        super(`Native process cleanup unconfirmed; inspect original process group ${pid ?? 'not-started'} and inherited native helpers`, { cause });
+        this.checkpoint = { version: 1, processGroup: pid ?? null, reason: this.message };
+    }
 }
 type FailedExecutableStart = NodeJS.ErrnoException & { path?: string; spawnargs?: unknown };
 const abortedExecution = (): ExecutionResult => ({ stdout: '', stderr: 'aborted', exitCode: 130, termination: 'aborted' });
@@ -245,6 +254,7 @@ async function processRun(binary: string, args: string[], options: RunOptions = 
         const child = spawn(binary, args, { shell: false, detached: true, stdio: ['pipe', 'pipe', 'pipe'], env: dockerEnvironment(args) });
         const out: Buffer[] = [], err: Buffer[] = [];
         let total = 0, closed = false, finished = false, exitCode: number | null = null, failure: Error | undefined, termination: ExecutionResult['termination'];
+        let signalFailure: Error | undefined;
         let spawnObserved = false, pidObserved = child.pid !== undefined, startFailure: FailedExecutableStart | undefined;
         let cleanup: ReturnType<typeof setTimeout> | undefined, poll: ReturnType<typeof setInterval> | undefined;
         const gone = () => { pidObserved ||= child.pid !== undefined; if (!child.pid)
@@ -260,8 +270,10 @@ async function processRun(binary: string, args: string[], options: RunOptions = 
                 process.kill(-child.pid, 'SIGKILL');
             }
             catch (error) {
+                // A failed signal describes the attempt. The close event and
+                // group observation determine whether cleanup actually settled.
                 if ((error as NodeJS.ErrnoException).code !== 'ESRCH')
-                    failure ??= error as Error;
+                    signalFailure ??= error as Error;
             } };
         const detach = () => { clearTimeout(timer); clearTimeout(cleanup); clearInterval(poll); options.signal?.removeEventListener('abort', abort); };
         const finish = () => {
@@ -289,7 +301,8 @@ async function processRun(binary: string, args: string[], options: RunOptions = 
                 return;
             poll = setInterval(finish, 20);
             cleanup = setTimeout(() => {
-                kill();
+                if (!gone())
+                    kill();
                 finish();
                 if (finished)
                     return;
@@ -299,7 +312,7 @@ async function processRun(binary: string, args: string[], options: RunOptions = 
                 child.stdout.destroy();
                 child.stderr.destroy();
                 child.unref();
-                reject(new NativeCleanupError(child.pid));
+                reject(new NativeCleanupError(child.pid, signalFailure));
             }, 2000);
         };
         const stop = (why: NonNullable<ExecutionResult['termination']> | Error) => {
@@ -309,8 +322,10 @@ async function processRun(binary: string, args: string[], options: RunOptions = 
                 failure ??= why;
             else
                 termination ??= why;
-            kill();
-            boundCleanup();
+            if (!cleanup) {
+                kill();
+                boundCleanup();
+            }
             finish();
         };
         const timer = setTimeout(() => stop('timeout'), timeout), abort = () => stop('aborted');
@@ -353,7 +368,26 @@ export class ContainerScope {
     private closed = false;
     private closing: Promise<CleanupResult> | undefined;
     private nativeCleanupUnknown: NativeCleanupUnknown | undefined;
-    constructor(private config: ScopeConfig, id: string, private nonce: string, private journal: string, private creationBinding?: CreationBinding, executionContext?: ProjectExecutionContext) {
+    private monitor?: ScopeStorageMonitor;
+    private readonly storageFailure = new AbortController();
+    get storageSignal() { return this.storageFailure.signal; }
+    async startStorageMonitor() {
+        if (this.closed || this.monitor) throw Error('Scope storage monitor already started or closed');
+        const limits = this.config.readOnlyWork ? undefined : {
+            maxEntries: this.config.storageLimits?.maxEntries ?? operationalDefaults.captureEntries,
+            maxBytes: this.config.storageLimits?.maxBytes ?? operationalDefaults.captureBytes,
+        };
+        this.monitor = new ScopeStorageMonitor(this.workspaceRoot, limits, operationalDefaults.scopeFreeDiskBytes, error => {
+            this.storageFailure.abort(error);
+            void this.close().catch(() => {}); // The scope owner joins this same cleanup.
+        });
+        try { await this.monitor.start(this.config.signal); }
+        catch (error) {
+            if (!this.config.signal?.aborted) this.storageFailure.abort(error);
+            throw error;
+        }
+    }
+    constructor(private config: ScopeConfig, id: string, private nonce: string, private journal: string, private creationBinding?: CreationBinding, executionContext?: ProjectExecutionContext, private previousStorageFailure?: string) {
         this.workspaceRoot = config.workRoot; this.containerId = id;
         if (executionContext) this.executionContext = captureProjectExecutionContext(executionContext);
     }
@@ -379,7 +413,17 @@ export class ContainerScope {
             }
         }
     }
-    private async record(state: string, reason?: string) { await journalWrite(this.journal, { version: 1, context: this.config.dockerContext, ...(this.config.dockerConfigDirectory ? { dockerConfigDirectory: this.config.dockerConfigDirectory } : {}), id: this.containerId, nonce: this.nonce, workId: this.config.workId, runId: this.config.runId, state, reason, ...(this.nativeCleanupUnknown ? { nativeCleanupUnknown: this.nativeCleanupUnknown } : {}), ...(this.creationBinding ? { creationBinding: this.creationBinding } : {}) }); }
+    private async record(state: string, reason?: string) {
+        const storageFailure = this.storageSignal.aborted ? String(this.storageSignal.reason) : this.previousStorageFailure;
+        await journalWrite(this.journal, {
+            version: 1, context: this.config.dockerContext,
+            ...(this.config.dockerConfigDirectory ? {dockerConfigDirectory: this.config.dockerConfigDirectory} : {}),
+            id: this.containerId, nonce: this.nonce, workId: this.config.workId, runId: this.config.runId, state, reason,
+            ...(storageFailure ? {storageFailure} : {}),
+            ...(this.nativeCleanupUnknown ? {nativeCleanupUnknown: this.nativeCleanupUnknown} : {}),
+            ...(this.creationBinding ? {creationBinding: this.creationBinding} : {}),
+        });
+    }
     private async inspect(signal?: AbortSignal) {
         const result = await this.docker(['inspect', this.containerId], signal ? { signal } : {});
         if (result.termination === 'aborted')
@@ -394,14 +438,23 @@ export class ContainerScope {
     }
     validatePath(value: string): string { const p = path.resolve(value.startsWith('/work/') || value === '/work' ? path.join(this.workspaceRoot, path.relative('/work', value)) : path.isAbsolute(value) ? value : path.join(this.workspaceRoot, value)); if (!inside(p, this.workspaceRoot))
         throw new Error('path outside workspace'); return p; }
-    private mapped(value: string) { if (value === '/input' || value.startsWith('/input/') || value === '/scratch' || value.startsWith('/scratch/'))
-        return path.resolve(value); return '/work' + path.relative(this.workspaceRoot, this.validatePath(value)).split(path.sep).map(p => p ? '/' + p : '').join(''); }
+    private mapped(value: string) {
+        for (const root of ['/input', '/scratch']) {
+            if (!inside(value, root)) continue;
+            const target = path.resolve(value);
+            if (!inside(target, root)) throw new Error('path outside declared scope root');
+            return target;
+        }
+        const relative = path.relative(this.workspaceRoot, this.validatePath(value));
+        return path.posix.join('/work', ...relative.split(path.sep));
+    }
     async execute(command: string, options: {
         cwd?: string;
         timeoutMs?: number;
         signal?: AbortSignal;
         onData?: (data: Buffer) => void;
     } = {}): Promise<ExecutionResult> {
+        this.storageSignal.throwIfAborted();
         if (this.closed)
             throw new Error('scope is not reusable');
         // Reject and capture caller-controlled arguments before inspection. A
@@ -416,23 +469,28 @@ export class ContainerScope {
         const args = ['exec', '--env', 'GIT_OPTIONAL_LOCKS=0',
             '--env', 'GIT_CONFIG_COUNT=1', '--env', 'GIT_CONFIG_KEY_0=diff.autoRefreshIndex', '--env', 'GIT_CONFIG_VALUE_0=false',
             '--workdir', this.mapped(options.cwd ?? this.workspaceRoot), this.containerId, '/bin/bash', '-lc', command];
-        if (options.signal)
-            opts.signal = options.signal;
+        opts.signal = options.signal ? AbortSignal.any([options.signal, this.storageSignal]) : this.storageSignal;
         if (options.onData)
             opts.onData = options.onData;
         const signal = opts.signal;
-        if (signal?.aborted)
+        if (signal?.aborted) {
+            this.storageSignal.throwIfAborted();
             return abortedExecution();
+        }
         try {
             await this.inspect(signal);
         }
         catch (error) {
-            if (signal?.aborted && error === signal.reason)
+            if (signal?.aborted && error === signal.reason) {
+                this.storageSignal.throwIfAborted();
                 return abortedExecution();
+            }
             throw error;
         }
-        if (signal?.aborted)
+        if (signal?.aborted) {
+            this.storageSignal.throwIfAborted();
             return abortedExecution();
+        }
         if (this.closed)
             throw new Error('scope is not reusable');
         let result: ExecutionResult;
@@ -455,6 +513,7 @@ export class ContainerScope {
             const cleanup = await this.close();
             result.stderr += `\nscope ${cleanup.state}: ${result.termination}`;
         }
+        this.storageSignal.throwIfAborted();
         return result;
     }
     async exec(command: string, cwd: string, options: {
@@ -480,6 +539,8 @@ export class ContainerScope {
         return { exitCode: (await this.execute(command, opts)).exitCode };
     }
     private async io(request: Record<string, unknown>, signal?: AbortSignal, limit = 2 * 1024 * 1024) {
+        signal = signal ? AbortSignal.any([signal, this.storageSignal]) : this.storageSignal;
+        signal.throwIfAborted();
         if (this.closed)
             throw new Error('scope is not reusable');
         signal?.throwIfAborted();
@@ -493,6 +554,7 @@ export class ContainerScope {
         const r = await this.docker(['exec', '-i', this.containerId, '/usr/local/bin/node', '/opt/gitjig/io-helper.mjs'], opts);
         if (r.termination) {
             await this.close();
+            this.storageSignal.throwIfAborted();
             throw new Error(`I/O ${r.termination}`);
         }
         let response;
@@ -516,7 +578,7 @@ export class ContainerScope {
     async mkdir(file: string, signal?: AbortSignal) { await this.io({ op: 'mkdir', path: this.mapped(file) }, signal); }
     close(): Promise<CleanupResult> {
         this.closed = true;
-        this.closing ??= this.cleanup();
+        this.closing ??= this.monitor ? this.monitor.stop().then(() => this.cleanup()) : this.cleanup();
         // A later in-flight native failure must also override an earlier cached
         // positive container removal; callers cannot use it as clean settlement.
         return this.closing.then(result => this.nativeCleanupUnknown ?
@@ -552,7 +614,7 @@ export class ContainerScope {
                 await this.record('quarantined', reason);
                 return { state: 'quarantined', containerId: this.containerId, reason };
             }
-            await this.record('removed');
+            await this.record('removed', this.storageSignal.aborted ? String(this.storageSignal.reason) : undefined);
             return { state: 'removed', containerId: this.containerId };
         }
         catch (error) {
@@ -575,9 +637,13 @@ export class RuntimeHelperUnavailableError extends Error {
  * the original journal/reconciliation requirements, including partial writes.
  */
 export async function createScope(config: ScopeConfig, onCreationJournalAttempt?: () => void): Promise<ContainerScope> {
-    config = { ...config, ...(config.protectedPaths === undefined ? {} : { protectedPaths: [...config.protectedPaths] }) };
+    config = { ...config, ...(config.storageLimits ? {storageLimits: {...config.storageLimits}} : {}), ...(config.protectedPaths === undefined ? {} : { protectedPaths: [...config.protectedPaths] }) };
     if (config.signal?.aborted)
         throw new Error('scope creation aborted');
+    const storage = config.storageLimits;
+    if (storage && ((storage.maxEntries !== undefined && !wholeNumber(storage.maxEntries)) ||
+        (storage.maxBytes !== undefined && !wholeNumber(storage.maxBytes))))
+        throw Error('Invalid writable staging limits');
     const { profile, limits } = await resolveRuntimeProfile(config);
     config = profile;
     const dockerBinary = config.dockerBinary;
@@ -601,6 +667,15 @@ export async function createScope(config: ScopeConfig, onCreationJournalAttempt?
     if (inputRoot && (inside(stateRoot, inputRoot) || inside(inputRoot, stateRoot) || inside(inputRoot, workRoot) || inside(workRoot, inputRoot)))
         throw new Error('input, work and state roots must be disjoint');
     const { uid, gid, memoryMiB: memory, cpus, pidsLimit: pids, scratchMiB: scratch } = limits;
+    // Native Linux preserves host ownership. Check that the container user can
+    // traverse the private staging directories before starting the scope.
+    if (process.platform === 'linux') {
+        for (const root of [workRoot, ...(inputRoot ? [inputRoot] : [])]) {
+            const owner = await fs.stat(root);
+            if (owner.uid !== uid)
+                throw new Error(`The container user ${uid}:${gid} cannot read the private work directory owned by ${owner.uid}:${owner.gid}. Set the runtime uid/gid to ${owner.uid}:${owner.gid} in the runtime settings.`);
+        }
+    }
     // A bind carries existing socket/device inodes too: network-none alone does not
     // prevent an AF_UNIX relay through an ordinary project directory.
     async function validateBindTree(root: string): Promise<void> {
@@ -641,6 +716,10 @@ export async function createScope(config: ScopeConfig, onCreationJournalAttempt?
         throw new Error('protected special file unsupported'); for (const child of await fs.readdir(target))
         await validateProtected(path.join(target, child), root); }
     for (const name of config.protectedPaths ?? []) {
+        // Docker reads --mount as CSV: a quote or control character in a protected entry changes the
+        // fields. Older records may hold one; refuse the scope instead of mounting something else.
+        if (unsupportedProtectedMountSpelling.test(name))
+            throw new Error(`PROTECTED_PATH_UNSUPPORTED: the stored protected path ${visibleControls(name)} contains a quote or control character that a read-only mount cannot carry. Reconfigure project protection: protect its parent directory or rename the entry.`);
         const lexical = path.resolve(workRoot, name);
         if (!inside(lexical, workRoot) || lexical === workRoot)
             throw new Error('invalid protected path');
@@ -694,7 +773,7 @@ export async function createScope(config: ScopeConfig, onCreationJournalAttempt?
     }
     let created: ExecutionResult;
     try {
-        created = await docker(['create', '--name', name, '--label', `gitjig.scope=${nonce}`, '--label', `gitjig.work=${config.workId}`, '--label', `gitjig.run=${config.runId}`, '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--pids-limit', String(pids), '--memory', `${memory}m`, '--cpus', String(cpus), '--user', `${uid}:${gid}`, '--tmpfs', `/scratch:rw,nosuid,nodev,size=${scratch}m,mode=1777`, '--tmpfs', `/tmp:rw,nosuid,nodev,size=${scratch}m,mode=1777`, ...mounts, '--workdir', '/work', '--entrypoint', '/usr/local/bin/node', config.image, '-e', "process.on('SIGTERM',()=>process.exit(0));setInterval(()=>{},1000)"]);
+        created = await docker(['create', '--name', name, '--label', `gitjig.scope=${nonce}`, '--label', `gitjig.work=${config.workId}`, '--label', `gitjig.run=${config.runId}`, '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--pids-limit', String(pids), '--memory', `${memory}m`, '--memory-swap', `${memory}m`, '--cpus', String(cpus), '--user', `${uid}:${gid}`, '--tmpfs', `/scratch:rw,nosuid,nodev,size=${scratch}m,mode=1777`, '--tmpfs', `/tmp:rw,nosuid,nodev,size=${scratch}m,mode=1777`, ...mounts, '--workdir', '/work', '--entrypoint', '/usr/local/bin/node', config.image, '-e', "process.on('SIGTERM',()=>process.exit(0));setInterval(()=>{},1000)"]);
     }
     catch (error) {
         if (error instanceof NativeExecutableNotStartedError) {
@@ -761,6 +840,8 @@ export async function createScope(config: ScopeConfig, onCreationJournalAttempt?
             throw new RuntimeHelperUnavailableError(error);
         }
         config.signal?.throwIfAborted();
+        await scope.startStorageMonitor();
+        config.signal?.throwIfAborted();
     }
     catch (error) {
         await scope.retainNativeCleanup(error);
@@ -813,5 +894,5 @@ export async function reconcileScope(journal: string, dockerBinary: string, dock
     const item = JSON.parse(inspected.stdout)[0];
     if (saved.id && item?.Id !== saved.id || item?.Config?.Labels?.['gitjig.scope'] !== saved.nonce || item?.Config?.Labels?.['gitjig.work'] !== saved.workId || item?.Config?.Labels?.['gitjig.run'] !== saved.runId)
         throw new Error('retained scope ownership mismatch');
-    return new ContainerScope({ dockerContext: saved.context, dockerBinary, ...(dockerConfigDirectory ? { dockerConfigDirectory } : {}), image: item.Image, workRoot: '/unavailable', stateRoot: path.dirname(journal), workId: saved.workId, runId: saved.runId }, item.Id, saved.nonce, journal, binding).close();
+    return new ContainerScope({ dockerContext: saved.context, dockerBinary, ...(dockerConfigDirectory ? { dockerConfigDirectory } : {}), image: item.Image, workRoot: '/unavailable', stateRoot: path.dirname(journal), workId: saved.workId, runId: saved.runId }, item.Id, saved.nonce, journal, binding, undefined, typeof saved.storageFailure === 'string' ? saved.storageFailure : undefined).close();
 }

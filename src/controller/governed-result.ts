@@ -6,25 +6,9 @@ import { recordedResultSummary } from './change-result.js';
 import type { ChangeResultView } from './change-types.js';
 import { parseUniqueJson } from '../workflow/json.js';
 import { maximumTextBytes, operationalDefaults } from '../app/operational-limits.js';
-
-export const governedDetailBytes = 16 * 1024 * 1024;
-export const governedChunkBytes = 1024 * 1024;
-// Reader format bounds are independent of today's owner-selected write limit.
-export const governedChunkedDetailBytes = 2 ** 31 - 2;
-export const governedIndexBytes = 1024 * 1024;
-interface SingleDetailReference {
-    kind: 'governed-work-detail/v1';
-    sha256: string;
-    bytes: number;
-}
-interface ChunkedDetailReference {
-    kind: 'governed-work-detail/v2';
-    sha256: string;
-    bytes: number;
-    indexSha256: string;
-    indexBytes: number;
-}
-export type GovernedDetailReference = SingleDetailReference | ChunkedDetailReference;
+import { governedDetailBytes, governedChunkBytes, governedIndexBytes, governedPageBytes, isDetailHash,
+    isGovernedDetailReference, type GovernedDetailReference, type SingleDetailReference, type ChunkedDetailReference } from './governed-detail-format.js';
+export { governedDetailBytes, governedChunkBytes, governedChunkedDetailBytes, governedIndexBytes, type GovernedDetailReference } from './governed-detail-format.js';
 interface ArtifactReference { sha256: string; bytes: number; name: string }
 interface DetailArtifact { reference: ArtifactReference; content: Buffer }
 interface ObservationIdentity { workId: string; epoch: number; phase: string; reviewReady: boolean }
@@ -49,16 +33,11 @@ async function rootIdentity(home: string) {
     return `${stat.dev}:${stat.ino}`;
 }
 const exact = (value: Record<string, any>, keys: string[]) => Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value,key));
-const validHash = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value);
 function reference(value: unknown): GovernedDetailReference {
     const ref = object(value);
-    if (!validHash(ref.sha256) || !Number.isSafeInteger(ref.bytes) || ref.bytes < 1 ||
-        !(ref.kind === 'governed-work-detail/v1' && ref.bytes <= governedDetailBytes ||
-          ref.kind === 'governed-work-detail/v2' && exact(ref,['kind','sha256','bytes','indexSha256','indexBytes']) &&
-          ref.bytes > governedDetailBytes && ref.bytes <= governedChunkedDetailBytes && validHash(ref.indexSha256) &&
-          Number.isSafeInteger(ref.indexBytes) && ref.indexBytes > 0 && ref.indexBytes <= governedIndexBytes))
+    if (!isGovernedDetailReference(ref))
         throw Error('Governed detail reference unavailable');
-    return ref as GovernedDetailReference;
+    return ref;
 }
 const singleArtifact = (ref: SingleDetailReference): ArtifactReference => ({...ref,name:'governed-detail-' + ref.sha256 + '.json'});
 const indexArtifact = (ref: ChunkedDetailReference): ArtifactReference => ({sha256:ref.indexSha256,bytes:ref.indexBytes,name:'governed-detail-index-' + ref.indexSha256 + '.json'});
@@ -113,7 +92,7 @@ async function readIndex(home: string, ref: ChunkedDetailReference, check: () =>
     for (let i=0;i<index.chunks.length;i++) {
         const chunk = object(index.chunks[i]);
         const expected = Math.min(governedChunkBytes,ref.bytes-total);
-        if (!exact(chunk,['sha256','bytes']) || !validHash(chunk.sha256) || chunk.bytes !== expected)
+        if (!exact(chunk,['sha256','bytes']) || !isDetailHash(chunk.sha256) || chunk.bytes !== expected)
             throw Error('Governed detail chunk roster unavailable');
         total += chunk.bytes;
     }
@@ -160,7 +139,7 @@ export async function readGovernedDetailWindow(home: string, value: unknown, cur
     const index = await readIndex(home,ref,check,root), ordinal = Math.floor(cursor/governedChunkBytes);
     const first = await readArtifact(home,chunkArtifact(index.chunks[ordinal]!),check,root);
     const offset = cursor-ordinal*governedChunkBytes;
-    const bytes = offset+4096 >= first.length && ordinal+1 < index.chunks.length
+    const bytes = offset + governedPageBytes >= first.length && ordinal+1 < index.chunks.length
         ? Buffer.concat([first,await readArtifact(home,chunkArtifact(index.chunks[ordinal+1]!),check,root)]) : first;
     if (await rootIdentity(home) !== root) throw Error('Governed detail artifact root changed');check();
     return {identity:index.identity,bytes,offset};
@@ -191,6 +170,20 @@ function encodeDetailArchive(content: Buffer, subject: ObservationIdentity): {de
     return { detailRef, artifacts };
 }
 
+// Entries come from the decoded JSON snapshot. Removing one saves its encoded
+// bytes and a separator, while the decimal omission count may gain a digit.
+function trimObservationList(entries: unknown[], excessBytes: number): number {
+    let removed = 0;
+    while (entries.length > 0 && excessBytes > 0) {
+        const last = entries.pop();
+        excessBytes -= Buffer.byteLength(JSON.stringify(last)) + (entries.length > 0 ? 1 : 0);
+        const previousDigits = String(removed).length;
+        removed++;
+        excessBytes += String(removed).length - previousDigits;
+    }
+    return removed;
+}
+
 function compactObservation(full: Record<string, any>, subject: ObservationIdentity, detailRef: GovernedDetailReference) {
     const compact = {
         kind: 'governed-work-observation/v1', ...subject,
@@ -215,21 +208,21 @@ function compactObservation(full: Record<string, any>, subject: ObservationIdent
         detailRead: {detail: detailRef.kind, fingerprint: detailRef.sha256, cursor: 0},
         detailInstruction: 'Use recordedResult for the recorded outcome. If a specific necessary fact is missing, read exact detail with this resultId and detailRead. Leave unestablished facts open.',
     };
-    const oversized = () => Buffer.byteLength(JSON.stringify(compact)) > 8 * 1024;
-    if (oversized() && Buffer.byteLength(JSON.stringify(compact.nextAction)) > 1024) {compact.nextAction = null; compact.omitted.nextAction = 1;}
+    const excessBytes = () => Buffer.byteLength(JSON.stringify(compact)) - 8 * 1024;
+    if (excessBytes() <= 0) return compact;
+    if (Buffer.byteLength(JSON.stringify(compact.nextAction)) > 1024) {compact.nextAction = null; compact.omitted.nextAction = 1;}
     const optionalEntries = [
         ['blocked', compact.blocked],
         ['checkIds', compact.selectedEvidence.checkIds],
         ['reviewLaunchIds', compact.selectedEvidence.reviewLaunchIds],
     ] as const;
     for (const [key, entries] of optionalEntries) {
-        while (oversized() && entries.length) {
-            entries.pop();
-            compact.omitted[key]++;
-        }
+        const excess = excessBytes();
+        if (excess <= 0) return compact;
+        compact.omitted[key] = trimObservationList(entries, excess);
     }
-    if (oversized()) {compact.nextAction = null; compact.omitted.nextAction = 1;}
-    if (oversized()) throw Error('Compact governed identity envelope unavailable');
+    if (excessBytes() > 0) {compact.nextAction = null; compact.omitted.nextAction = 1;}
+    if (excessBytes() > 0) throw Error('Compact governed identity envelope unavailable');
     return compact;
 }
 

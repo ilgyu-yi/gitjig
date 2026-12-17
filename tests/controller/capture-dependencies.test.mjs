@@ -219,6 +219,9 @@ test('actual new-output chmod failure rejects capture and closes both original f
     await fs.mkdir(source, { mode: 0o700 });
     await fs.writeFile(path.join(source, 'run.sh'), '#!/bin/sh\nexit 0\n');
     await fs.chmod(path.join(source, 'run.sh'), 0o755);
+    // A caller-owned target survives a failed freeze, so the test can inspect
+    // the rejected output as well as the two original descriptor close events.
+    await fs.mkdir(target, { mode: 0o700 });
     await fs.writeFile(log, '', { mode: 0o600 });
     await fs.writeFile(preload, `
         import fs from 'node:fs/promises';

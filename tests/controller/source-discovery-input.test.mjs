@@ -23,3 +23,15 @@ test('large captured source collection packs optional seeds but preserves mandat
   await assert.rejects(sources(version,'base',['large.txt'],true),/exceeds1MiB/);
  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
+test('optional seed in another text encoding is skipped; a mandatory one is refused as non-text',async()=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'source-discovery-encoding-'));
+ try{
+  // EUC-KR bytes for Korean text: not valid UTF-8 and without a NUL byte.
+  const legacy=Buffer.from([0xc7,0xd1,0xb1,0xdb,0x0a]),plain=Buffer.from('plain text\n');
+  await fs.writeFile(path.join(root,'legacy.txt'),legacy);await fs.writeFile(path.join(root,'plain.txt'),plain);
+  const version={id:'B1',artifact:root,hash:'fixture',data:{manifest:{files:[
+   {path:'legacy.txt',sha256:hash(legacy),size:legacy.length},{path:'plain.txt',sha256:hash(plain),size:plain.length}]}}};
+  assert.deepEqual((await sources(version,'base')).map(s=>s.path),['plain.txt']);
+  await assert.rejects(sources(version,'base',['legacy.txt'],true),/binary review source unsupported/);
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});

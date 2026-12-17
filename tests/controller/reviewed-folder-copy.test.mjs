@@ -29,6 +29,13 @@ for(const kind of ['existing','source','home','symlink-parent','dot-segment'])te
  await assert.rejects(f.c.prepareReviewedFolderCopy({workId:f.workId,destination}));assert.deepEqual(f.c.listReviewedFolderCopies(f.workId),[]);
  if(kind==='existing')assert.deepEqual(await fs.readdir(destination),[]);else await absent(destination);f.pass();
 });
+test('a differently cased spelling of a registered project folder is still inside that project',async t=>{
+ const f=await folderCopyWorld(t),variant=path.join(path.dirname(f.source),path.basename(f.source).toUpperCase());
+ const sameFolder=variant!==f.source&&await fs.stat(variant).then(async stat=>stat.ino===(await fs.stat(f.source)).ino,()=>false);
+ if(!sameFolder){f.pass();t.skip('This volume distinguishes case, so the variant names another folder');return;}
+ await assert.rejects(f.c.prepareReviewedFolderCopy({workId:f.workId,destination:path.join(variant,'copy')}),/separate from/);
+ await absent(path.join(f.source,'copy'));assert.deepEqual(f.c.listReviewedFolderCopies(f.workId),[]);f.pass();
+});
 test('Git administration is explicitly refused without a partial payload',async t=>{
  const f=await folderCopyWorld(t,{git:true});await assert.rejects(prepare(f),/Nothing was omitted/);await absent(f.destination);f.pass();
 });

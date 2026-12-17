@@ -68,9 +68,9 @@ test('invalid shell arguments preserve the owned scope; dispatched timeout still
     const f = await fixture(t), scope = await f.start();
     const host = await initializePiHost({stateRoot: f.stateRoot, artifactRoot: f.artifactRoot});
     const bash = createProjectTools(scope, new PiArtifacts(host, 1024 * 1024), 1024 * 1024).find(tool => tool.name === 'bash');
-    await assert.rejects(bash.execute('invalid-seconds', {command: 'echo MUST_NOT_RUN', timeout: 5000}), /timeout/);
+    await assert.rejects(bash.execute('invalid-seconds', {command: 'echo MUST_NOT_RUN', timeout: 2_147_483.648}), /timeout/i);
     assert.match((await scope.execute('printf RECOVERED')).stdout, /RECOVERED/);
-    for (const options of [{timeoutMs: 0}, {timeoutMs: Infinity}, {timeoutMs: 3600001}, {cwd: '/outside-project'}]) {
+    for (const options of [{timeoutMs: 0}, {timeoutMs: Infinity}, {timeoutMs: 2_147_483_648}, {cwd: '/outside-project'}]) {
         await assert.rejects(scope.execute('echo MUST_NOT_RUN', options), /timeout|outside workspace/);
         assert.equal((await scope.execute('printf STILL_USABLE')).stdout, 'STILL_USABLE');
     }

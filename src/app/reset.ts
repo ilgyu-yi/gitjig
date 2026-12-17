@@ -437,6 +437,46 @@ async function finishRoots(home: string, p: RootPlan) {
     await syncDirectory(home);
     return { scope: p.scope, backup, reset: true, nextAction: 'Launch gitjig again to configure the fresh active data. Original data remains in the private backup.' + (p.scope === 'all' && (p.format === 3 || p.format === 4) ? ' This historical reset did not include owned effects data; review a new all-data reset to include it.' : '') };
 }
+const permissionDenied = (error: unknown) => ['EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException)?.code ?? '');
+/**
+ * Remove an owned, identity-checked staging tree. A read-only directory below the root (Go module
+ * caches, read-only fixtures) makes rm fail with EACCES; add owner permission to such directories
+ * through a no-follow descriptor and retry once. The root's mode is never changed: it is part of
+ * the recorded staging identity. An entry this cannot repair is named with the manual step.
+ */
+export async function removeOwnedTree(root: string): Promise<void> {
+    try { await fs.rm(root, { recursive: true }); return; }
+    catch (error) { if (!permissionDenied(error)) throw error; }
+    const uid = process.getuid?.();
+    const refuse = (entry: string, reason: string): never => {
+        throw Error(`Reset could not remove ${JSON.stringify(entry)} (${reason}). Remove the directory ${JSON.stringify(root)} manually, ` +
+            'for example with chmod -R u+w and rm -rf, then run the same reset recovery again. No new reset can start until this pending one finishes.');
+    };
+    async function repair(directory: string): Promise<void> {
+        for (const name of await fs.readdir(directory)) {
+            const entry = path.join(directory, name), info = await fs.lstat(entry);
+            if (!info.isDirectory()) continue;
+            if (info.uid !== uid) refuse(entry, 'owned by another user');
+            if ((info.mode & 0o700) !== 0o700) {
+                let handle;
+                try { handle = await fs.open(entry, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY); }
+                catch { refuse(entry, 'directory cannot be opened by its owner'); }
+                try {
+                    const opened = await handle!.stat();
+                    if (!opened.isDirectory() || opened.dev !== info.dev || opened.ino !== info.ino) refuse(entry, 'changed during removal');
+                    try { await handle!.chmod((opened.mode & 0o7777) | 0o700); } catch { refuse(entry, 'permission cannot be changed, for example an immutable flag'); }
+                } finally { await handle!.close(); }
+            }
+            await repair(entry);
+        }
+    }
+    await repair(root);
+    try { await fs.rm(root, { recursive: true }); }
+    catch (error) {
+        if (!permissionDenied(error)) throw error;
+        refuse((error as NodeJS.ErrnoException).path ?? root, 'permission denied, for example an immutable file or a read-only staging root');
+    }
+}
 /** Deletion intent is durable before rm; absence is accepted only in this phase. */
 async function finishPermanentReset(home: string, p: RootPlan) {
     if (p.format !== 4 && p.format !== 5 || p.disposition !== 'delete' || p.phase !== 'deleting')
@@ -449,7 +489,7 @@ async function finishPermanentReset(home: string, p: RootPlan) {
     if (await exists(staging)) {
         if (digest(await resetRootIdentity(staging)) !== digest(p.stagingIdentity))
             throw Error('Reset deletion staging changed; retain the pending reset');
-        await fs.rm(staging, { recursive: true });
+        await removeOwnedTree(staging);
         await syncDirectory(parent);
     }
     await assertRootContext(home, p);

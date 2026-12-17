@@ -85,7 +85,7 @@ export class SourceSnapshotActions {
         const cleanup = s.one(`SELECT 1 AS present FROM runs WHERE work=? AND id!=? AND (phase NOT IN ('SETTLED','INTERRUPTED') OR reservation NOT IN ('consumed','released') OR NOT CASE WHEN length(CAST(data AS BLOB))<=1048576 AND json_valid(data) THEN COALESCE(json_extract(data,'$.cleanup') IN ('removed','not-allocated','unbound','confirmed'),0) ELSE 0 END) LIMIT 1`, anchor.workId,runId ?? '');
         const workCapacity = s.one("SELECT 1 AS present FROM capacity_leases WHERE work=? AND run!=? AND state NOT IN ('RELEASED','CANCELLED') LIMIT 1", anchor.workId,runId ?? '');
         const preview = s.one("SELECT 1 AS present FROM source_branch_previews WHERE work=? AND state!='SETTLED' LIMIT 1", anchor.workId);
-        const capacity = s.one("SELECT SUM(CASE WHEN state IN ('ADMITTED','SETTLING','QUARANTINED') THEN 1 ELSE 0 END) AS used,SUM(CASE WHEN state='QUEUED' THEN 1 ELSE 0 END) AS queued,SUM(CASE WHEN state NOT IN ('ADMITTED','SETTLING','QUARANTINED','QUEUED','RELEASED','CANCELLED') THEN 1 ELSE 0 END) AS unavailable FROM capacity_leases");
+        const capacity = s.one("SELECT SUM(CASE WHEN state IN ('ADMITTED','SETTLING','QUARANTINED') THEN 1 ELSE 0 END) AS used,SUM(CASE WHEN state='QUEUED' THEN 1 ELSE 0 END) AS queued,SUM(CASE WHEN state NOT IN ('ADMITTED','SETTLING','QUARANTINED','QUEUED','QUEUE_HELD','RELEASED','CANCELLED') THEN 1 ELSE 0 END) AS unavailable FROM capacity_leases");
         const endpoint = receiverTransmissionHolds(s, { family: sourceSnapshotFamily, target: { ref: anchor.destinationRef, canonicalPath: anchor.commonDirectory, device: anchor.device, inode: anchor.inode } }, anchor.operationId, 1);
         const busy = !ownRun && this.h.busy(anchor.workId), holds: string[] = [];
         if (!work?.data || !work.lineage || work.id !== anchor.workId || work.project !== anchor.projectId || work.source !== anchor.sourceId || work.epoch !== anchor.epoch || work.generation !== anchor.generation || !['ACTIVE','DELIVERED'].includes(work.state)) holds.push('Original work/source/epoch/generation is unavailable');
@@ -185,7 +185,7 @@ export class SourceSnapshotActions {
         const leases=s.one("SELECT 1 AS present FROM capacity_leases c JOIN works w ON w.id=c.work WHERE w.lineage=? AND c.run!=? AND c.state NOT IN ('RELEASED','CANCELLED') LIMIT 1",work.lineage,runId??'');
         const previews=s.one("SELECT 1 AS present FROM source_branch_previews p JOIN works w ON w.id=p.work WHERE w.lineage=? AND p.state!='SETTLED' LIMIT 1",work.lineage);
         const room=s.one("SELECT COUNT(*) AS used FROM capacity_leases WHERE state IN ('ADMITTED','SETTLING','QUARANTINED')"),queued=s.one("SELECT 1 AS present FROM capacity_leases WHERE state='QUEUED' LIMIT 1");
-        const unavailable=s.one("SELECT 1 AS present FROM capacity_leases WHERE state NOT IN ('ADMITTED','SETTLING','QUARANTINED','QUEUED','RELEASED','CANCELLED') LIMIT 1");
+        const unavailable=s.one("SELECT 1 AS present FROM capacity_leases WHERE state NOT IN ('ADMITTED','SETTLING','QUARANTINED','QUEUED','QUEUE_HELD','RELEASED','CANCELLED') LIMIT 1");
         const receipts=s.one('SELECT COUNT(*) AS n,COALESCE(SUM(length(CAST(data AS BLOB))),0) AS bytes FROM effect_receipts WHERE operation=?',a.operationId),holds:string[]=[];
         if(work.project!==a.projectId)holds.push('Original source project identity changed');
         if(!['UNKNOWN','CONFIRMED'].includes(original.recordedPhase))holds.push('Original creation is neither uncertain nor confirmed; result check unavailable');

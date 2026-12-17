@@ -5,6 +5,7 @@ import { assertNoPendingBranchWrite } from './policy-handoff.js';
 import { randomUUID, createHash } from 'node:crypto';
 import path from 'node:path';
 import { hash } from './change-files.js';
+import { hostedOperationSignal } from '../platform/github-transport.js';
 import { loadCriteriaSync } from './criteria.js';
 import type { EffectHost } from './effects.js';
 import { parseRepositoryConfigurationProfile as parseConfigurationProfile, validateRepositoryConfigurationTarget as validateConfigurationTarget, nativeConfigurationTarget, legacyConfigurationSession, type ConfigurationSession as Session } from '../platform/configuration-session.js';
@@ -131,8 +132,11 @@ export class Configurations {
             throw Error('Continuation target differs');
         if (prior && this.h.busy(prior.work))
             throw Error('Configuration work busy');
-        if (prior && ['CANCELLED', 'UNKNOWN'].includes(this.work(prior.work).state))
-            throw Error('Reconcile original configuration work before revised preview');
+        if (prior) {
+            const original = this.work(prior.work);
+            if (!['ACTIVE', 'DELIVERED', 'INTERRUPTED'].includes(original.state) || this.unsettledExecution(original.id, prior.id))
+                throw Error('Reconcile original configuration work and its executions before revised preview');
+        }
         if (prior?.data.steps.some((j: any) => j.state === 'INVOKING' || j.state === 'UNKNOWN' && !this.forwardable(prior, j)))
             throw Error('Read-only original step reconciliation with unchanged before/intended facts required before revised preview');
         const ownedId = captured.ownedCreationOperationId ?? prior?.data.ownedCreationOperationId ?? (prior?.data.steps.some((j: any) => j.kind === 'create-ruleset' && j.state === 'CONFIRMED') ? prior.id : null), ownedRuleset = ownedId ? this.createdIdentity(ownedId, target.data.target) : undefined;
@@ -162,10 +166,10 @@ export class Configurations {
     }
     private async previewAdmitted(id: string, revision: number, signal?: AbortSignal): Promise<RepositoryConfigurationView> {
         try {
-            return await this.run(id, 'preview', signal, async (session, combined) => {
+            return await this.run(id, 'preview', signal, async (session, combined, runId) => {
                 const op = this.op(id), plan = await session.previewConfiguration({ operationId: id, target: op.data.target, desired: op.data.profile, ...(op.data.ownedRuleset ? { ownedRuleset: op.data.ownedRuleset } : {}) }, combined)
                     .finally(() => signal?.throwIfAborted());
-                this.assertEntry(id, revision, session);
+                this.assertEntry(id, revision, session, runId);
                 const actual = this.op(id);
                 if (plan.operationId !== id || hash(plan.target) !== hash(actual.data.target))
                     throw Error('Native configuration preview identity differs');
@@ -228,12 +232,38 @@ export class Configurations {
             throw Error('Current immutable configuration plan/source/grant/descriptor required');
         return op;
     }
+    private unsettledExecution(work: string, operation: string, currentRun?: string) {
+        return this.s.one(`SELECT id FROM runs WHERE work=? AND id IS NOT ? AND NOT COALESCE(
+            reservation='consumed' AND CASE WHEN json_valid(data) THEN json_extract(data,'$.kind')='configuration-http'
+            AND json_extract(data,'$.operationId')=? AND (
+                (phase='SETTLED' AND json_extract(data,'$.cleanup')='in-process-configuration-http-settled') OR
+                (phase='INTERRUPTED' AND json_extract(data,'$.cleanup')='in-process-owner-restarted')) END,0) LIMIT 1`,
+            work, currentRun ?? null, operation);
+    }
+    private workAvailable(work: string, operation: string, currentRun?: string): boolean {
+        return ['ACTIVE', 'DELIVERED'].includes(this.work(work).state) && !this.unsettledExecution(work, operation, currentRun);
+    }
+    private assertWorkAvailable(work: string, operation: string, currentRun?: string) {
+        if (!this.workAvailable(work, operation, currentRun))
+            throw Error('Reconcile original configuration work and its executions before continuing');
+    }
+    private canDeliverObservation(work: string, operation: string, revision: number): boolean {
+        const owner = this.work(work);
+        if (this.unsettledExecution(work, operation)) return false;
+        if (owner.state === 'ACTIVE' || owner.state === 'DELIVERED') return true;
+        return owner.state === 'INTERRUPTED' && !!this.s.one(`SELECT id FROM runs WHERE work=? AND epoch=? AND generation=?
+            AND phase='INTERRUPTED' AND reservation='consumed' AND CASE WHEN json_valid(data) THEN
+            json_extract(data,'$.kind')='configuration-http' AND json_extract(data,'$.cleanup')='in-process-owner-restarted'
+            AND json_extract(data,'$.operationId')=? AND json_extract(data,'$.revision')=? END LIMIT 1`,
+            work, owner.epoch, owner.generation, operation, revision);
+    }
     apply(input: RepositoryConfigurationOperation): Promise<RepositoryConfigurationView> { this.assertAdmission(); this.currentPlan(input.planId); return this.own(this.applyInner(input.planId, input.signal)); }
     private async applyInner(id: string, outer?: AbortSignal): Promise<RepositoryConfigurationView> {
         try {
             let op = this.currentPlan(id);
             if (op.phase === 'CONFIRMED')
                 return this.view(id);
+            this.assertWorkAvailable(op.work, id);
             this.pendingNativeWrite(id);
             if (op.data.plan.manual.length)
                 throw Error('Selected unsupported/manual settings keep configuration incomplete');
@@ -245,13 +275,16 @@ export class Configurations {
             if (session.activation === 'public-personal-owner/v1' && repositoryPlanRequiresPrivateGitHubWrite(op.data.plan))
                 throw Error('HOSTED_CONFIGURATION_DISABLED: private GitHub settings are available for preview and branch-policy inspection. Writing settings requires a supported public personal repository.');
             if (!op.data.plan.steps.length) {
-                return await this.run(id, 'confirm-noop', outer, async (session, signal) => {
+                await this.run(id, 'confirm-noop', outer, async (session, signal, runId) => {
                     const fresh = await session.previewConfiguration({ operationId: id, target: op.data.target, desired: op.data.profile, ...(op.data.ownedRuleset ? { ownedRuleset: op.data.ownedRuleset } : {}) }, signal);
-                    this.assertEntry(id, op.data.revision, session);
+                    this.assertEntry(id, op.data.revision, session, runId);
                     this.pendingNativeWrite(id);
                     if (fresh.steps.length || fresh.manual.length)
                         throw Error('Current native no-op basis changed; revised preview required');
                     this.receipt(id, 'noop-observation', { revision: op.data.revision, native: fresh.receipts });
+                });
+                return this.s.tx(() => {
+                    this.assertWorkAvailable(op.work, id);
                     this.s.run("UPDATE works SET state='DELIVERED' WHERE id=?", op.work);
                     return this.patch(id, 'CONFIRMED', { blocked: [], nextAction: 'auditRepositoryConfiguration' });
                 });
@@ -268,7 +301,7 @@ export class Configurations {
                     throw Error('Explicit revised owner preview required; no step replay');
                 await this.run(id, 'apply-step', outer, async (session, signal, runId) => {
                     const account = await session.observeConfigurationAccount(op.data.target, signal);
-                    this.assertEntry(id, revision, session);
+                    this.assertEntry(id, revision, session, runId);
                     if (account.credentialSessionId !== session.credentialSessionId || account.native.state !== 'matched')
                         throw Error('Actual current same-credential account/action operands unavailable');
                     this.receipt(id, 'account', { stepJournalId: j.journalId, account });
@@ -279,7 +312,7 @@ export class Configurations {
                     this.s.tx(() => {
                         signal.throwIfAborted();
                         this.assertAdmission();
-                        this.assertEntry(id, revision, session);
+                        this.assertEntry(id, revision, session, runId);
                         this.pendingNativeWrite(id);
                         if (step.kind === 'create-ruleset' || step.kind === 'update-owned-ruleset')
                             assertNoPendingBranchWrite(this.s, this.target(op.target).data.target);
@@ -313,8 +346,11 @@ export class Configurations {
             op = this.currentPlan(id);
             if (op.data.steps.filter((j: any) => j.revision === revision).some((j: any) => j.state !== 'CONFIRMED'))
                 throw Error('Selected configuration steps not all observed matching');
-            this.s.run("UPDATE works SET state='DELIVERED' WHERE id=?", op.work);
-            return this.patch(id, 'CONFIRMED', { blocked: [], nextAction: 'auditRepositoryConfiguration' });
+            return this.s.tx(() => {
+                this.assertWorkAvailable(op.work, id);
+                this.s.run("UPDATE works SET state='DELIVERED' WHERE id=?", op.work);
+                return this.patch(id, 'CONFIRMED', { blocked: [], nextAction: 'auditRepositoryConfiguration' });
+            });
         }
         catch (error) {
             const op = this.op(id), unknown = op.data.steps.some((j: any) => j.state === 'INVOKING' || j.state === 'UNKNOWN'), partial = op.data.steps.some((j: any) => j.state === 'CONFIRMED'), cancelled = this.work(op.work).state === 'CANCELLED';
@@ -341,8 +377,9 @@ export class Configurations {
         if (this.op(id).data.revision !== revision)
             throw Error('No-op reconciliation plan changed');
         const complete = !fresh.steps.length && !fresh.manual.length, cancelled = this.work(work).state === 'CANCELLED';
-        if (complete && !cancelled)
-            this.s.run("UPDATE works SET state='DELIVERED' WHERE id=?", work);
+        if (complete && !cancelled && !this.canDeliverObservation(work, id, revision))
+            return this.patch(id, 'UNKNOWN', { blocked: ['Original configuration work or execution remains held'], nextAction: 'Inspect original work and execution settlement' });
+        if (complete && !cancelled) this.s.run("UPDATE works SET state='DELIVERED' WHERE id=?", work);
         return this.patch(id, complete && !cancelled ? 'CONFIRMED' : cancelled ? 'CANCELLED' : 'REFUSED', { blocked: complete ? [] : ['Current actual selected values differ or preservation is unavailable'], nextAction: complete ? 'auditRepositoryConfiguration' : 'Explicit same-operation revised preview' });
     }
     private async reconcileInner(id: string, outer?: AbortSignal): Promise<RepositoryConfigurationView> {
@@ -393,8 +430,10 @@ export class Configurations {
             const complete = !noop && !current.data.plan.manual.length && active.every(step => step.state === 'CONFIRMED');
             const cancelled = this.work(current.work).state === 'CANCELLED';
             const phase = complete && !cancelled ? 'CONFIRMED' : steps.some(step => step.state === 'UNKNOWN' || step.state === 'INVOKING') ? 'UNKNOWN' : cancelled ? 'CANCELLED' : 'PARTIAL';
-            const continueApply = phase === 'PARTIAL' && hadTransmission && !current.data.plan.manual.length &&
+            const continueApply = phase === 'PARTIAL' && hadTransmission && this.workAvailable(current.work, id) && !current.data.plan.manual.length &&
                 active.some(step => step.state === 'PENDING') && active.every(step => step.state === 'PENDING' || step.state === 'CONFIRMED');
+            if (phase === 'CONFIRMED' && !this.canDeliverObservation(current.work, id, current.data.revision))
+                return this.patch(id, 'UNKNOWN', { blocked: ['Original configuration work or execution remains held'], nextAction: 'Inspect original work and execution settlement' });
             if (phase === 'CONFIRMED')
                 this.s.run("UPDATE works SET state='DELIVERED' WHERE id=?", current.work);
             const nextAction = complete ? 'auditRepositoryConfiguration' : continueApply ? 'applyRepositoryConfiguration' :
@@ -483,7 +522,7 @@ export class Configurations {
         const target = this.target(targetId), session = this.sessionFor(target.data.target);
         if (!session)
             throw Error('Configure captured owner credential for actual guidance');
-        const key = 'guide-' + randomUUID(), abort = new AbortController(), signal = AbortSignal.any([abort.signal, ...(callerSignal ? [callerSignal] : []), AbortSignal.timeout(30000)]);
+        const key = 'guide-' + randomUUID(), abort = new AbortController(), signal = hostedOperationSignal(callerSignal ? AbortSignal.any([abort.signal,callerSignal]) : abort.signal);
         this.aborts.set(key, abort);
         return this.own((async () => {
             try {
@@ -498,12 +537,13 @@ export class Configurations {
             }
         })());
     }
-    private assertEntry(id: string, revision: number, session: Session) {
+    private assertEntry(id: string, revision: number, session: Session, currentRun: string) {
         if (this.closing)
             throw Error('Configuration closing');
         const op = this.op(id), w = this.work(op.work);
-        if (this.sessionFor(op.data.target) !== session || op.data.revision !== revision || w.epoch !== op.data.epoch || w.generation !== op.data.generation || ['CANCELLED', 'UNKNOWN'].includes(w.state))
+        if (this.sessionFor(op.data.target) !== session || op.data.revision !== revision || w.epoch !== op.data.epoch || w.generation !== op.data.generation)
             throw Error('Configuration source/epoch/revision/credential changed');
+        this.assertWorkAvailable(w.id, id, currentRun);
     }
     inspect(id: string): RepositoryConfigurationView { this.h.assertOpen(); return this.view(id); }
     private view(id: string): RepositoryConfigurationView { const op = this.op(id); return { planId: id, operationId: id, workId: op.work, targetId: op.target, revision: op.data.revision, phase: op.phase, plan: op.data.plan ?? null, steps: op.data.steps ?? [], receiptIds: this.s.all('SELECT id FROM effect_receipts WHERE operation=? ORDER BY rowid', id).map(r => r.id), activation: op.data.activation ?? 'disabled', blocked: op.data.blocked ?? [], nextAction: op.data.nextAction ?? '' }; }
@@ -514,10 +554,9 @@ export class Configurations {
             throw Error('Configure captured owner credential for actual repository observation');
         if (this.h.busy(w.id))
             throw Error('Configuration work busy');
-        if (['CANCELLED', 'UNKNOWN'].includes(w.state) && !['reconcile', 'audit'].includes(stage))
-            throw Error('Configuration work unavailable');
+        if (!['reconcile', 'audit'].includes(stage)) this.assertWorkAvailable(w.id, id);
         const abort = new AbortController(), stop = () => abort.abort(outer?.reason);
-        const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(30000)]), run = randomUUID();
+        const signal = hostedOperationSignal(abort.signal), run = randomUUID(), handle = { abort };
         let registered = false;
         try {
             this.s.tx(() => {
@@ -527,13 +566,13 @@ export class Configurations {
                 this.s.run("UPDATE budgets SET reserved=reserved+1 WHERE lineage=? AND kind='execution'", w.lineage);
                 this.s.run('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)', run, w.id, w.epoch, w.generation, 'RUNNING', path.join(this.h.options.installationHome, 'state'), 'reserved', JSON.stringify({ kind: 'configuration-http', operationId: id, revision: op.data.revision, stage, controllerPid: process.pid }));
                 // Registration is the reservation's last step, so a busy refusal rolls the reservation back.
-                this.h.register(w.id, { abort });
+                this.h.register(w.id, handle);
                 registered = true;
             });
         }
         catch (error) {
             if (registered)
-                this.h.unregister(w.id);
+                this.h.unregister(w.id, handle);
             throw error;
         }
         outer?.addEventListener('abort', stop, { once: true });
@@ -545,10 +584,13 @@ export class Configurations {
             return await body(session, signal, run);
         }
         finally {
-            this.s.tx(() => { this.h.settleBudget(run); this.h.patchRun(run, 'SETTLED', { cleanup: 'in-process-configuration-http-settled' }); });
-            this.aborts.delete(id);
-            this.h.unregister(w.id);
-            outer?.removeEventListener('abort', stop);
+            try {
+                this.s.tx(() => { this.h.settleBudget(run); this.h.patchRun(run, 'SETTLED', { cleanup: 'in-process-configuration-http-settled' }); });
+            } finally {
+                this.aborts.delete(id);
+                this.h.unregister(w.id, handle);
+                outer?.removeEventListener('abort', stop);
+            }
         }
     }
     signalCancellation(id: string) {
@@ -566,7 +608,8 @@ export class Configurations {
             this.h.settleBudget(run.id);
             this.h.patchRun(run.id, 'INTERRUPTED', { cleanup: 'in-process-owner-restarted' });
             this.s.setWorkStateAt(run.work, 'INTERRUPTED', run.epoch, run.generation);
-            this.patch(op.id, op.data.steps.some((j: any) => j.state === 'INVOKING') ? 'UNKNOWN' : 'REFUSED', { blocked: ['Owner process interrupted; inspect original operation before any write'], nextAction: 'Read-only exact operation reconciliation or same-operation preview' });
+            // A step left UNKNOWN by an earlier lost response is as uncertain as one still INVOKING.
+            this.patch(op.id, op.data.steps.some((j: any) => j.state === 'INVOKING' || j.state === 'UNKNOWN') ? 'UNKNOWN' : 'REFUSED', { blocked: ['Owner process interrupted; inspect original operation before any write'], nextAction: 'Read-only exact operation reconciliation or same-operation preview' });
         });
     }
     recover() {

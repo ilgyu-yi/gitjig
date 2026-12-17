@@ -13,6 +13,26 @@ import {caseDescriptor,compareCases} from '../../dist/controller/check-cases.js'
 import { operationalDefaults } from '../../dist/app/operational-limits.js';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
+test('compact observation keeps the longest UTF-8 prefix within its byte limit', async t => {
+    const home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-summary-prefix-')));
+    t.after(() => fs.rm(home,{recursive:true,force:true}));
+    await fs.mkdir(path.join(home,'artifacts'),{mode:0o700});
+    const ids = Array.from({length:2400}, (_, i) => `보류 "${i}"\n`);
+    const result = await prepareGovernedResult(home, {
+        workId:'work',phase:'BLOCKED',epoch:1,reviewReady:false,blocked:ids,
+        selectedEvidence:{checkIds:ids,reviewLaunchIds:['review']},
+    }, () => {});
+    assert.deepEqual(result.blocked, []);
+    const retained = result.selectedEvidence.checkIds.length;
+    assert.ok(retained > 0 && retained < ids.length);
+    assert.deepEqual(result.selectedEvidence.checkIds, ids.slice(0,retained));
+    assert.deepEqual(result.selectedEvidence.reviewLaunchIds, ['review']);
+    assert.deepEqual(result.omitted,{blocked:ids.length,checkIds:ids.length-retained,reviewLaunchIds:0,nextAction:0});
+    assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 8192);
+    result.selectedEvidence.checkIds.push(ids[retained]);
+    result.omitted.checkIds--;
+    assert.ok(Buffer.byteLength(JSON.stringify(result)) > 8192);
+});
 async function archiveEntered(ready,pending){let timer;try{await Promise.race([ready,pending.then(()=>{throw Error('Dispatch settled before archive gate');}),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Archive gate was not reached within10seconds')),10000);})]);}finally{clearTimeout(timer);}}
 function rich(result) {return {...result, launches:Array.from({length:12},(_,i)=>({id:'retained-'+i,data:{planProposal:'History '+i+' '+'x'.repeat(20000)}})),versions:[],checks:[],occurrences:[],dispositions:[],blocked:['Inspect the original retained procedure'],nextAction:'Explicit original-task continuation'};}
 

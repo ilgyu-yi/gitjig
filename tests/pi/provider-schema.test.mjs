@@ -3,7 +3,7 @@ import '../normal-hosted/no-external.mjs';
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';
 import Ajv2020 from 'ajv/dist/2020.js';import {AjvJsonSchemaValidator} from '@modelcontextprotocol/sdk/validation/ajv';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
-import {validateToolArguments} from '@earendil-works/pi-ai';
+import { validatePreparedToolCall } from '../helpers/pi-tool-arguments.mjs';
 import {createCoordinationTools} from '../../dist/pi/coordination.js';
 const entry=import.meta.resolve('@gitjig/pi-claude-bridge-host');
 const pkg=JSON.parse(fs.readFileSync(new URL('../package.json',entry)));
@@ -23,7 +23,7 @@ const cases=[
 ];
 function subject(){const calls=[],tools=createCoordinationTools({status:()=>({}),address:()=>({}),assign(input){calls.push(json(input));return{assignmentId:'owned',state:'QUEUED'};},acknowledgeInput:()=>({})},()=>{});return{calls,tool:tools.find(t=>t.name==='conversation_assign')};}
 const call=(t,input)=>({type:'toolCall',name:t.name,id:'owned-call',arguments:input});
-function originalPi(t,input){try{return{valid:true,args:validateToolArguments(t,call(t,input))};}catch{return{valid:false};}}
+function originalPi(t,input){try{return{valid:true,args:validatePreparedToolCall(t,call(t,input))};}catch{return{valid:false};}}
 test('optional branch fields depend on the required pair without making the pair require them',()=>{
  const properties={common:{type:'string'},left:{type:'string'},right:{type:'integer'},optional:{type:'string'}};
  const large={type:'object',properties,required:['common','left','right'],additionalProperties:false};
@@ -63,7 +63,7 @@ test('unsupported structural class refuses without mutation; ordinary schema exa
 });
 test('original MCP tools/list carries exact flat metadata and ID-bound original Pi execution/abort authority closure',async()=>{
  const s=subject(),parameters=s.tool.parameters,before=JSON.stringify(parameters),metadata=lower(parameters),pending=new Map();let callbackAttempts=0;
- const server=createToolServer('metadata194',[{name:s.tool.name,description:s.tool.description,inputSchema:metadata,handler:async id=>{assert.ok(pending.has(id));callbackAttempts++;try{return await s.tool.execute(id,validateToolArguments(s.tool,call(s.tool,pending.get(id))),new AbortController().signal);}catch{return{content:[{type:'text',text:'Original Pi validation refused'}],isError:true};}}}]);
+ const server=createToolServer('metadata194',[{name:s.tool.name,description:s.tool.description,inputSchema:metadata,handler:async id=>{assert.ok(pending.has(id));callbackAttempts++;try{return await s.tool.execute(id,validatePreparedToolCall(s.tool,call(s.tool,pending.get(id))),new AbortController().signal);}catch{return{content:[{type:'text',text:'Original Pi validation refused'}],isError:true};}}}]);
  const client=new Client({name:'metadata194',version:'1'},{capabilities:{}}),[a,b]=InMemoryTransport.createLinkedPair();
  try{await Promise.all([server.instance.connect(b),client.connect(a)]);const listing=await client.listTools();assert.equal(listing.tools.length,1);assert.deepEqual(json(listing.tools[0].inputSchema),json(metadata));const check=validator.getValidator(listing.tools[0].inputSchema);assert.equal(check({...base,conversationId:'unpaired'}).valid,false);assert.equal(check({...base,observedDirectionRevision:0}).valid,false);
   for(const [index,input]of[base,{...base,conversationId:'actual-child',observedDirectionRevision:0},{...base,conversationId:'actual-child',observedDirectionRevision:0,assignmentId:'original'}].entries()){const id='actual-healthy-'+index;pending.set(id,input);assert.notEqual((await client.callTool({name:s.tool.name,arguments:input,_meta:{'claudecode/toolUseId':id}})).isError,true);assert.deepEqual(s.calls.at(-1),input);}

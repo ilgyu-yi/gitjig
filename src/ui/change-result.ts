@@ -87,8 +87,9 @@ export function showsPendingResultFollowup(result: ChangeResultView): boolean {
 
 /** Readable recorded output. This view neither probes files nor delivers a candidate. */
 export function changeResultText(result: ChangeResultView, locale: UiLocale, fromWork = false, comparisonAvailable = false,
-    { live, allowanceHold, directRecovery, deliveryAvailable, preparedDeliveryAvailable, saveHistoryAvailable, deliveryHistoryAvailable, mergeHistoryAvailable, heldResumeAvailable }: {
-        live?: boolean; allowanceHold?: ContinuationAllowanceHold; directRecovery?: boolean; deliveryAvailable?: boolean; saveHistoryAvailable?: boolean;
+    { live, allowanceHold, developmentHold, directRecovery, deliveryAvailable, preparedDeliveryAvailable,
+        saveHistoryAvailable, deliveryHistoryAvailable, mergeHistoryAvailable, heldResumeAvailable }: {
+        live?: boolean; allowanceHold?: ContinuationAllowanceHold; developmentHold?: string | undefined; directRecovery?: boolean; deliveryAvailable?: boolean; saveHistoryAvailable?: boolean;
         preparedDeliveryAvailable?: boolean;
         deliveryHistoryAvailable?: boolean; mergeHistoryAvailable?: boolean; heldResumeAvailable?: boolean;
     } = {}): string {
@@ -162,6 +163,9 @@ export function changeResultText(result: ChangeResultView, locale: UiLocale, fro
     const recoveryRoute = fromWork ? uiText(locale, 'result.nextFromWork') :
         directRecovery ? uiText(locale, 'result.nextDirectRecovery') : uiText(locale, 'result.nextAttention', { id: result.workId });
     const allowanceHint = allowanceHold && uiText(locale, 'workRecovery.allowanceNeeded', { action: uiText(locale, `workRecovery.${allowanceHold}`) });
+    const readyAction = preparedDeliveryAvailable ? uiText(locale, 'result.nextPreparedDelivery', {action: uiText(locale, 'result.preparedDelivery')})
+        : deliveryAvailable ? uiText(locale, 'result.nextReadyActions')
+        : fromWork ? uiText(locale, 'result.nextReadyFromWork') : uiText(locale, 'result.nextReady', { id: result.workId });
     const lines = [
         uiText(locale, cancelled ? 'result.cancelled' : result.reviewReady ? 'result.ready'
             : historicalCriteriaHold ? 'result.readyUnderEarlierCriteria'
@@ -172,11 +176,9 @@ export function changeResultText(result: ChangeResultView, locale: UiLocale, fro
         ...(result.reviewReady && result.candidate ? [uiText(locale,'result.useCandidate')] : []),
         '', uiText(locale, 'result.next'),
         historicalCriteriaHold ? workflowCriteriaNextAction(locale, historicalCriteriaHold, result.workId)
-            : cancelled ? recoveryRoute : result.reviewReady
-            ? preparedDeliveryAvailable ? uiText(locale, 'result.nextPreparedDelivery', {action: uiText(locale, 'result.preparedDelivery')})
-                : deliveryAvailable ? uiText(locale, 'result.nextReadyActions')
-                : fromWork ? uiText(locale, 'result.nextReadyFromWork') : uiText(locale, 'result.nextReady', { id: result.workId })
+            : cancelled ? recoveryRoute : result.reviewReady ? readyAction
             : live ? uiText(locale, 'workRecovery.live') + '\n' + recoveryRoute
+                : developmentHold ? plainTerminalText(developmentHold) + '\n' + recoveryRoute
                 : heldResumeAvailable ? uiText(locale, 'result.nextHeldResume', {action: uiText(locale, 'result.reviewResume')})
                 : acceptedPlan && !allowanceHint ? uiText(locale, result.verificationReplanAccepted ? 'result.nextAcceptedVerificationPlan' : 'result.nextAcceptedPlan') : recoveryRoute,
         ...(saveHistoryAvailable ? [uiText(locale, 'result.nextSaveHistory', {action: uiText(locale, 'save.workHistory')})] : []),
@@ -196,7 +198,7 @@ export function changeResultText(result: ChangeResultView, locale: UiLocale, fro
     const showRecovery = cancelled || !result.reviewReady && (result.blocked.length > 0 || result.blockedOmitted > 0 || !!result.modelContextFailure || !!historicalCriteriaHold);
     const criteriaHold = showRecovery ? result.workflowCriteriaHold : undefined;
     const nextAction = historicalCriteriaHold ? '' : criteriaHold ? workflowCriteriaNextAction(locale, criteriaHold, result.workId)
-        : live || cancelled || acceptedPlan && allowanceHint ? '' : plainTerminalText(changeNextAction(result.workId,result.state,result.recordedPhase,result.nextAction));
+        : live || cancelled || developmentHold || acceptedPlan && allowanceHint ? '' : plainTerminalText(changeNextAction(result.workId,result.state,result.recordedPhase,result.nextAction));
     const [recordedBlocker, ...otherBlockers] = result.blocked.map(changeBlockerText).map(plainTerminalText);
     const firstBlocker = historicalCriteriaHold ? undefined
         : criteriaHold ? uiText(locale,`criteria.recovery.${criteriaHold}`) : recordedBlocker;
@@ -239,15 +241,16 @@ export function changeResultText(result: ChangeResultView, locale: UiLocale, fro
     if (context)
         lines.push('', context.title, context.details);
     if (result.planningClarification) {
-        const {outputId, questions, reply} = result.planningClarification;
-        lines.push('', uiText(locale, 'result.planningClarification', {count:questions.total}),
+        const {outputId, questions, reply, stage} = result.planningClarification;
+        const key = stage === 'review' ? 'result.reviewClarification' : stage === 'source-fit' ? 'result.sourceFitClarification' : 'result.planningClarification';
+        lines.push('', uiText(locale, key, {count:questions.total}),
             ...questions.entries.map(plainTerminalText),
             ...(questions.omitted ? [uiText(locale, 'result.omitted', {count:questions.omitted})] : []),
-            uiText(locale, 'result.planningClarificationSource', {id:quoteText(outputId)}),
+            uiText(locale, `${key}Source`, {id:quoteText(outputId)}),
             ...(!reply ? [uiText(locale, 'result.planningClarificationReplyUnavailable')] : []));
     }
     if (result.scopeFailure)
-        lines.push('', scopeFailureText(result.scopeFailure, result.workId, locale, !live));
+        lines.push('', scopeFailureText(result.scopeFailure, result.workId, locale, !live && !developmentHold));
     if (result.retainedCheckFailures) {
         const {entries: failures, omitted, unavailable} = result.retainedCheckFailures;
         lines.push('', uiText(locale, 'result.retainedChecks'));

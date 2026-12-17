@@ -1,5 +1,5 @@
 import { parseUniqueJson } from '../workflow/json.js';
-import { governedDetailBytes, governedChunkedDetailBytes } from '../controller/governed-result.js';
+import { governedPageBytes, isDetailHash, isGovernedDetailSize } from '../controller/governed-detail-format.js';
 import { fullResultBytes, nativeResultBytes } from '../pi/conversation-result.js';
 import { integrationOutcomeStatus } from './integration-presentation.js';
 import { isGovernedSettlementUnconfirmed, recordedGovernedObservation, recordedOrdinaryOutcome } from './notice-result.js';
@@ -24,21 +24,22 @@ const handles = (value: unknown): value is string[] => Array.isArray(value) && v
     value.every(id) && new Set(value).size === value.length;
 
 function resultPage(args: Record<string, unknown>, body: Record<string, unknown>, locale: UiLocale) {
-    const chunked = body.kind === 'governed-work-detail-page/v2';
-    const detail = chunked || body.kind === 'governed-work-detail-page/v1';
+    const detail = body.kind === 'governed-work-detail-page/v2' ? 'governed-work-detail/v2'
+        : body.kind === 'governed-work-detail-page/v1' ? 'governed-work-detail/v1' : undefined;
     if ((!detail && body.kind !== 'conversation-result-page/v1') ||
         !keys(args, ['resultId','detail','cursor','fingerprint']) || !id(body.resultId) || args.resultId !== body.resultId ||
-        (detail ? args.detail !== (chunked ? 'governed-work-detail/v2' : 'governed-work-detail/v1') || body.hashAlgorithm !== undefined
+        (detail ? args.detail !== detail || body.hashAlgorithm !== undefined
             : args.detail !== undefined || !revision(args.cursor) || body.hashAlgorithm !== 'sha256') ||
         !keys(body, ['kind','resultId','fingerprint','bytes','cursor','nextCursor','encoding','hashAlgorithm','text']) ||
-        typeof body.fingerprint !== 'string' || !/^[a-f0-9]{64}$/u.test(body.fingerprint) || args.fingerprint !== body.fingerprint ||
+        !isDetailHash(body.fingerprint) || args.fingerprint !== body.fingerprint ||
         body.cursor !== (args.cursor ?? 0) || !revision(body.cursor) || !revision(body.bytes) ||
-        body.bytes === 0 || body.bytes > (chunked ? governedChunkedDetailBytes : detail ? governedDetailBytes : fullResultBytes) || body.cursor >= body.bytes ||
+        (detail ? !isGovernedDetailSize(detail, body.bytes) : body.bytes === 0 || body.bytes > fullResultBytes) || body.cursor >= body.bytes ||
         body.encoding !== 'utf8' || typeof body.text !== 'string' ||
         body.nextCursor !== null && (!revision(body.nextCursor) || body.nextCursor <= body.cursor || body.nextCursor >= body.bytes)) return;
     const end = body.nextCursor ?? body.bytes;
     // The governed detail reader caps raw page payloads at 4 KiB independently.
-    if (Buffer.byteLength(body.text) !== Number(end) - body.cursor || Buffer.byteLength(body.text) > (detail ? 4096 : nativeResultBytes) ||
+    const pageBytes = Buffer.byteLength(body.text);
+    if (pageBytes !== Number(end) - body.cursor || pageBytes > (detail ? governedPageBytes : nativeResultBytes) ||
         Buffer.byteLength(JSON.stringify(body)) > nativeResultBytes) return;
     return uiText(locale, 'tool.detailPage');
 }

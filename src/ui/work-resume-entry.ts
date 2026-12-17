@@ -29,7 +29,7 @@ export function inspectWorkResumeEntry(controller: Controller, work: ReturnType<
     }
     const settlementHeld = isWorkSettlementUnconfirmed(work.state) || work.recoveryHold?.kind === 'settlement' ||
         developmentAllowance?.allowance.activity === 'unconfirmed';
-    const eligible = canExecute && work.governed && !settlementHeld && work.recoveryHold?.kind !== 'unavailable' &&
+    const eligible = canExecute && work.governed && work.recoveryHold?.kind !== 'unavailable' &&
         !work.recoveryHold?.workflowCriteriaBlocksResume &&
         (['ACTIVE', 'BLOCKED', 'INTERRUPTED', 'CANCELLED'].includes(work.state) ||
             work.state === 'DELIVERED' && work.heldDirectionCount > 0);
@@ -42,7 +42,7 @@ export function inspectWorkResumeEntry(controller: Controller, work: ReturnType<
     const allowanceUnsettled = !!allowanceExtension?.unsettled;
     const activationGuide = !live && !settlementHeld && work.activationPending && ['ACTIVE', 'INTERRUPTED', 'CANCELLED'].includes(work.state);
     const runtime = activationGuide ? controller.options.runtimeProfile : undefined;
-    const resumeAvailable = eligible && !live && !originHeld && !allowanceHold && !developmentHold && (!activationGuide || !!runtime);
+    const resumeAvailable = eligible && !settlementHeld && !live && !originHeld && !allowanceHold && !developmentHold && (!activationGuide || !!runtime);
     return { origin, originOpen, originBlocked, originHeld, live, settlementHeld, allowanceHold, allowanceUnsettled, allowanceExtension,
         activationGuide, runtime, resumeAvailable, developmentAllowance, developmentHold };
 }

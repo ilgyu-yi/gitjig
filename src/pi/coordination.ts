@@ -180,6 +180,10 @@ export function createCoordinationTools(callbacks: PiCoordination, onWait: () =>
         if (!exactRevisionTools.has(tool.name)) continue;
         tool.prepareArguments = args => {
             const input = args as Record<string, unknown> | null;
+            if (tool.name === 'conversation_assign' && input &&
+                (input.assignmentId === null || input.conversationId === null || input.observedDirectionRevision === null)) {
+                throw Error('Assignment target fields must be omitted for a new assignment or supplied with their original values for reentry');
+            }
             for (const field of exactRevisionFields)
                 assertNonFractionalInteger(input?.[field]);
             if (tool.name === 'conversation_publish') {

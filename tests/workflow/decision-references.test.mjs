@@ -28,8 +28,10 @@ test('fresh identity domains reject invented and synthetic equivalence without s
   assert.equal(new Ajv2020({strict:false}).compile(roleOutputSchema('adjudicator','planning-adjudication',[],constraints))(value),expected);
   assert.equal(!!parseRoleOutput(JSON.stringify(value),'adjudicator',[],constraints).value,expected);
  }
+ // Self-equivalence is refused at parse time with the host's own condition.
+ assert.match(parseRoleOutput(raw([disposition('material','material')]),'adjudicator',[],constraints).issues.join('\n'),/names its own occurrence/);
  // Membership is not proof of a valid historical chain: final host cycle/meaning checks remain necessary.
- assert.ok(parseRoleOutput(raw([disposition('material','material')]),'adjudicator',[],constraints).value);
+ assert.ok(parseRoleOutput(raw([disposition('material','resolved-material'),disposition('resolved-material','material')]),'adjudicator',[],constraints).value);
 });
 
 test('known empty domains and all-diagnostic domains never create empty enum schemas or invented reference permission',()=>{

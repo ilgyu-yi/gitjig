@@ -26,6 +26,15 @@ interface Host {
     retain(receipt: FolderCopyReceipt): void;
 }
 const within = (root: string, leaf: string) => leaf === root || leaf.startsWith(root + path.sep);
+/**
+ * True when an absent destination would be created inside root. The typed spelling is compared first; the
+ * on-disk names are then compared so a case or normalization variant of the same directory cannot pass.
+ */
+export function destinationWithin(root: string, destination: string): boolean {
+    if (within(root, destination)) return true;
+    const stored = (name: string) => { try { return realpathSync.native(name); } catch { return name; } };
+    return within(stored(root), path.join(stored(path.dirname(destination)), path.basename(destination)));
+}
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 /** Historical attribution only; this supplies no current quality or destination-integrity claim. */
 export function folderCopyReceipts(value: unknown, workId: string): FolderCopyReceipt[] {
@@ -86,7 +95,7 @@ export async function prepareReviewedFolderCopy(h: Host, destination: string, si
     catch (error) { guard(); throw new FolderCopyRefused('readiness','Current original source/verification/review evidence is unavailable',{cause:error}); }
     guard();
     const inputGuard = h.guardInput(input);
-    if (within(input.projectRoot, destination) || within(destination, input.projectRoot)) throw new FolderCopyRefused('destination','Copy destination must be separate from the original project');
+    if (destinationWithin(input.projectRoot, destination) || within(destination, input.projectRoot)) throw new FolderCopyRefused('destination','Copy destination must be separate from the original project');
     const manifest = input.candidate.manifest;
     const compatibility = folderCopyCompatibility(manifest,input.candidate.digest);
     if (compatibility === 'unavailable')

@@ -1,4 +1,4 @@
-import { captureNormalization, dependencyLinkNormalization, inDependencyTree, UnsupportedProjectLink, validateDependencyLinks, type DependencyLink } from './capture-links.js';
+import { captureNormalization, dependencyLinkNormalization, entryOrder, inDependencyTree, UnsupportedProjectLink, validateDependencyLinks, type DependencyLink } from './capture-links.js';
 import { parentPort, workerData } from 'node:worker_threads';
 import fs from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -100,9 +100,10 @@ async function scan(copy: boolean) {
         }
     }
     await walk('');
-    files.sort((a, b) => a.path.localeCompare(b.path));
-    directories.sort((a, b) => a.path.localeCompare(b.path));
-    dependencyLinks.sort((a, b) => a.path.localeCompare(b.path));
+    // UTF-8 byte order gives the same tree the same digest on every host.
+    files.sort(entryOrder);
+    directories.sort(entryOrder);
+    dependencyLinks.sort(entryOrder);
     validateDependencyLinks(dependencyLinks, files, directories);
     return { entries, bytes, files, directories, ...(dependencyLinks.length ? { dependencyLinks } : {}), normalization: dependencyLinks.length ? dependencyLinkNormalization : captureNormalization };
 }

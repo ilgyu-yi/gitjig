@@ -410,7 +410,7 @@ function decision(value: unknown, localCarry?: RoleOutputConstraints['decisionCa
     texts(r.witnesses);
     if ('equivalentTo' in r)
         text(r.equivalentTo);
-    if ('resolution' in r && (r.disposition !== 'upheld' || ![...((reviewResolution?.version ?? 0) >= 3 || verificationRepair ? ['pending'] : []), 'repaired', 'diagnosed'].includes(String(r.resolution))))
+    if ('resolution' in r && (r.disposition !== 'upheld' || typeof r.resolution !== 'string' || ![...((reviewResolution?.version ?? 0) >= 3 || verificationRepair ? ['pending'] : []), 'repaired', 'diagnosed'].includes(String(r.resolution))))
         fail('Resolution lifecycle requires upheld validity');
     const diagnosisField = field === 'decisionActions entry' ? 'Diagnosis in a decisionActions entry' : field + '.diagnosis';
     if (r.resolution === 'diagnosed') {
@@ -651,8 +651,17 @@ export function parseRoleOutput(raw: string, role: Role, sourceFit: readonly Sou
             retainedDispositionRequests(r as unknown as RoleResult, decisionReferences);
             const known = decisionReferences ? new Set(decisionReferences.occurrenceIds) : null, synthetic = new Set(decisionReferences?.diagnosisOccurrenceIds ?? []);
             if (known) {
+                // Same conditions as the commit-time refusals in ChangeCore.dispositions
+                // ('Disposition duplicate/unknown occurrence', 'Equivalence target invalid'),
+                // reported to the role instead of after its output was accepted.
+                const firstDecision = new Map<string, number>();
                 for (const [index, value] of (r.decisions as NonNullable<RoleResult['decisions']>).entries()) {
                     if (!known.has(value.occurrenceId)) fail(`decisions[${index}].occurrenceId is not a supplied identity`);
+                    const earlier = firstDecision.get(value.occurrenceId);
+                    if (earlier !== undefined) fail(`decisions[${index}].occurrenceId duplicates decisions[${earlier}]; give one decision per supplied identity`);
+                    firstDecision.set(value.occurrenceId, index);
+                    if (value.disposition === 'equivalent' && value.equivalentTo === value.occurrenceId)
+                        fail(`decisions[${index}].equivalentTo names its own occurrence; an equivalence needs a different supplied identity`);
                     if (value.equivalentTo !== undefined && (!known.has(value.equivalentTo) || synthetic.has(value.equivalentTo)))
                         fail(`decisions[${index}].equivalentTo is not a supplied ordinary identity`);
                     if (value.disposition === 'equivalent' && synthetic.has(value.occurrenceId))
@@ -726,8 +735,10 @@ export function parseRoleOutput(raw: string, role: Role, sourceFit: readonly Sou
                 if (decision && (decision.sourceId !== criteriaRefresh.sourceId || decision.fromContractsVersion !== criteriaRefresh.fromContractsVersion ||
                     decision.toContractsVersion !== criteriaRefresh.toContractsVersion))
                     fail('Criteria decision does not match the captured refresh identities');
-                if (r.planAccepted === true && !(r.ownerDecisionRequired as string[] | undefined)?.length && !decision)
-                    fail('Accepting planning output omitted the captured criteria refresh decision');
+                if (r.planAccepted === true && !(r.ownerDecisionRequired as string[] | undefined)?.length) {
+                    if (!decision) fail('Accepting planning output omitted the captured criteria refresh decision');
+                    if (decision.verdict !== 'adopt') fail('Accepting planning output requires adoption of the captured criteria refresh');
+                }
             }
             if (historicalBaseline && r.planAccepted === true && !(r.ownerDecisionRequired as string[] | undefined)?.length) {
                 const decision = r.historicalBaselineDecision as RoleResult['historicalBaselineDecision'];

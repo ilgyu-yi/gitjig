@@ -3,7 +3,7 @@ import path from 'node:path';
 import {maximumTextBytes, maximumTimerMs} from '../app/operational-limits.js';
 
 export const runtimeDefaults = Object.freeze({memoryMiB:2048, cpus:2, pidsLimit:1024, scratchMiB:1024,
-    maxOutputBytes:16*1024*1024, defaultTimeoutMs:600000});
+    maxOutputBytes:16*1024*1024, defaultTimeoutMs:maximumTimerMs});
 export const maximumRuntimeOutputBytes = maximumTextBytes;
 
 export interface RuntimeProfile {
@@ -53,10 +53,14 @@ export async function resolveRuntimeProfile<T extends RuntimeProfile>(value: T) 
         throw Error('explicit Docker context required');
     if (typeof captured.image !== 'string' || !/^(?:[^\s]+@)?sha256:[a-f0-9]{64}$/.test(captured.image))
         throw Error('immutable image ID/digest required');
-    const uid = finiteRuntimeNumber(captured.uid ?? 1000, 1, 2 ** 31 - 1, 'uid');
+    // Native Linux engines keep host ownership: the controller's own user can
+    // read its private staging. Elsewhere the engine maps ownership; keep 1000.
+    const hostUid = process.platform === 'linux' ? process.getuid?.() : undefined;
+    const hostGid = hostUid ? process.getgid?.() : undefined;
+    const uid = finiteRuntimeNumber(captured.uid ?? (hostUid || 1000), 1, 2 ** 31 - 1, 'uid');
     if (!Number.isInteger(uid))
         throw Error('uid/gid must be integers');
-    const gid = finiteRuntimeNumber(captured.gid ?? 1000, 1, 2 ** 31 - 1, 'gid');
+    const gid = finiteRuntimeNumber(captured.gid ?? (hostGid || 1000), 1, 2 ** 31 - 1, 'gid');
     if (!Number.isInteger(gid))
         throw Error('uid/gid must be integers');
     const limits = {

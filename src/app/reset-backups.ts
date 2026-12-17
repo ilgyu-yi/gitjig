@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { writeOwnedJson } from '../installation/transaction.js';
 import { resetRecoveryCommand } from '../installation/reset-recovery-command.js';
-import { assertPrivateResetDirectory, backupDeletionPendingName, readResetMetadata, resetRootIdentity, validResetPlan, withResetOwner, withResetRecovery, type RootIdentity } from './reset.js';
+import { assertPrivateResetDirectory, backupDeletionPendingName, readResetMetadata, removeOwnedTree, resetRootIdentity, validResetPlan, withResetOwner, withResetRecovery, type RootIdentity } from './reset.js';
 
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const uuid = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(value);
@@ -124,7 +124,7 @@ async function finishDeletion(home: string, pending: Deletion) {
     if (await exists(stage)) {
         if (digest(await resetRootIdentity(stage)) !== digest(pending.identity))
             throw Error('Backup deletion staging changed; no deletion performed');
-        await fs.rm(stage, { recursive: true });
+        await removeOwnedTree(stage);
         await sync(stageParent);
     }
     await currentContext();

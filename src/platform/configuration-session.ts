@@ -1,3 +1,4 @@
+import { hostedOperationSignal } from './github-transport.js';
 import type { ConfigurationTarget, ConfigurationProfile, ConfigurationPlan, ConfigurationStep, ConfigurationAttempt, ConfigurationReconciliation, ConfigurationPreviewInput, RetainedConfigurationStep, PreparedConfigurationStep } from './github-configuration-types.js';
 import { validateConfigurationTarget } from './github-configuration.js';
 import { parseConfigurationProfile } from './github-configuration-profile.js';
@@ -90,7 +91,7 @@ export function legacyConfigurationSession(session: Pick<ReturnType<typeof impor
         previewConfiguration: (input, signal) => session.previewConfiguration({ ...input, target: target(input.target), desired: parseConfigurationProfile(input.desired) }, signal),
         observeConfigurationAccount: (input, signal) => session.observeConfigurationAccount(target(input), signal),
         observeConfigurationGuidance: (input, signal) => session.observeConfigurationGuidance({ ...input, target: target(input.target) }, signal),
-        prepareConfigurationStep: (input, signal) => session.prepareConfigurationStep({ ...input, plan: plan(input.plan) }, signal ?? AbortSignal.timeout(30000)),
+        prepareConfigurationStep: (input, signal) => session.prepareConfigurationStep({ ...input, plan: plan(input.plan) }, signal ?? hostedOperationSignal()),
         inspectPreparedConfigurationPayload: handle => session.inspectPreparedConfigurationPayload(handle), invokePreparedConfigurationStep: handle => session.invokePreparedConfigurationStep(handle),
         reconcileConfigurationStep: (input, signal) => session.reconcileConfigurationStep({ ...input, plan: plan(input.plan) }, signal) };
 }

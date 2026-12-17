@@ -19,3 +19,11 @@ test('unconfirmable group cleanup has an explicit error and recorded group inste
  process.kill=(pid,signal)=>{if(pid===-group){const e=Error('Owned fixture denies group observation/termination');e.code='EPERM';throw e;}return original(pid,signal);};
  try{abort.abort();await assert.rejects(task,error=>error.code==='LOCAL_GIT_CLEANUP_UNKNOWN'&&error.recovery.includes(String(group)));}finally{process.kill=original;await f.cleanup();}
 });
+test('a plain abort records its cause and an explicit cancellation preserves the caller reason',{timeout:10000},async t=>{
+ for(const explicit of [false,true]){
+  const f=await held(t),abort=new AbortController(),reason=Error('Owner closed the original work'),task=readLocalGitProcess(f.file,[],{cwd:f.root,env:{PATH:'/usr/bin:/bin'},signal:abort.signal});void task.catch(()=>{});await f.ready();
+  if(explicit)abort.abort(reason);else abort.abort();
+  await assert.rejects(task,error=>explicit?error===reason:/observation cancelled/.test(error.message)&&error.cause?.name==='AbortError');
+  await f.cleanup();
+ }
+});

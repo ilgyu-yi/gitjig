@@ -1,6 +1,2 @@
+# Build the execution image from the recipe in runtime/. Keep the checkout out of build contexts.
 **
-!runtime/
-!runtime/Dockerfile
-!src/
-!src/execution/
-!src/execution/io-helper.mjs

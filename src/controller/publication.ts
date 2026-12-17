@@ -1,3 +1,4 @@
+import { hostedOperationSignal } from '../platform/github-transport.js';
 import { softwareEvidenceIdentity } from './effect-types.js';
 import { cancelledCapacitySettlement } from './capacity-settlement.js';
 import { assertOwnerRootActivated, ownerRootActivation } from './owner-activation.js';
@@ -831,7 +832,7 @@ export class Publications {
         if (['UNKNOWN', 'CANCELLED', 'INTERRUPTED'].includes(w.state) && phase !== 'reconcile')
             throw Error('Publication work unavailable');
         const abort = new AbortController(), stop = () => abort.abort(outer?.reason);
-        const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(20000)]), run = randomUUID();
+        const signal = hostedOperationSignal(abort.signal), run = randomUUID();
         this.s.tx(() => {
             caller?.assert();
             if (caller && this.reconciliationContextFor(id, caller).unsettled)

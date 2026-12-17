@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { nativeJsonTransport, type ReadLimits, type NativeJsonTransport } from '../platform/github-transport.js';
+import { hostedOperationSignal, nativeJsonTransport, type ReadLimits, type NativeJsonTransport } from '../platform/github-transport.js';
 import { createNativePublicBranchPolicyObserver, policyReadLimits } from '../platform/github-policy.js';
 import { openGitHubHttpsGit, createOwnedHttpsGitFixture } from '../effects/native-git.js';
 import { createdAcceptanceSession, type CreatedAcceptanceContext, type CreatedAcceptanceSession } from '../platform/hosted-context.js';
@@ -100,7 +100,7 @@ export class HostedIntegrationSession {
             const https = options.owned ? structuredClone(options.owned.https) : null;
             this.#open = (profile, excludedRoots, signal) => https ? createOwnedHttpsGitFixture(profile, { ...https, token, credentialSessionId: identity }, signal) : openGitHubHttpsGit(profile, { token, credentialSessionId: identity, excludedRoots }, signal);
             this.#normalRead = async (target, callerSignal) => {
-                const signal = AbortSignal.any([...(callerSignal ? [callerSignal] : []), AbortSignal.timeout(limits?.requestTimeoutMs ?? 10000)]), receipts: unknown[] = [];
+                const signal = hostedOperationSignal(callerSignal), receipts: unknown[] = [];
                 let bytes = 0;
                 const get = async (route: string) => {
                     signal.throwIfAborted();

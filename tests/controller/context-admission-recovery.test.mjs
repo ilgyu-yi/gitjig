@@ -5,9 +5,10 @@ import path from 'node:path';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {openController} from '../../dist/controller/index.js';
+import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
 
 for (const scenario of ['original','missing-history','final-abort','direction-drift','metadata-adverse','concurrent','ui','close-during-read','root-cancel-during-read']) test('actual original context admission recovery: '+scenario,{timeout:25000},async t=>{
-    const root=await fs.realpath(await fs.mkdtemp(path.resolve('.runtime-fixtures/context-recovery-'))),home=path.join(root,'app');
+    const root=await temporaryDirectory('context-recovery'),home=path.join(root,'app');
     await fs.mkdir(path.join(root,'user'),{mode:0o700});
     const c=await openController({installationHome:home});await c.close();let passed=false;
     t.after(async()=>{if(passed&&!process.env.GITJIG_CONTEXT_RECOVERY_KEEP)await fs.rm(root,{recursive:true,force:true});else t.diagnostic('Retained actual context recovery world '+root);});

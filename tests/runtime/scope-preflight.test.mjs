@@ -60,8 +60,11 @@ test('scope uses checked runtime limits and retains post-journal failure · ' + 
     const calls = (await fs.readFile(path.join(f.root,'native-calls'),'utf8')).trim().split('\n').map(JSON.parse);
     const create = calls.find(args => args.includes('create'));
     assert.ok(create);
+    const nativeOwner = process.platform === 'linux' && process.getuid() > 0;
+    const defaultUid = nativeOwner ? process.getuid() : 1000;
+    const defaultGid = nativeOwner && process.getgid() > 0 ? process.getgid() : 1000;
     for (const [flag, expected] of [
-        ['--user', `${limits.uid ?? 1000}:${limits.gid ?? 1000}`],
+        ['--user', `${limits.uid ?? defaultUid}:${limits.gid ?? defaultGid}`],
         ['--memory', `${limits.memoryMiB ?? 2048}m`],
         ['--cpus', String(limits.cpus ?? 2)],
         ['--pids-limit', String(limits.pidsLimit ?? 1024)],

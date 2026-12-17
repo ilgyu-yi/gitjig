@@ -6,3 +6,4 @@ RUN chmod 0555 /opt/gitjig/io-helper.mjs
 USER node
 WORKDIR /workspace
 LABEL io.gitjig.runtime.recipe="1"
+LABEL io.gitjig.runtime.io-version="2"

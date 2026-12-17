@@ -16,13 +16,20 @@ export interface RunRecord {
 // These readers prove only the selected host metadata. The original run and
 // capture manifest remain stored, and their own evidence readers retain custody.
 // SQLite projects complete selected values before JS applies its existing bound.
-type MetadataField = {name: string; type: 'text' | 'array' | 'object' | 'true' | 'integer'; bytes: number; optional?: boolean};
+type MetadataField = {name: string; type: 'text' | 'array' | 'object' | 'true' | 'boolean' | 'integer'; bytes: number; optional?: boolean; nullable?: boolean};
 function metadataProjection(fields: readonly MetadataField[], maximum: number) {
     const path = (field: MetadataField) => `json_extract(data,'$.${field.name}')`;
-    const conditions = fields.map(field => `(SELECT CASE WHEN count(*)=0 THEN ${field.optional ? 1 : 0}
-        ELSE count(*)=1 AND min(type)='${field.type}' AND length(CAST(${path(field)} AS BLOB))<=${field.bytes} END
-        FROM json_each(data) WHERE key='${field.name}')`);
-    const value = `json_object(${fields.flatMap(field=>[`'${field.name}'`,field.type === 'true' ? "json('true')" : path(field)]).join(',')})`;
+    const conditions = fields.map(field => {
+        const type = field.type === 'boolean' ? "min(type) IN ('true','false')" : `min(type)='${field.type}'`;
+        return `(SELECT CASE WHEN count(*)=0 THEN ${field.optional ? 1 : 0}
+            ELSE count(*)=1 AND (${field.nullable ? "min(type)='null' OR " : ''}(${type} AND length(CAST(${path(field)} AS BLOB))<=${field.bytes})) END
+            FROM json_each(data) WHERE key='${field.name}')`;
+    });
+    const value = `json_object(${fields.flatMap(field => {
+        const selected = field.type === 'boolean' ? `json(json_type(data,'$.${field.name}'))`
+            : field.type === 'true' ? "json('true')" : path(field);
+        return [`'${field.name}'`, selected];
+    }).join(',')})`;
     return `CASE WHEN typeof(data)='text' AND json_valid(data) THEN CASE WHEN json_type(data)='object' AND
         ${conditions.join(' AND ')} THEN CASE WHEN length(CAST(${value} AS BLOB))<=${maximum} THEN ${value} END END END`;
 }
@@ -41,15 +48,17 @@ const callerProjection = metadataProjection([
     {name:'attainedNative',type:'true',bytes:4},{name:'ordinaryRoleBinding',type:'object',bytes:65536},
 ],65536);
 
+function uniqueOriginalMembers(projection: string) {
+    // Projection must not erase ambiguous original members, including ignored
+    // or escaped keys. Group by object parent so sibling records remain valid.
+    return `CASE WHEN typeof(data)='text' AND json_valid(data) THEN CASE WHEN NOT EXISTS (
+        SELECT 1 FROM json_tree(data) WHERE typeof(key)='text' GROUP BY parent,key HAVING count(*)>1
+        ) THEN ${projection} END END`;
+}
 /** Original native caller facts, including its complete role binding. Neither
  * this nor the settlement projection authenticates the capture manifest. */
 export function originalCallerRun(store: Store, runId: string) {
-    // Projection must not erase ambiguous original members, including ignored
-    // or escaped keys. Group by object parent so sibling records remain valid.
-    const uniqueCaller = `CASE WHEN typeof(data)='text' AND json_valid(data) THEN CASE WHEN NOT EXISTS (
-        SELECT 1 FROM json_tree(data) WHERE typeof(key)='text' GROUP BY parent,key HAVING count(*)>1
-        ) THEN ${callerProjection} END END`;
-    return store.one(`SELECT id,work,epoch,generation,phase,reservation,${uniqueCaller} AS data FROM runs WHERE id=?`,runId);
+    return store.one(`SELECT id,work,epoch,generation,phase,reservation,${uniqueOriginalMembers(callerProjection)} AS data FROM runs WHERE id=?`,runId);
 }
 
 const interruptedRoleProjection = metadataProjection([
@@ -79,19 +88,57 @@ export function originalSteeringRun(store: Store, runId: string) {
     return store.one(`SELECT work,${steeringProjection} AS data FROM runs WHERE id=?`,runId);
 }
 
-/** Fingerprint each exact record while keeping only one bounded payload in memory. */
+// Default census consumers inspect settlement, native checkpoints and retained
+// integration reads. An explicit full-record caller has its own payload bound.
+const censusLimit = 65536;
+const censusFields: MetadataField[] = [
+    ...['kind','cleanup','historyRef','nativeSessionId','operationId','capacityId'].map(name =>
+        ({name, type: 'text' as const, bytes: censusLimit, optional: true, nullable: true})),
+    ...['attainedNative','nativeInputObserved','modelDispatchAttempted','readOnlyObservation','retainedIntegrationRead'].map(name =>
+        ({name, type: 'boolean' as const, bytes: 1, optional: true, nullable: true})),
+    {name:'nativeCheckpoint', type:'object', bytes:censusLimit, optional:true, nullable:true},
+];
+const captureProjection = uniqueOriginalMembers(`CASE WHEN json_type(data,'$.manifest')='object'
+    THEN ${metadataProjection(censusFields, censusLimit)} END`);
+function captureRunMetadata(store: Store, position: number) {
+    const selected = store.one(`SELECT ${captureProjection} AS metadata, octet_length(data) AS size
+        FROM runs WHERE rowid=?`, position);
+    if (typeof selected?.metadata !== 'string') return;
+    const chunkSize = 1024 * 1024;
+    // The uncorrelated scalar subquery reads and casts the original row once.
+    // JS receives bounded byte slices, including text spanning a chunk boundary.
+    const chunks = store.db.prepare(`WITH RECURSIVE offsets(pos) AS (
+        VALUES(1) UNION ALL SELECT pos+:chunk FROM offsets WHERE pos+:chunk<=:size
+    ) SELECT substr((SELECT CAST(data AS BLOB) FROM runs WHERE rowid=:position),pos,:chunk) AS part FROM offsets`);
+    const digest = createHash('sha256');
+    for (const { part } of chunks.iterate({position, chunk:chunkSize, size:selected.size})) {
+        if (!(part instanceof Uint8Array)) return;
+        digest.update(part);
+    }
+    return { metadata: selected.metadata as string, sha256: digest.digest('hex') };
+}
+
+/** Fingerprint each exact record while keeping only bounded payloads in JS. */
 export function runCensus(store: Store, workId: string, accept: (row: RunRecord, data: Record<string, any>) => boolean,
-    maxRecordBytes = 65536) {
+    fullRecordLimit?: number) {
+    const maxRecordBytes = fullRecordLimit ?? censusLimit;
     const rows = store.db.prepare(`SELECT rowid AS position,id,work,epoch,generation,phase,staging,reservation,
         CASE WHEN length(CAST(data AS BLOB))<=? THEN data ELSE NULL END AS data
         FROM runs WHERE work=? ORDER BY epoch,generation,rowid`).iterate(maxRecordBytes, workId) as Iterable<RunRecord>;
     const digest = createHash('sha256');
     let count = 0, valid = true;
     for (const row of rows) {
-        digest.update(JSON.stringify(row)).update('\n');
+        // An explicit full-record bound belongs to startup create recovery,
+        // which inspects the complete original payload under its own profile.
+        const capture = row.data === null && fullRecordLimit === undefined
+            ? captureRunMetadata(store, row.position) : undefined;
+        digest.update(JSON.stringify(row));
+        if (capture) digest.update(capture.sha256);
+        digest.update('\n');
         count++;
         try {
-            const data = row.data === null ? null : JSON.parse(row.data);
+            const raw = row.data ?? capture?.metadata;
+            const data = raw === undefined ? null : JSON.parse(raw);
             if (!data || typeof data !== 'object' || Array.isArray(data) || !accept(row, data))
                 valid = false;
         } catch {
