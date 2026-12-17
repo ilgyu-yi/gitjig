@@ -612,13 +612,20 @@ export class Goals {
         if (state?.resource !== 'IDLE') return;
         const receipt = parse(state.data).explicitContinuation;
         if (typeof receipt?.inputId !== 'string' || typeof receipt.runId !== 'string') return;
-        const author = this.s.one(`SELECT data FROM goal_attempts WHERE goal=? AND conversation=? AND run=?
+        const author = this.s.one(`SELECT id,data FROM goal_attempts WHERE goal=? AND conversation=? AND run=?
             AND kind='author' AND state IN ('WAITING','CONTINUED')`, row.id, row.conversation, receipt.runId);
-        if (author && sameNativeIdentity(parse(author.data).identity, receipt.sourceIdentity) &&
+        if (author && sameNativeIdentity(retainedGoalHistory(row.id, 'attempt', author).identity, receipt.sourceIdentity) &&
             queuedWaitContinuation(this.s, row.conversation, receipt.inputId)) return receipt.inputId as string;
     }
     private withdrawQueuedAuthorWait(row: { id: string; conversation: string }) {
-        const inputId = this.queuedAuthorWait(row);
+        let inputId: string | undefined;
+        try { inputId = this.queuedAuthorWait(row); }
+        catch (error) {
+            // The owner can close Goal authority even when this input cannot be authenticated.
+            // Keep the queued input untouched. Full inspection reports the original history hold.
+            if (error instanceof ControllerError && error.code === 'GOAL_RECORD_UNAVAILABLE') return;
+            throw error;
+        }
         if (inputId) this.s.run(`UPDATE conversation_inputs SET state='CANCELLED',data=json_set(data,'$.cancelledGoal',?)
             WHERE id=? AND conversation=? AND state='QUEUED'`, row.id, inputId, row.conversation);
     }

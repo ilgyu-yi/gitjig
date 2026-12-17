@@ -1043,6 +1043,7 @@ export const ko: Record<keyof typeof en, string> = {
     "goal.externalWait": "외부 결과 기다리는 중",
     "goal.state.BLOCKED": "복구 확인 필요",
     "goal.recordUnavailable": "원래 목표 기록을 읽을 수 없음 · /goal에서 확인",
+    "goal.historyUnavailable": "목표 기록의 일부를 읽을 수 없습니다. 계속하려면 원래 기록을 복원하세요.",
     "goal.requestHeld": "요청 보관됨 · 원래 목표 기록을 읽을 수 없음 · /goal에서 확인",
     "goal.state.BUDGET_EXHAUSTED": "목표 실행 횟수 소진",
     "goal.state.INTERRUPTED": "중단됨",
