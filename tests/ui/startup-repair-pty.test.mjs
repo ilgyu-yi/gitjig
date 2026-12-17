@@ -25,7 +25,7 @@ test('actual terminal cancels JSON editing, rejects duplicate keys, saves next-l
         {wait:'Future startup · version1 JSON',send:'\x1b'},
         {wait:'INPUT',assertDraft:'/setup save',send:'\x15/setup save {"version":1,"version":1}\x1b\r'},
         {wait:'Enter valid unambiguous startup JSON',queries:empty,send:'\x15/setup save '+JSON.stringify({version:1,runtime})+'\x1b\r'},
-        {wait:'Apply the saved runtime now with /setup runtime',queries:empty,send:'/quit\x1b\r'},
+        {wait:'Apply the saved runtime now with /setup runtime',queries:empty,send:'/quit\x1b[27u\r'},
     ]);
     assert.doesNotMatch(await fs.readFile(path.join(root,'save.json.terminal'),'utf8'),/relaunch to apply|Restart to apply/);
     const file=path.join(home,'config/startup.json');assert.deepEqual(JSON.parse(await fs.readFile(file)),{version:1,runtime});
@@ -34,7 +34,7 @@ test('actual terminal cancels JSON editing, rejects duplicate keys, saves next-l
         {wait:'Sources · {"runtime":"saved","bridge":"none"}',queries:empty,send:'\x1b'},
         {wait:'INPUT',send:'/setup save '+JSON.stringify({version:1,runtime})+'\x1b\r'},
         {wait:'Current startup selections are unchanged',queries:empty,send:'/setup clear\x1b\r'},
-        {wait:'Restart to remove the active runtime',queries:empty,send:'/quit\x1b\r'},
+        {wait:'Restart to remove the active runtime',queries:empty,send:'/quit\x1b[27u\r'},
     ]);
     assert.deepEqual(JSON.parse(await fs.readFile(file)),{version:1});
     const setupFile=path.join(root,'setup.json');
@@ -72,7 +72,7 @@ test('running public UI repairs a vanished runtime executable with ordinary fiel
   {wait:'Explicit runtime setup action',send:'Save and apply runtime\r'},
   {wait:'Runtime saved and applied',queries:empty,send:'/setup inspect\x1b\r'},
   {wait:'owned-new-route',queries:empty,send:'\x1b'},
-  {wait:'INPUT',send:'/quit\x1b\r'},
+  {wait:'INPUT',send:'/quit\x1b[27u\r'},
  ];
  await fs.writeFile(file,JSON.stringify({command:[process.execPath,'--import',guard,cliEntry],env:{PATH:path.dirname(process.execPath)+':/usr/bin:/bin',HOME:root,USER:'gitjig-fixture',LOGNAME:'gitjig-fixture',GITJIG_HOME:home,TMPDIR:root,TERM:'xterm-256color',LANG:'C.UTF-8',SHELL:'/bin/sh',NODE_OPTIONS:'',NODE_PATH:''},steps,timeoutSeconds:12,expectedInputs:0,database:path.join(home,'state/controller.sqlite'),output:file+'.terminal',noForceKill:true,gracefulShutdownSeconds:3}));
  const result=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:17000,maxBuffer:2**20})).stdout);
@@ -129,7 +129,7 @@ for(const locale of ['en','ko'])test('public '+locale+' setup repair reaches van
  ]);
  assert.ok(!proof.output.includes(ko?'환경을 저장하고 적용했습니다':'Runtime saved and applied'));
  assert.deepEqual(JSON.parse(await fs.readFile(f.file)),{version:1,runtime:{...f.runtime,dockerBinary:'/usr/bin/false'}});
- await f.run('normal-relaunch',[{wait:ko?'입력 · 새 대화':'Model: not selected',assertDraft:'Retained setup-only 한국어 draft',queries:f.empty,send:'\x15/quit\x1b\r'}],['conversation','ui']);f.pass();
+ await f.run('normal-relaunch',[{wait:ko?'입력 · 새 대화':'Model: not selected',assertDraft:'Retained setup-only 한국어 draft',queries:f.empty,send:'\x15/quit\x1b[27u\r'}],['conversation','ui']);f.pass();
 });
 for(const phase of ['picker','input'])test('public setup repair joins '+phase+' cancellation without writing saved setup',{timeout:15000},async t=>{
  const f=await settingsRepairWorld(t),steps=[{wait:'Startup settings · repair only',send:'Edit runtime settings\r'}];
@@ -199,7 +199,7 @@ test('startup overlap names the saved field and project, then repair reopens the
     assert.equal(repair.receipt.exitCode,0);
     assert.equal((await inspect()).diagnostic,null);
     const reopened=await run('reopened',['conversation','ui'],[
-        {wait:'Model: not selected',assertDraft:draft,queries:[...blank,{sql:'SELECT selected FROM interaction_view',rows:[[cid]]}],send:'\x15/quit\x1b\r'},
+        {wait:'Model: not selected',assertDraft:draft,queries:[...blank,{sql:'SELECT selected FROM interaction_view',rows:[[cid]]}],send:'\x15/quit\x1b[27u\r'},
     ]);
     assert.equal(reopened.receipt.exitCode,0);
     assert.equal(JSON.parse(await fs.readFile(file,'utf8')).runtime.dockerConfigDirectory,fixed);
@@ -262,7 +262,7 @@ for(const locale of ['en','ko'])test('public '+locale+' combined repair fixes bo
  const f=await settingsRepairWorld(t,locale,true),ko=locale==='ko';
  const refused=await f.run('both-startup-refusal',[],['conversation','ui'],{expectedExit:2,alternate:false});assert.ok(refused.output.includes('gitjig setup edit'));
  await f.run('combined-repair',combinedRepairSteps(f,locale));assert.deepEqual(JSON.parse(await fs.readFile(f.file)),{version:1,runtime:{...f.runtime,dockerBinary:'/usr/bin/false'},bridge:f.newBridge});
- await f.run('combined-normal-relaunch',[{wait:ko?'입력 · 새 대화':'Model: not selected',assertDraft:'Retained setup-only 한국어 draft',queries:f.empty,send:'\x15/quit\x1b\r'}],['conversation','ui']);f.pass();
+ await f.run('combined-normal-relaunch',[{wait:ko?'입력 · 새 대화':'Model: not selected',assertDraft:'Retained setup-only 한국어 draft',queries:f.empty,send:'\x15/quit\x1b[27u\r'}],['conversation','ui']);f.pass();
 });
 test('public combined repair discard after staging runtime keeps the exact broken original settings',{timeout:15000},async t=>{
  const f=await settingsRepairWorld(t,'en',true);await f.run('combined-discard',[...combinedRepairSteps(f).slice(0,10),
@@ -289,7 +289,7 @@ test('already-open public UI repairs both vanished paths through setup combined 
   ...steps,
   {wait:'All reviewed startup settings saved',queries:f.empty,send:'/setup inspect\x1b\r'},
   {wait:'Model bridge · restart required to apply saved changes',queries:f.empty,send:'\x1b'},
-  {wait:'INPUT',send:'/quit\x1b\r'},
+  {wait:'INPUT',send:'/quit\x1b[27u\r'},
  ],['conversation','ui']);assert.match(proof.output,/Runtime · saved execution environment available to review and apply/);
  assert.match(proof.output,/Apply the saved runtime now with \/setup runtime/);
  assert.match(proof.output,/Restart to apply the bridge settings/);

@@ -1195,6 +1195,7 @@ export const ko: Record<keyof typeof en, string> = {
     "result.nextReady": "저장된 수정본을 확인하세요. /work {id}에서 이 작업의 상세를 볼 수 있습니다. 결과 전달에는 별도의 검토된 동작이 필요합니다.",
     "result.nextReadyFromWork": "저장된 수정본을 확인하세요. 결과 화면을 닫으면 원래 작업으로 돌아갑니다.",
     "result.nextReadyActions": "결과 동작을 열어 결과 프로젝트에 브랜치를 저장하거나 등록된 수신처로 전달하는 방법을 검토하세요.",
+    "result.nextFolderCopy": "결과 동작에서 ‘{action}’를 선택하면 복사할 파일과 저장 위치를 검토할 수 있습니다.",
     "result.nextPreparedDelivery": "결과 동작 열기 → {action}. 전송하려면 별도로 확인해야 합니다.",
     "result.nextSaveHistory": "결과 동작에서 ‘{action}’을 선택하면 기록된 브랜치와 결과를 볼 수 있습니다.",
     "result.nextFromWork": "결과 화면을 닫으면 원래 작업의 현재 복구 단계로 돌아갑니다.",

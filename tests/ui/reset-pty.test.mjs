@@ -70,7 +70,7 @@ fs.rm=async(file,...args)=>{
   ]),
   {wait:backups?'DELETE를 입력':'Type DELETE to confirm',send:'DELETE\n'},
  ];
- const env={...process.env,HOME:root,GITJIG_HOME:home,TERM:'xterm-256color',LANG:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:''};
+ const env={...process.env,HOME:root,GITJIG_HOME:home,TERM:'xterm-256color',LANG:'C.UTF-8',LC_ALL:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:''};
  await fs.writeFile(file,JSON.stringify({command:[process.execPath,'--import',guard,cliEntry,'conversation','ui','--home',home,'--conversation',cid],
   env,steps,timeoutSeconds:12,output}));
  const result=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:15000,maxBuffer:2**20})).stdout);
@@ -120,7 +120,7 @@ for(const [scope,disposition,answer] of [['settings','backup','cancel'],['settin
   {wait:disposition==='backup'?'Type RESET to confirm':'Type DELETE to confirm',send:answer+'\n'},
   ...(held?[{wait:'Applying confirmed reset without a backup',waitFiles:held.waitFiles,releaseFile:held.releaseFile,send:''}]:[]),
  ];
- await fs.writeFile(file,JSON.stringify({command:[process.execPath,...(held?['--import',held.guard]:[]),'--import','./tests/cli/account-ui-no-network.mjs',cliEntry,'conversation','ui','--home',home,'--conversation',cid,'--completed-view-limit','4'],env:{...process.env,HOME:root,GITJIG_HOME:home,TERM:'xterm-256color',LANG:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:''},steps,timeoutSeconds:14,gracefulShutdownSeconds:3,output:file+'.terminal'}));
+ await fs.writeFile(file,JSON.stringify({command:[process.execPath,...(held?['--import',held.guard]:[]),'--import','./tests/cli/account-ui-no-network.mjs',cliEntry,'conversation','ui','--home',home,'--conversation',cid,'--completed-view-limit','4'],env:{...process.env,HOME:root,GITJIG_HOME:home,TERM:'xterm-256color',LANG:'C.UTF-8',LC_ALL:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:''},steps,timeoutSeconds:14,gracefulShutdownSeconds:3,output:file+'.terminal'}));
  const receipt=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:18000,maxBuffer:2**20})).stdout);
  assert.equal(receipt.exitCode,0);assert.equal(receipt.stages,steps.length);assert.equal(receipt.terminalRestored,true);
  const output=await fs.readFile(file+'.terminal','utf8');assert.ok(output.includes(home));
@@ -170,7 +170,7 @@ test('terminal backup management preserves drafts and deletes only the separatel
    {wait:'Type DELETE to permanently delete this backup',send:answer+'\n'},
    ...(held?[{wait:'Applying confirmed deletion of backup '+ids[1],waitFiles:held.waitFiles,releaseFile:held.releaseFile,send:''}]:[]),
   ];
-  await fs.writeFile(file,JSON.stringify({command:[process.execPath,...(held?['--import',held.guard]:[]),cliEntry,'conversation','ui','--home',home,'--conversation',cid],env:{...process.env,HOME:root,GITJIG_HOME:home,TERM:'xterm-256color',LANG:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:''},steps,timeoutSeconds:10,database:receipt,output:file+'.terminal'}));
+  await fs.writeFile(file,JSON.stringify({command:[process.execPath,...(held?['--import',held.guard]:[]),cliEntry,'conversation','ui','--home',home,'--conversation',cid],env:{...process.env,HOME:root,GITJIG_HOME:home,TERM:'xterm-256color',LANG:'C.UTF-8',LC_ALL:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:''},steps,timeoutSeconds:10,database:receipt,output:file+'.terminal'}));
   const result=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:15000,maxBuffer:2**20})).stdout);
   assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);
   return fs.readFile(file+'.terminal','utf8');

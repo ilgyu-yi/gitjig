@@ -58,7 +58,7 @@ test('public source update retains a live installed session and switches only ne
             {wait: draft, queries: [{sql: 'SELECT draft FROM conversation_views WHERE conversation=?', params: [conversation.conversationId], rows: [[draft]]}],
                 assertDraft: draft, expectedSelected: conversation.conversationId, releaseFile: ready, send: ''},
             {wait: '', waitFiles: [{path: done, value: 'done'}], assertDraft: draft, expectedSelected: conversation.conversationId, send: '\x15/project P\x1b\r'},
-            {wait: 'Project selected: P', send: '\x15/quit\x1b\r'}]}), {mode: 0o600});
+            {wait: 'Project selected: P', send: '\x15/quit\x1b[27u\r'}]}), {mode: 0o600});
     const ui = f.run('python3', [path.resolve('tests/cli/fork-ui-pty.py'), config], 'source-update-ui', {timeout: 263000});
     void ui.catch(() => {});
     let updateError, newEntry;

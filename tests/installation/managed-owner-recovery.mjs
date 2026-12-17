@@ -28,14 +28,14 @@ export async function recoverOwnerOriginal({workId, targetId, prepared, read, bu
     await terminal('cancelled-pure-reopen', [
         {wait: 'Model: original', send: '/change inspect ' + workId + '\x1b\r'},
         {wait: 'Managed change · inspection only', queries: cancelledRows, send: '\x1b'},
-        {wait: 'INPUT · Project P · Conversation idle', queries: cancelledRows, send: '\x15/quit\x1b\r'}
+        {wait: 'INPUT · Project P · Conversation idle', queries: cancelledRows, send: '\x15/quit\x1b[27u\r'}
     ]);
     assert.equal(requests.length, beforeRequests);
     await terminal('resume-original', [
         {wait: 'Model: original', send: '\x15/change resume ' + workId + '\x1b\r'},
         {wait: 'Open resume confirmation', send: '\r'},
         {wait: 'Resume · P · #', send: 'Recover and resume this original work\r'},
-        {wait: 'Recorded checks and review passed', assertDraft: '', expectedInputs: retainedInputs, send: '/quit\x1b\r'}
+        {wait: 'Recorded checks and review passed', assertDraft: '', expectedInputs: retainedInputs, send: '/quit\x1b[27u\r'}
     ], 60);
     const resumed = one('works', workId);
     assert.equal(resumed.state, 'DELIVERED'); assert.equal(resumed.epoch, cancelled.epoch + 1);
@@ -82,7 +82,7 @@ export async function recoverOwnerOriginal({workId, targetId, prepared, read, bu
         {wait: 'Repository management · owner actions', send: 'Close\r'},
         {wait: 'More settings and details · current and saved configuration', send: 'Back to current setup\r'},
         {wait: 'Setup and next actions · configuration facts', send: 'Return to request\r'},
-        {wait: 'KEEP recovery 한국어', assertDraft: 'KEEP recovery 한국어', expectedInputs: retainedInputs, send: '\x15/quit\x1b\r'}
+        {wait: 'KEEP recovery 한국어', assertDraft: 'KEEP recovery 한국어', expectedInputs: retainedInputs, send: '\x15/quit\x1b[27u\r'}
     ], 25);
     assert.deepEqual(budgets(), afterResume); assert.equal(requests.length, afterRequests); assert.equal(reviews.length, afterReviews);
     const renewed = one('effect_delegations', grant.id), renewedData = JSON.parse(renewed.data), priorData = JSON.parse(grant.data);

@@ -28,12 +28,12 @@ test('actual terminal saves plain bridge fields and metadata-only relaunch expos
   {wait:'Bridge setup · staged',send:'Review and save bridge\r'},
   {wait:'Open settings confirmation',send:'\r'},
   {wait:'Explicit bridge setup action',send:'Save bridge for next launch\r'},
-  {wait:'Bridge saved for next launch',queries:[...empty,{sql:'SELECT draft FROM conversation_views',rows:[['']]}],assertDraft:'',send:'/quit\x1b\r'},
+  {wait:'Bridge saved for next launch',queries:[...empty,{sql:'SELECT draft FROM conversation_views',rows:[['']]}],assertDraft:'',send:'/quit\x1b[27u\r'},
  ]);
  const file=path.join(home,'config/startup.json'),saved=JSON.parse(await fs.readFile(file));assert.equal(saved.runtime.memoryMiB,768);assert.equal(saved.bridge.profile.executable.sha256,digest);assert.equal(saved.bridge.nativeAccountDirectory,account);
  const output=await run('metadata-relaunch',[
   {wait:'Model: not selected',send:'/setup inspect\x1b\r'},
   {wait:'Sources · {"runtime":"saved","bridge":"saved"}',queries:empty,send:'\x1b'},
-  {wait:'INPUT',queries:[...empty,{sql:'SELECT draft FROM conversation_views',rows:[['']]}],assertDraft:'',send:'/quit\x1b\r'},
+  {wait:'INPUT',queries:[...empty,{sql:'SELECT draft FROM conversation_views',rows:[['']]}],assertDraft:'',send:'/quit\x1b[27u\r'},
  ]);assert.match(output,/current process kept/);assert.deepEqual(JSON.parse(await fs.readFile(file)),saved);assert.equal(await fs.readFile(policyFile,'utf8'),policy);assert.equal(await fs.readFile(path.join(account,'private-token'),'utf8'),'PRIVATE_ACCOUNT_UNREAD');passed=true;
 });

@@ -133,7 +133,7 @@ async function resumeCompletedWork(f,runtime,receipt){
   state(false,command,['Open resume confirmation'],'\r',{unchanged:true}),
   state(false,command,['Resume · P · #'],'Recover and resume this original work\r',{unchanged:true}),
   state(true,command,['Finishing the current task'],'',{waitFiles:[{path:held}],releaseFile:held+'.release',absent:['Recorded checks and review passed']}),
-  state(true,'',['Recorded checks and review passed'],'/quit\x1b\r'),
+  state(true,'',['Recorded checks and review passed'],'/quit\x1b[27u\r'),
  ]});
  assertSingleStatus(result.frames,'Finishing the current task');
 }

@@ -65,7 +65,7 @@ export async function installedAgentEndpoint({root, home, project, terminal, run
         {wait: original?.readyWait??'Model: original',...(original?.readyQueries?{queries:original.readyQueries}:{}),
             ...(fresh ? {expectedSelected:fresh.conversationId} : {}),
             send: (fresh ? '\x1b[200~'+fresh.request+'\x1b[201~' : 'Create one reviewed export3 child and integrate it to the explicitly delegated local target ' + targetId) + '\r'},
-        {wait: fresh ? 'The reviewed change reached' : done, waitIdle: true, send: fresh ? '\x1b[200~'+fresh.draft+'\x1b[201~\x07' : '/quit\x1b\r'},
+        {wait: fresh ? 'The reviewed change reached' : done, waitIdle: true, send: fresh ? '\x1b[200~'+fresh.draft+'\x1b[201~\x07' : '/quit\x1b[27u\r'},
         ...(fresh ? [{wait:'Commands · Ctrl+G',assertDraft:fresh.draft,expectedSelected:fresh.conversationId,expectedInputs:fresh.expectedInputs,
             queries:[{sql:'SELECT COUNT(*) FROM conversation_inputs WHERE conversation=?',params:[fresh.conversationId],rows:[[3]]},
                 {sql:"SELECT COUNT(*) FROM conversation_inputs WHERE state!='CONSUMED'",rows:[[0]]}],send:'q'}] : []),

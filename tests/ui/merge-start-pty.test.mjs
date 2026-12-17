@@ -38,7 +38,7 @@ for(const drift of [false,true])test(drift ? 'actual terminal refuses a stale pu
   {wait:'Original PR target · separate owner authority',send:'Prepare first PR merge\r'},
   ...(drift ? [
    chooseWork,stalePublication,
-   {wait:tr('merge.publication.changed'),queries:[noMerge],assertDraft:draft,send:'\x15/quit\x1b\r'},
+   {wait:tr('merge.publication.changed'),queries:[noMerge],assertDraft:draft,send:'\x15/quit\x1b[27u\r'},
   ] : [
   chooseWork,choosePublication,reviewBack,
   chooseWork,choosePublication,review,{wait:'Confirm first PR merge preparation',queries:[noMerge],send:'Back without preparation\r'},
@@ -49,7 +49,7 @@ for(const drift of [false,true])test(drift ? 'actual terminal refuses a stale pu
   {wait:'PR merge targets · retained identities',send:'Back\r'},
   {wait:'Repository management · owner actions',send:'Close\r'},
   {wait:tr('ready.detailsTitle'),send:tr('ready.returnRequest')+'\r'},
-  {wait:draft,assertDraft:draft,expectedSelected:conversation,send:'\x15/quit\x1b\r'},
+  {wait:draft,assertDraft:draft,expectedSelected:conversation,send:'\x15/quit\x1b[27u\r'},
   ]),
  ];
  const entry=process.env.GITJIG_TEST_CLI_ENTRY,guard=process.env.GITJIG_UI_MODULE_GUARD?['--import',process.env.GITJIG_UI_MODULE_GUARD]:[];

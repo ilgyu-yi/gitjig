@@ -39,7 +39,7 @@ test('actual terminal separately renews and reauthorizes original with default B
  }
  const back={wait:'Review original merge preparation',queries:[unchanged,renewed,reauthorized],assertDraft:draft,send:'Back\r'};
  returned.push(back);
- steps.push(back,{wait:list,send:'Back\r'},{wait:'Repository management · owner actions',send:'Close\r'},{wait:'More settings and details · current and saved configuration',send:'Return to request\r'},{wait:draft,assertDraft:draft,send:'\x15/quit\x1b\r'});
+ steps.push(back,{wait:list,send:'Back\r'},{wait:'Repository management · owner actions',send:'Close\r'},{wait:'More settings and details · current and saved configuration',send:'Return to request\r'},{wait:draft,assertDraft:draft,send:'\x15/quit\x1b[27u\r'});
  const entry=process.env.GITJIG_TEST_CLI_ENTRY,guard=process.env.GITJIG_UI_MODULE_GUARD?['--import',process.env.GITJIG_UI_MODULE_GUARD]:[];
  const env={PATH:path.dirname(process.execPath),HOME:f.native.root,GITJIG_HOME:f.home,TMPDIR:f.native.root,TERM:'xterm-256color',LANG:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:'',TEST_OWNED_MERGE_ORIGIN:f.native.origin,TEST_MERGE_SEND_STANDING_FILE:standing,...entry?{GITJIG_TEST_CLI_ENTRY:path.resolve(entry)}:{}};
  await f.c.close();

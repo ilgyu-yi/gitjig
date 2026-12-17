@@ -7,7 +7,7 @@ import path from 'node:path';
 import {projectCommands} from '../../dist/ui/project-commands.js';
 import {errorCommands} from '../../dist/ui/error-commands.js';
 import {failurePresentation} from '../../dist/ui/failure-details.js';
-import {translator} from '../../dist/ui/i18n.js';
+import {translator,resolveUiLanguage} from '../../dist/ui/i18n.js';
 const snapshot=c=>JSON.stringify(c.store.all("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").map(({name})=>[name,c.store.all('SELECT * FROM "'+name+'" ORDER BY rowid')]));
 async function world(t){const f=await shared();t.after(()=>f.close());f.source=f.c.createConversation().conversationId;const targetId=f.c.registerPublicationTarget({target,visibility:'public'}).targetId;f.op=await f.c.prepareOwnerPublication({targetId,action:{kind:'create-comment',purpose:'bootstrap',parent:{kind:'issue',number:8,nodeId:'I8'},body:'Retain exact original publication'}});return f;}
 function command(f,choices,extra={}){const shown=[],ui=repositoryCommands({controller:f.c,isCurrent:()=>true,choose:async(title,rows)=>{const next=choices.shift();if(typeof next==='function')return next(title,rows);if(next===undefined)return;const pick=rows.find(row=>row.startsWith(next));assert.ok(pick,'Missing '+next+' in '+JSON.stringify(rows));return pick;},input:async()=>assert.fail('No credential for retained reads'),show:async(title,text)=>shown.push({title,text}),notice(){},...extra});return {ui,shown,run:()=>ui.commands[0].run('',f.source)};}
@@ -55,7 +55,7 @@ test(`project recovery refuses a stale exact publication after ${drift} changes 
         assert.equal(failure.projectEffect.operationId,operationId);
         return true;
     });
-    const tr = translator('en'), exact = tr('error.originalRepositoryOperation'), notices = [];
+    const tr = translator(resolveUiLanguage(null).locale), exact = tr('error.originalRepositoryOperation'), notices = [];
     let showingStaleMenu = true, inspections = 0;
     const calls = f.requests.length;
     const change = () => {

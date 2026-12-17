@@ -682,7 +682,7 @@ ApplicationModels.prototype.resolve = async function (...args) {
             queries: [{ sql: 'SELECT COUNT(*) FROM runs', rows: [[3]] }],
             send: '\x1b'
         },
-        { wait: 'Setup needed · Enter for options', assertDraft: 'Keep my project request', expectedInputs: 1, queries: [{ sql: 'SELECT COUNT(*) FROM runs', rows: [[3]] }], send: '\x15/quit\x1b\r' },
+        { wait: 'Setup needed · Enter for options', assertDraft: 'Keep my project request', expectedInputs: 1, queries: [{ sql: 'SELECT COUNT(*) FROM runs', rows: [[3]] }], send: '\x15/quit\x1b[27u\r' },
     ];
     await fs.writeFile(missing, JSON.stringify(config));
     const refused = JSON.parse((await execute('/usr/bin/python3', ['tests/cli/fork-ui-pty.py', missing], { timeout: 23000, maxBuffer: 2 ** 20 })).stdout);
@@ -783,7 +783,8 @@ for (const locale of ['en', 'ko']) test('unreadable retained request keeps both 
     };
     const steps = [
         state(retained, true, [retained], '\x07/'),
-        state(text('command.discovery.title'), false, [text('command.discovery.title')], '/inputs\r'),
+        // The title has two lines; the raw terminal stream never carries them joined, so wait on its first phrase.
+        state(text('command.discovery.title').split(' · ')[0], false, [text('command.discovery.title')], '/inputs\r'),
         unavailableStep(back + '\r'),
         state(retained, true, [retained], '\r'),
         {...unavailableStep(refresh + '\r'), mutations: [{sql: 'UPDATE conversation_inputs SET data=? WHERE id=?', params: [receipt.data, receipt.id]}]},
@@ -876,8 +877,9 @@ for (const locale of ['en', 'ko']) test(`retained request returns from its origi
         step(false, [copy('workRecovery.additional', { kind, available: 0 })], '\r'),
         step(false, [copy('workRecovery.allowanceReason')], 'Continue original request\r'),
         step(false, [copy('review.openConfirmation')], '\r'),
-        step(false, [copy('workRecovery.confirmAllowance', { additional: 4, kind })],
-            copy('workRecovery.confirmAllowance', { additional: 4, kind }) + '\r'),
+        // An empty amount accepts the default extension of 1000 units.
+        step(false, [copy('workRecovery.confirmAllowance', { additional: 1000, kind })],
+            copy('workRecovery.confirmAllowance', { additional: 1000, kind }) + '\r'),
         step(false, [title, copy('workRecovery.extended', { kind })], '\x1b', { baseline: true, unchanged: false }),
         step(false, [review, original], '\r', { absent: [allowanceNext] }),
         step(false, [copy('input.recoveryChoose'), copy('input.recoveryRetry')], '\x1b', { absent: [held] }),
@@ -902,7 +904,7 @@ for (const locale of ['en', 'ko']) test(`retained request returns from its origi
     try {
         assert.equal(reopened.inspectConversation(cid).draft.text, draft);
         assert.deepEqual({ ...reopened.store.one('SELECT * FROM conversation_inputs WHERE id=?', inputId) }, receipt);
-        assert.deepEqual(reopened.inspectWorkAllowance(workId).execution, { ...allowance, limit: allowance.limit + 4 });
+        assert.deepEqual(reopened.inspectWorkAllowance(workId).execution, { ...allowance, limit: allowance.limit + 1000 });
         assert.equal(reopened.store.one('SELECT COUNT(*) AS n FROM runs').n, 1);
     } finally { await reopened.close(); }
     passed = true;

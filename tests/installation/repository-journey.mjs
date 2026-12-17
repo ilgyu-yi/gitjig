@@ -118,7 +118,7 @@ export async function installedRepositoryJourney(t,{fixtureRoot,branchHeads={},a
    {wait:'retained identity only',send:'Back\r'},
    {wait:'Registered repository targets',send:'Back\r'},
    {wait:'Repository management',send:'Close\r'},
-   {wait:'INPUT',send:'/quit\x1b\r'},
+   {wait:'INPUT',send:'/quit\x1b[27u\r'},
   ]);
   const previewOutcome=preview.indexOf('Retained preview · apply is a separate explicit action');
   assert.ok(previewOutcome>=0);
@@ -180,7 +180,7 @@ export async function installedRepositoryJourney(t,{fixtureRoot,branchHeads={},a
    {wait:'Repository plan',send:'Back\r'},
    {wait:'Retained repository plans',send:'Back\r'},
    {wait:'Repository management',send:'Close\r'},
-   {wait:'INPUT',send:'/quit\x1b\r'},
+   {wait:'INPUT',send:'/quit\x1b[27u\r'},
   ]);
   assert.match(applyScreen,/Working · Applying the selected repository settings/);
   const applied=await cli('plan',['--plan',planId]);assert.equal(applied.phase,provider==='gitlab'?'UNKNOWN':'CONFIRMED');assert.equal(budget(plan.workId).consumed,previewUnits+(provider==='gitlab'?2:1));assert.equal(budget(plan.workId).reserved,0);assert.equal(server.requests.filter(r=>r.method==='POST').length,1);assert.equal(server.state.protection.rule_name??server.state.protection.name,'main');

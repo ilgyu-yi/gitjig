@@ -31,7 +31,7 @@ test('actual empty repository list reaches registration and returns on cancel wi
   {wait:'INPUT',assertDraft:draft,send:'\x07'},
   {wait:'Commands · Ctrl+G',send:'q'},
  ];
- const env={...process.env,HOME:root,GITJIG_HOME:home,TMPDIR:root,PATH:path.dirname(process.execPath),TERM:'xterm-256color',LANG:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:'',GITJIG_REPOSITORY_PORT:'0'};
+ const env={...process.env,HOME:root,GITJIG_HOME:home,TMPDIR:root,PATH:path.dirname(process.execPath),TERM:'xterm-256color',LANG:'C.UTF-8',LC_ALL:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:'',GITJIG_REPOSITORY_PORT:'0'};
  await fs.writeFile(file,JSON.stringify({command:repositoryTerminal,env,steps,timeoutSeconds:12,expectedInputs:0,database:path.join(home,'state/controller.sqlite'),output:file+'.terminal'}));
  const result=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:15000,maxBuffer:2**20})).stdout);
  assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);passed=true;
@@ -138,9 +138,9 @@ test('actual model-free repository terminal registers, previews, applies, audits
   {wait:'retained identity only',send:'Back\r'},
   {wait:'Registered repository targets',send:'Back\r'},
   {wait:'Repository management',send:'Close\r'},
-  {wait:'INPUT',queries:[{sql:'SELECT draft FROM conversation_views',rows:[['']]}],assertDraft:'',send:'/quit\x1b\r'},
+  {wait:'INPUT',queries:[{sql:'SELECT draft FROM conversation_views',rows:[['']]}],assertDraft:'',send:'/quit\x1b[27u\r'},
  ];
- const env={...process.env,HOME:tls.root,GITJIG_HOME:home,TMPDIR:tls.root,PATH:path.dirname(process.execPath),TERM:'xterm-256color',LANG:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:'',NODE_EXTRA_CA_CERTS:tls.cert,GITJIG_REPOSITORY_PORT:new URL(server.origin).port};
+ const env={...process.env,HOME:tls.root,GITJIG_HOME:home,TMPDIR:tls.root,PATH:path.dirname(process.execPath),TERM:'xterm-256color',LANG:'C.UTF-8',LC_ALL:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:'',NODE_EXTRA_CA_CERTS:tls.cert,GITJIG_REPOSITORY_PORT:new URL(server.origin).port};
  await fs.writeFile(file,JSON.stringify({command:repositoryTerminal,env,steps,timeoutSeconds:18,expectedInputs:0,database:path.join(home,'state/controller.sqlite'),output:file+'.terminal'}));
  try{
   const result=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:22000,maxBuffer:2**20})).stdout);
@@ -175,7 +175,7 @@ test('actual terminal recovers a lost settings response and reviews only unstart
   return false;
  }});t.after(()=>server.close());
  await fs.writeFile(credential,'{"token":"fixture-native-token"}',{mode:0o600});await fs.writeFile(profile,JSON.stringify(server.profile),{mode:0o600});
- const env={...process.env,HOME:tls.root,GITJIG_HOME:home,TMPDIR:tls.root,PATH:path.dirname(process.execPath),TERM:'xterm-256color',LANG:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:'',NODE_EXTRA_CA_CERTS:tls.cert,GITJIG_REPOSITORY_PORT:new URL(server.origin).port};
+ const env={...process.env,HOME:tls.root,GITJIG_HOME:home,TMPDIR:tls.root,PATH:path.dirname(process.execPath),TERM:'xterm-256color',LANG:'C.UTF-8',LC_ALL:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:'',NODE_EXTRA_CA_CERTS:tls.cert,GITJIG_REPOSITORY_PORT:new URL(server.origin).port};
  const cli=async(action,args)=>JSON.parse((await execute(process.execPath,[...repositoryManagement,action,'--home',home,...args],{env,timeout:8000})).stdout);
  const target=await cli('register-target',['--provider','gitlab','--api-base',server.target.apiBase,'--owner',server.target.owner,'--repo','repo','--credential-profile',credential]),plan=await cli('preview',['--target',target.targetId,'--profile',profile,'--credential-profile',credential]);
  const steps=[
@@ -221,7 +221,7 @@ test('actual terminal recovers a lost settings response and reviews only unstart
   {wait:'Repository plan',send:'Back\r'},
   {wait:'Retained repository plans',send:'Back\r'},
   {wait:'Repository management',send:'Close\r'},
-  {wait:'INPUT',send:'\x15/quit\x1b\r'},
+  {wait:'INPUT',send:'\x15/quit\x1b[27u\r'},
  ];
  await fs.writeFile(recoveryFile,JSON.stringify({command:repositoryTerminal,env,steps:recoverySteps,timeoutSeconds:12,expectedInputs:0,database:path.join(home,'state/controller.sqlite'),output:recoveryFile+'.terminal'}));
  const recovered=await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',recoveryFile],{timeout:16000,maxBuffer:2**20})
@@ -279,7 +279,7 @@ for(const changedAt of ['catalogue selection','audit outcome close'])test('actua
     {wait:'Private repository credential JSON file',send:credential+'\r'},
     {wait:'AUDIT MATCH',queries:[spend(2),settled(2),sameWork,revisionIs(plan.revision)],send:'\x1b',...drift},
    ]:[],
-   {wait:stale,assertDraft:draft,queries:[spend(audit?2:1),settled(audit?2:1),sameWork,revisionIs(revision),noWrites],send:'\x15/quit\x1b\r'},
+   {wait:stale,assertDraft:draft,queries:[spend(audit?2:1),settled(audit?2:1),sameWork,revisionIs(revision),noWrites],send:'\x15/quit\x1b[27u\r'},
   ];
   await fs.writeFile(file,JSON.stringify({command:repositoryTerminal,env,steps,timeoutSeconds:10,expectedInputs:0,database,output,gracefulShutdownSeconds:3}));
   try{
@@ -338,9 +338,9 @@ test('actual model-free terminal creates a missing GitLab rule with explicit typ
   {wait:'Repository plan',send:'Back\r'},
   {wait:'Retained repository plans',send:'Back\r'},
   {wait:'Repository management',send:'Close\r'},
-  {wait:'INPUT',queries:[{sql:'SELECT draft FROM conversation_views',rows:[['']]}],assertDraft:'',send:'/quit\x1b\r'},
+  {wait:'INPUT',queries:[{sql:'SELECT draft FROM conversation_views',rows:[['']]}],assertDraft:'',send:'/quit\x1b[27u\r'},
  ];
- const env={...process.env,HOME:tls.root,GITJIG_HOME:home,TMPDIR:tls.root,PATH:path.dirname(process.execPath),TERM:'xterm-256color',LANG:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:'',NODE_EXTRA_CA_CERTS:tls.cert,GITJIG_REPOSITORY_PORT:new URL(server.origin).port};
+ const env={...process.env,HOME:tls.root,GITJIG_HOME:home,TMPDIR:tls.root,PATH:path.dirname(process.execPath),TERM:'xterm-256color',LANG:'C.UTF-8',LC_ALL:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:'',NODE_EXTRA_CA_CERTS:tls.cert,GITJIG_REPOSITORY_PORT:new URL(server.origin).port};
  await fs.writeFile(file,JSON.stringify({command:repositoryTerminal,env,steps,timeoutSeconds:18,expectedInputs:0,database:path.join(home,'state/controller.sqlite'),output:file+'.terminal'}));
  try{const result=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:22000,maxBuffer:2**20})).stdout);assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);const output=await fs.readFile(file+'.terminal','utf8');assert.doesNotMatch(output,/fixture-native-token/);assert.equal(server.requests.filter(r=>r.method==='POST').length,1);assert.equal(server.requests.filter(r=>r.method==='PUT').length,1);assert.equal(server.state.protection.merge_access_levels[0].access_level,30);assert.equal(server.state.protection.push_access_levels[0].access_level,0);assert.equal(server.state.protection.unprotect_access_levels[0].access_level,40);passed=true;}finally{if(!passed){const output=await fs.readFile(file+'.terminal','utf8').catch(()=> '');t.diagnostic(output.slice(-18000));}}
 });
@@ -403,14 +403,14 @@ test('actual model-free terminal registers a read-only repository and inspects s
   {wait:'등록된 식별 정보',send:'뒤로\r'},
   {wait:'등록된 저장소 · 대화 프로젝트와 별개',send:'뒤로\r'},
   {wait:'저장소 관리',send:'닫기\r'},
-  {wait:'입력 · 대화 대기',assertDraft:'',send:'/repo register\x1b\r'},
+  {wait:'입력 · 새 대화',assertDraft:'',send:'/repo register\x1b[27u\r'},
   {wait:'저장소 제공자 · 식별 정보 등록',send:'gitea\r'},
   {wait:'신뢰하는 HTTPS API 주소',send:'\x15'+server.apiBase+'\r'},
   {wait:'저장소 소유자',send:'owner\r'},
   {wait:'저장소 이름',send:'missing\r'},
   {wait:'저장소 자격 증명 JSON 파일',send:credential+'\r'},
   {wait:'처리 중 · 저장소와 계정 확인',waitFiles:[{path:identity,value:'entered'}],releaseFile:identity+'.release',send:''},
-  {wait:'Repository identity unavailable (HTTP 404)',queries:[{sql:'SELECT COUNT(*) FROM effect_targets',rows:[[1]]}],assertDraft:'/repo register',send:'\x15/quit\x1b\r'},
+  {wait:'Repository identity unavailable (HTTP 404)',queries:[{sql:'SELECT COUNT(*) FROM effect_targets',rows:[[1]]}],assertDraft:'/repo register',send:'\x15/quit\x1b[27u\r'},
  ];
  const env={...process.env,HOME:tls.root,GITJIG_HOME:home,TMPDIR:tls.root,PATH:path.dirname(process.execPath),TERM:'xterm-256color',LC_ALL:'ko_KR.UTF-8',LANG:'ko_KR.UTF-8',NODE_OPTIONS:'',NODE_PATH:'',NODE_EXTRA_CA_CERTS:tls.cert,GITJIG_REPOSITORY_PORT:new URL(server.apiBase).port};await fs.writeFile(file,JSON.stringify({command:repositoryTerminal,env,steps,timeoutSeconds:12,expectedInputs:0,database:path.join(home,'state/controller.sqlite'),output:file+'.terminal'}));
  let passed=false;try{const result=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:15000,maxBuffer:2**20})).stdout);assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);assert.ok(server.requests.some(r=>r.path.includes('/branches/feature%2Fpath')));assert.ok(server.requests.every(r=>r.method==='GET'));const output=await fs.readFile(file+'.terminal','utf8');assert.doesNotMatch(output,/fixture-only-token|server-secret/);assert.match(output,/not complete policy or permission/);

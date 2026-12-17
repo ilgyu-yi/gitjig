@@ -28,7 +28,7 @@ test('UI registry registers and attaches a project without a model/engine; sourc
 });
 test('cancel, invalid root, changed target and active goal cannot silently move project scope',async t=>{
     const f=await fixture(t);await f.c.registerProject({id:'first',sourceRoot:f.source});
-    const base={controller:f.c,isCurrent:()=>true,notice(){},refresh:async()=>{},input:async()=>undefined,choose:async()=>undefined};
+    const base={controller:f.c,hostLanguage:'en',isCurrent:()=>true,notice(){},refresh:async()=>{},input:async()=>undefined,choose:async()=>undefined};
     assert.equal(await new HostCommands(projectCommands(base)).execute('/project',f.a.conversationId),'cancelled');
     let badInputs=0,badChoices=0;
     assert.equal(await new HostCommands(projectCommands({...base,choose:async(_t,labels)=>++badChoices<=2?labels.at(-1):undefined,
@@ -47,7 +47,7 @@ test('registration remains visible when an active goal refuses attachment; origi
     const f=await fixture(t), notices=[];let inputs=0;
     f.c.createGoal({endpoint:'response',conversationId:f.a.conversationId,objective:'Keep original scope',criteria:['Do not attach another project']});
     const before=f.c.inspectConversation(f.a.conversationId);
-    const registry=new HostCommands(projectCommands({controller:f.c,isCurrent:()=>true,notice:s=>notices.push(s),refresh:async()=>assert.fail('Refused scope must not refresh'),
+    const registry=new HostCommands(projectCommands({controller:f.c,hostLanguage:'en',isCurrent:()=>true,notice:s=>notices.push(s),refresh:async()=>assert.fail('Refused scope must not refresh'),
         choose:async(_title,labels)=>labels.at(-1),input:async()=>++inputs===1?f.source:'retained-project'}));
     await assert.rejects(registry.execute('/project',f.a.conversationId), error => {
         assert.equal(error.code,'PROJECT_GOAL_PENDING');

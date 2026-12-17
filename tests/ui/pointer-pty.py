@@ -1,7 +1,7 @@
 import fcntl,json,os,pathlib,pty,select,struct,subprocess,sys,termios,time
 cfg=json.loads(pathlib.Path(sys.argv[1]).read_text())
 master,slave=pty.openpty();fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',32,100,0,0));original=termios.tcgetattr(slave)
-p=subprocess.Popen(cfg['command'],stdin=slave,stdout=slave,stderr=slave,env={**os.environ,'TMPDIR':cfg['artifacts'],'TERM':'xterm-256color'},close_fds=True)
+p=subprocess.Popen(cfg['command'],stdin=slave,stdout=slave,stderr=slave,env={**os.environ,'TMPDIR':cfg['artifacts'],'TERM':'xterm-256color','LANG':'C.UTF-8','LC_ALL':'C.UTF-8'},close_fds=True)
 prefix={'ctrl+g':b'\x07','ctrl+q':b'\x11','ctrl+p':b'\x10'}[cfg.get('commandKey','ctrl+g')];ready=('Ctrl+'+cfg.get('commandKey','ctrl+g')[-1].upper()+' commands').encode()
 out=bytearray();stage='start';offset=0;started=time.monotonic();sample=None;keyboard=False;refusalBefore=0
 try:

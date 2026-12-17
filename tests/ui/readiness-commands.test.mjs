@@ -9,12 +9,15 @@ import {ApplicationModels} from '../../dist/app/models.js';
 import {ApplicationAccounts} from '../../dist/app/accounts.js';
 import {ApplicationStartup,prepareApplicationStartup} from '../../dist/app/startup.js';
 import {HostCommands} from '../../dist/ui/host-commands.js';
-import {readinessCommands} from '../../dist/ui/readiness-commands.js';
+import {readinessCommands as createReadinessCommands} from '../../dist/ui/readiness-commands.js';
 import {restartCommand} from '../../dist/ui/startup-guidance.js';
 import {writeConversationModelChoice} from '../../dist/controller/model-choice.js';
 import {managedWorld} from './managed-change-fixture.mjs';
 import {workCommands} from '../../dist/ui/work-commands.js';
 import {uiText} from '../../dist/ui/i18n.js';
+function readinessCommands(host) {
+    return createReadinessCommands({hostLanguage:'en', ...host});
+}
 async function world(t){const root=await temporaryDirectory('ready-command'),home=path.join(root,'home'),c=await openController({installationHome:home}),models=new ApplicationModels(c),accounts=ApplicationAccounts.open(c),a=await models.newConversation();ApplicationStartup.open(c,{configuration:{version:1},sources:{runtime:'none',bridge:'none'}});t.after(async()=>{await c.close();await fs.rm(root,{recursive:true,force:true});});return{root,home,c,models,accounts,a};}
 
 async function accountHoldWorld(t, bound = true) {

@@ -30,21 +30,22 @@ for (const locale of ['en', 'ko']) for (const entry of ['menu', 'slash']) for (c
         const copy = locale === 'ko' ? {
             setup: '설정과 다음 동작', needed: '설정 필요', guide: '시작 안내', first: '첫 요청 전달하기',
             working: '처리 중 · ', kept: '작성한 요청은 보존됩니다', source: '요청한 대화 · ',
-            closing: 'Gitjig 종료 중', commands: '명령 · Ctrl+G',
+            closing: 'Gitjig 종료 중', commands: '명령 · Ctrl+G', submitCommand: 'Enter 명령 입력',
         } : {
             setup: 'Setup and next actions', needed: 'Setup needed', guide: 'Getting started', first: 'Give your first request',
             working: 'Working · ', kept: 'Your request is kept', source: 'From conversation · ',
-            closing: 'Closing Gitjig', commands: 'Commands · Ctrl+G',
+            closing: 'Closing Gitjig', commands: 'Commands · Ctrl+G', submitCommand: 'Enter submit command',
         };
         const request = entry === 'menu' ? '  KEEP 한국어 exact owner request  ' : '/ㄱㄷㅁㅇㅛ';
         const action = entry === 'menu' ? copy.setup : '/ready';
+        const draftHint = entry === 'menu' ? copy.needed : copy.submitCommand;
         const state = (editorFocused, draft, contains, send, extra = {}) => ({ editorFocused, draft, contains, send, ...extra });
         const waiting = (send, extra) => state(false, request, [copy.working + action, copy.source + 'WAIT_SOURCE · ' + cid, copy.kept], send, {
             absent: [copy.commands, copy.first, 'TYPE_PROBE', 'AFTER_CLOSE', 'Find in transcript'], ...extra,
         });
         const steps = [
             state(true, '', [copy.needed], paste(request)),
-            state(true, request, [copy.needed], entry === 'menu' ? '\x07t' : '\x1b\r'),
+            state(true, request, [draftHint], entry === 'menu' ? '\x07t' : '\x1b[27u\r'),
             state(false, request, [copy.setup], copy.guide + '\r'),
             state(false, request, [copy.first], '\x1b[27u' + viewportProbe, { writeFile: gate }),
             waiting(viewportProbe + paste('TYPE_PROBE') + '\x07'),
@@ -54,7 +55,7 @@ for (const locale of ['en', 'ko']) for (const entry of ['menu', 'slash']) for (c
                 state(false, request, [copy.closing], '', { writeFile: gate + '.release' }),
             ] : [
                 state(false, request, [copy.setup], '\x1b'),
-                state(true, request, [copy.needed], '\x07'),
+                state(true, request, [draftHint], '\x07'),
                 state(false, request, [copy.commands], 'q'),
             ]),
         ];

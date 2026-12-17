@@ -129,7 +129,7 @@ cp.spawn=(file,args,options)=>file===${JSON.stringify(binary)}?spawn(file,args,o
         { wait: 'Review runtime setup before applying', queries: empty, send: '\r' },
         { wait: 'Explicit runtime setup action', send: 'Save and apply runtime\r' },
         { wait: 'Next step · Choose how to give your request', queries: empty, send: '\x1b' },
-        { wait: 'INPUT', send: '\x15/quit\x1b\r' },
+        { wait: 'INPUT', send: '\x15/quit\x1b[27u\r' },
     ]);
     await preparation;
     assert.ok(!setup.includes(secret));

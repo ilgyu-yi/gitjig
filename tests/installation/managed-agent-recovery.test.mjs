@@ -72,7 +72,7 @@ async function recoverAgent({root, home, project, terminal, run, cli, requests, 
             {wait: 'Model: original', send: ownerRequest + '\r'},
             {wait: 'Waiting for task results', waitFiles: [{path: heldFile, value: 'actual-derived-review-awaiting-response'}],
                 queries: [{sql: 'SELECT resource FROM conversation_state JOIN interaction_view ON conversation=selected', rows: [['WAITING']]}],
-                send: '/quit\x1b\r'}
+                send: '/quit\x1b[27u\r'}
         ], 75, args);
     } finally {setRoleResponseGate(null);}
     assert.equal(closed, true); assert.equal(turn, 5); assert.ok(rootView && assigned && integrated);
@@ -107,30 +107,30 @@ async function recoverAgent({root, home, project, terminal, run, cli, requests, 
             rows:[[rootView.conversationId,'IDLE',null]]}],
     };
     await terminal('recover-original-root-and-ceiling', [
-        {wait: 'Model: original', send: '\x15/work ' + rootView.workId + '\x1b\r'},
+        {wait: 'Model: original', send: '\x15/work ' + rootView.workId + '\x1b[27u\r'},
         {wait: 'Work recovery · CANCELLED · #' + rootView.workId, send: 'Review original conversation admission recovery\r'},
         {wait: 'Owner reason to recover original conversation admission', send: 'Restore the original coordinator and retain cancelled children\r'},
         {wait: 'Review exact original conversation admission', send: '\r'},
         {wait: 'Confirm original conversation admission recovery', send: 'Recover this original conversation admission\r'},
-        {wait: 'admission recovered', send: '\x15/work ' + rootView.workId + '\x1b\r'},
+        {wait: 'admission recovered', send: '\x15/work ' + rootView.workId + '\x1b[27u\r'},
         {wait: 'Work recovery · ACTIVE · #' + rootView.workId, send: 'More work options\r'},
         {wait: 'Back to this work', send: 'Extend shared execution allowance\r'},
-        {wait: 'Additional execution units', send: '\r'},
+        {wait: 'Additional execution units', send: '\x15' + '4\r'},
         {wait: 'Owner reason for this bounded work allowance extension', send: 'Allow the additional recovery turns while retaining prior use\r'},
         {wait: 'Open confirmation', send: '\r'},
         {wait: 'Extend execution · #' + rootView.workId, send: 'Add 4 execution units\r'},
         {wait: 'Back to this work', send: 'Back to this work\r'},
         {wait: 'More work options', send: '\x1b'},
-        {...ownerReturn, send: '\x15/work ' + retainedView.workId + '\x1b\r'},
+        {...ownerReturn, send: '\x15/work ' + retainedView.workId + '\x1b[27u\r'},
         {wait: 'Work recovery · CANCELLED · #' + retainedView.workId, send: 'More work options\r'},
         {wait: 'Back to this work', send: 'Extend shared resolution allowance\r'},
-        {wait: 'Additional resolution units', send: '\r'},
+        {wait: 'Additional resolution units', send: '\x15' + '4\r'},
         {wait: 'Owner reason for this bounded work allowance extension', send: 'Permit mandatory recovered-task planning and review while retaining used resolution\r'},
         {wait: 'Open confirmation', send: '\r'},
         {wait: 'Extend resolution · #' + retainedView.workId, send: 'Add 4 resolution units\r'},
         {wait: 'Back to this work', send: 'Back to this work\r'},
         {wait: 'More work options', send: '\x1b'},
-        {...ownerReturn, send: '\x15/repo\x1b\r'},
+        {...ownerReturn, send: '\x15/repo\x1b[27u\r'},
         {wait: 'Repository management · owner actions', send: 'Integration targets\r'},
         {wait: 'Integration targets · retained observations', send: targetId + '\r'},
         {wait: 'Original integration target · actions', send: 'Delegate ordinary integration to owner work\r'},
@@ -144,7 +144,7 @@ async function recoverAgent({root, home, project, terminal, run, cli, requests, 
         {wait: 'Integration delegation · select original owner work', send: 'Back\r'},
         {wait: 'Integration targets · retained observations', send: 'Back\r'},
         {wait: 'Repository management · owner actions', send: 'Close\r'},
-        {...ownerReturn, send: '\x15/quit\x1b\r'}
+        {...ownerReturn, send: '\x15/quit\x1b[27u\r'}
     ], 30, args);
     assert.equal(requests.length, requestsBeforeOwner);
     const renewedGrant = one('effect_delegations', original.grant_id);
@@ -156,7 +156,7 @@ async function recoverAgent({root, home, project, terminal, run, cli, requests, 
     phase = 'recover'; turn = 0;
     await terminal('agent-recover-same-originals', [
         {wait: 'Model: original', send: 'Recover the original task and its definitely-unsent integration; keep export3 and the original source.\r'},
-        {wait: 'AGENT_ORIGINAL_RECOVERY_DELIVERED', waitIdle: true, send: '/quit\x1b\r'}
+        {wait: 'AGENT_ORIGINAL_RECOVERY_DELIVERED', waitIdle: true, send: '/quit\x1b[27u\r'}
     ], 90, args);
     assert.equal(turn, 7);
     const final = operation(), data = JSON.parse(final.data);

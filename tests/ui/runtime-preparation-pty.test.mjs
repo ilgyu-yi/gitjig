@@ -116,45 +116,37 @@ const open=[{wait:'Model: not selected',send:'/setup runtime\x1b\r'},
 const otherRuntimeRoutes={wait:'Review and check the selected image',send:'Other runtime preparation routes\r'};
 const standaloneOtherRoutes={wait:'Choose [4]:',send:'1\r'};
 const startBuild=[{wait:'Runtime setup · staged',send:'Prepare an execution image\r'},{wait:'Continue to confirmation',send:'\r'},{wait:'Build execution image?',send:'Build execution image\r'}];
-const save=[{wait:'Runtime setup · staged',send:'Review and save runtime\r'},{wait:'Review runtime setup before applying',send:'\r'},{wait:'Explicit runtime setup action',send:'Save and apply runtime\r'},{wait:'Runtime saved and applied',send:'/quit\x1b\r'}];
+const save=[{wait:'Runtime setup · staged',send:'Review and save runtime\r'},{wait:'Review runtime setup before applying',send:'\r'},{wait:'Explicit runtime setup action',send:'Save and apply runtime\r'},{wait:'Runtime saved and applied',send:'/quit\x1b[27u\r'}];
 const dockerPhase = ({args}) => args[2] === 'context' ? args[3] : args[4];
 const buildPhases = ['inspect', 'version', 'inspect', 'build', 'inspect'];
 
 for (const boundary of ['review','confirmation']) test('runtime check retires changed route metadata at '+boundary, {timeout:20000}, async t => {
     const f=await fixture(t);
-    const armed=path.join(f.root,'change-checked-route'), changed=path.join(f.root,'checked-route-changed');
     const stale='Last check · Docker route changed · check again';
     const savedFile=path.join(f.home,'config/startup.json');
     const unchanged={queries:f.empty,textFiles:[{path:savedFile,value:f.saved}]};
-    const mutate=async()=>{
-        for await (const _event of fs.watch(f.root,{signal:AbortSignal.timeout(12000)})) {
-            if (!await fs.stat(armed).then(()=>true,()=>false)) continue;
-            await fs.writeFile(path.join(f.config,'config.json'),JSON.stringify({...JSON.parse(f.configText),HttpHeaders:{Fixture:'changed'}}));
-            await fs.writeFile(changed,'changed');
-            return;
-        }
-    };
-    const arrived=[{path:changed,value:'changed'}];
+    const replaceTextFiles=[{path:path.join(f.config,'config.json'),before:f.configText,
+        after:JSON.stringify({...JSON.parse(f.configText),HttpHeaders:{Fixture:'changed'}})}];
     const scenario=[
         ...open,
         {wait:'Runtime setup · staged',send:'Check runtime connection and image\r'},
         {wait:'Continue to confirmation',send:'\r'},
         {wait:'Check selected runtime?',send:'Check connection and image\r'},
         ...boundary==='review'?[
-            {wait:'Docker connection and image found',releaseFile:armed,send:'Inspect current runtime\r'},
-            {wait:'Current runtime · read only',waitFiles:arrived,send:'\x1b'},
+            {wait:'Docker connection and image found',send:'Inspect current runtime\r'},
+            {wait:'Current runtime · read only',replaceTextFiles,send:'\x1b'},
             {wait:'Runtime setup · staged',send:'Review and save runtime\r'},
         ]:[
             {wait:'Docker connection and image found',send:'Review and save runtime\r'},
-            {wait:'Open settings confirmation',releaseFile:armed,send:'\r'},
-            {wait:'Explicit runtime setup action',waitFiles:arrived,send:'Save and apply runtime\r'},
+            {wait:'Open settings confirmation',send:'\r'},
+            {wait:'Explicit runtime setup action',replaceTextFiles,send:'Save and apply runtime\r'},
             {wait:stale,...unchanged,send:'Review and save runtime\r'},
         ],
         {wait:stale,...unchanged,send:'\r'},
         {wait:'Check connection and image first',...unchanged,send:'Save and apply runtime\r'},
-        {wait:'Runtime saved and applied',queries:f.empty,send:'/quit\x1b\r'},
+        {wait:'Runtime saved and applied',queries:f.empty,send:'/quit\x1b[27u\r'},
     ];
-    await Promise.all([mutate(),launch(f,'retire-check-'+boundary,scenario)]);
+    await launch(f,'retire-check-'+boundary,scenario);
     const calls=(await fs.readFile(f.calls,'utf8')).trim().split('\n').map(JSON.parse);
     assert.deepEqual(calls.map(dockerPhase),['inspect','version','inspect','image','inspect']);
     assert.deepEqual(JSON.parse(await fs.readFile(savedFile,'utf8')),JSON.parse(f.saved));
@@ -188,7 +180,7 @@ for (const locale of ['en','ko']) test('empty image inventory can build from the
             {wait:'OWNED_BUILD_OUTPUT',releaseFile:f.release,send:''},
             {wait:JSON.stringify(image),...preserve,send:label('runtime.cancel')+'\r'},
         ]:[{...choose('runtime.title','runtime.cancel'),...preserve}],
-        {wait:label('interaction.commandCancelled',{submit:'Enter'}),send:'\x15/quit\x1b\r'},
+        {wait:label('interaction.commandCancelled',{submit:'Enter'}),send:'\x15/quit\x1b[27u\r'},
     ]);
     const calls = (await fs.readFile(f.calls,'utf8')).trim().split('\n').map(JSON.parse);
     const discoveryPhases = ['inspect','image','inspect','image','inspect'];
@@ -237,7 +229,7 @@ for(const engineFailure of ['exit','signal']) test('interactive installer retrie
         {wait:retry,releaseFile:f.engineReady,queries:f.empty,send:retry+'\r'},
         {wait:'OWNED_BUILD_OUTPUT',releaseFile:f.release,send:''},
         {wait:JSON.stringify(image),queries:f.empty,assertDraft:'/setup runtime',send:'Cancel\r'},
-        {wait:'Command cancelled · draft kept',send:'\x15/quit\x1b\r'},
+        {wait:'Command cancelled · draft kept',send:'\x15/quit\x1b[27u\r'},
     ]);
     assert.match(output,engineFailure==='signal'?/SIGTERM/:/OWNED_ENGINE_UNREACHABLE/);
     const calls = (await fs.readFile(f.calls, 'utf8')).trim().split('\n').map(JSON.parse);
@@ -258,7 +250,7 @@ test('Escape from an installer failure returns to the runtime form without openi
         {wait:'Build the installed execution image now?',send:'\x15y\r'},
         {wait:'Docker connection check failed · image build did not start',send:'\x1b'},
         {wait:'Runtime setup · staged',queries:f.empty,assertDraft:'/setup runtime',send:'Cancel\r'},
-        {wait:'Command cancelled · draft kept',send:'\x15/quit\x1b\r'},
+        {wait:'Command cancelled · draft kept',send:'\x15/quit\x1b[27u\r'},
     ]);
     assert.match(output,/Open recovery actions/);
     assert.doesNotMatch(output,/Retry connection check and build/);
@@ -290,7 +282,7 @@ for(const surface of ['editor','installer','check'])test('missing selected conte
         {wait:check?'Docker context could not be verified · connection and image were not checked':'Docker context could not be verified · image build did not start',queries:f.empty,send:'\r'},
         {wait:choice,send:'\x1b'},
         {wait:check?'Last check · Docker context unverified':'Runtime setup · staged',assertDraft:'/setup runtime',send:'Cancel\r'},
-        {wait:'Command cancelled · draft kept',send:'\x15/quit\x1b\r'},
+        {wait:'Command cancelled · draft kept',send:'\x15/quit\x1b[27u\r'},
     ]);
     assert.ok(output.includes(recovery));
     assert.doesNotMatch(output,/PRIVATE_CONTEXT_DIAGNOSTIC|Retry connection check and build/);
@@ -334,7 +326,7 @@ test('Escape from Colima failure does not reopen the route picker or restart pre
         {wait:'Run Colima preparation now',send:'\r'},
         {wait:'Open recovery actions',queries:f.empty,send:'\x1b'},
         {wait:'Runtime setup · staged',assertDraft:'/setup runtime',send:'Cancel\r'},
-        {wait:'Command cancelled · draft kept',send:'\x15/quit\x1b\r'},
+        {wait:'Command cancelled · draft kept',send:'\x15/quit\x1b[27u\r'},
     ]);
     assert.match(output,/downloading disk image/);
     assert.doesNotMatch(output,/Choose another runtime preparation route|Retry existing Colima profile/);
@@ -396,7 +388,7 @@ for(const standalone of [false,true])test((standalone?'standalone':'in-app')+' w
         ...(standalone?[{wait:'Reviewed Docker route changed',send:''}]:[
             {wait:'Open recovery actions',queries:f.empty,send:'\x1b'},
             {wait:'Runtime setup · staged',assertDraft:'/setup runtime',send:'Cancel\r'},
-            {wait:'Command cancelled · draft kept',send:'\x15/quit\x1b\r'},
+            {wait:'Command cancelled · draft kept',send:'\x15/quit\x1b[27u\r'},
         ]),
     ];
     const [output]=await Promise.all([launch(f,'wizard-reviewed-route',steps,{standalone,expectedExit:standalone?1:0}),
@@ -431,7 +423,7 @@ for(const locale of ['en','ko'])test(locale+' Colima download failure resumes th
         {wait:text('runtime.title'),send:text('runtime.review')+'\r'},
         {wait:text('common.openSettingsConfirmation'),send:'\r'},
         {wait:text('runtime.saveTitle'),send:text('runtime.save')+'\r'},
-        {wait:text('runtime.saved'),send:'/quit\x1b\r'},
+        {wait:text('runtime.saved'),send:'/quit\x1b[27u\r'},
     ]);
     assert.match(output,/downloading disk image/);
     const calls=(await fs.readFile(f.calls,'utf8')).trim().split('\n').map(JSON.parse);
@@ -559,7 +551,7 @@ test('actual terminal checks selected engine/image and keeps saved runtime and o
         {wait:'Continue to confirmation',queries:f.empty,send:'\r'},
         {wait:'Check selected runtime?',send:'Check connection and image\r'},
         {wait:'Runtime setup · staged',queries:f.empty,assertDraft:'/setup runtime',send:'Cancel\r'},
-        {wait:'Command cancelled · draft kept',send:'\x15/quit\x1b\r'},
+        {wait:'Command cancelled · draft kept',send:'\x15/quit\x1b[27u\r'},
     ]);
     assert.match(output,/No check started/);assert.match(output,/Select an immutable image ID or digest/);
     assert.doesNotMatch(output,/POISONED_AMBIENT/);
@@ -581,7 +573,7 @@ for(const locale of ['en','ko'])test('interactive installer reports the successf
         {wait:wizard('checkSavedFirst'),send:'\r'},
         {wait:wizard('checkExisting'),...preserve,send:'\x15'+(locale==='ko'?'예':'y')+'\r'},
         {wait:text('runtime.checkFound'),...preserve,send:text('runtime.cancel')+'\r'},
-        {wait:text('footer.setup'),...preserve,send:'\x15/quit\x1b\r'},
+        {wait:text('footer.setup'),...preserve,send:'\x15/quit\x1b[27u\r'},
     ]);
     const calls=(await fs.readFile(f.calls,'utf8')).trim().split('\n').map(JSON.parse);
     assert.deepEqual(calls.map(dockerPhase),['inspect','version','inspect','image','inspect']);
@@ -602,7 +594,7 @@ for(const action of ['Prepare an execution image','Check runtime connection and 
   {wait:'Runtime image · immutable',send:'\r'},
   {wait:'Docker configuration directory · canonical path',send:'\r'},
   {wait:'Runtime setup · staged',queries:f.empty,assertDraft:'/setup runtime',send:'Cancel\r'},
-  {wait:'Command cancelled · draft kept',send:'\x15/quit\x1b\r'},
+  {wait:'Command cancelled · draft kept',send:'\x15/quit\x1b[27u\r'},
  ]);
  assert.match(output,/OWNED_CONTEXTUAL_FAILURE/);assert.equal(await fs.readFile(path.join(f.home,'config/startup.json'),'utf8'),f.saved);
  const calls = (await fs.readFile(f.calls,'utf8')).trim().split('\n').map(JSON.parse);
@@ -626,7 +618,7 @@ for (const locale of ['en','ko']) test('terminal distinguishes image observation
         {wait:retained,...preserve,send:label('runtime.check')+'\r'},...review,
         recover,{...choose('runtime.recovery','runtime.check'),releaseFile:f.engineReady},...review,
         choose('runtime.checkFound','runtime.cancel'),
-        {wait:label('interaction.commandCancelled',{submit:''}).split(' · ').slice(0,2).join(' · '),send:'\x15/quit\x1b\r'},
+        {wait:label('interaction.commandCancelled',{submit:''}).split(' · ').slice(0,2).join(' · '),send:'\x15/quit\x1b[27u\r'},
     ]);
     assert.ok(output.includes(title)&&output.includes('OWNED_IMAGE_NOT_VERIFIED'));
     const recoveryMenu=output.indexOf(label('runtime.recovery'));
@@ -662,7 +654,7 @@ for (const locale of ['en','ko']) test('runtime check failure stays visible thro
         {wait:tKey('runtime.noCheckResult'),...preserve,send:tKey('runtime.check')+'\r'},
         {wait:tKey('runtime.openRecovery'),...preserve,send:'\x1b'},
         {wait:tKey('runtime.checkNotStartedStatus'),...preserve,send:tKey('runtime.cancel')+'\r'},
-        {wait:tKey('footer.setup'),...preserve,send:'\x15/quit\x1b\r'},
+        {wait:tKey('footer.setup'),...preserve,send:'\x15/quit\x1b[27u\r'},
     ]);
     const confirmation = output.slice(output.indexOf(tKey('runtime.saveTitle')));
     assert.ok(confirmation.includes(failed));
@@ -685,7 +677,7 @@ test('actual terminal missing Homebrew explains the blocker and switches directl
   {wait:'Docker context',send:'\r'},{wait:'Create this Docker configuration directory',send:'\x15n\r'},
   {wait:'Build the installed execution image now?',send:'\r'},
   {wait:'Runtime setup · staged',queries:f.empty,assertDraft:'/setup runtime',send:'Cancel\r'},
-  {wait:'Command cancelled · draft kept',send:'\x15/quit\x1b\r'},
+  {wait:'Command cancelled · draft kept',send:'\x15/quit\x1b[27u\r'},
  ]);
  assert.match(output,/Use existing Docker backend/);assert.match(output,/Requested Docker route/);assert.ok(output.includes('Context: "owned"'));
  assert.equal(await fs.readFile(path.join(f.home,'config/startup.json'),'utf8'),f.saved);await assert.rejects(fs.access(f.calls));f.pass();
@@ -712,7 +704,7 @@ for(const locale of ['en','ko'])test(locale+' interactive installer shows the fa
   {wait:wizard('context'),send:'\x15owned\r'},{wait:wizard('createConfig'),send:'\x15'+no+'\r'},
   {wait:wizard('buildCorrected'),send:'\r'},
   {wait:text('runtime.title'),queries:f.empty,assertDraft:'/setup runtime',send:text('runtime.cancel')+'\r'},
-  {wait:text('interaction.commandCancelled',{submit:'Enter'}),send:'\x15/quit\x1b\r'},
+  {wait:text('interaction.commandCancelled',{submit:'Enter'}),send:'\x15/quit\x1b[27u\r'},
  ]);
  const firstPrompt=output.indexOf(wizard('build'));
  const recovery=output.indexOf(wizard('buildRecovery'),firstPrompt);
@@ -742,7 +734,7 @@ for(const kind of ['check','build'])test('runtime '+kind+' refuses a canonical e
   {wait:check?'Check selected runtime?':'Build execution image?',waitFiles:[{path:changed,value:'changed'}],send:(check?'Check connection and image':'Build execution image')+'\r'},
   {wait:'Open recovery actions',queries:f.empty,send:'\x1b'},
   {wait:'Runtime setup · staged',assertDraft:'/setup runtime',send:'Cancel\r'},
-  {wait:'Command cancelled · draft kept',send:'\x15/quit\x1b\r'},
+  {wait:'Command cancelled · draft kept',send:'\x15/quit\x1b[27u\r'},
  ]),replacePathAfterReview(arm,changed,f.client,f.alternate)]);
  assert.match(output,/Reviewed Docker route changed/);
  await assert.rejects(fs.access(f.calls));
@@ -769,7 +761,7 @@ test('runtime Save refuses an executable alias changed after review and requires
   {wait:'Choose a recovery action',send:'Review and save runtime\r'},
   {wait:'Review runtime setup before applying',send:'\r'},
   {wait:'Explicit runtime setup action',send:'Save and apply runtime\r'},
-  {wait:'Runtime saved and applied',queries:f.empty,send:'/quit\x1b\r'},
+  {wait:'Runtime saved and applied',queries:f.empty,send:'/quit\x1b[27u\r'},
  ]),replacePathAfterReview(arm,changed,alias,replacement)]);
  assert.match(output,/Runtime setup save unavailable/);
  const saved=JSON.parse(await fs.readFile(path.join(f.home,'config/startup.json'),'utf8'));
@@ -815,7 +807,7 @@ test('failed saved runtime can be corrected, checked and applied in the same ori
   ...save.slice(2,-1),
   {wait:'Runtime saved and applied',queries:f.empty,send:'/setup inspect\x1b\r'},
   {wait:'Runtime · current process kept',queries:f.empty,send:'\x1b'},
-  {wait:'Ctrl+G commands',queries:f.empty,send:'/quit\x1b\r'},
+  {wait:'Ctrl+G commands',queries:f.empty,send:'/quit\x1b[27u\r'},
  ]);
  assert.match(output,/OWNED_CONTEXTUAL_FAILURE/);
  assert.match(output,/Docker connection unavailable · "broken"/);
@@ -863,7 +855,7 @@ for (const action of ['Review and save runtime', 'Check runtime connection and i
         {wait:unchecked,queries:f.empty,send:'\r'},
         {wait:reviewCheck,send:'\x1b'},
         {wait:unchecked,queries:f.empty,send:'Cancel\r'},
-        {wait:'Command cancelled · draft kept',send:'\x15/quit\x1b\r'},
+        {wait:'Command cancelled · draft kept',send:'\x15/quit\x1b[27u\r'},
     ]), replacePathAfterReview(arm, changed, alias, f.alternate)]);
     assert.ok(output.includes(f.alternate), 'Default recheck reviews the replacement client');
     assert.equal(await fs.readFile(path.join(f.home, 'config/startup.json'), 'utf8'), f.saved);
@@ -885,7 +877,7 @@ test('terminal refuses preparation against an inherited default endpoint before 
             {wait:'Open recovery actions', ...preserve, send:'\x1b'},
         ]),
         {...editor, ...preserve, send:'Cancel\r'},
-        {wait:'Command cancelled · draft kept', ...preserve, send:'\x15/quit\x1b\r'},
+        {wait:'Command cancelled · draft kept', ...preserve, send:'\x15/quit\x1b[27u\r'},
     ]);
     assert.match(output, /inherits endpoint or TLS settings/);
     assert.doesNotMatch(output, /POISONED_AMBIENT|Build execution image\?|Check selected runtime\?|Discover with this route/);

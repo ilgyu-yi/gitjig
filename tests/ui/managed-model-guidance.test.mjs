@@ -76,7 +76,7 @@ async function createManagedWorkFixture(t, available = [], overrides = {}, diffe
             provider: 'current',
             modelId: 'fixture'
         });
-    const host = { controller: c, models, accounts };
+    const host = { controller: c, models, accounts, hostLanguage: 'en' };
     const assessment = () => managedModelGuidance(host, work.workId);
     const state = c.store.one('SELECT * FROM change_state WHERE work=?', work.workId);
     const plan = {

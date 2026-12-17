@@ -397,7 +397,7 @@ for (const [locale, copy, invalidatePolicy] of [...Object.entries(locales), ['en
                 {wait: '--conversation', queries: empty, send: '\x1b'},
                 {wait: copy.next, send: copy.close + '\r'},
             ]),
-            {wait: '/ready', queries: empty, assertDraft: '', send: '/quit\x1b\r'},
+            {wait: '/ready', queries: empty, assertDraft: '', send: '/quit\x1b[27u\r'},
         ];
         await fs.writeFile(profile, JSON.stringify({command: [process.execPath, '--import', boundary, cliEntry],
             env: {PATH: path.dirname(executable) + ':' + path.dirname(process.execPath) + ':/usr/bin:/bin', HOME: operator, USER: 'gitjig-fixture', LOGNAME: 'gitjig-fixture', GITJIG_HOME: home, TMPDIR: root, TERM: 'xterm-256color', LANG: locale === 'ko' ? 'ko_KR.UTF-8' : 'en_US.UTF-8', LC_ALL: locale === 'ko' ? 'ko_KR.UTF-8' : 'en_US.UTF-8', SHELL: '/bin/sh', NODE_OPTIONS: '', NODE_PATH: ''},
