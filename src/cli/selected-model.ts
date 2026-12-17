@@ -10,12 +10,14 @@ export async function selectControllerModel(file: string, controller: Controller
     const parsed = await readModelProfile(file, controller.listProjects().map(project => project.sourceRoot));
     if (!parsed.bridgeProfile)
         return parsed as PiModelSelection;
+    const { assertNativeExecutableIdentity } = await import('../pi/native-process.js');
     if (initialized)
         throw new Error('CLI bridge startup already selected; no per-session environment retargeting');
-    initialized = true;
+    assertNativeExecutableIdentity(parsed.bridgeProfile.executable);
     const { createOwnedClaudeHost } = await import('../pi/claude-host.js');
     const { kind: _kind, ...input } = parsed.bridgeProfile;
     const owner = await createOwnedClaudeHost({ ...input, environment: nativeEnvironment });
+    initialized = true;
     try {
         await controller.adoptModelResource(owner);
     }

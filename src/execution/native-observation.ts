@@ -8,6 +8,17 @@ interface NativeObservationOptions {
     kind: 'Git' | 'Docker discovery' | 'Claude setup';
     allowedExitCodes?: readonly number[];
 }
+class ObservationCancelled extends Error {
+    override name = 'AbortError';
+}
+function cancellation(kind: NativeObservationOptions['kind'], signal: AbortSignal): Error {
+    const reason = signal.reason;
+    return reason instanceof Error && !(reason instanceof DOMException && reason.name === 'AbortError' && reason.message === 'This operation was aborted') ? reason :
+        new ObservationCancelled(kind + ' observation cancelled', {cause:reason});
+}
+export function isObservationCancellation(error: unknown, signal?: AbortSignal): boolean {
+    return !!signal?.aborted && (error === signal.reason || error instanceof ObservationCancelled && error.cause === signal.reason);
+}
 export async function readNativeObservation(file: string, args: string[], options: NativeObservationOptions): Promise<Buffer> {
     return (await readNativeObservationResult(file, args, options)).stdout;
 }
@@ -81,7 +92,9 @@ export function readNativeObservationResult(file: string, args: string[], option
             }
             finish();
         };
-        const cancel = () => stop(options.signal.reason instanceof Error ? options.signal.reason : Error(name + ' observation cancelled'));
+        // A plain abort carries the generic AbortError ("This operation was aborted"); report it as a
+        // cancellation of this observation. A caller's own Error reason is returned unchanged.
+        const cancel = () => stop(cancellation(name, options.signal));
         const deadline = setTimeout(() => stop(Error(name + ' observation exceeded its five-second deadline')), 5000);
         const collect = (chunk: Buffer, stdout: boolean) => {
             bytes += chunk.length;

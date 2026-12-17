@@ -97,6 +97,17 @@ if (expected) {
         fs.writeFileSync(profile, JSON.stringify({provider: 'claude-bridge', modelId: 'claude-opus-5-5',
             native: {kind: 'installed-claude-bridge', cwd, agentDir, executable: input.executable}}), {mode: 0o600});
         const {selectControllerModel} = await import('../../dist/cli/selected-model.js');
+        if (mode === 'advanced-default') {
+            const original = fs.readFileSync(profile), changed = JSON.parse(original);
+            changed.native.executable.sha256 = '0'.repeat(64);
+            fs.writeFileSync(profile,JSON.stringify(changed));
+            try { await assert.rejects(selectControllerModel(profile,controller,environment),/canonical pinned identity/); }
+            finally { fs.writeFileSync(profile,original); }
+            const configuration = path.join(agentDir, 'claude-bridge.json'), saved = fs.readFileSync(configuration);
+            fs.writeFileSync(configuration, JSON.stringify({askClaude:{enabled:true},provider:{strictMcpConfig:true,autoMemoryEnabled:false}}));
+            try { await assert.rejects(selectControllerModel(profile,controller,environment), /fixed no-helper/); }
+            finally { fs.writeFileSync(configuration,saved); }
+        }
         creating = selectControllerModel(profile, controller, environment).then(selection => selection.bridge);
     } else creating = createOwnedClaudeHost(input);
     if (mode === 'concurrent')
