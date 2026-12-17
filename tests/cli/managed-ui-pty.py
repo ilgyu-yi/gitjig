@@ -47,7 +47,7 @@ try:
      finally:db.close()
     if steps[stage].get('probePeer'):
      peer=subprocess.Popen(cfg['peerCommand'],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=cfg['env'],close_fds=True)
-     try:peerout,peererr=peer.communicate(timeout=5)
+     try:peerout,peererr=peer.communicate(timeout=cfg.get('peerTimeoutSeconds',5))
      except BaseException:peer.kill();peer.wait();raise
      pathlib.Path(cfg['peerFile']).write_text(json.dumps({'pid':peer.pid,'code':peer.returncode,'stdout':peerout.decode(),'stderr':peererr.decode()}))
      assert peer.returncode==2 and b'OWNER_BUSY' in peererr,'Same-home peer was not refused by original owner'
