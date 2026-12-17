@@ -1,10 +1,11 @@
 import { uiText, type UiLocale } from './i18n.js';
 import { authBrowserNotifications, type openAuthBrowser } from '../app/auth-browser.js';
 import { ExtensionSelectorComponent } from '@earendil-works/pi-coding-agent';
-import { Input, Text, matchesKey, stripTerminalSequences, type Component, type Focusable, type TUI } from '@earendil-works/pi-tui';
+import { displayLine } from './display-text.js';
+import { Input, Text, matchesKey, type Component, type Focusable, type TUI } from '@earendil-works/pi-tui';
 import type { AuthInteraction, AuthPrompt, AuthEvent } from '@earendil-works/pi-ai';
 const cancelled = () => new DOMException('Account prompt cancelled', 'AbortError');
-const clean = (value: string) => stripTerminalSequences(value).replace(/[\x00-\x1f\x7f-\x9f]/gu, ' ').slice(0, 4096);
+const clean = (value: string) => displayLine(value, 4096);
 interface Pending {
     component: Component;
     input: Input | undefined;

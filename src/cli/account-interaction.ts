@@ -1,7 +1,28 @@
 import { authBrowserNotifications } from '../app/auth-browser.js';
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
-import type { AuthInteraction } from '@earendil-works/pi-ai';
+import type { AuthInteraction, AuthEvent, AuthPrompt } from '@earendil-works/pi-ai';
+import { displayLine, displayText } from '../ui/display-text.js';
+import { escapeDisplayControls } from '../ui/inspection-text.js';
+/**
+ * Sign-in text comes from the provider's flow: it is shown cleaned of terminal sequences.
+ * Addresses keep every character, with controls shown as visible escapes, so nothing is
+ * silently removed from an address the owner is about to open. Display only.
+ */
+export function promptText(prompt: AuthPrompt): string {
+    if (prompt.type === 'select')
+        return displayText(prompt.message) + '\n' + prompt.options.map((option, index) =>
+            `${index + 1}. ${displayLine(option.label)}${option.description ? ': ' + displayLine(option.description) : ''}`).join('\n') + '\n';
+    return displayText(prompt.message);
+}
+export function noticeText(event: AuthEvent): string {
+    if (event.type === 'auth_url')
+        return `${event.instructions ? displayText(event.instructions) : 'Open this URL to sign in:'}\n${escapeDisplayControls(event.url)}\n`;
+    if (event.type === 'device_code')
+        return `Open ${escapeDisplayControls(event.verificationUri)}\nCode: ${displayLine(event.userCode)}\n`;
+    return displayText(event.message) + '\n' + (event.type === 'info'
+        ? (event.links ?? []).map(link => `${link.label ? displayLine(link.label) : 'Link'}: ${escapeDisplayControls(link.url)}\n`).join('') : '');
+}
 /** Terminal-only account interaction. Secrets never enter argv, history or output. */
 export function terminalAccountInteraction(signal: AbortSignal): {
     interaction: AuthInteraction;
@@ -39,18 +60,19 @@ export function terminalAccountInteraction(signal: AbortSignal): {
                 const selectedSignal = prompt.signal ? AbortSignal.any([interactionSignal, prompt.signal]) : interactionSignal;
                 selectedSignal.throwIfAborted();
                 if (prompt.type === 'select') {
-                    process.stderr.write(prompt.message + '\n' + prompt.options.map((option, index) => `${index + 1}. ${option.label}${option.description ? ': ' + option.description : ''}`).join('\n') + '\n');
+                    process.stderr.write(promptText(prompt));
                     const answer = await reader.question('Choice: ', { signal: selectedSignal });
                     const option = prompt.options[Number(answer) - 1];
                     if (!option)
                         throw new Error('Invalid account choice; start login again');
                     return option.id;
                 }
-                hidden = prompt.type === 'secret';
+                // A pasted authorization code is a credential too; the terminal UI masks it the same way.
+                hidden = prompt.type === 'secret' || prompt.type === 'manual_code';
                 try {
                     if (hidden)
-                        process.stderr.write(prompt.message + ': ');
-                    return await reader.question(hidden ? '' : prompt.message + ': ', { signal: selectedSignal });
+                        process.stderr.write(promptText(prompt) + ': ');
+                    return await reader.question(hidden ? '' : promptText(prompt) + ': ', { signal: selectedSignal });
                 }
                 finally {
                     if (hidden)
@@ -59,13 +81,9 @@ export function terminalAccountInteraction(signal: AbortSignal): {
                 }
             },
             notify(event) {
+                // The browser gets the original event; only the terminal copy is cleaned.
                 browser(event);
-                if (event.type === 'auth_url')
-                    process.stderr.write(`${event.instructions ?? 'Open this URL to sign in:'}\n${event.url}\n`);
-                else if (event.type === 'device_code')
-                    process.stderr.write(`Open ${event.verificationUri}\nCode: ${event.userCode}\n`);
-                else
-                    process.stderr.write(event.message + '\n' + (event.type === 'info' ? (event.links ?? []).map(link => `${link.label ?? 'Link'}: ${link.url}\n`).join('') : ''));
+                process.stderr.write(noticeText(event));
             },
         } };
 }
