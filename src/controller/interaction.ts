@@ -116,7 +116,7 @@ export class Interactions {
             : first?.sourceKind === 'goal-continuation' ? readGeneratedGoalObjective(this.store,id,first.id)?.objective : undefined;
         if (objective) return Array.from(objective.replace(/[\s\x00-\x1f\x7f-\x9f]+/gu, ' ').trim()).slice(0, 80).join('');
         if (first?.sourceKind === 'goal-continuation') return;
-        return first?.text?.replace(/\s+/g, ' ').slice(0, 80);
+        return first?.text?.replace(/[\s\x00-\x1f\x7f-\x9f]+/gu, ' ').slice(0, 80);
     }
     inspect(id: string): ConversationView {
         this.assertOpen();
@@ -581,6 +581,11 @@ export class Interactions {
             const run = this.store.one('SELECT * FROM runs WHERE id=?', data.runId);
             if (!run)
                 continue;
+            if (run.phase === 'CAPACITY_HELD' || run.phase === 'UNKNOWN' &&
+                !this.store.one("SELECT 1 AS ok FROM runs WHERE id=? AND CASE WHEN json_valid(data) THEN json_type(data)='object' END", run.id)) {
+                this.store.run('UPDATE conversation_state SET resource=? WHERE conversation=?', 'UNKNOWN', row.conversation);
+                continue;
+            }
             const proof = JSON.parse(run.data);
             if (run.phase === 'UNKNOWN') {
                 if (proof.interruptedInputRetry && proof.conversation === row.conversation && run.work === row.work)
@@ -854,7 +859,8 @@ export class Interactions {
                 observeCapturedInputPresentation(this.store, identity, queued.registration.sessionManager, message, queued.text, queued.comparison);
             this.inputConsumed(identity);
         }
-        void this.route(id);
+        // Routing can refuse before its own guard (closing controller, archived conversation); the queued input stays retained.
+        void this.route(id).catch(() => { });
     }
     private noticeTail: Promise<void> = Promise.resolve();
     private noticeQueued = new Map<string, string>();

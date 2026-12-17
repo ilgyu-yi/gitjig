@@ -245,3 +245,32 @@ for (const cancel of [false, true]) {
         assert.equal(state().state, cancel ? 'CANCELLED' : 'PAUSED');
     });
 }
+
+test('cancelling with an unreadable queued author attempt preserves the exact input and closes admission', async t => {
+    const { store, goals, state, reserve } = queuedMergeGoal(t);
+    const attempt = store.one("SELECT * FROM goal_attempts WHERE id='FIRST'");
+    const input = store.one("SELECT * FROM conversation_inputs WHERE id='I2'");
+    const accounting = () => ['runs', 'budgets', 'capacity_leases', 'conversation_dependencies'].map(
+        table => store.all(`SELECT * FROM ${table} ORDER BY rowid`));
+    const before = accounting();
+    store.run("UPDATE goal_attempts SET data='{' WHERE id='FIRST'");
+
+    const stopped = await goals.stop({
+        goalId: 'G', expectedRevision: state().revision, reason: 'Stop without withdrawing unproved input', cancel: true
+    });
+    assert.equal(stopped.state, 'CANCELLED');
+    assert.equal(stopped.revision, 2);
+    assert.equal(stopped.startedAttempts, 1);
+    assert.match(stopped.historyUnavailable.reason, /attempt FIRST is unreadable/);
+    assert.deepEqual(store.one("SELECT * FROM conversation_inputs WHERE id='I2'"), input);
+    assert.equal(store.one("SELECT data FROM goal_attempts WHERE id='FIRST'").data, '{');
+    assert.throws(reserve, /Original goal dependency continuation is no longer authorized/);
+
+    store.run("UPDATE goal_attempts SET data=? WHERE id='FIRST'", attempt.data);
+    const restored = goals.inspect('G');
+    assert.equal(restored.state, 'CANCELLED');
+    assert.equal(restored.attempts[0].attemptId, attempt.id);
+    assert.throws(reserve, /Original goal dependency continuation is no longer authorized/);
+    assert.deepEqual(store.one("SELECT * FROM conversation_inputs WHERE id='I2'"), input);
+    assert.deepEqual(accounting(), before);
+});

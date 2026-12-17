@@ -1175,6 +1175,12 @@ export const ko: Record<keyof typeof en, string> = {
     "result.planningClarificationReplyUnavailable": "답변 대화를 열 수 없습니다. 보관된 대화는 대화 보관 및 복원에서 복원할 수 있습니다. 원래 작업에서 진행 여부를 직접 검토할 수도 있습니다.",
     "result.planningClarificationReplyHint": "답변을 작업 피드백으로 보낸 뒤 ‘{action}’을 선택하세요.",
     "result.planningClarificationReplyChanged": "답변할 대화가 바뀌었습니다. /result를 다시 열어 주세요.",
+    "result.reviewClarification": "독립 리뷰 판정에서 사용자 판단 요청 · 기록된 질문 {count}개",
+    "result.reviewClarificationSource": "원래 리뷰 판정 결과 {id} · /work에서 상세 확인. 답하거나 작업이 바뀌기 전에는 같은 판정을 다시 실행하지 않습니다.",
+    "result.reviewClarificationReply": "리뷰 판정 질문에 답할 대화 열기",
+    "result.sourceFitClarification": "새 입력에 대한 독립 검토에서 사용자 판단 요청 · 기록된 질문 {count}개",
+    "result.sourceFitClarificationSource": "원래 입력 검토 결과 {id} · /work에서 상세 확인. 답하거나 작업이 바뀌기 전에는 같은 검토를 다시 실행하지 않습니다.",
+    "result.sourceFitClarificationReply": "입력 검토 질문에 답할 대화 열기",
     "result.scopeFailure": "파일 범위 위반 · 요구사항 {requirement} · 증거 {evidence}",
     "result.scopeAllowed": "변경할 수 있는 경로",
     "result.scopeUnchanged": "그대로 유지해야 하는 경로",
@@ -2452,7 +2458,7 @@ export const ko: Record<keyof typeof en, string> = {
 
 애플리케이션 저장 위치: {home}. 프로젝트 등록 시 현재 폴더와 짧은 이름이 제안됩니다. 새 대화는 저장된 기본 모델을 사용하고 역할별 모델은 작업 모델을 따릅니다. 입력은 기본적으로 한 번에 하나씩 처리합니다. 첫 태스크를 위해 표시·고급 설정을 바꿀 필요는 없습니다.
 
-기본 실행 제한은 메모리 2,048 MiB, CPU 2개, 프로세스 1,024개, 임시 공간 1,024 MiB, 명령당 600초, 출력 16 MiB입니다. 기존 사용자 설정은 유지됩니다. 프로젝트에 필요한 경우에만 고급 제한을 조정하세요.
+기본 실행 제한은 메모리 2,048 MiB, CPU 2개, 프로세스 1,024개, 임시 공간 1,024 MiB, 명령당 약 24.8일, 출력 16 MiB입니다. 기존 사용자 설정은 유지됩니다. 프로젝트에 필요한 경우에만 고급 제한을 조정하세요.
 
 생략할 수 있는 설정
 
@@ -2738,7 +2744,7 @@ export const ko: Record<keyof typeof en, string> = {
     "change.startAllowanceChanged": "검토하는 동안 작업 한도가 바뀌었습니다. 관리형 작업 시작에서 현재 잔여 한도를 다시 확인하세요.",
     "change.startExecutionExhausted": "프로젝트 캡처에 쓸 수 있는 공유 실행 한도가 없습니다",
     "change.startExecutionRecovery": "/work {work}에서 기존 작업의 공유 한도를 확인하세요. 실행 한도를 사용할 수 있게 되면 다시 시작하세요.",
-    "change.startDetails": "프로젝트: {project}\n스냅샷 소스: {source}\n확인 후 이 폴더의 현재 파일을 읽습니다.\n모델: {model}\n현재 Docker 컨텍스트: {context}\n실행 이미지: {image}\n완료 범위: 리뷰 준비 완료. 게시와 병합은 별도입니다.\n{allowance}\n원래 요청\n{request}",
+    "change.startDetails": "프로젝트: {project}\n원래 요청\n{request}\n스냅샷 소스: {source}\n확인 후 이 폴더의 현재 파일을 읽습니다.\n모델: {model}\n현재 Docker 컨텍스트: {context}\n실행 이미지: {image}\n완료 범위: 리뷰 준비 완료. 게시와 병합은 별도입니다.\n{allowance}",
     "change.registry.inspect": "관리 작업 목록",
     "change.registry.resume": "재개할 관리 작업 선택",
     "change.registry.cancel": "취소할 관리 작업 선택",

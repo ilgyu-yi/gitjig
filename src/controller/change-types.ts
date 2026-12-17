@@ -21,6 +21,8 @@ export interface PlanningFailureView {
     launchId: string;
 }
 export interface PlanningClarificationView {
+    /** Absent for planning; the later independent judgment that asked the owner otherwise. */
+    stage?: 'review' | 'source-fit';
     outputId: string;
     questions: {entries: string[]; total: number; omitted: number};
     reply?: {conversationId: string; generation: number; directionRevision: number};

@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { capture, validateManifest } from './capture.js';
+import { sameCapturePayload } from './change-files.js';
 import { privateDirectory } from './ownership.js';
 import { inspectLocalGit, localRoster } from './local-git.js';
 import { ControllerError, type Project, type WorkView, type ObservationResult } from './types.js';
@@ -129,7 +130,7 @@ export async function inspectLocalEvidence(input: {
         await assertRoot();
         if (git.head !== later.head || git.branch !== later.branch || index.fingerprint !== later.index!.fingerprint)
             throw unavailable('Git HEAD, branch or full index changed during evidence inspection');
-        const currentSource = current.digest === manifest.digest, status = currentSource && !mismatches.length ? 'CURRENT' : 'STALE';
+        const currentSource = sameCapturePayload(current, manifest), status = currentSource && !mismatches.length ? 'CURRENT' : 'STALE';
         return { status, workId: work.workId, runId: run.id, resultId: resultRow.id, observationId: observation.id, command, cwd: result.actualCwd, scratchInput: result.scratchInput, runtime,
             provenanceHash: localEvidenceBinding(before), originalCapture: manifest.digest, currentCapture: current.digest, sourceMatches: currentSource, index: { roster: localRoster(index.entries, true), fingerprint: index.fingerprint, objectFormat: index.objectFormat, entries: index.entries.length, head: git.head, branch: git.branch, mismatchedPaths: mismatches.slice(0, 100), remainingMismatches: Math.max(0, mismatches.length - 100) },
             scope: 'Exact successful owner command against captured /work source, with current raw-file/index correspondence. Not test adequacy, review, commit approval or an immutable commit reservation.',

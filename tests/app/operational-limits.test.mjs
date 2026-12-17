@@ -86,10 +86,32 @@ test('larger owner capture profiles reach the actual worker and remain independe
 
 test('existing runtime profiles accept resources above former clamps and preserve deliberate small settings',async()=>{
  const dockerBinary=await fs.realpath(process.execPath),identity={dockerBinary,dockerContext:'local-validation-only',image:'sha256:'+'a'.repeat(64)};
+ const defaults=await resolveRuntimeProfile(identity);
+ assert.equal(defaults.limits.defaultTimeoutMs,2_147_483_647);
+ assert.equal(Object.hasOwn(defaults.profile,'defaultTimeoutMs'),false);
  const {limits}=await resolveRuntimeProfile({...identity,memoryMiB:131072,cpus:128,pidsLimit:8192,scratchMiB:8192,maxOutputBytes:64*1024**2,defaultTimeoutMs:7200000});
  assert.equal(limits.memoryMiB,131072);assert.equal(limits.cpus,128);assert.equal(limits.scratchMiB,8192);assert.equal(limits.defaultTimeoutMs,7200000);
  const lower=await resolveRuntimeProfile({...identity,memoryMiB:512,cpus:1,scratchMiB:64,defaultTimeoutMs:1000});assert.equal(lower.limits.defaultTimeoutMs,1000);assert.equal(lower.profile.memoryMiB,512);
  await assert.rejects(resolveRuntimeProfile({...identity,defaultTimeoutMs:2147483648}),/timeout/);
+});
+
+test('Linux staging defaults follow the non-root owner and always select an unprivileged group', async t => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
+    t.after(() => Object.defineProperty(process, 'platform', platform));
+    const uid = t.mock.method(process, 'getuid', () => 2001);
+    const gid = t.mock.method(process, 'getgid', () => 2002);
+    const profile = { dockerBinary: await fs.realpath('/usr/bin/true'), dockerContext: 'local-profile', image: 'sha256:'+'a'.repeat(64) };
+    async function ids(overrides = {}) {
+        const { limits } = await resolveRuntimeProfile({ ...profile, ...overrides });
+        return [limits.uid, limits.gid];
+    }
+    assert.deepEqual(await ids(), [2001, 2002]);
+    assert.deepEqual(await ids({ gid: 3000 }), [2001, 3000]);
+    gid.mock.mockImplementation(() => 0);
+    assert.deepEqual(await ids(), [2001, 1000]);
+    uid.mock.mockImplementation(() => 0);
+    assert.deepEqual(await ids(), [1000, 1000]);
 });
 
 test('large development policies do not encounter the former ordinal or accumulated metadata ceilings',()=>{
@@ -133,4 +155,12 @@ test('actual cold CLI reports configured defaults and preserves original selecte
  const next=await run(invalid,'conversation','create');
  await assert.rejects(run(invalid,'goal','create','--endpoint','response','--conversation',next.conversationId,'--objective','Refuse invalid default','--criteria','["No silent fallback"]'),/GITJIG_GOAL_TURNS/);
  await assert.rejects(run(invalid,'change','prepare','--project','P','--message','Invalid explicit default must not be ignored'),/GITJIG_BASE_REPAIRS/);
+});
+
+test('hosted observation budgets preserve the owner-selected finite duration', () => {
+ const setting = 'GITJIG_HOSTED_OPERATION_MS';
+ assert.equal(resolveOperationalLimits({}).hostedOperationMs.value,120_000);
+ assert.equal(resolveOperationalLimits({[setting]:'600000'}).hostedOperationMs.value,600_000);
+ for (const value of ['0','600001','1.5'])
+    assert.throws(() => resolveOperationalLimits({[setting]:value}), /GITJIG_HOSTED_OPERATION_MS/);
 });

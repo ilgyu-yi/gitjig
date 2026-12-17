@@ -1264,6 +1264,12 @@ export const en = {
     "result.planningClarificationReplyUnavailable": "Reply pane unavailable. Restore it from Conversation lifecycle if archived, or review how to proceed from the original work.",
     "result.planningClarificationReplyHint": "Send your answer as task feedback, then choose “{action}”.",
     "result.planningClarificationReplyChanged": "The reply pane changed. Reopen /result.",
+    "result.reviewClarification": "Independent review adjudication requested an owner decision · {count} recorded questions",
+    "result.reviewClarificationSource": "Original review adjudication output {id} · Details in /work. The same judgment is not repeated until you answer or the work changes.",
+    "result.reviewClarificationReply": "Open reply pane for review questions",
+    "result.sourceFitClarification": "Independent assessment of your new input requested an owner decision · {count} recorded questions",
+    "result.sourceFitClarificationSource": "Original input assessment output {id} · Details in /work. The same assessment is not repeated until you answer or the work changes.",
+    "result.sourceFitClarificationReply": "Open reply pane for input questions",
     "result.scopeFailure": "Failed file scope · requirement {requirement} · evidence {evidence}",
     "result.scopeAllowed": "Only these paths may change",
     "result.scopeUnchanged": "Paths that must stay unchanged",
@@ -2453,7 +2459,7 @@ Defaults you can keep
 
 Application home: {home}. Current folder and a short name are suggested during project registration. Future conversations use your saved default model; role models inherit the work model unless overridden. Queue behavior defaults to one message at a time. Display and advanced tuning do not need setup before your first task.
 
-Runtime limits default to 2,048 MiB memory, 2 CPUs, 1,024 processes, 1,024 MiB scratch, 600 seconds per command and 16 MiB output. Existing custom limits are preserved. Adjust advanced limits only if your project needs them.
+Runtime limits default to 2,048 MiB memory, 2 CPUs, 1,024 processes, 1,024 MiB scratch, about 24.8 days per command and 16 MiB output. Existing custom limits are preserved. Adjust advanced limits only if your project needs them.
 
 What you can skip
 
@@ -2755,7 +2761,7 @@ Open /ready again. Your project selection, model, saved settings and draft are r
     "change.startAllowanceChanged": "The work allowance changed during review. Open managed start again to review its current balance.",
     "change.startExecutionExhausted": "No shared execution allowance left for project capture",
     "change.startExecutionRecovery": "Open /work {work} to inspect the original shared allowance. Start again after execution allowance is available.",
-    "change.startDetails": "Project: {project}\nSnapshot source: {source}\nCapture reads current files after confirmation.\nModel: {model}\nActive Docker context: {context}\nExecution image: {image}\nEndpoint: review-ready; publication and merge are separate.\n{allowance}\nOwner request\n{request}",
+    "change.startDetails": "Project: {project}\nOwner request\n{request}\nSnapshot source: {source}\nCapture reads current files after confirmation.\nModel: {model}\nActive Docker context: {context}\nExecution image: {image}\nEndpoint: review-ready; publication and merge are separate.\n{allowance}",
     "task.change.stopped": "Task stopped",
     "task.change.inspectStoppedResult": "{status} · /result for details and next steps",
     "task.change.planAccepted": "Plan accepted · /result to review continuation",

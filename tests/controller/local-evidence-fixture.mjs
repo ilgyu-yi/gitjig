@@ -5,11 +5,12 @@ import {promisify} from 'node:util';
 import {DatabaseSync} from 'node:sqlite';
 import {openController} from '../../dist/controller/index.js';
 import {capture} from '../../dist/controller/capture.js';
+import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
 const execute=promisify(execFile),git=await fs.realpath((await execute('/usr/bin/which',['git'])).stdout.trim());
 
 // Fault-injection ledger fixture, not evidence of command execution. The separate runtime consumer runs actual checks.
 export async function fixture(t,prepare=async()=>{},format='sha1',unborn=false,managementOnly=true){
- await fs.mkdir('.runtime-fixtures',{recursive:true});const root=await fs.realpath(await fs.mkdtemp(path.resolve('.runtime-fixtures/evidence-boundary-'))),source=path.join(root,'source'),home=path.join(root,'home');let accepted=false,controller;
+ const root=await temporaryDirectory('evidence-boundary'),source=path.join(root,'source'),home=path.join(root,'home');let accepted=false,controller;
  t.after(async()=>{await controller?.close();if(accepted)await fs.rm(root,{recursive:true,force:true});else t.diagnostic('Retained synthetic evidence boundary '+root);});await fs.mkdir(source);
  const native=async(...args)=>(await execute(git,args,{cwd:source,env:{...process.env,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'}})).stdout;
  await native('init','--object-format='+format,'-b','feat/evidence');await native('config','user.name','Fixture');await native('config','user.email','fixture@example.invalid');await fs.writeFile(path.join(source,'answer'),'base');await fs.writeFile(path.join(source,'deleted'),'delete');await native('add','.');if(!unborn)await native('commit','-m','base');await fs.writeFile(path.join(source,'answer'),'good');await native('add','answer');await native('rm','-f','deleted');

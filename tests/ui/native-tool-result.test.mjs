@@ -43,6 +43,10 @@ test('bulk recorded result summaries and exact UTF-8 pages fold without claiming
         // The governed endpoint uses at most 4 KiB of raw content per page.
         detailPage.text='BULK_RETAINED_DETAIL';detailPage.nextCursor=Buffer.byteLength(detailPage.text);
         assert.equal(summarize('conversation_result',detailRequest,detailPage,locale),uiText(locale,'tool.detailPage'));
+        const chunkRequest={...detailRequest,detail:'governed-work-detail/v2'};
+        const chunkPage={...detailPage,kind:'governed-work-detail-page/v2',bytes:16*1024*1024};
+        assert.equal(summarize('conversation_result',chunkRequest,chunkPage,locale),undefined);
+        assert.equal(summarize('conversation_result',chunkRequest,{...chunkPage,bytes:chunkPage.bytes+1},locale),uiText(locale,'tool.detailPage'));
         assert.equal(summarize('conversation_result',{...request,cursor:1},page,locale),undefined);
         assert.equal(summarize('conversation_result',{...request,fingerprint:'a'.repeat(64)},page,locale),undefined);
         assert.equal(summarize('conversation_result',request,{...page,nextCursor:page.cursor},locale),undefined);

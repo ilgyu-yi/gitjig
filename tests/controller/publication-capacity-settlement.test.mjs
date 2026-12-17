@@ -13,10 +13,20 @@ test('publication admits an affirmatively refunded queue but holds missing, admi
  s.run('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)',run,work.id,work.epoch,work.generation,'WAITING_CAPACITY',f.root,'reserved',JSON.stringify({kind:'native-effect',admission:'never-admitted',capacityId:lease,cleanup:'not-allocated'}));
  s.run('INSERT INTO capacity_leases VALUES(?,?,?,?,?,?,?)',lease,work.id,run,work.epoch,999,'QUEUED',JSON.stringify({admitted:false}));
  c.capacity.cancelQueued(lease,'Owned regression: caller stopped before capacity admission');
+ const unsettled=()=>c.publicationEngine.reconciliationContext(prepared.operationId).unsettled;
+ assert.equal(s.one('SELECT state FROM capacity_leases WHERE id=?',lease).state,'SETTLING');
+ assert.equal(unsettled(),true,'the native owner still owes a cleanup observation');
+ // This fixture allocated no native client. Supply its known observation at the
+ // same boundary the native finalizer uses before checking the publication gate.
+ assert.equal(c.capacity.settleNativeQueue(run,true),undefined);
  assert.equal(s.one('SELECT reservation FROM runs WHERE id=?',run).reservation,'released');
  const originalRun=s.one('SELECT data FROM runs WHERE id=?',run).data,originalLease=s.one('SELECT data FROM capacity_leases WHERE id=?',lease).data;
- const unsettled=()=>c.publicationEngine.reconciliationContext(prepared.operationId).unsettled;
  assert.equal(unsettled(),false);
+ for(const otherId of ['another-receipt',null]){
+  s.run('INSERT INTO capacity_leases VALUES(?,?,?,?,?,?,?)',otherId,work.id,run,work.epoch,1000,'RELEASED','{"admitted":true}');
+  assert.equal(unsettled(),true,'another admission for the same run contradicts its refund');
+  s.run('DELETE FROM capacity_leases WHERE sequence=?',1000);
+ }
  for(const patch of [{cleanup:'unknown'},{cleanup:'quarantined'},{cleanup:undefined},{admission:'admitted'},{capacityId:'foreign-lease'},{attainedCapture:true},{nativeClientInitialized:true},{manifest:{files:[]}},{attainedNative:true},{modelDispatchAttempted:true},{nativeInputObserved:true},{nativeSessionId:'recorded-session'},{historyRef:'/retained-history'},{nativeCheckpoint:{sessionId:'recorded-session'}},{allocatedNative:0}]){
   const data={...JSON.parse(originalRun),...patch};s.run('UPDATE runs SET data=? WHERE id=?',JSON.stringify(data),run);assert.equal(unsettled(),true,JSON.stringify(patch));
  }

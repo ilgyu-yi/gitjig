@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { capture, type Manifest } from './capture.js';
+import { entryOrder, pathOrder } from './capture-links.js';
 import { privateDirectory, inside } from './ownership.js';
 import type { CaptureProfile } from './types.js';
 import type { SourceInput } from '../workflow/types.js';
@@ -10,15 +11,55 @@ export const hash = (value: unknown) => createHash('sha256').update(typeof value
 export function effective(manifest: Manifest) {
     return { files: manifest.files.map(f => ({ path: f.path, sha256: f.sha256, executable: f.effectiveMode & 0o111 })), directories: manifest.directories.map(d => d.path), ...(manifest.dependencyLinks?.length ? { dependencyLinks: manifest.dependencyLinks } : {}) };
 }
-export async function freeze(source: string, target: string, profile: CaptureProfile, signal?: AbortSignal) {
-    await privateDirectory(target);
-    const job = capture(source, target, profile, signal);
-    const manifest = await job.result;
-    return { manifest, digest: hash(effective(manifest)) };
+/** The effective form with every list in capture (byte) order, whatever order the manifest was stored in. */
+export function canonicalEffective(manifest: Manifest) {
+    const value = effective(manifest);
+    return { ...value, files: [...value.files].sort(entryOrder), directories: [...value.directories].sort(pathOrder),
+        ...(value.dependencyLinks ? { dependencyLinks: [...value.dependencyLinks].sort(entryOrder) } : {}) };
 }
-export async function materialize(source: string, target: string, profile: CaptureProfile, expected: string, signal?: AbortSignal) {
+/** Two captures of the same tree, even when one was stored in an older locale-dependent order. */
+export function sameEffectiveCapture(a: Manifest, b: Manifest) {
+    return hash(canonicalEffective(a)) === hash(canonicalEffective(b));
+}
+/** The full capture payload (manifest.digest) in capture order. */
+function canonicalPayload(manifest: Manifest) {
+    return { entries: manifest.entries, bytes: manifest.bytes, files: [...manifest.files].sort(entryOrder), directories: [...manifest.directories].sort(entryOrder),
+        ...(manifest.dependencyLinks ? { dependencyLinks: [...manifest.dependencyLinks].sort(entryOrder) } : {}), normalization: manifest.normalization };
+}
+/** Same capture payload (manifest.digest identity) regardless of stored order. */
+export function sameCapturePayload(a: Manifest, b: Manifest) {
+    return a.digest === b.digest || hash(canonicalPayload(a)) === hash(canonicalPayload(b));
+}
+/**
+ * A new capture matches a retained version when the effective digests are
+ * equal, or when the retained manifest is consistent with its own digest and
+ * holds the same entries in another (legacy, locale-dependent) order.
+ */
+export function matchesRetained(receipt: { digest: string; manifest: Manifest }, retained: { hash: string; manifest?: Manifest | undefined }) {
+    if (receipt.digest === retained.hash) return true;
+    return !!retained.manifest && hash(effective(retained.manifest)) === retained.hash && sameEffectiveCapture(receipt.manifest, retained.manifest);
+}
+export async function freeze(source: string, target: string, profile: CaptureProfile, signal?: AbortSignal) {
+    const created = await privateDirectory(target);
+    try {
+        const job = capture(source, target, profile, signal);
+        const manifest = await job.result;
+        return { manifest, digest: hash(effective(manifest)) };
+    } catch (error) {
+        // A failed capture can leave up to the capture byte limit of partial copy. Remove it when
+        // this call created the target; keep the capture's own error.
+        if (created && !String(error).includes('UNKNOWN_CAPTURE')) {
+            const current = await fs.lstat(target).catch(() => undefined);
+            if (current?.dev === created.dev && current.ino === created.ino)
+                await fs.rm(target, { recursive: true, force: true }).catch(() => {});
+        }
+        throw error;
+    }
+}
+/** `expected` is the retained version: its digest, and its manifest when the stored order may predate byte order. */
+export async function materialize(source: string, target: string, profile: CaptureProfile, expected: string | { hash: string; manifest?: Manifest | undefined }, signal?: AbortSignal) {
     const receipt = await freeze(source, target, profile, signal);
-    if (receipt.digest !== expected)
+    if (!matchesRetained(receipt, typeof expected === 'string' ? { hash: expected } : expected))
         throw new Error('materialized effective input mismatch');
     return receipt;
 }
@@ -82,7 +123,16 @@ export async function sources(version: {
             continue;
         if (bytes.includes(0))
             throw new Error('binary review source unsupported');
-        const content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+        let content: string;
+        try {
+            content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+        }
+        catch {
+            // A text-named file in another encoding (for example EUC-KR) is skipped like other non-text seeds.
+            if (forced)
+                throw new Error('binary review source unsupported');
+            continue;
+        }
         if (hash(bytes.toString()) !== file.sha256)
             throw new Error('version artifact changed');
         total += bytes.length;

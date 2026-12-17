@@ -1,6 +1,8 @@
+import { quarantineUnreferencedInputs } from './input-orphans.js';
+import { settleWithCapacity } from './capacity-settlement.js';
 import { configuredProviderRequestLimit, configuredResponseTimeoutMs } from '../workflow/execution-bounds.js';
 import {defaultDevelopmentPolicy} from './development-allowance.js';
-import { prepareReviewedFolderCopy, folderCopyReceipts, FolderCopyRefused, type FolderCopyReceipt } from './reviewed-folder-copy.js';
+import { prepareReviewedFolderCopy, folderCopyReceipts, FolderCopyRefused, destinationWithin, type FolderCopyReceipt } from './reviewed-folder-copy.js';
 import { captureInterruptedOrdinaryDialog, inspectCoordinationNoticePresentation, inspectDelegatedWaitDialogs, inspectDelegatedWaitWork, inspectRecordedDelegatedResults } from './conversation-results.js';
 import { currentAssignmentResultId } from './assignment-result-attempt.js';
 import { isDeepStrictEqual } from 'node:util';
@@ -3090,8 +3092,8 @@ export class Controller {
         const task = prepareReviewedFolderCopy({
             capture:()=>this.changes.captureSourceSaveInput(workId), guardInput:value=>this.changes.sourceSaveInputGuard(value), guard,
             assertDestination: destination => {
-                if (inside(destination,this.options.installationHome) || inside(this.options.installationHome,destination) ||
-                    this.listProjects().some(project => inside(destination,project.sourceRoot) || inside(project.sourceRoot,destination)))
+                if (inside(destination,this.options.installationHome) || destinationWithin(this.options.installationHome,destination) ||
+                    this.listProjects().some(project => inside(destination,project.sourceRoot) || destinationWithin(project.sourceRoot,destination)))
                     throw new FolderCopyRefused('destination','Copy destination must be separate from application storage and registered projects');
                 this.assertStartupRootDisjoint(destination);
             },
@@ -3273,7 +3275,13 @@ export class Controller {
     inspectWork(workId: string): WorkView {
         this.assertOpen();
         const w = this.work(workId), source = this.store.one('SELECT * FROM sources WHERE id=?', w.source), requirement = this.store.one('SELECT * FROM requirements WHERE work=? ORDER BY version DESC LIMIT 1', workId);
-        return { workId: w.id, projectId: w.project, state: w.state, epoch: w.epoch, lineageRoot: w.lineage, source: { ...source, origin: parse(source.origin) }, interpretation: parse(requirement.interpretation), allowance: this.store.one('SELECT lim AS "limit",consumed,reserved FROM budgets WHERE lineage=? AND kind=?', w.lineage, 'execution'), obligations: this.store.all('SELECT data FROM obligations WHERE work=?', workId).map(r => parse(r.data)), runs: this.store.all('SELECT * FROM runs WHERE work=?', workId).map(r => ({ ...r, data: parse(r.data) })), currentResult: w.current_result ? parse(this.store.one('SELECT data FROM results WHERE id=?', w.current_result).data) : null };
+        return { workId: w.id, projectId: w.project, state: w.state, epoch: w.epoch, lineageRoot: w.lineage, source: { ...source, origin: parse(source.origin) }, interpretation: parse(requirement.interpretation), allowance: this.store.one('SELECT lim AS "limit",consumed,reserved FROM budgets WHERE lineage=? AND kind=?', w.lineage, 'execution'), obligations: this.store.all('SELECT data FROM obligations WHERE work=?', workId).map(r => parse(r.data)), runs: this.store.all('SELECT * FROM runs WHERE work=?', workId).map(r => {
+            const capacityHold = r.phase === 'CAPACITY_HELD' ? this.store.all(`SELECT id,state,json_extract(data,'$.queueHold') AS reason
+                FROM capacity_leases WHERE run=? AND state IN ('QUEUE_HELD','QUARANTINED')`, r.id) : undefined;
+            let data;
+            try { data = parse(r.data); } catch { data = r.data; }
+            return { ...r, data, ...(capacityHold ? {capacityHold} : {}) };
+        }), currentResult: w.current_result ? parse(this.store.one('SELECT data FROM results WHERE id=?', w.current_result).data) : null };
     }
     private readLocalCheckEvidence(projectId: string, workId: string, resultId?: string): import('./local-evidence.js').LocalEvidenceSource {
         this.assertOpen();
@@ -3534,6 +3542,7 @@ export class Controller {
     }
     private settleBudget(runId: string) {
         const run = this.store.one('SELECT * FROM runs WHERE id=?', runId);
+        if (run.phase === 'CAPACITY_HELD') throw Error('Capacity settlement requires review of the original held reservation');
         if (run.reservation === 'reserved') {
             const w = this.work(run.work);
             this.store.run('UPDATE runs SET reservation=? WHERE id=? AND reservation=?', 'consumed', runId, 'reserved');
@@ -3645,7 +3654,9 @@ export class Controller {
     private perform(admission: ReturnType<Controller['admit']>, options: LocalCheckOptions | InvestigationExecutionOptions): Promise<ObservationResult> {
         const handle: Active = { abort: new AbortController() };
         this.active.set(admission.w.id, handle);
-        const operation = this.executeAttempt(admission, options, handle);
+        const operation = this.executeAttempt(admission, options, handle).finally(() => {
+            if (this.active.get(admission.w.id) === handle) this.active.delete(admission.w.id);
+        });
         handle.done = operation;
         return operation;
     }
@@ -3732,7 +3743,7 @@ export class Controller {
                 result.status = 'cancelled';
             options.signal?.removeEventListener('abort', externalAbort);
         }
-        this.store.tx(() => {
+        settleWithCapacity(lease, cleanup, () => this.store.tx(() => {
             if (this.work(w.id).state === 'CANCELLED')
                 result.status = 'cancelled';
             this.settleBudget(runId);
@@ -3743,9 +3754,7 @@ export class Controller {
                 this.store.run('UPDATE works SET state=?,current_result=? WHERE id=?', result.status === 'delivered' || result.status === 'succeeded' ? 'DELIVERED' : 'BLOCKED', resultId, w.id);
             else if (cleanup.startsWith('quarantined'))
                 this.store.setWorkStateAt(w.id, 'UNKNOWN', w.epoch, w.generation);
-        });
-        lease?.release({ cleanup, settled: true });
-        this.active.delete(w.id);
+        }));
         if (!manifest && !cleanup.startsWith('quarantined'))
             await fs.rm(staging, { recursive: true, force: true });
         return result;
@@ -4154,19 +4163,22 @@ export class Controller {
     }
     async recover() {
         await this.sourcePreviews.recover();
-        for (const run of this.store.all("SELECT * FROM runs WHERE phase NOT IN ('SETTLED','INTERRUPTED')")) {
-            let data: ReturnType<typeof parse>;
+        for (const run of this.store.all("SELECT * FROM runs WHERE phase NOT IN ('SETTLED','INTERRUPTED','CAPACITY_HELD')")) {
+            let data: Record<string, any> | undefined;
             try {
-                data = parse(run.data);
-            }
-            catch (error) {
-                if (run.staging !== this.state)
-                    throw error;
-            }
-            // The HTTP producers share the live controller state directory.
-            // Unreadable ownership is a held run, never a generic scratch scope.
-            if (run.staging === this.state && !['configuration-http', 'publication-http', 'merge-http'].includes(data?.kind)) {
-                this.store.run("UPDATE runs SET phase='UNKNOWN' WHERE id=?", run.id);
+                const decoded = parse(run.data);
+                if (decoded && typeof decoded === 'object' && !Array.isArray(decoded)) data = decoded;
+            } catch { /* Keep unreadable source bytes for inspection. */ }
+            // Native source recovery owns the writer and physical process proofs for its refund.
+            const source = data?.kind === 'native-effect' && (Object.hasOwn(data, 'nativeFamily') ||
+                String(data.operationId ?? '').startsWith('source-preview-'));
+            const queue = source ? undefined : this.capacity.recoverQueuedRun(run.id);
+            if (queue === 'held') continue;
+            if (!data || run.staging === this.state && !['configuration-http','publication-http','merge-http'].includes(data.kind)) {
+                this.store.tx(() => {
+                    this.store.run("UPDATE runs SET phase='UNKNOWN' WHERE id=?", run.id);
+                    this.store.setWorkStateAt(run.work, 'UNKNOWN', run.epoch, run.generation);
+                });
                 continue;
             }
             switch (data.kind) {
@@ -4180,18 +4192,24 @@ export class Controller {
                     this.publicationEngine.recoverRun(run);
                     continue;
                 case 'native-effect':
-                    if (Object.hasOwn(data, 'nativeFamily') || String(data.operationId ?? '').startsWith('source-preview-'))
-                        await this.sourceActions.recoverRun(run);
-                    else
-                        await this.effects.recoverNativeRun(run);
+                    if (source) {
+                        try { await this.sourceActions.recoverRun(run); }
+                        catch (error) { if (!this.capacity.holdUnrecoveredSourceQueue(run.id,error)) throw error; }
+                    } else {
+                        try { await this.effects.recoverNativeRun(run); }
+                        catch (error) { if (!this.capacity.settleNativeQueue(run.id, false)) throw error; }
+                    }
                     continue;
                 case 'merge-http':
                     this.effects.merges.recoverRun(run);
                     continue;
             }
 
-            if (this.capacity.recoverUnadmittedOrdinaryRun(run, data))
+            if (queue === 'refunded') {
+                if (data.kind !== 'ordinary-conversation')
+                    this.store.setWorkStateAt(run.work, 'INTERRUPTED', run.epoch, run.generation);
                 continue;
+            }
             const { cleanup, rejectedCreate } = await this.recoverRuntime(run, data);
             const held = cleanup.startsWith('quarantined');
             if (!held && !['governed-role', 'governed-check'].includes(data.kind))
@@ -4461,6 +4479,7 @@ export async function openController(options: ControllerOptions, opening: import
             await controller.recover();
             controller.recoverChanges();
             await controller.recoverSourceSnapshotHolds();
+            await quarantineUnreferencedInputs(home,store,release);
         }
         if (effective.modelResource)
             await controller.adoptModelResource(effective.modelResource);

@@ -5,6 +5,55 @@ import {constants as textCapacity} from 'node:buffer';
 const maximumReadBytes = Math.floor((Math.min(textCapacity.MAX_STRING_LENGTH,textCapacity.MAX_LENGTH-1)-1024)*3/4);
 const roots = ['/work', '/input', '/scratch'];
 const inside = (p, r) => p === r || p.startsWith(r + '/');
+const descriptor = handle => '/proc/self/fd/' + handle.fd;
+function requireRoot(file, writable) {
+  if (!roots.some(root => inside(file, root)) || (writable && inside(file, '/input')))
+    throw new Error('path outside declared access');
+}
+async function checkedOpen(file, flags, writable) {
+  const handle = await fs.open(file, flags);
+  try {
+    requireRoot(await fs.realpath(descriptor(handle)), writable);
+    return handle;
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+}
+async function writeTarget(target, encoded) {
+  const parent = await checkedOpen(path.dirname(target), constants.O_RDONLY | constants.O_DIRECTORY, true);
+  try {
+    const leaf = path.join(descriptor(parent), path.basename(target));
+    const flags = constants.O_WRONLY | constants.O_NONBLOCK;
+    let handle;
+    try { handle = await checkedOpen(leaf, flags, true); }
+    catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      handle = await checkedOpen(leaf, flags | constants.O_CREAT | constants.O_EXCL, true);
+    }
+    try {
+      if (!(await handle.stat()).isFile()) throw new Error('write requires a regular file');
+      const bytes = Buffer.from(encoded, 'base64');
+      await handle.truncate(0);
+      await handle.writeFile(bytes);
+    } finally { await handle.close(); }
+  } finally { await parent.close(); }
+}
+async function makeDirectory(target) {
+  const root = roots.find(candidate => inside(target, candidate));
+  const flags = constants.O_RDONLY | constants.O_DIRECTORY;
+  let parent = await checkedOpen(root, flags, true);
+  try {
+    for (const component of path.relative(root, target).split('/').filter(Boolean)) {
+      const child = path.join(descriptor(parent), component);
+      try { await fs.mkdir(child); }
+      catch (error) { if (error.code !== 'EEXIST') throw error; }
+      const next = await checkedOpen(child, flags, true);
+      await parent.close();
+      parent = next;
+    }
+  } finally { await parent.close(); }
+}
 let bytes = 0; const chunks = [];
 try {
   for await (const chunk of process.stdin) {
@@ -15,18 +64,12 @@ try {
   const request = JSON.parse(Buffer.concat(chunks).toString('utf8'));
   const target = path.resolve(request.path);
   const writable = ['write', 'mkdir'].includes(request.op) || request.mode === 'read-write';
-  if (!roots.some(r => inside(target, r)) || (writable && inside(target, '/input'))) throw new Error('path outside declared access');
-  let existing = target;
-  while (true) {
-    try { existing = await fs.realpath(existing); break; }
-    catch (e) { if (e.code !== 'ENOENT') throw e; const parent = path.dirname(existing); if (parent === existing) throw e; existing = parent; }
-  }
-  if (!roots.some(r => inside(existing, r)) || (writable && inside(existing, '/input'))) throw new Error('effective path outside declared access');
+  requireRoot(target, writable);
   let result = {ok:true};
   switch (request.op) {
     case 'read': {
       if (!Number.isSafeInteger(request.maxBytes) || request.maxBytes < 1 || request.maxBytes > maximumReadBytes) throw new Error('invalid read limit');
-      const handle = await fs.open(target, constants.O_RDONLY | constants.O_NONBLOCK);
+      const handle = await checkedOpen(target, constants.O_RDONLY | constants.O_NONBLOCK, false);
       try {
         const stat = await handle.stat();
         if (!stat.isFile() || stat.size > request.maxBytes) throw new Error('file unsupported or exceeds read limit');
@@ -41,9 +84,14 @@ try {
       } finally { await handle.close(); }
       break;
     }
-    case 'write': await fs.writeFile(target, Buffer.from(request.data, 'base64')); break;
-    case 'mkdir': await fs.mkdir(target, {recursive:true}); break;
-    case 'access': await fs.access(target, request.mode === 'read-write' ? 6 : 4); break;
+    case 'write': await writeTarget(target, request.data); break;
+    case 'mkdir': await makeDirectory(target); break;
+    case 'access': {
+      const handle = await checkedOpen(target, constants.O_RDONLY | constants.O_NONBLOCK, writable);
+      try { await fs.access(descriptor(handle), writable ? 6 : 4); }
+      finally { await handle.close(); }
+      break;
+    }
     default: throw new Error('unsupported operation');
   }
   process.stdout.write(JSON.stringify(result));

@@ -22,9 +22,10 @@ export function changeNextAction(workId: string, state: string, phase: string, r
     if (['CANCELLED', 'INTERRUPTED'].includes(state))
         return `Work is ${state.toLowerCase()}; execution is stopped. Review original evidence in /work ${workId} or change inspect --work ${workId}. ` +
             `Explicit change resume --work ${workId} continues this same work after settlement, current holds, model/runtime prerequisites and shared allowance permit it. Original findings and consumed usage remain retained.`;
-    if (phase === 'REVIEW_READY')
+    const recordedStageAction = recorded === legacyImplementationAllowanceAction || stageSelectorPrefix.test(recorded);
+    if (state === 'DELIVERED' && phase === 'REVIEW_READY' && (recorded === 'local review-ready only' || recordedStageAction))
         return `Inspect the saved candidate with change inspect --work ${workId}, or open /result ${workId} for reviewed delivery actions. Review-ready does not grant delivery authority.`;
-    if (recorded === legacyImplementationAllowanceAction || stageSelectorPrefix.test(recorded))
+    if (recordedStageAction)
         return `Inspect original work with change inspect --work ${workId}. ` +
             `Use change resume --work ${workId} with the original model configuration and execution runtime after current holds are resolved and shared allowance is available.`;
     return recorded;

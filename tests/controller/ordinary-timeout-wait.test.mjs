@@ -20,7 +20,8 @@ const scopeHook=registerHooks({resolve(specifier,context,next){if(context.parent
 let allPassed=true;const scopes=[],oldTmp=process.env.TMPDIR;
 globalThis.__timeoutWaitScope=async options=>{
  const deny=()=>assert.fail('No project writes or commands in controlled investigation');
- const scope={containerId:'controlled-'+randomUUID(),workspaceRoot:options.workRoot,
+ const storage = new AbortController();
+ const scope={containerId:'controlled-'+randomUUID(),workspaceRoot:options.workRoot,storage,storageSignal:storage.signal,
   validatePath:p=>path.resolve(options.workRoot,p),readFile:p=>fs.readFile(path.resolve(options.workRoot,p),'utf8'),access:async()=>{},exec:deny,writeFile:deny,mkdir:deny,
   closed:false,async close(){scope.closed=true;return{state:'removed'};}};scopes.push(scope);return scope;
 };
@@ -179,4 +180,52 @@ test('invalid explicit host deadlines refuse before home creation',async()=>{
  for(const responseTimeoutMs of [0,-1,1.5,NaN,Infinity,2147483648,'180000'])
   await assert.rejects(openController({installationHome:path.join(root,'invalid'),responseTimeoutMs}),/responseTimeoutMs/);
  await assert.rejects(fs.stat(path.join(root,'invalid')),error=>error.code==='ENOENT');
+});
+
+test('ordinary project storage failure aborts its current provider and retains the reason after positive scope cleanup', {timeout:10000}, async t => {
+ const home = path.join(root,'home');
+ process.env.TMPDIR = path.join(home,'artifacts');
+ const c = await openController({installationHome:home, runtimeProfile:{dockerBinary:process.execPath,dockerContext:'CONTROLLED_NO_ENGINE',image:'sha256:'+'b'.repeat(64)}});
+ t.after(() => c.close());
+ await c.registerProject({id:'P',sourceRoot:project});
+ const cid = c.createConversation({projectId:'P'}).conversationId;
+ const receipt = await c.queueConversationInput({conversationId:cid,expectedGeneration:0,text:'Read the project summary.',mode:'idle'});
+ const entered = Promise.withResolvers(), release = Promise.withResolvers();
+ let lateReplyReleased = false, calls = 0;
+ const model = {provider:'local-storage-'+randomUUID(),modelId:'fixture',definition:{api:'storage-api-'+randomUUID(),apiKey:'fixture-only',baseUrl:'http://unused.invalid',
+  models:[{id:'fixture',name:'fixture',reasoning:false,input:['text'],contextWindow:64000,maxTokens:2000,cost:usage.cost}],
+  streamSimple(selected,_context,options) {
+   const stream = createAssistantMessageEventStream();
+   calls++;
+   options.signal.addEventListener('abort', () => release.resolve(), {once:true});
+   entered.resolve();
+   void release.promise.then(() => {
+    const message={role:'assistant',content:[{type:'text',text:'The source is readable.'}],api:selected.api,provider:selected.provider,model:selected.id,usage,stopReason:'stop',timestamp:Date.now()};
+    stream.push({type:'done',reason:'stop',message}); stream.end(message);
+   });
+   return stream;
+  }}};
+ const running = c.runConversation({conversationId:cid,model});
+ await entered.promise;
+ const scope = scopes.at(-1);
+ const reason = new Error('SCOPE_DISK_LIMIT: staging volume is below its free-space floor');
+ scope.storage.abort(reason);
+ // A late successful provider reply must not certify a run whose scope already stopped.
+ const fallback = setTimeout(() => { lateReplyReleased = true; release.resolve(); }, 1000);
+ let result;
+ try { result = await running; } finally { clearTimeout(fallback); release.resolve(); }
+ assert.equal(lateReplyReleased,false, 'The original provider observed cancellation while its reply was still held');
+ assert.equal(calls,1);
+ assert.equal(result.status,'unavailable');
+ assert.equal(result.failure,String(reason));
+ assert.equal(result.answer,undefined);
+ assert.equal(result.cleanup,'removed');
+ assert.equal(scope.closed,true);
+ const run = c.store.one('SELECT phase,reservation,data FROM runs WHERE id=?',result.runId);
+ assert.equal(run.phase,'SETTLED'); assert.equal(run.reservation,'consumed');
+ assert.equal(JSON.parse(run.data).outcome,'unavailable');
+ const saved = JSON.parse(c.store.one('SELECT data FROM conversation_results WHERE work=?',result.workId).data).result;
+ assert.equal(saved.failure,String(reason)); assert.equal(saved.status,'unavailable');
+ assert.equal(c.store.one('SELECT state FROM conversation_inputs WHERE id=?',receipt.inputId).state,'CONSUMED');
+ assert.equal(c.store.one('SELECT state FROM capacity_leases WHERE run=?',result.runId).state,'RELEASED');
 });

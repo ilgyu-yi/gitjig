@@ -153,7 +153,8 @@ export async function reviewChangeResult(host: ResultHost, id: string, target: s
     const preparedAction = item('prepared-delivery', t('result.preparedDelivery'));
     const hasMergeHistory = () => !!execute && host.controller.listMerges({workId:id,limit:1}).operations.length > 0;
     const mergeHistory = hasMergeHistory() ? item('/repo merge ' + id + ' history',t('result.mergeHistory')) : undefined;
-    const reply = item('reply', t('result.planningClarificationReply'));
+    const questionStage = captured.result.planningClarification?.stage;
+    const reply = item('reply', t(questionStage === 'review' ? 'result.reviewClarificationReply' : questionStage === 'source-fit' ? 'result.sourceFitClarificationReply' : 'result.planningClarificationReply'));
     const canReply = () => !!controls && !!replyTarget && !host.controller.getNativeHandle(replyTarget);
     const actions = (prepared = false) => delegatedPlanning && execute ? [...(canReply() ? [reply] : []), openWork] : [
         ...(comparisonAvailable

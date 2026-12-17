@@ -149,7 +149,7 @@ export function workCommands(host: WorkHost): HostCommand[] {
                         if (host.execute && work.governed) {
                             if (work.recoveryHold?.kind !== 'unavailable')
                                 routes.set('inspect', {label:t('workRecovery.inspectRoute'), command:`/change inspect ${id}`});
-                            if (!live && !originHeld && !developmentHold && work.replanKind && (!source.role || work.sourceConversationId && work.sourceConversationId !== target))
+                            if (!live && !settlementHeld && !originHeld && !developmentHold && work.replanKind && (!source.role || work.sourceConversationId && work.sourceConversationId !== target))
                                 routes.set('replan', {label:t(work.replanKind === 'verification' ? 'change.verificationReplanAction' : work.replanKind === 'scope' ? 'change.scopeReplanAction' : 'change.checkReplanAction'), command:`/change replan ${id}`});
                             if (developmentAllowance)
                                 routes.set('development-policy', {label:locale === 'ko' ? '개발·수정 허용량 검토' : 'Review development and repair allowance', command:`/change allowance ${id}`});
@@ -187,7 +187,8 @@ export function workCommands(host: WorkHost): HostCommand[] {
                         ];
                         const available = new Map(options);
                         let primary: WorkRecoveryAction;
-                        if (settlementHeld) primary = available.has('startup') ? 'startup' : available.has('inspect') ? 'inspect' : 'details';
+                        if (settlementHeld) primary = available.has('startup') ? 'startup'
+                            : allowanceUnsettled && !relatedWork ? 'allowance-hold' : available.has('inspect') ? 'inspect' : 'details';
                         else if (live || work.recoveryHold?.kind === 'unavailable') primary = available.has('inspect') ? 'inspect' : 'details';
                         else if (originHeld) primary = available.has('restore') ? 'restore' : available.has('inspect') ? 'inspect' : 'details';
                         else if (activationGuide && !runtime) primary = 'activation';

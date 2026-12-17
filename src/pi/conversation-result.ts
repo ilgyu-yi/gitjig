@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
-import {governedDetailBytes,governedChunkedDetailBytes,governedIndexBytes} from '../controller/governed-result.js';
+import { isGovernedDetailReference, type GovernedDetailReference } from '../controller/governed-detail-format.js';
 
 /** Native transport projection only. The scoped controller read remains authoritative. */
 export const nativeResultBytes = 8 * 1024;
 export const fullResultBytes = 128 * 1024;
 export interface ResultRead {
     resultId: string;
-    detail?: 'governed-work-detail/v1' | 'governed-work-detail/v2';
+    detail?: GovernedDetailReference['kind'];
     cursor?: number;
     fingerprint?: string;
 }
@@ -51,7 +51,7 @@ export function nativeConversationResult(value: unknown, request: ResultRead): s
     const readingPresent = compact && Object.hasOwn(result, 'recordedResult');
     const omitted = (key: string) => compact && Number.isSafeInteger(recordedOmissions[key]) && Number(recordedOmissions[key]) >= 0 ? Number(recordedOmissions[key]) : 0;
     const blockerCount = (Array.isArray(result.blocked) ? result.blocked.length : 0) + omitted('blocked');
-    const detail = record(result.detailRef), detailBytes = detail.bytes;
+    const detail = result.detailRef;
     const summary = {
         kind: 'conversation-result-summary/v1', resultId: request.resultId,
         conversationId: publication.conversationId ?? null, workId: publication.workId ?? null,
@@ -59,11 +59,7 @@ export function nativeConversationResult(value: unknown, request: ResultRead): s
         publicationHash: publication.publicationHash ?? null,
         result: { phase: result.phase ?? null, epoch: result.epoch ?? null, reviewReady: result.reviewReady ?? null,
             ...(readingPresent ? {recordedResult: null as unknown} : {}),
-            ...(compact && /^[a-f0-9]{64}$/.test(String(detail.sha256)) &&
-                bytes(detail) < 512 && typeof detailBytes === 'number' && Number.isSafeInteger(detailBytes) && detailBytes > 0 &&
-                (detail.kind === 'governed-work-detail/v1' && detailBytes <= governedDetailBytes ||
-                 detail.kind === 'governed-work-detail/v2' && detailBytes > governedDetailBytes && detailBytes <= governedChunkedDetailBytes &&
-                 /^[a-f0-9]{64}$/u.test(String(detail.indexSha256)) && Number.isSafeInteger(detail.indexBytes) && Number(detail.indexBytes)>0 && Number(detail.indexBytes)<=governedIndexBytes)
+            ...(compact && isGovernedDetailReference(detail) && bytes(detail) < 512
                 ? {detailRef: detail, detailRead: {detail: detail.kind, fingerprint: detail.sha256, cursor: 0}} : {}),
             outcome: {} as Record<string, unknown>, blockerCount, blocked: [] as unknown[], nextAction: null as unknown },
         omitted: { outcomeFields: ['status', 'failure', 'cleanup', 'coordinatorReport'].filter(key => Object.hasOwn(result, key)), blocked: blockerCount, nextAction: result.nextAction === undefined && !omitted('nextAction') ? 0 : 1,

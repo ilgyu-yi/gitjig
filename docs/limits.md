@@ -23,16 +23,21 @@ GITJIG_GOAL_TURNS=200 GITJIG_BASE_REPAIRS=100 GITJIG_MAX_PROVIDER_REQUESTS=5000 
 | `GITJIG_BASE_REPAIRS` | 128 | Substantive repair episodes per new development policy |
 | `GITJIG_TECHNICAL_REENTRIES` | 128 | Qualified technical recoveries per new development policy |
 | `GITJIG_MAX_PROVIDER_REQUESTS` | 1,000 | Provider requests per ordinary response or governed role |
-| `GITJIG_HOSTED_OPERATION_MS` | 120,000 | Milliseconds per GitHub configuration, publication, capability or policy observation operation; maximum 600,000 |
 | `GITJIG_CAPTURE_MAX_ENTRIES` | 1,000,000 | Entries per new project capture profile |
 | `GITJIG_CAPTURE_MAX_BYTES` | 8,589,934,592 | Bytes per new project capture profile |
+| `GITJIG_HOSTED_OPERATION_MS` | 120,000 | Milliseconds per GitHub configuration, publication, capability or policy observation operation; maximum 600,000 |
 | `GITJIG_CAPTURE_TIMEOUT_MS` | 600,000 | Milliseconds per capture |
+| `GITJIG_SCOPE_FREE_DISK_BYTES` | 1,073,741,824 | Minimum free bytes on the volume holding staging |
 | `GITJIG_MAX_READ_BYTES` | 16,777,216 | Input bytes per project or registered-artifact read |
 | `GITJIG_RESULT_MAX_BYTES` | 268,435,456 | Complete governed result bytes per publication |
 | `GITJIG_ARTIFACT_TIMEOUT_MS` | 600,000 | Milliseconds per result artifact operation, rather than per accumulated archive |
 | `GITJIG_INPUT_QUEUE_LIMIT` | 1,000 | Unresolved queued requests per conversation; independently applied governed owner directions remain in history without occupying waiting slots |
 | `GITJIG_NATIVE_CACHE_BYTES` | 268,435,456 | Accounted sealed-prefix plus serialized expanded bytes retained in the immutable Native decode cache; `0` disables caching |
 | `GITJIG_NATIVE_CACHE_ENTRIES` | 32 | Maximum decoded checkpoints retained by that cache; `0` disables caching |
+
+Each native HTTP request also has its own deadline. A prepared GitHub configuration or publication write expires ten seconds after its preflight completes. Prepare it again before dispatch.
+
+Execution samples free space every two seconds. For writable scopes it also counts staging bytes and entries against the project's capture limits, at most every 30 seconds and more often near either limit. Crossing a sampled limit stops the scope. A burst can temporarily exceed these limits between samples. Read-only project mounts use the existing bounded scratch filesystem.
 
 Work and Goal allowances accept safe whole numbers. Timers must fit Node's
 2,147,483,647 ms timer range. Result settings use the selected Node runtime’s smaller string/Buffer
@@ -67,13 +72,18 @@ for the original task. Their reviewed mutations start no execution. A deliberate
 small selected limit remains effective. One qualified recovery per exact diagnosed
 failure and the evidence condition for the additional repair remain required.
 
-Runtime resource values use the existing saved `runtimeProfile` in
+Runtime resource values use the runtime profile saved in
 [startup setup](startup.md). Defaults are 2,048 MiB memory, 2 CPUs, 1,024 processes,
-1,024 MiB scratch, 16 MiB command output and 600 seconds per command. Explicit
-profiles can exceed the former 64 GiB memory, 64 CPU, 4 GiB scratch, 32 MiB output
-and one-hour command ceilings. The selected backend must actually support the
-requested resources. These ceilings do not reserve host memory or provision capacity.
-Accepted verification commands can select a timeout up to Node's timer maximum.
+1,024 MiB scratch and 16 MiB command output. Choose resource limits that the
+selected backend supports. Actual memory and CPU availability depend on that
+backend at execution time. On native Linux, a non-root controller defaults to its
+own UID so the container can open private staging. It uses its primary GID when
+positive and GID 1000 otherwise. Explicit IDs must allow access to the staging
+roots.
+The default timeout for project commands is 2,147,483,647 milliseconds (about 24.8 days),
+the largest delay supported by the Node timer. Set `defaultTimeoutMs` in the
+runtime profile to use a shorter default. An explicit timeout on a Bash or direct execution request
+takes precedence over the profile.
 
 Some bounds serve different purposes. Pi's native text renderer can truncate a
 large read even when the input byte limit permits it. Request valid partial line

@@ -1,3 +1,4 @@
+import { settleWithCapacity } from './capacity-settlement.js';
 import { captureSourceNativeProfile, type SourceNativeProfileControls } from './source-native-profile.js';
 import { hasNoAllocatedProducer } from './capacity-settlement.js';
 import { effectiveAssignmentAuthority, propagateRecoveredOwnerSources } from './assignment-authority.js';
@@ -36,7 +37,8 @@ import { CapacityUnavailable, type Capacity } from './capacity.js';
 import type { NativeIdentity } from './interaction-types.js';
 import type { RegisterLocalTarget, DelegateIntegration, PrepareIntegration, EffectView, CurrentEvidence } from './effect-types.js';
 import type { LocalBareTarget, ForwardSend, NativeGitFileMetadata } from '../effects/types.js';
-import { hash } from './change-files.js';
+import { hash, matchesRetained } from './change-files.js';
+import type { Manifest } from './capture.js';
 import type { SourceSnapshotActions, SourceSnapshotDispatch } from './source-snapshot-actions.js';
 import type { NativeGitClient } from '../effects/native-git.js';
 import { sourceAttemptReason } from './source-snapshot-execution.js';
@@ -1136,7 +1138,12 @@ export class Effects {
                 if(source)source.outcome.reason=sourceAttemptReason(source.outcome.reason,900)+'; Native cleanup: '+sourceAttemptReason(error,900);
             }
             try {
-            this.s.tx(() => {
+            if (!source && !lease) {
+                const hold = this.h.capacity.settleNativeQueue(runId, cleanup === 'not-allocated' ||
+                    cleanup === 'removed' && this.retainedNativeClientSettled(id,w.id,clientRoot));
+                if (hold) throw hold;
+            }
+            settleWithCapacity(lease, cleanup, () => this.s.tx(() => {
                 if(source)this.h.sourceActions().assertSettlementWriter(source);
                 if(source && cleanup!=='quarantined')this.h.sourceActions().releaseUnadmitted(source);
                 this.h.settleBudget(runId);
@@ -1145,8 +1152,7 @@ export class Effects {
                     this.s.setWorkStateAt(w.id, 'UNKNOWN', w.epoch, w.generation);
                 else if (!source && !isolatedObservation && !retainedRead && this.work(w.id).epoch === w.epoch && this.work(w.id).state === 'ACTIVE' && this.s.one('SELECT phase FROM change_state WHERE work=?', w.id).phase === 'REVIEW_READY')
                     this.s.run('UPDATE works SET state=? WHERE id=?', 'DELIVERED', w.id);
-            });
-            lease?.release({ cleanup, settled: true });
+            }));
             if(source)this.h.sourceActions().settleDispatch(source,cleanup);
             }catch(error){
                 const failures=[...businessFailed?[businessFailure]:[],...cleanupFailed?[cleanupFailure]:[],error];
@@ -1171,6 +1177,12 @@ export class Effects {
         return hash({ targetId: target.id, project: target.project, kind: target.data.kind, target: target.data.target,
             repository: target.data.repository ?? null, basisCommit: target.data.basisCommit,
             publicationInventory: target.data.publicationInventory, authorizedDeltaPaths: target.data.authorizedDeltaPaths });
+    }
+    private projectionMatchesCandidate(projection: {digest: string; manifest: Manifest}, evidence: CurrentEvidence): boolean {
+        const candidate = this.s.one('SELECT hash,data FROM change_versions WHERE id=? AND work=? AND kind=?',
+            evidence.versions.candidate, evidence.workId, 'candidate');
+        if (!candidate || candidate.hash !== evidence.candidateDigest) return false;
+        return matchesRetained(projection, {hash: candidate.hash, manifest: parse(candidate.data).manifest});
     }
     private projectionContinuation(id: string, target: ReturnType<Effects['target']>, evidence: CurrentEvidence, previousOperationId?: string) {
         const seen = new Set<string>();
@@ -1582,7 +1594,7 @@ export class Effects {
         if (!reviewedCandidate.reviewReady)
             throw Error('Actual synchronized source procedure incomplete: ' + reviewedCandidate.blocked.join('; '));
         const current = await this.h.changes.currentEvidence(op.work);
-        if (current.candidateDigest !== materialized.digest)
+        if (!this.projectionMatchesCandidate(materialized, current))
             throw Error('Synchronized source review selected a repaired candidate; explicitly prepare the same operation to bind it');
         ensurePrevious();
         const observed = await this.nativeRun(id, 'projection', options.signal, async (client, signal, _runId, session) => {
@@ -1731,7 +1743,7 @@ export class Effects {
             const d = derived as Exclude<typeof derived, {
                 noChange: true;
             }>;
-            if (d.materialized!.digest !== evidence.candidateDigest) {
+            if (!this.projectionMatchesCandidate(d.materialized!, evidence)) {
                 await this.h.changes.adoptDerivedCandidate({ workId: options.workId, expectedEvidence: evidence, kind: 'publication-projection', artifact: d.materialized!.root, manifest: d.materialized!.manifest, digest: d.materialized!.digest, producerOperationId: id, predecessorCandidate: evidence.versions.candidate, native: d.native!, effectiveDifferences: d.effectiveDifferences!, publicationInventory: target.data.publicationInventory }, reviewed ? { validate: reviewed.guard, ...options.signal ? { signal: options.signal } : {} } : undefined);
                 reviewed?.guard();
                 const current = await this.h.changes.drive(this.h.changes.captureModelOperation(options));
@@ -1739,7 +1751,7 @@ export class Effects {
                     throw Error('Actual derived context procedure incomplete: ' + current.blocked.join('; '));
             }
             const current = await this.h.changes.currentEvidence(options.workId);
-            if (current.candidateDigest !== d.materialized!.digest)
+            if (!this.projectionMatchesCandidate(d.materialized!, current))
                 throw Error('Derived checks/review selected a repaired candidate; explicitly prepare the same operation to bind its actual current bytes');
             reviewed?.guard();
             this.patch(id, 'RESERVED', { evidence: current, blocked: [], nextAction: 'dispatchIntegration' });
@@ -2169,6 +2181,14 @@ export class Effects {
             throw error;
         }
     }
+    private retainedNativeClientSettled(operation: string, work: string, root: string): boolean {
+        const op = this.op(operation);
+        return op.work === work && op.data.clientInitialized === true && op.data.clientRoot === root &&
+            !!this.s.one(`SELECT id FROM runs WHERE work=? AND staging=? AND reservation='consumed' AND phase IN ('SETTLED','INTERRUPTED')
+                AND CASE WHEN json_valid(data) THEN json_extract(data,'$.kind')='native-effect'
+                AND json_extract(data,'$.operationId')=? AND json_type(data,'$.nativeClientInitialized')='true'
+                AND json_extract(data,'$.cleanup')='removed' END LIMIT 1`, work, root, operation);
+    }
     async recoverNativeRun(run: any) {
         const data = parse(run.data), op = this.op(data.operationId);
         if (op.work !== run.work || data.clientRoot !== run.staging || !inside(path.join(this.h.options.installationHome, 'effects', op.id), data.clientRoot) || data.clientRoot !== (data.retainedIntegrationRead === true ? path.join(this.h.options.installationHome, 'effects', op.id, 'observations', run.id) : data.readOnlyObservation === true ? path.join(path.dirname(op.data.clientRoot), 'observations', run.id) : op.data.clientRoot))
@@ -2186,6 +2206,9 @@ export class Effects {
         catch (error) {
             this.receipt(op.id, 'restart-process-cleanup-error', { error: String(error) });
         }
+        const hold = this.h.capacity.settleNativeQueue(run.id, cleanup === 'not-allocated' ||
+            cleanup === 'removed' && this.retainedNativeClientSettled(op.id,run.work,data.clientRoot));
+        if (hold) return 'quarantined';
         this.s.tx(() => {
             this.h.settleBudget(run.id);
             this.h.patchRun(run.id, cleanup === 'quarantined' ? 'UNKNOWN' : 'INTERRUPTED', { cleanup, recoveredAt: Date.now() });

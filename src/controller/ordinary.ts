@@ -1,3 +1,4 @@
+import { settleWithCapacity } from './capacity-settlement.js';
 import {operationalDefaults} from '../app/operational-limits.js';
 import { matchesPublishedOwnerHandoff, readConfirmedOwnerHandoff, readPendingOwnerHandoff } from './merge-handoff.js';
 import { defaultRoleBounds } from '../workflow/execution-bounds.js';
@@ -29,7 +30,8 @@ import type { RunConversationOptions, ResolvedConversationOptions, ConversationM
 import type { PiSession } from '../pi/session.js';
 import type { PiProjectOperations } from '../pi/operations.js';
 import { privateDirectory } from './ownership.js';
-import { capture } from './capture.js';
+import { capture, validateManifest, type Manifest } from './capture.js';
+import { sameCapturePayload } from './change-files.js';
 import { UnsupportedProjectLink } from './capture-links.js';
 import { createScope, RuntimeHelperUnavailableError, type ContainerScope } from '../execution/container-scope.js';
 import { MissingDockerContextError } from '../execution/create-rejection.js';
@@ -133,6 +135,13 @@ export class Ordinary {
         if (captured.signal?.aborted)
             return Promise.reject(captured.signal.reason);
         return this.own(this.h.resolveOperation(captured, retry?.assertCurrent, !!retry).then(resolved => this.runInner(resolved, retry)));
+    }
+    /** The original run's capture, stored before byte-order capture, may list the same tree in another order. */
+    private retainedCaptureMatches(runId: string, digest: string | null, current: Manifest) {
+        try {
+            const original = validateManifest(JSON.parse(this.h.store.one('SELECT data FROM runs WHERE id=?', runId)?.data ?? 'null').manifest);
+            return original.digest === digest && sameCapturePayload(original, current);
+        } catch { return false; }
     }
     private async runInner(options: ResolvedConversationOptions, retry?: InterruptedInputRetry): Promise<LiveConversationTurnResult> {
         options.signal?.throwIfAborted();
@@ -536,6 +545,7 @@ export class Ordinary {
             this.h.interactions.lifecycle.settling(a.identity);
         };
         const responseInterrupted = () => interruptedAtSettlement ?? handle.abort.signal.aborted;
+        let operationSignal = handle.abort.signal;
         const nativeAbort = () => {
             void pi?.session.abort();
         };
@@ -557,7 +567,7 @@ export class Ordinary {
                 await privateDirectory(a.staging);
                 const manifest = await capture(project.root, a.staging, JSON.parse(project.profile), handle.abort.signal).result;
                 this.h.patchRun(a.runId, 'CAPTURED', { manifest, attainedCapture: true });
-                if (retry && manifest.digest !== retry.captureDigest)
+                if (retry && manifest.digest !== retry.captureDigest && !this.retainedCaptureMatches(retry.receipt.runId, retry.captureDigest, manifest))
                     throw Error('Project contents changed since the original request; continuation was held before model dispatch');
                 const protectedPaths = await scopeProtection(this.h.store, a.runId, a.staging);
                 scope = await createScope({ ...a.runtimeProfile!, workRoot: a.staging, stateRoot: path.join(this.h.options.installationHome, 'state/runtime'), workId: a.work.id, runId: a.runId, protectedPaths, readOnlyWork: true, signal: handle.abort.signal }, () => {
@@ -566,6 +576,11 @@ export class Ordinary {
                     runtimeAttempted = true;
                 });
                 handle.scope = scope;
+                if (scope.storageSignal) {
+                    operationSignal = AbortSignal.any([handle.abort.signal, scope.storageSignal]);
+                    scope.storageSignal.addEventListener('abort', nativeAbort, { once: true });
+                    operationSignal.throwIfAborted();
+                }
                 operations = scope;
                 this.h.patchRun(a.runId, 'RUNNING', { containerId: scope.containerId });
             }
@@ -831,12 +846,12 @@ export class Ordinary {
                 ...(goal?.strict ? {roleContextBudget: {assertEntry: () => {
                     this.h.entry(a.runId);
                     this.h.goals.assertCurrent(a.identity);
-                    handle.abort.signal.throwIfAborted();
+                    operationSignal.throwIfAborted();
                 }}} : {}),
                 model: options.model, maxReadBytes: bounds.maxReadBytes, systemPrompt, beforeModelRequest: async (manager) => {
                     this.h.entry(a.runId);
                     this.h.goals.assertCurrent(a.identity);
-                    if (handle.abort.signal.aborted)
+                    if (operationSignal.aborted)
                         throw new Error('Conversation request cancelled');
                     if (++requests > maxProviderRequests) {
                         if (!requestLimit) {
@@ -855,12 +870,13 @@ export class Ordinary {
                         if (reviewedText === undefined || !firstNativeUserMatches(observed.entries, reviewedText) ||
                             observed.checkpoint.sessionId === retry.receipt.checkpoint.sessionId || nativeHistoryIdentity(file) !== observed.historyIdentity)
                             throw Error('The new session did not record the exact reviewed original request');
-                        handle.abort.signal.throwIfAborted();
+                        operationSignal.throwIfAborted();
                         cp = observed.checkpoint;
                     } else {
                         cp = await nativeCheckpoint(file);
                     }
                     this.h.goals.assertCurrent(a.identity);
+                    operationSignal.throwIfAborted();
                     if (!reviewedDispatch)
                         assertMergeDiagnosticDispatch(this.h.store, a.identity.conversationId, a.mergeDiagnosticReceipt);
                     this.h.modelDispatch(a.runId, cp);
@@ -904,7 +920,7 @@ export class Ordinary {
             const beforeEntries = new Set(pi.sessionManager.getBranch().map(e => e.id));
             await this.h.interactions.deliverNotices(a.identity.conversationId);
             const timeout = responseTimeoutMs === null ? undefined : setTimeout(() => {
-                if (handle.abort.signal.aborted || interruptedAtSettlement !== undefined) return;
+                if (operationSignal.aborted || interruptedAtSettlement !== undefined) return;
                 responseTimeout = { limitMs: responseTimeoutMs };
                 try {
                     this.h.store.tx(() => {
@@ -918,16 +934,16 @@ export class Ordinary {
             }, responseTimeoutMs);
             try {
                 this.h.entry(a.runId);
-                if (handle.abort.signal.aborted)
+                if (operationSignal.aborted)
                     throw new Error('Response interrupted');
                 if (options.manual) {
                     this.h.patchRun(a.runId, 'RUNNING', { nativeManualAttempted: options.manual.kind });
                     if (options.manual.kind === 'compact')
-                        nativeResult = await pi.compactOwned(options.manual.instructions, handle.abort.signal);
+                        nativeResult = await pi.compactOwned(options.manual.instructions, operationSignal);
                     else {
                         if (!pi.sessionManager.getEntry(options.manual.entryId))
                             throw new Error('Tree entry is not in owned native history');
-                        const result = await pi.navigateTreeOwned(options.manual.entryId, handle.abort.signal);
+                        const result = await pi.navigateTreeOwned(options.manual.entryId, operationSignal);
                         if (result.cancelled || result.aborted)
                             throw new Error('Native tree navigation unavailable/cancelled');
                         const marker = pi.sessionManager.appendCustomEntry('gitjig.owner-tree-navigation', { sourceId: input.source, workId: a.work.id, runId: a.runId, targetEntryId: options.manual.entryId });
@@ -939,7 +955,7 @@ export class Ordinary {
                 }
                 else if (options.userBash) {
                     this.h.patchRun(a.runId, 'RUNNING', { nativeUserBashAttempted: true });
-                    const receipt = await pi.executeUserBash(options.userBash.command, handle.abort.signal, { excludeFromContext: options.userBash.excludeFromContext, id: a.runId, onChunk: delta => this.h.observe(a.runId, { type: 'bash_execution_update', delta }) });
+                    const receipt = await pi.executeUserBash(options.userBash.command, operationSignal, { excludeFromContext: options.userBash.excludeFromContext, id: a.runId, onChunk: delta => this.h.observe(a.runId, { type: 'bash_execution_update', delta }) });
                     this.h.observe(a.runId, { kind: 'native-user-bash', command: options.userBash.command, excludeFromContext: options.userBash.excludeFromContext, receipt });
                     this.h.store.run('UPDATE conversation_inputs SET state=? WHERE id=?', 'CONSUMED', input.id);
                     settled = true;
@@ -947,7 +963,7 @@ export class Ordinary {
                 else {
                     const prepared = await prepareCapturedInput(this.h.store, path.join(this.h.options.installationHome, 'state'), input.id, { identity: a.identity, kind: 'initial' });
                     this.h.entry(a.runId);
-                    if (handle.abort.signal.aborted || this.h.store.one('SELECT state FROM conversation_inputs WHERE id=?', input.id)?.state !== 'INITIAL_RESERVED')
+                    if (operationSignal.aborted || this.h.store.one('SELECT state FROM conversation_inputs WHERE id=?', input.id)?.state !== 'INITIAL_RESERVED')
                         throw new Error('Initial captured input was cancelled or superseded before dispatch');
                     const bound = assertCapturedInputRun(this.h.store, input.id, a.identity, 'initial', prepared.comparison);
                     if (bound.row.source !== input.source || bound.row.text !== input.text || bound.row.data !== input.data)
@@ -967,6 +983,7 @@ export class Ordinary {
             await this.h.interactions.drainNativeInputs(a.identity);
             const cp = await nativeCheckpoint(pi.sessionManager.getSessionFile()!);
             this.h.checkpoint(a.runId, cp);
+            scope?.storageSignal?.throwIfAborted();
             const last = pi.session.messages.slice(before).filter(m => m.role === 'assistant').at(-1);
             status = responseTimeout ? 'unavailable' : responseInterrupted() ? 'interrupted' : waiting ? 'waiting' : (options.userBash || options.manual) && settled ? 'delivered' : settled && last?.stopReason === 'stop' ? 'delivered' : 'unavailable';
             if (!options.manual && !options.userBash && status === 'delivered') {
@@ -1085,6 +1102,13 @@ export class Ordinary {
                 catch {
                     cleanup = 'quarantined';
                 }
+                scope.storageSignal?.removeEventListener('abort', nativeAbort);
+                if (scope.storageSignal?.aborted) {
+                    failure = String(scope.storageSignal.reason).slice(0, 4096);
+                    status = 'unavailable';
+                    answer = undefined;
+                    nativeResult = undefined;
+                }
             }
             else if (runtimeAttempted) {
                 try {
@@ -1097,23 +1121,24 @@ export class Ordinary {
             try {
                 if (!clientClean)
                     cleanup = 'quarantined-owned-client';
-                this.h.store.tx(() => {
-                    if (this.h.store.one('SELECT state FROM works WHERE id=?', a.work.id).state === 'CANCELLED')
-                        status = 'cancelled';
-                    if (retry && (!reviewedDispatch || status === 'interrupted') && status !== 'cancelled')
-                        this.h.store.run("UPDATE conversation_inputs SET state=? WHERE id=? AND state<>'CANCELLED'", 'RECONCILIATION_REQUIRED', input.id);
-                    else if (status === 'interrupted')
-                        this.h.store.run("UPDATE conversation_inputs SET state=?,data=? WHERE id=? AND state<>'CANCELLED'", 'QUEUED', JSON.stringify({ ...JSON.parse(input.data), interruptedRun: a.runId }), input.id);
-                    this.h.settleBudget(a.runId);
-                    this.h.patchRun(a.runId, cleanup.startsWith('quarantined') ? 'UNKNOWN' : 'SETTLED', { cleanup, outcome: status });
-                    if (options.manual)
-                        this.h.interactions.settleManualInput(a.runId);
-                    if (cleanup.startsWith('quarantined'))
-                        this.h.store.setWorkStateAt(a.work.id, 'UNKNOWN', a.work.epoch, a.work.generation);
-                });
-                this.h.interactions.cleanup(a.identity, { cleanup, settled: true });
-                lease?.release({ cleanup, settled: clientClean });
-                if (retained && pi && !['removed', 'not-allocated', 'unbound'].includes(cleanup)) {
+                settleWithCapacity(lease, cleanup, () => {
+                    this.h.store.tx(() => {
+                        if (this.h.store.one('SELECT state FROM works WHERE id=?', a.work.id).state === 'CANCELLED')
+                            status = 'cancelled';
+                        if (retry && (!reviewedDispatch || status === 'interrupted') && status !== 'cancelled')
+                            this.h.store.run("UPDATE conversation_inputs SET state=? WHERE id=? AND state<>'CANCELLED'", 'RECONCILIATION_REQUIRED', input.id);
+                        else if (status === 'interrupted')
+                            this.h.store.run("UPDATE conversation_inputs SET state=?,data=? WHERE id=? AND state<>'CANCELLED'", 'QUEUED', JSON.stringify({ ...JSON.parse(input.data), interruptedRun: a.runId }), input.id);
+                        this.h.settleBudget(a.runId);
+                        this.h.patchRun(a.runId, cleanup.startsWith('quarantined') ? 'UNKNOWN' : 'SETTLED', { cleanup, outcome: status });
+                        if (options.manual)
+                            this.h.interactions.settleManualInput(a.runId);
+                        if (cleanup.startsWith('quarantined'))
+                            this.h.store.setWorkStateAt(a.work.id, 'UNKNOWN', a.work.epoch, a.work.generation);
+                    });
+                    this.h.interactions.cleanup(a.identity, { cleanup, settled: true });
+                }, clientClean);
+                if (retained && pi && (scope?.storageSignal?.aborted || !['removed', 'not-allocated', 'unbound'].includes(cleanup))) {
                     retained = false;
                     try {
                         await pi.closeOwned();

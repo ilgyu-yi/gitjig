@@ -84,9 +84,10 @@ export function noticeResultPresentation(publication: PublishedNoticeResult, loc
             if (typeof pendingFindings === 'number' && Number.isSafeInteger(pendingFindings) && pendingFindings > 0)
                 notes.push(uiText(locale, 'result.pendingFindings', {count:pendingFindings}));
             const clarification = record(matchingSummary?.planningClarification), count = clarification?.questionCount;
-            if (identity(clarification?.outputId) && typeof count === 'number' && Number.isSafeInteger(count) && count > 0)
-                notes.push(uiText(locale, 'result.planningClarification', {count}),
-                    uiText(locale, 'result.planningClarificationSource', {id:clarification.outputId}));
+            if (identity(clarification?.outputId) && typeof count === 'number' && Number.isSafeInteger(count) && count > 0) {
+                const key = clarification.stage === 'review' ? 'result.reviewClarification' : clarification.stage === 'source-fit' ? 'result.sourceFitClarification' : 'result.planningClarification';
+                notes.push(uiText(locale, key, {count}), uiText(locale, `${key}Source`, {id:clarification.outputId}));
+            }
             const recordedAction = summaryLine(matchingSummary?.nextAction ?? body.nextAction);
             const legacyScope = Array.isArray(blockers) && blockers.some(value =>
                 typeof value === 'string' && changeBlockerText(value) !== value);

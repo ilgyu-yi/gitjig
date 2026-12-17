@@ -25,7 +25,7 @@ after(async()=>{hook.deregister();delete globalThis.__largeManifestWaitScope;if(
 const {failedWaitWorld}=await import('./original-failed-wait-fixture.mjs');
 const {originalFailedWaitOutcome}=await import('../../dist/controller/original-wait-outcome.js');
 const {acceptedWaitDirection,captureWaitDirection}=await import('../../dist/controller/wait-direction.js');
-const {runSettlementRows,originalWaitRun,originalSteeringRun,originalCallerRun}=await import('../../dist/controller/run-census.js');
+const {runCensus,runSettlementRows,originalWaitRun,originalSteeringRun,originalCallerRun}=await import('../../dist/controller/run-census.js');
 const digest=raw=>createHash('sha256').update(raw).digest('hex');
 const text=message=>message.content.filter(part=>part.type==='text').map(part=>part.text).join('');
 const reply=(context,name)=>context.messages.slice(context.messages.findLastIndex(message=>message.role==='user')+1)
@@ -82,6 +82,15 @@ test('large real capture metadata preserves consumed WAIT, strict cleanup and on
     const parentRow=s.one('SELECT * FROM runs WHERE id=?',actor.runId),parentMetadata=JSON.parse(parentRow.data);
     assert.ok(Buffer.byteLength(parentRow.data)>1048576,'The original parent run actually retains a >1MiB capture manifest');
     assert.ok(parentMetadata.manifest.entries>6000);
+    let censusMetadata;
+    const census=runCensus(s,parentRow.work,(row,data)=>{
+        if(row.id===parentRow.id)censusMetadata=data;
+        return true;
+    });
+    assert.equal(census.valid,true);
+    assert.equal(censusMetadata.attainedNative,parentMetadata.attainedNative);
+    assert.equal(censusMetadata.nativeSessionId,parentMetadata.nativeSessionId);
+    assert.deepEqual(censusMetadata.nativeCheckpoint,parentMetadata.nativeCheckpoint??null);
     assert.equal(acceptedWaitDirection(s,actor,state),f.steeringReceipt.directionRevision);
     assert.equal(c.inspectConversationWait(f.parent)?.runId,actor.runId,'The actual large waiting run remains inspectable before publication');
     const receipt=captureWaitDirection(s,actor,f.steeringReceipt.directionRevision);

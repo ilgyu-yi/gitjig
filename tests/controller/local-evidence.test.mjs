@@ -1,11 +1,34 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import {watch} from 'node:fs';
+import {Worker} from 'node:worker_threads';
 import path from 'node:path';
+import {createHash} from 'node:crypto';
 import {openController} from '../../dist/controller/index.js';
 
 import {fixture} from './local-evidence-fixture.mjs';
+test('local evidence accepts a historical capture order and becomes stale after a real file edit', async t => {
+    const f = await fixture(t, async ({source}) => {
+        await fs.writeFile(path.join(source, 'README.md'), 'original');
+    });
+    f.mutate(db => {
+        const run = JSON.parse(db.prepare("SELECT data FROM runs WHERE id='r'").get().data);
+        const m = run.manifest;
+        const payload = {entries:m.entries,bytes:m.bytes,
+            files:[...m.files].sort((a,b) => a.path.localeCompare(b.path,'en-US')),
+            directories:m.directories,normalization:m.normalization};
+        const digest = createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+        assert.notEqual(digest,m.digest);
+        run.manifest = {...m,...payload,digest};
+        db.prepare("UPDATE runs SET data=? WHERE id='r'").run(JSON.stringify(run));
+        db.prepare("UPDATE observations SET data=json_set(data,'$.input',?) WHERE id='observation'").run(digest);
+        db.prepare("UPDATE results SET data=json_set(data,'$.captureRef',?) WHERE id='result'").run(digest);
+    });
+    assert.equal((await f.inspect()).status,'CURRENT');
+    await fs.writeFile(path.join(f.source,'README.md'), 'revised');
+    assert.equal((await f.inspect()).status,'STALE');
+    f.accept();
+});
 test('native deletion/mode mapping and raw CRLF mismatch distinguish current source from staged correspondence',async t=>{
  const f=await fixture(t,async({source,native})=>{await fs.chmod(path.join(source,'answer'),0o755);await native('add','answer');});
  const current=await f.inspect();assert.equal(current.status,'CURRENT');assert.equal(current.scratchInput,'mutable-or-unknown');assert.equal(current.index.entries,1);assert.deepEqual(current.index.mismatchedPaths,[]);
@@ -32,11 +55,22 @@ test('genuine reader refuses mixed run/result/observation/capacity provenance wi
 });
 test('controller close aborts a live original capture, joins the worker and removes owned temporary input before releasing home',async t=>{
  const f=await fixture(t,async({source})=>{await fs.mkdir(path.join(source,'bulky'));for(let i=0;i<300;i++)await fs.writeFile(path.join(source,'bulky',String(i)),Buffer.alloc(4096,42));});
- const inputs=path.join(f.home,'inputs');let nested,seen;
- const started=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('Original capture file never appeared')),5000);seen=watch(inputs,(_event,name)=>{if(!nested&&name?.toString().startsWith('local-evidence-')){try{nested=watch(path.join(inputs,name.toString()),()=>{clearTimeout(timer);resolve();});}catch{}}});});
- const task=f.inspect();const outcome=task.then(value=>({value}),error=>({error}));
- try{await started;await f.controller.close();const result=await outcome;assert.ok(result.error);assert.equal(result.error.code,'LOCAL_EVIDENCE_UNAVAILABLE');assert.deepEqual((await fs.readdir(inputs)).filter(n=>n.startsWith('local-evidence-')),[]);const reopened=await openController({installationHome:f.home},{managementOnly:true});await reopened.close();}
- finally{seen?.close();nested?.close();await outcome;}
+ const inputs=path.join(f.home,'inputs'), post=Worker.prototype.postMessage;
+ const started=Promise.withResolvers();
+ t.mock.method(Worker.prototype,'postMessage',function(message,...rest){
+    const result=post.call(this,message,...rest);
+    if(message==='GO') started.resolve(this);
+    return result;
+ });
+ const task=f.inspect(), outcome=task.then(value=>({value}),error=>({error}));
+ const worker=await Promise.race([started.promise,task.then(()=>{throw Error('Inspection ended before capture dispatch');})]);
+ assert.ok(worker.threadId>0);
+ await f.controller.close();
+ assert.equal(worker.threadId,-1);
+ const result=await outcome;
+ assert.equal(result.error?.code,'LOCAL_EVIDENCE_UNAVAILABLE');
+ assert.deepEqual((await fs.readdir(inputs)).filter(n=>n.startsWith('local-evidence-')),[]);
+ const reopened=await openController({installationHome:f.home},{managementOnly:true});await reopened.close();
  f.accept();
 });
 test('same-lineage ACTIVE lease, unfinished run and unknown sibling hold settled selected work without reserved counters',async t=>{

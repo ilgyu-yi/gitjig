@@ -7,6 +7,7 @@ import { captureOrdinaryRoleBinding } from './application-model.js';
 import type { Delegation } from './coordination.js';
 import { coordinatorReportCurrent } from './coordinator-report.js';
 import { readGovernedDetailWindow } from './governed-result.js';
+import { governedPageBytes } from './governed-detail-format.js';
 import { projectProtection } from './protection.js';
 import { inspectCapturedInputSource } from './input-context.js';
 import { parseUniqueJson } from '../workflow/json.js';
@@ -1596,7 +1597,7 @@ export async function inspectConversationResultDetail(s: Store, home: string, re
         throw Error('Governed detail publication correspondence differs');
     if (offset >= bytes.length || (bytes[offset]! & 0xc0) === 0x80)
         throw Error('Governed detail fingerprint or UTF-8 cursor mismatch');
-    let end = Math.min(bytes.length, offset + 4096);
+    let end = Math.min(bytes.length, offset + governedPageBytes);
     for (;;) {
         while (end < bytes.length && (bytes[end]! & 0xc0) === 0x80) end--;
         const next = cursor + end-offset;

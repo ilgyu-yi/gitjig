@@ -37,7 +37,8 @@ test('EOF correction advances the real product guidance repair through implement
     const cases = [
         ['prepared','healthy',{state:'ACTIVE',phase:'BASE_CAPTURED',action:'planChange'},{resume:true,stopped:false,inspect:true,delivery:false,retained:false}],
         ['cancelled','adverse',{state:'CANCELLED',phase:'BASE_CAPTURED',action:'planChange'},{resume:true,stopped:true,inspect:true,delivery:false,retained:false}],
-        ['ready','healthy',{state:'ACTIVE',phase:'REVIEW_READY',action:'local review-ready only'},{resume:false,stopped:false,inspect:true,delivery:true,retained:false}],
+        ['ready','healthy',{state:'DELIVERED',phase:'REVIEW_READY',action:'local review-ready only'},{resume:false,stopped:false,inspect:true,delivery:true,retained:false}],
+        ['uncertified','adverse',{state:'ACTIVE',phase:'REVIEW_READY',action:'local review-ready only'},{resume:false,stopped:false,inspect:false,delivery:false,retained:true}],
         ['diagnostic','adverse',{state:'ACTIVE',phase:'BLOCKED',action:'Restore exact original history'},{resume:false,stopped:false,inspect:false,delivery:false,retained:true}],
     ].map(([id,kind,input,expected])=>({id,kind,guaranteeIds:['guidance'],derivation:'Exercise the reproduced internal-selector and cancelled-state dead ends plus ready and original-evidence holds',consumerPaths:['consumer.cjs','change-next-action.mjs'],input:{literalUtf8:JSON.stringify(input),fixturePaths:[]},expected:{kind:'return',value:JSON.stringify(expected)}}));
     const events = [], turns = new Map();

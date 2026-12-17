@@ -21,6 +21,18 @@ test('original model-free owner engine applies native provider plans, preserves 
   await assert.rejects(f.controller.runLocalCheck({projectId:'unbound',command:'true'}),/MANAGEMENT_ONLY/);
  }
 });
+test('a read interrupted by restart keeps an earlier lost response UNKNOWN instead of relabelling it refused',async t=>{
+ const f=await fixture(t,'gitlab',{intercept:({req,res,body,state})=>{if(req.method==='PUT'){Object.assign(state.repository,body);res.destroy();return true;}}}),plan=await f.preview();
+ assert.equal((await f.controller.applyRepositoryConfiguration({planId:plan.planId})).phase,'UNKNOWN');
+ // Model a later read-only run of the same operation that the process did not live to settle.
+ const settled=f.controller.store.one("SELECT * FROM runs WHERE work=? AND json_extract(data,'$.kind')='configuration-http' ORDER BY rowid DESC LIMIT 1",plan.workId);
+ assert.notEqual(settled.reservation,'reserved');
+ f.controller.store.run('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)','interrupted-read',settled.work,settled.epoch,settled.generation,'CREATED',settled.staging,settled.reservation,settled.data);
+ await f.reopen();
+ assert.equal(f.controller.store.one('SELECT phase FROM runs WHERE id=?','interrupted-read').phase,'INTERRUPTED');
+ const retained=f.controller.inspectRepositoryConfiguration(plan.planId);
+ assert.equal(retained.phase,'UNKNOWN',JSON.stringify(retained.blocked));assert.ok(retained.steps.some(step=>step.state==='UNKNOWN'));assert.equal(f.writes().length,1);
+});
 test('lost native response keeps UNKNOWN across restart; read-only original reconciliation admits remaining step without replay',async t=>{
  let drop=true;const f=await fixture(t,'gitlab',{intercept:({req,res,relative,body,state})=>{if(drop&&req.method==='PUT'){Object.assign(state.repository,body);res.destroy();return true;}}}),plan=await f.preview(),first=await f.controller.applyRepositoryConfiguration({planId:plan.planId});assert.equal(first.phase,'UNKNOWN');assert.equal(f.writes().length,1);const used=f.controller.inspectWork(plan.workId).allowance.consumed;await f.reopen();assert.equal(f.controller.inspectWork(plan.workId).allowance.consumed,used);assert.throws(()=>f.controller.previewRepositoryConfiguration({targetId:f.targetId,continuationPlanId:plan.planId,profile:f.server.profile}),/Reconcile.*native/);
  const reconciled=await f.controller.reconcileRepositoryConfiguration({planId:plan.planId});assert.equal(reconciled.steps[0].state,'CONFIRMED');assert.equal(f.writes().length,1);drop=false;const complete=await f.controller.applyRepositoryConfiguration({planId:plan.planId});assert.equal(complete.phase,'CONFIRMED',JSON.stringify(complete));assert.equal(f.writes().length,2);assert.equal(f.writes().filter(r=>r.method==='PUT').length,1);assert.equal(f.controller.inspectWork(plan.workId).allowance.reserved,0);

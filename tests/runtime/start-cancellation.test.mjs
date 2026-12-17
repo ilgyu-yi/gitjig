@@ -40,8 +40,10 @@ else if(a[0]==='exec'){
  if(a.at(-1)==='held shell'){
   fs.writeFileSync(root+'/exec-ready',String(process.pid));
   setInterval(()=>{if(fs.existsSync(root+'/release-exec'))process.exit(0);},10);
- }else console.log(a.at(-1));
+ }else if(a.at(-1)==='flood output')process.stdout.write('x'.repeat(65536));
+ else console.log(a.at(-1));
 }
+
 else if(a[0]==='rm'){if(mode==='cleanup-failure'){console.error('OWNED_REMOVE_REFUSED');process.exitCode=1;}else out();}
 else process.exitCode=2;
 `,{mode:0o700});
@@ -57,6 +59,111 @@ else process.exitCode=2;
  });
  return {root,log,pass:()=>{passed=true;},options:{dockerBinary:binary,dockerContext:'owned',image:'sha256:'+'0'.repeat(64),workRoot,stateRoot,workId:'original-work',runId:'original-run'},journal:async()=>JSON.parse(await fs.readFile(path.join(stateRoot,(await fs.readdir(stateRoot)).find(n=>n.endsWith('.json')))))};
 }
+
+test('settled output overflow preserves its termination when a process-group signal is refused', async t => {
+    const f = await fixture(t, 'shell');
+    const scope = await createScope({...f.options, maxOutputBytes: 4096});
+    const originalKill = process.kill;
+    const signal = t.mock.method(process, 'kill', (pid, name) => {
+        if (pid < 0 && name === 'SIGKILL')
+            throw Object.assign(Error('kill EPERM'), {code: 'EPERM'});
+        return originalKill(pid, name);
+    });
+    try {
+        const result = await scope.execute('flood output');
+        assert.equal(result.termination, 'output-limit');
+        assert.notEqual(result.exitCode, 0);
+        assert.equal(Buffer.byteLength(result.stdout), 4096);
+        const [producer] = (await f.log()).filter(row => row.command === 'exec' && row.args.at(-1) === 'flood output');
+        assert.ok(signal.mock.calls.some(call => call.arguments[0] === -producer.pid && call.arguments[1] === 'SIGKILL'));
+        assert.equal(gone(-producer.pid), true);
+    } finally {
+        signal.mock.restore();
+        await scope.close();
+    }
+    f.pass();
+});
+
+test('Bash and direct execution accept the same timer range before dispatch', async t => {
+    const f = await fixture(t, 'shell');
+    const scope = await createScope(f.options);
+    try {
+        const bash = timeout => scope.exec('bash', scope.workspaceRoot, { timeout, onData() {} });
+        const direct = timeoutMs => scope.execute('direct', { timeoutMs });
+        const timer = t.mock.method(globalThis, 'setTimeout');
+        assert.equal((await direct()).exitCode, 0);
+        assert.equal((await bash()).exitCode, 0);
+        assert.equal(timer.mock.calls.filter(call => call.arguments[1] === 2_147_483_647).length, 2);
+        for (const duration of [3_600_001, 2_147_483_647]) {
+            assert.equal((await direct(duration)).exitCode, 0);
+            assert.equal((await bash(duration / 1000)).exitCode, 0);
+        }
+        const calls = await f.log();
+        await assert.rejects(direct(2_147_483_648), /timeout/);
+        await assert.rejects(bash(2_147_483.648), /timeout/);
+        assert.deepEqual(await f.log(), calls);
+        assert.equal((await direct(1000)).stdout.trim(), 'direct');
+    } finally {
+        await scope.close();
+    }
+    f.pass();
+});
+
+test('investigation Bash inherits the saved command deadline and can override it in seconds', async t => {
+    const {openController} = await import('../../dist/controller/index.js');
+    const {scripted} = await import('../controller/effect-fixture.mjs');
+    const {getCurrentTools} = await import('@earendil-works/pi-ai/compat');
+    const f = await fixture(t, 'shell');
+    const {dockerBinary, dockerContext, image, workRoot} = f.options;
+    const home = path.join(f.root, 'home');
+    const controller = await openController({installationHome: home, runtimeProfile: {
+        dockerBinary, dockerContext, image, defaultTimeoutMs: 123_456,
+    }});
+    const previousTemp = process.env.TMPDIR;
+    try {
+        await controller.registerProject({id: 'project', sourceRoot: workRoot});
+        process.env.TMPDIR = path.join(home, 'artifacts');
+        const model = scripted((context, turn) => {
+            if (turn === 0) {
+                const bash = getCurrentTools(context.messages).find(tool => tool.name === 'bash');
+                assert.match(bash.parameters.properties.timeout.description, /project runtime's default/);
+                return {tool: {name: 'bash', arguments: {command: 'implicit'}}};
+            }
+            if (turn === 1) return {tool: {name: 'bash', arguments: {command: 'explicit', timeout: 2.75}}};
+            return {text: 'Finished both commands.'};
+        });
+        const timer = t.mock.method(globalThis, 'setTimeout');
+        const result = await controller.startConversation({projectId: 'project', message: 'Check both timeouts.', model});
+        assert.equal(result.status, 'delivered', result.stderr);
+        const durations = timer.mock.calls.map(call => call.arguments[1]);
+        assert.ok(durations.includes(123_456), 'omitting timeout uses the saved runtime profile');
+        assert.ok(durations.includes(2_750), 'an explicit Bash timeout takes precedence');
+    } finally {
+        if (previousTemp === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = previousTemp;
+        await controller.close();
+    }
+    f.pass();
+});
+
+test('writable scope stops on its captured byte budget and retains the reason after removal', async t => {
+ const f=await fixture(t,'shell');
+ await fs.writeFile(path.join(f.options.workRoot,'bytes'),'1234567');
+ const storageLimits={maxBytes:8,maxEntries:20};
+ const pending=createScope({...f.options,storageLimits});
+ storageLimits.maxBytes=1000;
+ const scope=await pending;
+ try {
+  await fs.appendFile(path.join(f.options.workRoot,'bytes'),'89');
+  await until(()=>scope.storageSignal?.aborted,5500);
+  assert.match(scope.storageSignal.reason.message,/SCOPE_DISK_LIMIT/);
+  assert.equal((await scope.close()).state,'removed');
+  const receipt=await f.journal();
+  assert.match(receipt.reason,/SCOPE_DISK_LIMIT/);
+  assert.equal(receipt.storageFailure,receipt.reason);
+ } finally {await scope.close();}
+ f.pass();
+});
 
 test('canceled held create keeps its original full-ID outcome then cleans without starting',async t=>{
  const f=await fixture(t,'create'),abort=new AbortController();let settled=false;
@@ -189,4 +296,27 @@ for(const mode of ['start','cleanup-failure','escaped'])test('cancel original he
  if(mode==='escaped') {assert.match(result.error?.message??'',/Native process cleanup unconfirmed/);assert.equal(journal.state,'quarantined');assert.ok(journal.nativeCleanupUnknown);}
  else {assert.match(result.error?.message??'',/aborted after start/);assert.equal(journal.state,mode==='cleanup-failure'?'quarantined':'removed');}
  assert.ok((await f.log()).some(row=>row.command==='rm'),'Known owned cleanup is not canceled by user signal');f.pass();
+});
+
+test('read-only scopes check free space without charging their immutable tree to the write budget', async t => {
+ const f = await fixture(t, 'shell');
+ const statfs = fs.statfs;
+ let available = true;
+ t.mock.method(fs, 'statfs', (file, options) => available ? statfs(file,options) : Promise.resolve({bsize:4096n,bavail:0n}));
+ await fs.writeFile(path.join(f.options.workRoot,'source'),'read only');
+ const options = {...f.options,readOnlyWork:true,storageLimits:{maxBytes:1}};
+ const scope = await createScope(options);
+ try {
+    const args = (await f.log()).find(call => call.command === 'create').args;
+    assert.equal(args[args.indexOf('--memory-swap')+1], args[args.indexOf('--memory')+1]);
+    assert.ok(args.includes('--memory-swap'));
+    assert.equal(args[args.indexOf('--memory')+1],'2048m');
+    assert.equal(args[args.indexOf('--cpus')+1],'2');
+    assert.equal(args[args.indexOf('--pids-limit')+1],'1024');
+    available = false;
+    await until(() => scope.storageSignal.aborted, 5500);
+    assert.match(scope.storageSignal.reason.message,/free-space floor/);
+    assert.equal((await scope.close()).state, 'removed');
+ } finally { await scope.close(); }
+ f.pass();
 });

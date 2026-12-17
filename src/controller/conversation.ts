@@ -34,7 +34,10 @@ export async function runConversation(options: {
             entry();
             const began = performance.now();
             try {
-                const observed = await scope.execute(command, { cwd, timeoutMs: (opts.timeout ?? 60) * 1000, signal: combined(opts.signal), onData: opts.onData });
+                const observed = await scope.execute(command, {
+                    cwd, signal: combined(opts.signal), onData: opts.onData,
+                    ...(opts.timeout === undefined ? {} : { timeoutMs: opts.timeout * 1000 }),
+                });
                 controller.observeOperation(runId, { kind: 'experiment', command, cwd, scratchInput: 'mutable-or-unknown', durationMs: performance.now() - began, ...observed });
                 return { exitCode: observed.exitCode };
             }

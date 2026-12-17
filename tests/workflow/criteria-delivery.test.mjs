@@ -17,7 +17,7 @@ function definition(overrides = {}) {
     const assets = Object.fromEntries(names.map(name=>[name,{sha256:hash(texts[name]),selected:texts[name]}]));
     return {id:randomUUID(),hash:hash(JSON.stringify(assets)),assets,text:'Canonical owned criteria.\n'+names.map(name=>`\n# ${name}\n${texts[name]}`).join('\n')};
 }
-const input = (changes={}) => ({id:randomUUID(),workId:randomUUID(),epoch:1,role:'adjudicator',stage:'planning-adjudication',artifactRoot:'/private/tmp/criteria-delivery-test',...changes});
+const input = (changes={}) => ({id:randomUUID(),workId:randomUUID(),epoch:1,role:'adjudicator',stage:'planning-adjudication',artifactRoot:'/fixtures/criteria-delivery',...changes});
 const context = view => ({stage:view.manifest.stage,workflowCriteriaInput:{version:view.version,id:view.manifest.id},workflowCriteria:view});
 const restore = prepared => resolveCriteriaDelivery(prepared.evidence.contents,prepared.view);
 const rejection = fn => assert.throws(fn,/criteria delivery unavailable or corrupt/);
@@ -211,7 +211,7 @@ test('catalogue presentation and changed text cannot be altered independently of
         view=>{view.current.textSha256='0'.repeat(64);},
         view=>{view.prior=null;},
         view=>{view.manifest.role='planner';},
-        view=>{view.manifest.path='/private/tmp/foreign.jsonl';},
+        view=>{view.manifest.path='/fixtures/foreign.jsonl';},
         view=>{view.extra='ignored';},
     ]) {
         const view=structuredClone(prepared.view);mutate(view);

@@ -18,7 +18,7 @@ export function isWorkSettlementUnconfirmed(state: string): boolean {
 /** Cancellation can remain durable while an older producer still needs cleanup. */
 export function workCleanupUnconfirmed(s: Store, work: { id: string; state: string }): boolean {
     return isWorkSettlementUnconfirmed(work.state) ||
-        !!s.one("SELECT id FROM runs WHERE work=? AND phase='UNKNOWN' LIMIT 1", work.id);
+        !!s.one("SELECT id FROM runs WHERE work=? AND phase IN ('UNKNOWN','CAPACITY_HELD') LIMIT 1", work.id);
 }
 
 export interface BudgetView {
@@ -70,7 +70,7 @@ export function inspectWorkFamilyHold(s: Store, lineage: string, busy: (id: stri
     const ids = s.all('SELECT id,state FROM works WHERE lineage=?', lineage);
     const held = ids.find(w => busy(w.id) || isWorkSettlementUnconfirmed(w.state)) ??
         s.one("SELECT w.id FROM runs r JOIN works w ON w.id=r.work WHERE w.lineage=? AND (r.reservation='reserved' OR r.phase NOT IN ('SETTLED','INTERRUPTED') OR json_extract(r.data,'$.cleanup') LIKE 'quarantined%') LIMIT 1", lineage) ??
-        s.one("SELECT w.id FROM capacity_leases c JOIN works w ON w.id=c.work WHERE w.lineage=? AND c.state IN ('ADMITTED','ACTIVE','QUEUED','SETTLING','QUARANTINED') LIMIT 1", lineage);
+        s.one("SELECT w.id FROM capacity_leases c JOIN works w ON w.id=c.work WHERE w.lineage=? AND c.state NOT IN ('RELEASED','CANCELLED') LIMIT 1", lineage);
     return held ? {unsettled:true,workId:held.id} : {unsettled:!!s.one('SELECT kind FROM budgets WHERE lineage=? AND reserved>0 LIMIT 1',lineage)};
 }
 /** Shared authoritative family hold predicate for owner recovery and evidence reads. */

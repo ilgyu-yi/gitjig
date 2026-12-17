@@ -4,6 +4,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Store } from './store.js';
 import type { ProjectProtectionBinding, ProjectProtectionView, SetProjectProtection } from './protection-types.js';
 import { ControllerError } from './types.js';
+import type { Manifest } from './capture.js';
+import { delta } from './change-files.js';
+import { unsupportedProtectedMountSpelling } from '../execution/container-scope.js';
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex'), within = (root: string, file: string) => file === root || file.startsWith(root + path.sep);
 export function projectProtection(store: Store, projectId: string | null): ProjectProtectionBinding {
     if (projectId === null)
@@ -74,6 +77,51 @@ async function supported(root: string, paths: readonly string[]) {
         await visit(target, target);
     }
 }
+/**
+ * Comparison key for a project path. Protected paths are matched by NFC and
+ * case-folded segments so that an alias spelling of a protected name (a
+ * case-insensitive or normalizing filesystem) is still recognized.
+ */
+const entryKey = (p: string) => p.split('/').map(segment => segment.normalize('NFC').toLowerCase()).join('/');
+export function protectsEntry(protectedPaths: readonly string[], entry: string) {
+    const key = entryKey(entry);
+    return protectedPaths.some(p => { const protectedKey = entryKey(p); return key === protectedKey || key.startsWith(protectedKey + '/'); });
+}
+export type ProtectedEntryChange = { path: string; change: 'added' | 'removed' | 'kind' | 'content' | 'exec' | 'link' };
+/**
+ * Protected entries that differ between the version an author received and
+ * the captured result. Rename-and-recreate, alias spellings and replaced
+ * parents all show up as changes to entries under a protected path.
+ */
+export function protectedEntryChanges(protectedPaths: readonly string[], before: Manifest, after: Manifest): ProtectedEntryChange[] {
+    if (!protectedPaths.length) return [];
+    const changes = new Map<string, ProtectedEntryChange['change']>();
+    const difference = delta(before, after);
+    for (const file of difference.files)
+        if (protectsEntry(protectedPaths, file.path))
+            changes.set(file.path, file.before === null ? 'added' : file.after === null ? 'removed' : file.before !== file.after ? 'content' : 'exec');
+    for (const link of difference.dependencyLinks ?? [])
+        if (protectsEntry(protectedPaths, link.path)) changes.set(link.path, 'link');
+    const beforeFiles = new Set(before.files.map(file => file.path)), afterFiles = new Set(after.files.map(file => file.path));
+    const beforeDirectories = new Set(before.directories.map(directory => directory.path)), afterDirectories = new Set(after.directories.map(directory => directory.path));
+    for (const directory of beforeDirectories)
+        if (!afterDirectories.has(directory) && protectsEntry(protectedPaths, directory)) changes.set(directory, afterFiles.has(directory) ? 'kind' : 'removed');
+    for (const directory of afterDirectories)
+        if (!beforeDirectories.has(directory) && protectsEntry(protectedPaths, directory)) changes.set(directory, beforeFiles.has(directory) ? 'kind' : 'added');
+    return [...changes].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([path, change]) => ({ path, change }));
+}
+/** Protected paths bound to an admitted run, refused when the project's protection changed since. */
+export function runProtectedPaths(store: Store, runId: string): string[] {
+    assertRunProtection(store, runId);
+    return [...(JSON.parse(store.one('SELECT data FROM runs WHERE id=?', runId).data).projectProtection?.protectedPaths ?? [])];
+}
+export function assertProtectedEntriesUnchanged(protectedPaths: readonly string[], before: Manifest, after: Manifest, workId?: string) {
+    const changes = protectedEntryChanges(protectedPaths, before, after);
+    if (!changes.length) return;
+    const shown = changes.slice(0, 16).map(item => `${item.path} (${item.change})`).join(', ') + (changes.length > 16 ? `, and ${changes.length - 16} more` : '');
+    throw new ControllerError('PROTECTED_PATH_CHANGED', `The result changed protected paths: ${shown}. No candidate was created.`,
+        'Repeat the change without touching the protected paths; they are read-only for every author', workId);
+}
 export async function scopeProtection(store: Store, runId: string, workRoot: string): Promise<string[]> {
     assertRunProtection(store, runId);
     const data = JSON.parse(store.one('SELECT data FROM runs WHERE id=?', runId).data), paths = data.projectProtection?.protectedPaths ?? [];
@@ -93,6 +141,11 @@ export class ProjectProtection {
         if (!Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0)
             throw Error('Finite expected protection revision required');
         const protectedPaths = literals(input.protectedPaths), row = this.store.one('SELECT root FROM projects WHERE id=?', input.projectId);
+        // New entries only: stored records keep the older rule above and are refused at scope build.
+        const unsupported = protectedPaths.find(entry => unsupportedProtectedMountSpelling.test(entry));
+        if (unsupported !== undefined)
+            throw Error('Protected path contains a quote or control character that a read-only mount cannot carry: ' +
+                JSON.stringify(unsupported) + '. Protect its parent directory or rename the entry.');
         if (!row)
             throw Error('Project not registered');
         await supported(row.root, protectedPaths);

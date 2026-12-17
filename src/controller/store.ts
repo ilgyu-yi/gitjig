@@ -108,6 +108,7 @@ export class Store {
  CREATE TABLE IF NOT EXISTS conversation_notifications(id TEXT PRIMARY KEY,target TEXT NOT NULL REFERENCES conversations(id),state TEXT NOT NULL,data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS conversation_results(id TEXT PRIMARY KEY,conversation TEXT NOT NULL REFERENCES conversations(id),work TEXT REFERENCES works(id),previous TEXT REFERENCES conversation_results(id),data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS capacity_leases(id TEXT PRIMARY KEY,work TEXT NOT NULL REFERENCES works(id),run TEXT NOT NULL REFERENCES runs(id),epoch INTEGER NOT NULL,sequence INTEGER NOT NULL UNIQUE,state TEXT NOT NULL,data TEXT NOT NULL);
+ CREATE INDEX IF NOT EXISTS capacity_leases_by_run ON capacity_leases(run);
  CREATE TABLE IF NOT EXISTS effect_targets(id TEXT PRIMARY KEY,project TEXT REFERENCES projects(id),data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS effect_delegations(id TEXT PRIMARY KEY,root TEXT NOT NULL REFERENCES works(id),target TEXT NOT NULL REFERENCES effect_targets(id),epoch INTEGER NOT NULL,data TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS authority_observations(id TEXT PRIMARY KEY,target TEXT NOT NULL REFERENCES effect_targets(id),data TEXT NOT NULL);
