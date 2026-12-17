@@ -13,7 +13,8 @@ test('actual original GitHub terminal registers identity, tracks existing PR, ex
  const empty=[{sql:'SELECT COUNT(*) FROM works',rows:[[0]]},{sql:'SELECT COUNT(*) FROM runs',rows:[[0]]},{sql:'SELECT COUNT(*) FROM budgets',rows:[[0]]},{sql:'SELECT COUNT(*) FROM conversation_inputs',rows:[[0]]},{sql:'SELECT COUNT(*) FROM effect_operations',rows:[[0]]}],retained=[...empty,{sql:'SELECT COUNT(*) FROM tracked_resources',rows:[[1]]},{sql:"SELECT COUNT(*) FROM sources WHERE json_extract(origin,'$.kind')='owner-resource-track'",rows:[[1]]}];
  const steps=[
   {wait:'Model: not selected',send:'KEEP 한국어\x07t'},
-  {wait:'Setup and next actions',send:'More settings\r'}, {wait:'More settings and details',send:'Repository management\r'},
+  // Wait for the opened screen's own title; the menu item that leads to it starts with the same words.
+  {wait:'Setup and next actions',send:'More settings\r'}, {wait:'More settings and details · current',send:'Repository management\r'},
   {wait:'Repository management · owner actions',send:'Register repository\r'},
   {wait:'Repository provider',send:'github\r'},
   {wait:'Repository owner',send:'owner\r'},
@@ -41,7 +42,7 @@ test('actual original GitHub terminal registers identity, tracks existing PR, ex
   {wait:'Tracked issues and pull requests · retained GitHub',send:'Back\r'},
   {wait:'Repository management · owner actions',send:'Close\r'},
   {wait:'More settings and details',assertDraft:'KEEP 한국어',send:'Return to request\r'},
-  {wait:'KEEP 한국어',assertDraft:'KEEP 한국어',send:'\x15/quit\x1b\r'},
+  {wait:'KEEP 한국어',assertDraft:'KEEP 한국어',send:'\x15/quit\x1b[27u\r'},
  ];
  const env={PATH:path.dirname(process.execPath),HOME:f.root,GITJIG_HOME:home,TMPDIR:f.root,TERM:'xterm-256color',LANG:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:'',NODE_EXTRA_CA_CERTS:tls.cert,GITJIG_CONTRIBUTION_PORT:new URL(f.origin).port};
  await fs.writeFile(file,JSON.stringify({command:[process.execPath,'--import','./tests/ui/contribution-network-only.mjs','dist/cli/entry.js'],env,steps,timeoutSeconds:12,expectedInputs:0,database:path.join(home,'state/controller.sqlite'),output:file+'.terminal',gracefulShutdownSeconds:3}));

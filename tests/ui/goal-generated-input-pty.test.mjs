@@ -5,6 +5,7 @@ import path from 'node:path';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {uiText} from '../../dist/ui/i18n.js';
+import {defaultGoalTurns} from '../../dist/controller/goal-allowance.js';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
 
 const execute = promisify(execFile);
@@ -61,7 +62,7 @@ for (const [locale, columns] of [['en', 40], ['ko', 80]]) {
             {wait:ordinaryReply,queries:[{sql:'SELECT COUNT(*) FROM runs WHERE phase=?',params:['SETTLED'],rows:[[1]]}],send:'/goal create\r'},
             {wait:text('goal.objectiveInput').split(' · ')[0],send:paste(objective)+'\r'},
             {wait:text('goal.criterionInput',{index:1}).split(' · ')[0],send:'Keep the selected design\r'},
-            {wait:text('goal.saveDefault',{limit:8}),send:'\r'},
+            {wait:text('goal.saveDefault',{limit:defaultGoalTurns}),send:'\r'},
             {wait:text('goal.endpoint.choose').slice(0,16),send:text('goal.endpoint.response')+'\r'},
             {wait:text('goal.saved').split(' · ')[0],send:'/goal start\r'},
             {wait:'',queries:held,frame:{...transcript,draft:''},send:paste(unsent)},

@@ -270,11 +270,22 @@ export async function startConversationUI(options: StartConversationUIOptions): 
     const editors = createNativeEditorFactory(applicationKeybindings?.load(nativeHostDefinitions, commandKey)), views = new Map<string, ViewCache>(), owned = new Map<string, NativeIdentity>();
     const historyReads = new Set<Promise<void>>();
     const footerText = new Text('', 0, 0);
-    let describeFooter = () => '';
+    let footerHints = (): string[] => [];
     const footer: Component = {
         invalidate: () => footerText.invalidate(),
         render(width) {
-            footerText.setText(describeFooter());
+            const rows: string[] = [];
+            let row = '';
+            for (const hint of footerHints()) {
+                const next = row ? row + chrome('secondary', ' · ') + chrome('key', hint) : chrome('key', hint);
+                if (row && visibleWidth(next) > width) {
+                    rows.push(row);
+                    row = chrome('key', hint);
+                } else {
+                    row = next;
+                }
+            }
+            footerText.setText([...rows, row].join('\n'));
             return footerText.render(width);
         },
     };
@@ -1287,7 +1298,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
                 inputForReview ? 'footer.retainInput' :
                 controller.hasLiveInputTarget(selected) ? 'footer.liveInput' : 'footer.queueInput'
             : undefined;
-        describeFooter = () => {
+        footerHints = () => {
             const keyOwner = editorKeyOwner(primary);
             const locale = localeFor(selected);
             const completionCancel = keyOwner === 'completion' ? completionCancelKeyLabel() : '';
@@ -1309,7 +1320,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
                     shortcutOwner?.kind === 'response' ? [uiText(locale, 'footer.interrupt')] : []),
                 ...(keyOwner === 'composer' && inputShortcut ? [uiText(locale, inputShortcut, { submit: submitKeyLabel() })] : []),
                 ...(keyOwner === 'composer' && !shortcutOwner && primary.pane.hasToolDetails ? [uiText(locale, 'footer.toolDetails')] : []),
-                uiText(locale, 'footer.leave', { key: keyLabel })].map(text => chrome('key', text)).join(chrome('secondary', ' · '));
+                uiText(locale, 'footer.leave', { key: keyLabel })];
         };
         const paneOutcome = primary.standaloneOutcome;
         const standaloneNotice = paneOutcome && selectedView.generation === paneOutcome.generation && selectedView.projectId === paneOutcome.projectId &&

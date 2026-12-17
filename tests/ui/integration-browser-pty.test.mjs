@@ -55,7 +55,7 @@ for(const locale of ['en','ko'])test(locale+' actual no-execution terminal shows
   {wait:tr('integration.list'),...preserved,send:tr('integration.choice.listBack')+'\r'},
   {wait:tr('repository.menu.title'),send:tr('repository.menu.close')+'\r'},
   {wait:tr('ready.detailsTitle'),send:locale==='ko'?'요청으로 돌아가기\r':'Return to request\r'},
-  {wait:draft,...preserved,send:'\x15/quit\x1b\r'},
+  {wait:draft,...preserved,send:'\x15/quit\x1b[27u\r'},
  ];
  const entry=process.env.GITJIG_TEST_CLI_ENTRY??'dist/cli/entry.js';
  const guard=process.env.GITJIG_UI_MODULE_GUARD?['--import',process.env.GITJIG_UI_MODULE_GUARD]:[];

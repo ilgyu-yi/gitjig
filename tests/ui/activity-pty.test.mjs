@@ -66,9 +66,10 @@ Controller.prototype.recordModelDispatch = function (id, cp) {
     const budget=(limit,consumed)=>({sql:"SELECT lim,consumed,reserved FROM budgets WHERE lineage=? AND kind='execution'",params:[saved.work],rows:[[limit,consumed,0]]});
     const attempts=count=>({sql:'SELECT COUNT(*),COUNT(DISTINCT work) FROM runs',rows:[[count,1]]});
     const receipt=limit=>({assertDraft:draft,expectedInputs:1,queries:[input('RECONCILIATION_REQUIRED'),run,budget(limit,1),attempts(1)],textFiles:[{path:received,value:'0'}]});
-    const before=receipt(1), after=receipt(5), review=tr('ready.interruptedRequestNext');
+    // An empty amount accepts the default extension of 1000 units.
+    const before=receipt(1), after=receipt(1001), review=tr('ready.interruptedRequestNext');
     const allowance=tr('input.recoveryReviewAllowance'), execution=tr('workRecovery.execution');
-    const kind=tr('workRecovery.executionKind'), confirm=tr('workRecovery.confirmAllowance',{kind,additional:4});
+    const kind=tr('workRecovery.executionKind'), confirm=tr('workRecovery.confirmAllowance',{kind,additional:1000});
     const more=tr('workRecovery.more'), overview=tr('workRecovery.backToSummary');
     const output=await launch(f,'abrupt-resumed',[
         {wait:'/ready',send:draft+'\x07t'},
@@ -87,7 +88,7 @@ Controller.prototype.recordModelDispatch = function (id, cp) {
         {wait:tr('input.recoveryOpenActions'),...after,frame:{contains:[original,tr('input.recoveryPreDispatchNext').split('. ')[0]]},send:'\r'},
         {wait:tr('input.recoveryPreDispatchRetry'),...after,send:tr('input.recoveryPreDispatchRetry')+'\r'},
         {wait:tr('response.delivered'),waitIdle:true,assertDraft:draft,expectedInputs:1,
-            queries:[input('CONSUMED'),run,budget(5,2),attempts(2)],textFiles:[{path:received,value:'1'}],send:'\x07q'},
+            queries:[input('CONSUMED'),run,budget(1001,2),attempts(2)],textFiles:[{path:received,value:'1'}],send:'\x07q'},
     ]);
     assert.ok(output.includes(marker));
     assert.equal(await fs.readFile(saved.file,'utf8'),history);
@@ -709,9 +710,10 @@ test('a retained startup request returns from explicit allowance extension and r
     const originalRun={sql:'SELECT phase,json_extract(data,\'$.outcome\') FROM runs',rows:[['SETTLED','unavailable']]};
     const budget=(limit,consumed)=>({sql:"SELECT lim,consumed,reserved FROM budgets WHERE kind='execution'",rows:[[limit,consumed,0]]});
     const before={assertDraft:draft,expectedInputs:1,queries:[originalInput,originalRun,budget(1,1)]};
-    const after={...before,queries:[originalInput,originalRun,budget(5,1)]};
+    // An empty amount accepts the default extension of 1000 units.
+    const after={...before,queries:[originalInput,originalRun,budget(1001,1)]};
     const allowance=tr('input.recoveryReviewAllowance'), execution=tr('workRecovery.execution');
-    const kind=tr('workRecovery.executionKind'), confirm=tr('workRecovery.confirmAllowance',{kind,additional:4});
+    const kind=tr('workRecovery.executionKind'), confirm=tr('workRecovery.confirmAllowance',{kind,additional:1000});
     const openActions=tr('input.recoveryOpenActions'), retry=tr('input.recoveryRetry');
     await launch(f,'startup-request-allowance',[
         {wait:'/ready',send:original+'\r'},
@@ -730,7 +732,7 @@ test('a retained startup request returns from explicit allowance extension and r
         {wait:tr('input.recoveryChoose'),...after,frame:{contains:[retry]},send:retry+'\r'},
         {wait:tr('response.delivered'),waitIdle:true,assertDraft:draft,expectedInputs:1,queries:[
             {sql:'SELECT state,text FROM conversation_inputs',rows:[['CONSUMED',original]]},
-            {sql:'SELECT COUNT(*),COUNT(DISTINCT work) FROM runs',rows:[[2,1]]},budget(5,2),
+            {sql:'SELECT COUNT(*),COUNT(DISTINCT work) FROM runs',rows:[[2,1]]},budget(1001,2),
         ],send:'\x07q'},
     ],['--import',guard]);
     assert.equal(requests.length,1);

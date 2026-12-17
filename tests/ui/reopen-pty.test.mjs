@@ -18,7 +18,7 @@ async function launch(f, name, steps, args = [], columns = 140, preload) {
   ...(preload ? ['--import', preload] : []), cli,
   ...(args.length ? ['conversation', 'ui', '--home', f.home, ...args] : [])];
  await fs.writeFile(file, JSON.stringify({
-  command, env: {...process.env, HOME:f.root, GITJIG_HOME:f.home, PATH:path.dirname(process.execPath), TERM:'xterm-256color', NODE_OPTIONS:'', NODE_PATH:'',GITJIG_RESULT_OBSERVATION:file+'.frame'},
+  command, env: {...process.env, LC_ALL:'en_US.UTF-8', LANG:'en_US.UTF-8', HOME:f.root, GITJIG_HOME:f.home, PATH:path.dirname(process.execPath), TERM:'xterm-256color', NODE_OPTIONS:'', NODE_PATH:'',GITJIG_RESULT_OBSERVATION:file+'.frame'},
   steps, columns, timeoutSeconds:5, expectedInputs:0, database:path.join(f.home, 'state/controller.sqlite'), observation:file+'.frame',output:file+'.terminal',
  }));
  const result = JSON.parse((await execute('/usr/bin/python3', ['tests/cli/fork-ui-pty.py', file], {timeout:7000, maxBuffer:2**20})).stdout);

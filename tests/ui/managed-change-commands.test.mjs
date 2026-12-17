@@ -4,6 +4,7 @@ import {HostCommands} from '../../dist/ui/host-commands.js';import {changeComman
 import {managedWorld} from './managed-change-fixture.mjs';
 import {workLedger} from '../controller/change-registry-fixture.mjs';
 import {uiText} from '../../dist/ui/i18n.js';
+import {isRecordedChangeStageSelector} from '../../dist/controller/change-next-action.js';
 import {workAllowanceText} from '../../dist/ui/work-allowance-presentation.js';
 function host(f,overrides={}){
  const tasks=[],notices=[],sources=[];let current=true;
@@ -98,8 +99,11 @@ test('managed inspection keeps the current hold and original read-only evidence 
   assert.ok(resume===-1||state==='resolution'&&resume>current&&text.indexOf(hold.resolution)<current);
   const change=c.inspectChange(id);
   if(change.recordedNextAction&&change.recordedNextAction!==change.nextAction){
-   assert.ok(recorded>current);
-   assert.ok(text.includes(label('result.recordedNextAction',{action:change.recordedNextAction})));
+   // A raw SDK stage selector keeps its own label so that it is not read as a command.
+   const selector=isRecordedChangeStageSelector(change.recordedNextAction);
+   const retained=selector?label('result.recordedStageSelector',{selector:change.recordedNextAction}):label('result.recordedNextAction',{action:change.recordedNextAction});
+   if(!selector)assert.ok(recorded>current);
+   assert.ok(text.indexOf(retained)>current);
   }
   assert.equal(c.inspectConversation(f.cid).draft.text,draft);
   assert.deepEqual(workLedger(c),before);

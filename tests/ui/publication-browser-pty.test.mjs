@@ -27,7 +27,7 @@ test('actual no-execution terminal discovers and inspects original publication w
         {wait:list,queries:checks,send:'Back\r'},
         {wait:'Repository management · owner actions',send:'Close\r'},
         {wait:'More settings and details · current and saved configuration',assertDraft:'KEEP 한국어',queries:checks,send:'Return to request\r'},
-        {wait:'KEEP 한국어',assertDraft:'KEEP 한국어',queries:checks,send:'\x15/quit\x1b\r'},
+        {wait:'KEEP 한국어',assertDraft:'KEEP 한국어',queries:checks,send:'\x15/quit\x1b[27u\r'},
     ];
     const entry=process.env.GITJIG_TEST_CLI_ENTRY,guard=process.env.GITJIG_UI_MODULE_GUARD?['--import',process.env.GITJIG_UI_MODULE_GUARD]:[];
     const env={PATH:path.dirname(process.execPath),HOME:f.root,GITJIG_HOME:home,TMPDIR:f.root,TERM:'xterm-256color',LANG:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:'',...entry?{GITJIG_TEST_CLI_ENTRY:path.resolve(entry)}:{}};

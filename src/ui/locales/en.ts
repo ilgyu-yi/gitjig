@@ -1284,6 +1284,7 @@ export const en = {
     "result.nextReady": "Inspect the saved candidate. /work {id} opens this task's retained details. Delivery requires its own reviewed action.",
     "result.nextReadyFromWork": "Inspect the saved candidate. Close this result to return to the original work.",
     "result.nextReadyActions": "Open result actions to review a branch save in the result project or delivery to a registered receiver.",
+    "result.nextFolderCopy": "Open result actions and choose {action} to review the files and where to put them.",
     "result.nextPreparedDelivery": "Open result actions → {action}. Sending requires a separate confirmation.",
     "result.nextSaveHistory": "In result actions, choose {action} to see the recorded branch and outcome.",
     "result.nextFromWork": "Close this result to return to the current recovery step in the original work.",

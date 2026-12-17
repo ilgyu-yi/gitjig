@@ -9,6 +9,7 @@ import { plainTerminalText } from './chrome.js';
 import { showExactReview, showReviewAction, type ReviewPageHost } from './exact-review.js';
 import type { HostCommandContext } from './host-commands.js';
 import { startupSaveNotice } from './startup-guidance.js';
+import { isObservationCancellation } from '../execution/native-observation.js';
 interface Host extends UiChoiceHost, ReviewPageHost {
     locale?: UiLocale;
     fieldsOnly?: boolean;
@@ -525,7 +526,7 @@ export async function editRuntimeFields(host: Host, edit: RuntimeFieldEdit) {
                         signal?.throwIfAborted();
                         return observation;
                     } catch (error) {
-                        if (!signal?.aborted || error !== signal.reason) throw error;
+                        if (!isObservationCancellation(error,signal)) throw error;
                     }
                 };
                 const title = kind === 'contexts' ? t('runtime.discoveryContextsProgress') :

@@ -26,7 +26,7 @@ test('actual UI exposes scrollable structured recovery and permits clean close a
         {wait:'Error recovery · choose a next step',assertDraft:'Retained 한국어 draft',send:'\x1b'},
         {wait:'INPUT',assertDraft:'Retained 한국어 draft',terminate:true,send:''},
     ];
-    await fs.writeFile(file,JSON.stringify({command:[process.execPath,...moduleGuard,'--import','./tests/cli/account-ui-no-network.mjs','tests/ui/recovery-pty-child.mjs',cfg],env:{...process.env,TMPDIR:path.join(home,'artifacts'),TERM:'xterm-256color'},steps,timeoutSeconds:8,expectedInputs:0,database:path.join(home,'state/controller.sqlite'),output:file+'.terminal'}));
+    await fs.writeFile(file,JSON.stringify({command:[process.execPath,...moduleGuard,'--import','./tests/cli/account-ui-no-network.mjs','tests/ui/recovery-pty-child.mjs',cfg],env:{...process.env,LANG:'en_US.UTF-8',LC_ALL:'en_US.UTF-8',TMPDIR:path.join(home,'artifacts'),TERM:'xterm-256color'},steps,timeoutSeconds:8,expectedInputs:0,database:path.join(home,'state/controller.sqlite'),output:file+'.terminal'}));
     const result=JSON.parse((await promisify(execFile)('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:10000,maxBuffer:2**20})).stdout);
     assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);
     const output=await fs.readFile(file+'.terminal','utf8');assert.ok(!output.includes('is not saved'));
@@ -88,7 +88,7 @@ test('blocked project draft opens setup directly without submission or forced fo
  const steps=[{wait:'/ready setup',send:'Keep this exact blocked request\x1b\r'},
   {wait:'Next step · Connect your model account',assertDraft:'Keep this exact blocked request',queries:empty,send:'Return to request\r'},
   {wait:'Setup needed · Enter for options',assertDraft:'Keep this exact blocked request',queries:empty,terminate:true,send:''}];
- await fs.writeFile(file,JSON.stringify({command:[process.execPath,...moduleGuard,'--import','./tests/ui/readiness-no-execution.mjs',entry??'dist/cli/entry.js'],env:{...process.env,HOME:root,GITJIG_HOME:home,TERM:'xterm-256color',NODE_OPTIONS:'',NODE_PATH:''},steps,timeoutSeconds:10,database:path.join(home,'state/controller.sqlite'),expectedInputs:0,output:file+'.terminal',gracefulShutdownSeconds:3}));
+ await fs.writeFile(file,JSON.stringify({command:[process.execPath,...moduleGuard,'--import','./tests/ui/readiness-no-execution.mjs',entry??'dist/cli/entry.js'],env:{...process.env,LANG:'en_US.UTF-8',LC_ALL:'en_US.UTF-8',HOME:root,GITJIG_HOME:home,TERM:'xterm-256color',NODE_OPTIONS:'',NODE_PATH:''},steps,timeoutSeconds:10,database:path.join(home,'state/controller.sqlite'),expectedInputs:0,output:file+'.terminal',gracefulShutdownSeconds:3}));
  const result=JSON.parse((await promisify(execFile)('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:13000,maxBuffer:2**20})).stdout);assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);passed=true;
 });
 
@@ -97,7 +97,7 @@ test('error recovery refuses a changed source before opening setup',{timeout:150
  const steps=[{wait:'Model: not selected',send:'\x07n'},{wait:'RECOVERY_REQUIRED',send:'\x07e'},
   {wait:'Error recovery · choose a next step',releaseFile:flag,send:''},{wait:'OWNED_ERROR_SOURCE_CHANGED',send:'Open setup and readiness\r'},
   {wait:'Error source changed',assertDraft:'Retained 한국어 draft',terminate:true,send:''}];
- await fs.writeFile(file,JSON.stringify({command:[process.execPath,...moduleGuard,'--import','./tests/cli/account-ui-no-network.mjs','tests/ui/recovery-pty-child.mjs',cfg],env:{...process.env,TMPDIR:path.join(home,'artifacts'),TERM:'xterm-256color'},steps,timeoutSeconds:10,database:path.join(home,'state/controller.sqlite'),expectedInputs:0,output:file+'.terminal',gracefulShutdownSeconds:3}));
+ await fs.writeFile(file,JSON.stringify({command:[process.execPath,...moduleGuard,'--import','./tests/cli/account-ui-no-network.mjs','tests/ui/recovery-pty-child.mjs',cfg],env:{...process.env,LANG:'en_US.UTF-8',LC_ALL:'en_US.UTF-8',TMPDIR:path.join(home,'artifacts'),TERM:'xterm-256color'},steps,timeoutSeconds:10,database:path.join(home,'state/controller.sqlite'),expectedInputs:0,output:file+'.terminal',gracefulShutdownSeconds:3}));
  const result=JSON.parse((await promisify(execFile)('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:13000,maxBuffer:2**20})).stdout);assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);assert.ok(!(await fs.readFile(file+'.terminal','utf8')).includes('Setup and next actions'));passed=true;
 });
 
@@ -117,7 +117,7 @@ for(const locale of ['en','ko'])test('original '+locale+' error terminal returns
   {wait:uiText(locale,'pane.input')+' · ',assertDraft:'Retained 한국어 draft',queries:[{sql:'SELECT COUNT(*) FROM works',rows:[[0]]},{sql:'SELECT COUNT(*) FROM runs',rows:[[0]]},{sql:'SELECT COUNT(*) FROM conversation_inputs',rows:[[0]]}],send:'\x15A separate draft 한국어'},
   {wait:'A separate draft 한국어',assertDraft:'A separate draft 한국어',send:'\x07e'},
   {wait:uiText(locale,'error.previousTitle'),assertDraft:'A separate draft 한국어',send:'\x1b'},
-  {wait:uiText(locale,'pane.input')+' · ',send:'\x15/quit\x1b\r'},
+  {wait:uiText(locale,'pane.input')+' · ',send:'\x15/quit\x1b[27u\r'},
  ];
  await fs.writeFile(file,JSON.stringify({command:[process.execPath,...moduleGuard,'--import','./tests/ui/readiness-no-execution.mjs','tests/ui/recovery-pty-child.mjs',cfg],env:{...process.env,HOME:root,GITJIG_HOME:home,TMPDIR:path.join(home,'artifacts'),LANG:'en_US.UTF-8',LC_ALL:'en_US.UTF-8',TERM:'xterm-256color',NODE_OPTIONS:'',NODE_PATH:''},steps,timeoutSeconds:10,expectedInputs:0,database:path.join(home,'state/controller.sqlite'),output:file+'.terminal',gracefulShutdownSeconds:3,noForceKill:true}));
  const result=JSON.parse((await promisify(execFile)('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:13000,maxBuffer:2**20})).stdout);

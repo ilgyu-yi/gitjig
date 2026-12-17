@@ -1,6 +1,6 @@
 import fcntl,json,os,pathlib,pty,select,struct,subprocess,sys,termios,time
 cfg=json.loads(pathlib.Path(sys.argv[1]).read_text());master,slave=pty.openpty();fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',32,100,0,0));original=termios.tcgetattr(slave)
-p=subprocess.Popen(cfg['command'],stdin=slave,stdout=slave,stderr=slave,env={**os.environ,'TERM':'xterm-256color'},close_fds=True);out=bytearray();stage='start';started=time.monotonic()
+p=subprocess.Popen(cfg['command'],stdin=slave,stdout=slave,stderr=slave,env={**os.environ,'TERM':'xterm-256color','LC_ALL':'C','LANG':'C'},close_fds=True);out=bytearray();stage='start';started=time.monotonic()
 try:
  while time.monotonic()-started<15:
   if select.select([master],[],[],0.01)[0]:

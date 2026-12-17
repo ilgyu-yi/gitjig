@@ -5,6 +5,7 @@ import path from 'node:path';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {openController} from '../../dist/controller/index.js';
+import {defaultGoalTurns} from '../../dist/controller/goal-allowance.js';
 import {translator} from '../../dist/ui/i18n.js';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
 
@@ -107,10 +108,10 @@ for (const locale of ['en', 'ko']) for (const columns of [40, 80]) test(
             original(criterionTitle(2), checkByteLimit ? '\x1b[200~' + oversized + '\x1b[201~\r' : '\r'),
             ...(checkByteLimit ? [original(lengthIssue, clearField + '\r', [criterionTitle(2), lengthIssue, 'RETAINED_TAIL'])] : []),
             corrected(criterionTitle(2), criteria[1] + '\r'),
-            original(tr('goal.criteriaInput'), '\r', [tr('goal.criteriaInput'), tr('goal.saveDefault', {limit: 8})]),
+            original(tr('goal.criteriaInput'), '\r', [tr('goal.criteriaInput'), tr('goal.saveDefault', {limit: defaultGoalTurns})]),
             original(tr('goal.endpoint.choose').slice(0,16), tr('goal.endpoint.response') + '\r'),
             step(tr('goal.saved').split(' · ')[0], '\x07q',
-                [definitionRows([1, objective, criteria, 8]), events(createdEvent)], draft, true),
+                [definitionRows([1, objective, criteria, defaultGoalTurns]), events(createdEvent)], draft, true),
         ];
         await fixture.run(columns, steps);
     });
@@ -182,7 +183,7 @@ for (const locale of ['en', 'ko']) test(`pasting multiline or tabbed text leaves
         step(criterion, completion[0] + '\r', noGoal, draft, false),
         step(tr('goal.criteriaInput'), '\r', noGoal, draft, false),
         step(tr('goal.endpoint.choose').slice(0,16), tr('goal.endpoint.response') + '\r', noGoal, draft, false),
-        step(tr('goal.saved').split(' · ')[0], '\x07q', [definitionRows([1, corrected, completion, 8]), events(createdEvent)], draft, true),
+        step(tr('goal.saved').split(' · ')[0], '\x07q', [definitionRows([1, corrected, completion, defaultGoalTurns]), events(createdEvent)], draft, true),
     ]);
 });
 

@@ -53,7 +53,7 @@ syncBuiltinESMExports();process.on('exit',()=>{if(denied)process.exitCode=1;});
         {wait:'Runtime setup · staged',send:'Review and save runtime\r'},
         {wait:'Review runtime setup before applying',queries:empty,send:'\r'},
         {wait:'Explicit runtime setup action',send:'Save and apply runtime\r'},
-        {wait:'Runtime saved and applied',queries:empty,send:'/quit\x1b\r'},
+        {wait:'Runtime saved and applied',queries:empty,send:'/quit\x1b[27u\r'},
     ]);
     assert.deepEqual(JSON.parse(await fs.readFile(f.file)).runtime,{dockerBinary:f.binary,dockerConfigDirectory:f.config,dockerContext:'owned',image,memoryMiB:2048});
     const calls=(await fs.readFile(f.calls,'utf8')).trim().split('\n').map(JSON.parse);
@@ -63,7 +63,7 @@ syncBuiltinESMExports();process.on('exit',()=>{if(denied)process.exitCode=1;});
     await run('relaunch',[
         {wait:'Model: not selected',send:'/setup inspect\x1b\r'},
         {wait:'Sources · {"runtime":"saved","bridge":"none"}',queries:empty,send:'\x1b'},
-        {wait:'INPUT',send:'/quit\x1b\r'},
+        {wait:'INPUT',send:'/quit\x1b[27u\r'},
     ]);
     assert.equal((await fs.readFile(f.calls,'utf8')).trim().split('\n').length,8);
 
@@ -83,7 +83,7 @@ syncBuiltinESMExports();process.on('exit',()=>{if(denied)process.exitCode=1;});
         {wait:'Choose a recovery action',send:'Edit runtime fields\r'},
         {wait:'Docker executable · canonical absolute path',send:'\x1b'},
         {wait:'Runtime setup · staged',queries:empty,assertDraft:'/setup runtime',send:'Cancel\r'},
-        {wait:'Command cancelled · draft kept',send:'\x15/quit\x1b\r'},
+        {wait:'Command cancelled · draft kept',send:'\x15/quit\x1b[27u\r'},
     ]);
     assert.equal(await fs.readFile(f.file,'utf8'),saved);
     const recoveryCalls = (await fs.readFile(f.calls,'utf8')).trim().split('\n').slice(calls.length).map(JSON.parse);
@@ -113,7 +113,7 @@ syncBuiltinESMExports();process.on('exit',()=>{if(denied)process.exitCode=1;});
         {wait:'Use this Docker route for discovery?',send:'Discover with this route\r'},
         {wait:'Observed images',send:'\x1b'},
         {wait:'Runtime setup · staged',queries:empty,assertDraft:'/setup runtime',send:'Cancel\r'},
-        {wait:'Command cancelled · draft kept',send:'\x15/quit\x1b\r'},
+        {wait:'Command cancelled · draft kept',send:'\x15/quit\x1b[27u\r'},
     ]),replacePathAfterReview(arm,changed,f.binary,alternate)]);
     const redirected = await fs.readFile(path.join(f.root,'redirected-discovery.json.terminal'),'utf8');
     assert.ok(redirected.includes(f.binary));
@@ -156,7 +156,7 @@ syncBuiltinESMExports();process.on('exit',()=>{if(denied)process.exitCode=1;});
         {wait:label('runtime.discoverTitle'),...preserve,send:label('runtime.discoverConfirm')+'\r'},
         {wait:label(images?'runtime.observedImages':'runtime.observedContexts'),...preserve,send:'\x1b'},
         {wait:label('runtime.title'),...preserve,send:label('runtime.cancel')+'\r'},
-        {wait:label('interaction.commandCancelled',{submit:''}).split(' · ').slice(0,2).join(' · '),...preserve,send:'\x15/quit\x1b\r'},
+        {wait:label('interaction.commandCancelled',{submit:''}).split(' · ').slice(0,2).join(' · '),...preserve,send:'\x15/quit\x1b[27u\r'},
     );
     await fs.writeFile(file,JSON.stringify({command:[process.execPath,'--import',guard,'dist/cli/entry.js','conversation','ui','--conversation',f.source.conversationId],env,steps,timeoutSeconds:7,expectedInputs:0,database:path.join(home,'state/controller.sqlite'),output:file+'.terminal',gracefulShutdownSeconds:3}));
     let ids;

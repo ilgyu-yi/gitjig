@@ -57,7 +57,7 @@ for(const mode of ['normal','close','interrupt'])test('actual terminal original 
    {wait:list,send:'Back\r'},
    {wait:'Repository management · owner actions',send:'Close\r'},
    {wait:tr('ready.detailsTitle'),send:tr('ready.returnRequest')+'\r'},
-   {wait:editorNotice,queries:recorded,assertDraft:draft,expectedSelected:conversation,send:'\x15/quit\x1b\r'},
+   {wait:editorNotice,queries:recorded,assertDraft:draft,expectedSelected:conversation,send:'\x15/quit\x1b[27u\r'},
   ],
  ];
  const entry=process.env.GITJIG_TEST_CLI_ENTRY,guard=process.env.GITJIG_UI_MODULE_GUARD?['--import',process.env.GITJIG_UI_MODULE_GUARD]:[],output=file+'.terminal';

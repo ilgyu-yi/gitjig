@@ -70,7 +70,7 @@ test('opened work and result commands leave no submitted draft after terminal sh
    {wait:marker,assertDraft:draft,terminate:true,send:''},
   ];
   await fs.writeFile(file,JSON.stringify({command:[process.execPath,...moduleGuard,'--import','./tests/ui/reopen-no-dispatch.mjs',process.env.GITJIG_TEST_CLI_ENTRY??'dist/cli/entry.js','conversation','ui','--home',f.home,'--conversation',cid],
-   env:{...process.env,HOME:f.root,GITJIG_HOME:f.home,PATH:path.dirname(process.execPath),TERM:'xterm-256color',NODE_OPTIONS:'',NODE_PATH:''},
+   env:{...process.env,LC_ALL:'en_US.UTF-8',LANG:'en_US.UTF-8',HOME:f.root,GITJIG_HOME:f.home,PATH:path.dirname(process.execPath),TERM:'xterm-256color',NODE_OPTIONS:'',NODE_PATH:''},
    steps,timeoutSeconds:6,expectedInputs:0,database:path.join(f.home,'state/controller.sqlite'),output}));
   const report=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:8000,maxBuffer:2**20})).stdout);
   assert.equal(report.exitCode,0);
@@ -213,7 +213,7 @@ for(const locale of ['en','ko'])test('work registry retains its scope after an u
  const diagnostic=step(unavailable,'\x1b'),details=step(readable.request,'\x1b');
  const steps=[
   step(draft,'\x07/'),
-  step(tr('command.discovery.title'),'/work\r'),
+  step(tr('command.discovery.title').split('\n')[0],'/work\r'),
   step(tr('workRecovery.projectRegistryTitle',{project:'A'}),tr('workRecovery.allProjects')+'\r'),
   step(selectedScope,broken+'\r'),diagnostic,
   step(selectedScope,healthy+'\r'),
@@ -272,7 +272,7 @@ test('actual source CLI finds original work from readiness and extends its budge
   {wait:'Extend execution',send:'Add 3 execution\r'},
   {wait:'Work recovery · ACTIVE · #'+id,assertDraft:draft,queries:[{sql:'SELECT lim,consumed,reserved FROM budgets WHERE lineage=? AND kind=?',params:[snapshot.lineageRoot,'execution'],rows:[[snapshot.execution.limit+3,snapshot.execution.consumed,snapshot.execution.reserved]]},{sql:"SELECT json_extract(data,'$.turnLimit') FROM goals WHERE id=?",params:[goal.goalId],rows:[[3]]}],terminate:true,send:''},
  ];
- await fs.writeFile(file,JSON.stringify({command:[process.execPath,...moduleGuard,'--import','./tests/ui/reopen-no-dispatch.mjs',process.env.GITJIG_TEST_CLI_ENTRY??'dist/cli/entry.js','conversation','ui','--home',f.home,'--conversation',cid],env:{...process.env,HOME:f.root,GITJIG_HOME:f.home,PATH:path.dirname(process.execPath),TERM:'xterm-256color',NODE_OPTIONS:'',NODE_PATH:''},steps,timeoutSeconds:16,expectedInputs:0,database:path.join(f.home,'state/controller.sqlite'),output:file+'.terminal'}));
+ await fs.writeFile(file,JSON.stringify({command:[process.execPath,...moduleGuard,'--import','./tests/ui/reopen-no-dispatch.mjs',process.env.GITJIG_TEST_CLI_ENTRY??'dist/cli/entry.js','conversation','ui','--home',f.home,'--conversation',cid],env:{...process.env,LC_ALL:'en_US.UTF-8',LANG:'en_US.UTF-8',HOME:f.root,GITJIG_HOME:f.home,PATH:path.dirname(process.execPath),TERM:'xterm-256color',NODE_OPTIONS:'',NODE_PATH:''},steps,timeoutSeconds:16,expectedInputs:0,database:path.join(f.home,'state/controller.sqlite'),output:file+'.terminal'}));
  const result=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:20000,maxBuffer:2**20}).catch(async error=>{const retained=await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-work-recovery-failed-'));await fs.cp(f.root,path.join(retained,'fixture'),{recursive:true});t.diagnostic('Retained terminal failure '+retained);throw error;})).stdout);assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);
  const c=await openController({installationHome:f.home});try{assert.equal(c.inspectConversation(cid).draft.text,draft);assert.equal(c.inspectGoal(goal.goalId).startedAttempts,0);assert.equal(c.inspectGoal(goal.goalId).turnLimit,3);assert.equal(c.inspectWorkAllowance(id).execution.limit,snapshot.execution.limit+3);assert.equal(c.inspectWork(id).runs.length,1);assert.deepEqual(c.inspectWorkAllowance(id).resolution,snapshot.resolution);}finally{await c.close();}
 });

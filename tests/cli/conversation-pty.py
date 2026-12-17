@@ -1,7 +1,7 @@
 import fcntl,json,os,pathlib,pty,resource,select,signal,sqlite3,struct,subprocess,sys,termios,time
 cfg=json.loads(pathlib.Path(sys.argv[1]).read_text()); master,slave=pty.openpty()
 fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',32,120,0,0))
-original=termios.tcgetattr(slave); env={**os.environ,'TMPDIR':cfg['artifacts'],'TERM':'xterm-256color'}
+original=termios.tcgetattr(slave); env={**os.environ,'TMPDIR':cfg['artifacts'],'TERM':'xterm-256color','LANG':'C.UTF-8','LC_ALL':'C.UTF-8'}
 p=subprocess.Popen(cfg['command'],stdin=slave,stdout=slave,stderr=slave,env=env,close_fds=True)
 output=bytearray();sent=False;left=False;started=time.monotonic();startup_ms=None;turn_started=None;turn_ms=[];markers=cfg.get('markers',[cfg['marker']]);turn=0;pending_idle=False;turn_output_start=0
 try:

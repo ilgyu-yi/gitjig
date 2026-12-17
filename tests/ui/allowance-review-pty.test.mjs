@@ -17,7 +17,7 @@ for(const locale of ['en','ko'])test(locale+' 80-column allowance review keeps C
  const more=step(false,[text('workRecovery.title',{id,state:'ACTIVE'})],text('workRecovery.more')+'\r',{unchanged:true});
  const form=[
   step(false,[text('workRecovery.more')],text('workRecovery.execution')+'\r',{unchanged:true}),
-  step(false,[text('workRecovery.additional',{kind,available:4}),locale==='ko'?'비워 두면 4':'Leave empty to use 4'],'100\r',{unchanged:true}),
+  step(false,[text('workRecovery.additional',{kind,available:4}),locale==='ko'?'비워 두면 1000':'Leave empty to use 1000'],'100\r',{unchanged:true}),
   step(false,[text('workRecovery.allowanceReason')],'Exact owner decision 한국어\r',{unchanged:true}),
   step(false,['"scope"',locale==='ko'?'goal':'Goal'],'\r',{scrollUntil:true,scrollTitle:text('workRecovery.reviewAllowance'),unchanged:true}),
  ];
@@ -32,7 +32,7 @@ for(const locale of ['en','ko'])test(locale+' 80-column allowance review keeps C
   step(false,[text('workRecovery.registryTitle')],'\x1b'),
   step(false,[text('ready.detailsTitle')],'\x1b'),step(false,[text('ready.title')],'\x1b'),step(true,[],'\x07q'),
  ];
- await fs.writeFile(config,JSON.stringify({cid,observation,output,steps,rows:36,columns:80,timeoutSeconds:20,command:[process.execPath,...(process.env.GITJIG_UI_MODULE_GUARD?['--import',process.env.GITJIG_UI_MODULE_GUARD]:[]),'--import',path.resolve('tests/ui/reopen-no-dispatch.mjs'),'--import',path.resolve('tests/ui/inspection-pty-observer.mjs'),process.env.GITJIG_TEST_CLI_ENTRY??path.resolve('dist/cli/entry.js'),'conversation','ui','--home',f.home,'--conversation',cid],env:{...process.env,HOME:f.root,GITJIG_HOME:f.home,GITJIG_RESULT_OBSERVATION:observation,TERM:'xterm-256color',LANG:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:''}}));
+ await fs.writeFile(config,JSON.stringify({cid,observation,output,steps,rows:36,columns:80,timeoutSeconds:20,command:[process.execPath,...(process.env.GITJIG_UI_MODULE_GUARD?['--import',process.env.GITJIG_UI_MODULE_GUARD]:[]),'--import',path.resolve('tests/ui/reopen-no-dispatch.mjs'),'--import',path.resolve('tests/ui/inspection-pty-observer.mjs'),process.env.GITJIG_TEST_CLI_ENTRY??path.resolve('dist/cli/entry.js'),'conversation','ui','--home',f.home,'--conversation',cid],env:{...process.env,HOME:f.root,GITJIG_HOME:f.home,GITJIG_RESULT_OBSERVATION:observation,TERM:'xterm-256color',LANG:'C.UTF-8',LC_ALL:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:''}}));
  const result=JSON.parse((await execute('/usr/bin/python3',[path.resolve('tests/ui/inspection-pty.py'),config],{timeout:35000,maxBuffer:2**20}).catch(async error=>{const retained=await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-allowance-review-failed-'));await fs.cp(f.root,path.join(retained,'fixture'),{recursive:true});t.diagnostic('Retained allowance terminal failure '+retained);throw error;})).stdout);assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);
  const c=await openController({installationHome:f.home});try{const current=c.inspectWorkAllowance(id);assert.deepEqual(current.execution,{...expected.execution,limit:1124});assert.deepEqual(current.resolution,expected.resolution);assert.equal(c.inspectConversation(cid).draft.text,draft);assert.equal(c.inspectGoal(goal.goalId).turnLimit,3);assert.equal(c.inspectGoal(goal.goalId).startedAttempts,0);}finally{await c.close();}
 });

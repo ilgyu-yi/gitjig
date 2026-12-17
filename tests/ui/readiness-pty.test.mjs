@@ -434,7 +434,7 @@ for (const locale of ['en','ko']) for (const stage of ['plan','checks','accepted
 test('fresh source UI edits runtime with fields and relaunch shows active setup without executing a client',{timeout:15000},async t=>{
  const root=await temporaryDirectory('readiness-ui'),home=path.join(root,'home');let passed=false;
  t.after(async()=>{if(passed)await fs.rm(root,{recursive:true,force:true});else t.diagnostic('Retained readiness UI '+root);});
- const env={...process.env,HOME:root,GITJIG_HOME:home,TMPDIR:root,PATH:path.dirname(process.execPath),TERM:'xterm-256color',LANG:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:''};
+ const env={...process.env,HOME:root,GITJIG_HOME:home,TMPDIR:root,PATH:path.dirname(process.execPath),TERM:'xterm-256color',LANG:'C.UTF-8',LC_ALL:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:''};
  const run=async(name,steps,args=[],scenarioHome=home)=>{
   const file=path.join(root,name+'.json');
   const command=[process.execPath,...moduleGuard,'--import','./tests/ui/readiness-no-execution.mjs',process.env.GITJIG_TEST_CLI_ENTRY??'dist/cli/entry.js',...args];
@@ -479,7 +479,7 @@ test('fresh source UI edits runtime with fields and relaunch shows active setup 
   {wait:'More settings and details · current and saved configuration',send:'Startup'},
   {wait:'current process kept',assertDraft:'KEEP 한국어',queries:[{sql:'SELECT COUNT(*) FROM runs',rows:[[0]]}],send:'\x1b'},
   {wait:'More settings and details',send:'Return to request\r'},
-  {wait:'KEEP 한국어',assertDraft:'KEEP 한국어',send:'\x15/quit\x1b\r'},
+  {wait:'KEEP 한국어',assertDraft:'KEEP 한국어',send:'\x15/quit\x1b[27u\r'},
  ]);
  assert.ok((await fs.readFile(path.join(root,'save.json.terminal'),'utf8')).includes('/ready setup'));
  const saved=JSON.parse(await fs.readFile(path.join(home,'config/startup.json'),'utf8'));assert.equal(saved.runtime.dockerContext,'NO_ENGINE');
@@ -491,12 +491,12 @@ test('fresh source UI edits runtime with fields and relaunch shows active setup 
   {wait:'Current runtime · read only',assertDraft:'KEEP runtime draft',queries:[{sql:'SELECT COUNT(*) FROM runs',rows:[[0]]}],send:'\x1b'},
   {wait:'Runtime setup · staged values',assertDraft:'KEEP runtime draft',send:'Cancel\r'},
   {wait:'Setup and next actions · configuration facts',assertDraft:'KEEP runtime draft',send:'Return to request\r'},
-  {wait:'INPUT',send:'\x15/quit\x1b\r'},
+  {wait:'INPUT',send:'\x15/quit\x1b[27u\r'},
  ]);
  const output=await fs.readFile(path.join(root,'relaunch.json.terminal'),'utf8');assert.ok(output.includes('NO_ENGINE'));
  await run('language-save',[
   {wait:'/ready setup',send:'/language ko\x1b\r'},
-  {wait:'대화 언어 · ko',queries:[{sql:"SELECT json_extract(data,'$.language.replyLanguage') FROM conversation_state JOIN interaction_view ON conversation=selected",rows:[['ko']]}],send:'/quit\x1b\r'},
+  {wait:'대화 언어 · ko',queries:[{sql:"SELECT json_extract(data,'$.language.replyLanguage') FROM conversation_state JOIN interaction_view ON conversation=selected",rows:[['ko']]}],send:'/quit\x1b[27u\r'},
  ]);
  await run('language-reopen',[
   {wait:'/ready 설정',send:'/ready\x1b\r'},
@@ -572,7 +572,7 @@ for(const locale of ['en','ko'])test('terminal shows distinct pending runtime an
   applied,
   {wait:draft,assertDraft:draft,queries:empty,send:'\x07q'},
  ];
- const env={...process.env,HOME:root,GITJIG_HOME:home,TMPDIR:root,GITJIG_RESULT_OBSERVATION:observation,PATH:path.dirname(process.execPath),TERM:'xterm-256color',LANG:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:''};
+ const env={...process.env,HOME:root,GITJIG_HOME:home,TMPDIR:root,GITJIG_RESULT_OBSERVATION:observation,PATH:path.dirname(process.execPath),TERM:'xterm-256color',LANG:'C.UTF-8',LC_ALL:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:''};
  const command=[process.execPath,...(process.env.GITJIG_UI_MODULE_GUARD?['--import',process.env.GITJIG_UI_MODULE_GUARD]:[]),
   '--import','./tests/ui/readiness-no-execution.mjs','--import','./tests/ui/inspection-pty-observer.mjs',
   process.env.GITJIG_TEST_CLI_ENTRY??'dist/cli/entry.js','conversation','ui','--home',home,'--conversation',cid];

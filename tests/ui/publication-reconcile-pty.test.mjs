@@ -78,7 +78,7 @@ for(const scenario of ['confirm','close','interrupt','interruptKo'])test('actual
             confirmed,
             {wait:list,send:'Back\r'},
             {wait:management,send:copy('repository.menu.close')+'\r'},
-            interrupting?{wait:draft,assertDraft:draft,send:'\x07q'}:{wait:'INPUT',send:'/quit\x1b\r'},
+            interrupting?{wait:draft,assertDraft:draft,send:'\x07q'}:{wait:'INPUT',send:'/quit\x1b[27u\r'},
         ],
     ];
     const entry=process.env.GITJIG_TEST_CLI_ENTRY,guard=process.env.GITJIG_UI_MODULE_GUARD?['--import',process.env.GITJIG_UI_MODULE_GUARD]:[],output=file+'.terminal';

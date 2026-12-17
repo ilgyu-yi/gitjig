@@ -116,8 +116,10 @@ export async function reviewChangeResult(host: ResultHost, id: string, target: s
     const item = (value: string, label: string) => ({ value, label });
     const openWork = item('/work ' + id, t('result.recovery'));
     const copyCompatibility = captured.result.candidate?.copyCompatibility ?? 'unavailable';
-    const deliveryActions = execute && captured.result.reviewReady ? [
-        ...(copyCompatibility === 'supported' ? [item('/save folder ' + id, t('copy.new'))] : []),
+    const deliveryAvailable = !!execute && !delegatedPlanning && captured.result.reviewReady;
+    const folderCopyAvailable = deliveryAvailable && copyCompatibility === 'supported';
+    const deliveryActions = deliveryAvailable ? [
+        ...(folderCopyAvailable ? [item('/save folder ' + id, t('copy.new'))] : []),
         item('/save ' + id, t('result.saveBranch')), item('/repo deliver ' + id, t('result.reviewDelivery')),
         ...(copyCompatibility !== 'supported' ? [item('copy-limits',t('copy.limits'))] : []),
     ] : [];
@@ -185,7 +187,7 @@ export async function reviewChangeResult(host: ResultHost, id: string, target: s
         const directRecovery = soleWorkInspection(offered);
         const text = changeResultText(captured.result, locale, fromWork, comparisonAvailable, {
             ...continuation,
-            directRecovery, deliveryAvailable: deliveryActions.length > 0, saveHistoryAvailable: !!saveHistory,
+            directRecovery, deliveryAvailable, folderCopyAvailable, saveHistoryAvailable: !!saveHistory,
             preparedDeliveryAvailable: !!offeredPrepared,
             deliveryHistoryAvailable: !!deliveryHistory,
             mergeHistoryAvailable: !!mergeHistory,

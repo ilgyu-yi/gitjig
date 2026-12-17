@@ -87,10 +87,10 @@ export function showsPendingResultFollowup(result: ChangeResultView): boolean {
 
 /** Readable recorded output. This view neither probes files nor delivers a candidate. */
 export function changeResultText(result: ChangeResultView, locale: UiLocale, fromWork = false, comparisonAvailable = false,
-    { live, allowanceHold, developmentHold, directRecovery, deliveryAvailable, preparedDeliveryAvailable,
+    { live, allowanceHold, developmentHold, directRecovery, deliveryAvailable, folderCopyAvailable, preparedDeliveryAvailable,
         saveHistoryAvailable, deliveryHistoryAvailable, mergeHistoryAvailable, heldResumeAvailable }: {
         live?: boolean; allowanceHold?: ContinuationAllowanceHold; developmentHold?: string | undefined; directRecovery?: boolean; deliveryAvailable?: boolean; saveHistoryAvailable?: boolean;
-        preparedDeliveryAvailable?: boolean;
+        preparedDeliveryAvailable?: boolean; folderCopyAvailable?: boolean;
         deliveryHistoryAvailable?: boolean; mergeHistoryAvailable?: boolean; heldResumeAvailable?: boolean;
     } = {}): string {
     // Leave space for every section within InspectionDetails' 65,536-character bound.
@@ -164,6 +164,7 @@ export function changeResultText(result: ChangeResultView, locale: UiLocale, fro
         directRecovery ? uiText(locale, 'result.nextDirectRecovery') : uiText(locale, 'result.nextAttention', { id: result.workId });
     const allowanceHint = allowanceHold && uiText(locale, 'workRecovery.allowanceNeeded', { action: uiText(locale, `workRecovery.${allowanceHold}`) });
     const readyAction = preparedDeliveryAvailable ? uiText(locale, 'result.nextPreparedDelivery', {action: uiText(locale, 'result.preparedDelivery')})
+        : folderCopyAvailable ? uiText(locale, 'result.nextFolderCopy', {action: uiText(locale, 'copy.new')})
         : deliveryAvailable ? uiText(locale, 'result.nextReadyActions')
         : fromWork ? uiText(locale, 'result.nextReadyFromWork') : uiText(locale, 'result.nextReady', { id: result.workId });
     const lines = [

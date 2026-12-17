@@ -58,7 +58,7 @@ for(const closing of [false,true])test('actual retained host-summary terminal '+
    afterDetails,
    {wait:'Tracked issues and pull requests · retained GitHub',send:'Back\r'},
    {wait:'Repository management · owner actions',send:'Close\r'},
-   {wait:'INPUT',send:'/quit\x1b\r'},
+   {wait:'INPUT',send:'/quit\x1b[27u\r'},
   ],
  ];
  const entry=process.env.GITJIG_TEST_CLI_ENTRY,guard=process.env.GITJIG_UI_MODULE_GUARD?['--import',process.env.GITJIG_UI_MODULE_GUARD]:[],output=file+'.terminal';

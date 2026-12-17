@@ -1,5 +1,5 @@
 import fcntl,json,os,pathlib,pty,select,struct,subprocess,sys,termios,time
-cfg=json.loads(pathlib.Path(sys.argv[1]).read_text());master,slave=pty.openpty();fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',32,120,0,0));original=termios.tcgetattr(slave);p=subprocess.Popen(cfg['command'],stdin=slave,stdout=slave,stderr=slave,env={**os.environ,'TMPDIR':cfg['artifacts'],'TERM':'xterm-256color'},close_fds=True);out=bytearray();stage='start';started=time.monotonic();offset=0;hidden=False;activeModelMatchesChild=False;openingVisible=False
+cfg=json.loads(pathlib.Path(sys.argv[1]).read_text());master,slave=pty.openpty();fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',32,120,0,0));original=termios.tcgetattr(slave);p=subprocess.Popen(cfg['command'],stdin=slave,stdout=slave,stderr=slave,env={**os.environ,'TMPDIR':cfg['artifacts'],'TERM':'xterm-256color','LANG':'C.UTF-8','LC_ALL':'C.UTF-8'},close_fds=True);out=bytearray();stage='start';started=time.monotonic();offset=0;hidden=False;activeModelMatchesChild=False;openingVisible=False
 try:
  while time.monotonic()-started<15:
   if select.select([master],[],[],0.01)[0]:

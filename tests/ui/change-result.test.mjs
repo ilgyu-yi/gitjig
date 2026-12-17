@@ -30,6 +30,31 @@ for(const locale of ['en','ko'])test('review-ready result explains candidate use
  assert.deepEqual(view,before);assert.ok(!changeResultText(result({reviewReady:false}),locale).includes(uiText(locale,'result.useCandidate')));
 });
 
+for (const locale of ['en', 'ko']) test('review-ready result recommends the available folder copy · ' + locale, () => {
+    const view = result({ reviewReady: true, state: 'DELIVERED', recordedPhase: 'REVIEW_READY' });
+    const action = uiText(locale, 'copy.new');
+    const options = { deliveryAvailable: true, folderCopyAvailable: true };
+    const text = changeResultText(view, locale, false, false, options);
+    assert.ok(text.includes(action));
+    assert.ok(!text.includes(uiText(locale, 'result.nextReadyActions')));
+    const parked = changeResultText(view, locale, false, false, { ...options, preparedDeliveryAvailable: true });
+    assert.ok(parked.includes(uiText(locale, 'result.nextPreparedDelivery', { action: uiText(locale, 'result.preparedDelivery') })));
+    assert.ok(!parked.includes(action));
+});
+
+for (const locale of ['en', 'ko']) test(locale+' shows the original development hold instead of a resume action on an accepted plan', () => {
+    const developmentHold = 'Development repair episode ceiling exhausted';
+    for (const verificationReplanAccepted of [false, true]) {
+        const plan = result({state:'ACTIVE', recordedPhase:verificationReplanAccepted ? 'CANDIDATE_CAPTURED' : 'PLAN_READY',
+            verificationReplanAccepted, nextAction:'Resume the retained plan'});
+        const text = changeResultText(plan, locale, false, false, {developmentHold});
+        assert.ok(text.includes(developmentHold));
+        assert.ok(text.includes('/work '+plan.workId));
+        assert.ok(!text.includes(uiText(locale, verificationReplanAccepted ? 'result.nextAcceptedVerificationPlan' : 'result.nextAcceptedPlan')));
+        assert.ok(!text.includes(plan.nextAction));
+    }
+});
+
 for (const locale of ['en','ko']) test(locale+' separates a delivered review-ready checkpoint from a current criteria hold', () => {
     const earlier = uiText(locale, 'result.readyUnderEarlierCriteria');
     const current = uiText(locale, 'result.ready');

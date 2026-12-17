@@ -237,7 +237,7 @@ async function terminal(f,name,steps,fail=false,failAdmission=false,holdBeforeCa
   ...(process.env.GITJIG_UI_MODULE_GUARD?['--import',process.env.GITJIG_UI_MODULE_GUARD]:[]),
   ...(gateStartReads?['--import','./tests/ui/managed-start-reads.mjs']:[]),
   ...(observe?['--import','./tests/ui/inspection-pty-observer.mjs']:[])];
- await fs.writeFile(file,JSON.stringify({...cfg,command:[process.execPath,...nodePreloads(),...preloads,'--import','./tests/ui/readiness-no-execution.mjs','tests/ui/managed-change-entry.mjs',file],env:{...process.env,HOME:f.root,GITJIG_HOME:f.home,TMPDIR:path.join(f.home,'artifacts'),TERM:'xterm-256color',NODE_OPTIONS:'',NODE_PATH:'',...(gateStartReads?{GITJIG_MANAGED_START_READS:f.root}:{}),...(observe?{GITJIG_RESULT_OBSERVATION:observation}:{})},steps,timeoutSeconds:8,expectedInputs:0,database:path.join(f.home,'state/controller.sqlite'),output:file+'.terminal',observation}));
+ await fs.writeFile(file,JSON.stringify({...cfg,command:[process.execPath,...nodePreloads(),...preloads,'--import','./tests/ui/readiness-no-execution.mjs','tests/ui/managed-change-entry.mjs',file],env:{...process.env,HOME:f.root,GITJIG_HOME:f.home,TMPDIR:path.join(f.home,'artifacts'),LC_ALL:'C',LANG:'C',TERM:'xterm-256color',NODE_OPTIONS:'',NODE_PATH:'',...(gateStartReads?{GITJIG_MANAGED_START_READS:f.root}:{}),...(observe?{GITJIG_RESULT_OBSERVATION:observation}:{})},steps,timeoutSeconds:8,expectedInputs:0,database:path.join(f.home,'state/controller.sqlite'),output:file+'.terminal',observation}));
  const result=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:10000,maxBuffer:2**20})).stdout);assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);return{file,result,receipt:JSON.parse(await fs.readFile(cfg.receipt,'utf8')),output:await fs.readFile(file+'.terminal','utf8')};
 }
 
@@ -416,7 +416,7 @@ test('source terminal applies a missing runtime and returns to the exact managed
   {wait:'INPUT',queries:empty,assertDraft:command,send:'\x15'+command+'\x1b\r'},
   {wait:'Open start confirmation',queries:empty,assertDraft:command,send:'\r'},
   {wait:'Start managed work',queries:empty,assertDraft:command,send:'\r'},
-  {wait:'INPUT',queries:empty,assertDraft:command,send:'\x15/quit\x1b\r'},
+  {wait:'INPUT',queries:empty,assertDraft:command,send:'\x15/quit\x1b[27u\r'},
  ];
  const actual=await terminal(f,'runtime-handoff',steps);
  assert.deepEqual(actual.receipt,{calls:0,active:false,settled:false,accountsClosed:true});
@@ -446,7 +446,7 @@ test('source terminal repairs runtime, preserves its ledger on Back and explicit
   {wait:'Review runtime setup before applying',queries:frozen,send:'\r'},
   {wait:'Explicit runtime setup action',queries:frozen,send:'Save and apply runtime\r'},
   {wait:request,queries:frozen,assertDraft:command,send:'\x03'},
-  {wait:'INPUT',queries:frozen,assertDraft:command,send:'\x15/quit\x1b\r'},
+  {wait:'INPUT',queries:frozen,assertDraft:command,send:'\x15/quit\x1b[27u\r'},
  ];
  const actual=await terminal(f,'resume-runtime-handoff',steps);
  assert.deepEqual(actual.receipt,{calls:0,active:false,settled:false,accountsClosed:true});
@@ -497,7 +497,7 @@ test('source CLI closes held managed work before account teardown and restores t
   {wait:'Model: original',send:'/change start Bounded close test\x1b\r'},
   {wait:'Open start confirmation',send:'\r'},
   {wait:'Start managed work',send:'\x1b[B\r'},
-  {wait:'Recorded task stage: source captured',assertDraft:'',queries:[{sql:'SELECT COUNT(*) FROM works',rows:[[1]]}],send:'/quit\x1b\r'},
+  {wait:'Recorded task stage: source captured',assertDraft:'',queries:[{sql:'SELECT COUNT(*) FROM works',rows:[[1]]}],send:'/quit\x1b[27u\r'},
  ];
  const actual=await terminal(f,'close',steps);assert.deepEqual(actual.receipt,{calls:1,active:false,settled:true,accountsClosed:true});f.pass();
 });

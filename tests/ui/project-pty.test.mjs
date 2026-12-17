@@ -409,7 +409,7 @@ test('fresh UI registers/selects a project with Korean command keys and retains 
         {wait:'Command cancelled · draft kept',assertDraft:'/project',queries:[{sql:'SELECT project,generation FROM conversations',rows:[['demo',1]]}],send:'\x07'},
         {wait:'Commands · Ctrl+G, then a letter',assertDraft:'/project',send:'q'},
     ];
-    const env={...process.env,HOME:root,GITJIG_HOME:home,TMPDIR:root,PATH:path.dirname(process.execPath),TERM:'xterm-256color',LANG:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:''};
+    const env={...process.env,HOME:root,GITJIG_HOME:home,TMPDIR:root,PATH:path.dirname(process.execPath),TERM:'xterm-256color',LANG:'C.UTF-8',LC_ALL:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:''};
     await fs.writeFile(file,JSON.stringify({command:[process.execPath,'--import','./tests/cli/account-ui-no-network.mjs',process.env.GITJIG_TEST_CLI_ENTRY??'dist/cli/entry.js'],env,steps,timeoutSeconds:8,expectedInputs:0,database:path.join(home,'state/controller.sqlite'),output:file+'.terminal'}));
     const result=JSON.parse((await promisify(execFile)('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:10000,maxBuffer:2**20})).stdout);
     assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);passed=true;
@@ -473,7 +473,7 @@ for (const locale of ['en', 'ko']) test('original ' + locale + ' terminal retain
         {wait: copy.edit, send: copy.edit + '\r'},
         {wait: copy.directory, send: '\x15' + corrected + '\r'},
         {wait: copy.retry, queries: [{sql: 'SELECT COUNT(*) FROM projects', rows: [[1]]}], send: copy.retry + '\r'},
-        {wait: copy.selected + ' retained-id', queries: [...empty, {sql: 'SELECT id,root FROM projects ORDER BY id', rows: [['launch-project', launch], ['retained-id', corrected]]}], assertDraft: '', send: '/quit\x1b\r'},
+        {wait: copy.selected + ' retained-id', queries: [...empty, {sql: 'SELECT id,root FROM projects ORDER BY id', rows: [['launch-project', launch], ['retained-id', corrected]]}], assertDraft: '', send: '/quit\x1b[27u\r'},
     ];
     const config = path.join(root, 'terminal.json'), output = config + '.terminal'; let passed = false;
     t.after(async () => { if (passed) await fs.rm(root, {recursive: true, force: true}); else t.diagnostic('Retained project launch/correction terminal ' + root); });

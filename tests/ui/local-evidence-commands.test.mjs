@@ -6,6 +6,7 @@ import {fixture,git} from '../controller/local-evidence-fixture.mjs';
 import {ApplicationLocalConventions,recommendedLocalConventions} from '../../dist/app/local-conventions.js';
 import {listLocalCandidates} from '../../dist/controller/local-candidate.js';
 import {localCommands} from '../../dist/ui/local-commands.js';
+import {uiText} from '../../dist/ui/i18n.js';
 const first=(_title,rows)=>rows[0];
 const originalDetails=text=>JSON.parse(text.split('\n\nOriginal observation · details\n\n')[1]);
 async function setup(t){const f=await fixture(t,async()=>{},'sha1',false,false),messageFile=path.join(f.root,'message');await fs.writeFile(messageFile,'Implement correspondence\n',{mode:0o600});new ApplicationLocalConventions(f.controller).set('p',0,recommendedLocalConventions());return {...f,messageFile,sourceId:f.controller.createConversation({projectId:'p'}).conversationId};}
@@ -97,9 +98,10 @@ test('closing evidence reviews skips confirmation and dispatch',async t=>{
  await assert.rejects(fs.lstat(path.join(f.home,'local-candidates')),{code:'ENOENT'});
  const candidate=await f.controller.localCommitCandidate({projectId:'p',workId:'w',gitBinary:git,messageFile:f.messageFile});
  f.controller.auditLocalCommit=async()=>assert.fail('Closing the review must not dispatch an audit');
- const closeAudit=host(f,['Retained candidates',first,'Audit native commit',(title,rows)=>{
+ // The project menu follows the Korean interface language; the candidate screens keep their fixed labels.
+ const closeAudit=host(f,[uiText('ko','local.candidates'),first,'Audit native commit',(title,rows)=>{
   assert.equal(title,'Original candidate · '+candidate.candidate.id);return rows.find(row=>row==='Back');
- },'Back','Close'],[git,'HEAD'],{locale:()=> 'ko',show:async(title,_text,primary)=>{
+ },'Back',uiText('ko','local.close')],[git,'HEAD'],{locale:()=> 'ko',show:async(title,_text,primary)=>{
   assert.equal(title,'Review historical commit audit');
   assert.equal(primary?.label,'커밋 감사 확인 열기');
  }});

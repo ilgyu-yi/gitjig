@@ -450,7 +450,7 @@ for(const locale of ['en','ko'])test('original '+locale+' terminal offers separa
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-result-delivery-pty-')));let passed=false;
  t.after(async()=>{if(passed)await fs.rm(root,{recursive:true,force:true});else t.diagnostic('Retained original result terminal '+root);});
  const f=await seed(root,locale),file=path.join(root,'pty.json'),output=file+'.terminal',title=uiText(locale,'result.title'),next=uiText(locale,'result.nextTitle');
- const nextReady=locale==='en'?'Open result actions to review a branch save in the result project or delivery to a registered receiver.':'결과 동작을 열어 결과 프로젝트에 브랜치를 저장하거나 등록된 수신처로 전달하는 방법을 검토하세요.';
+ const nextReady=uiText(locale,'result.nextFolderCopy',{action:uiText(locale,'copy.new')});
  const catalogueTitle=title+' · '+uiText(locale,'change.registry.allScope');
  const pick=[{wait:catalogueTitle,send:'SYNTHETIC_RECORDED_RESULT\r'},{wait:nextReady,send:'\x1b[6~'.repeat(8)}];
  const unchanged=[{sql:'SELECT COUNT(*) FROM effect_delegations',rows:[[2]]},{sql:'SELECT COUNT(*) FROM effect_operations',rows:[[2]]},{sql:'SELECT COUNT(*) FROM conversation_inputs',rows:[[0]]},{sql:'SELECT project FROM conversations WHERE id=?',params:[f.cid],rows:[['B']]}];

@@ -47,6 +47,10 @@ try:
     if steps[stage].get('nativeUnchanged'):
      assert hashlib.sha256(pathlib.Path(cfg['nativeFile']).read_bytes()).hexdigest()==cfg['nativeSHA256'],'Source history changed'
     for check in steps[stage].get('textFiles',[]):assert pathlib.Path(check['path']).read_text()==check['value'],'Unexpected controlled action count'
+    for change in steps[stage].get('replaceTextFiles',[]):
+     file=pathlib.Path(change['path'])
+     assert file.read_text()==change['before'],'Fixture source changed before the displayed action'
+     file.write_text(change['after'])
     if 'releaseFile' in steps[stage]:pathlib.Path(steps[stage]['releaseFile']).write_text('release')
     if 'mutations' in steps[stage]:
      # Explicit controlled stale-source injection in this private fixture only.

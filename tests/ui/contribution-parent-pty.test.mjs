@@ -48,7 +48,7 @@ for(const closing of [false,true])test('actual GitHub summary-parent terminal '+
             {wait:'Retained issue #8',send:'Back\r'},
             {wait:'Tracked issues and pull requests · retained GitHub',send:'Back\r'},
             {wait:'Repository management · owner actions',send:'Close\r'},
-            {wait:'INPUT',send:'/quit\x1b\r'},
+            {wait:'INPUT',send:'/quit\x1b[27u\r'},
         ],
     ];
     const file=path.join(f.root,'parent-pty.json'),env={PATH:path.dirname(process.execPath),HOME:f.root,GITJIG_HOME:home,TMPDIR:f.root,TERM:'xterm-256color',LANG:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:'',NODE_EXTRA_CA_CERTS:tls.cert,GITJIG_CONTRIBUTION_PORT:new URL(native.origin).port};

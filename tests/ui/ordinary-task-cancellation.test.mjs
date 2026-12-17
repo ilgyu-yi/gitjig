@@ -12,7 +12,7 @@ for(const locale of ['en','ko'])for(const action of ['cancel','back','escape','s
         choose:async(title,rows)=>{
             if(choices++===0){assert.ok(rows.includes(uiText(locale,'workRecovery.cancelWork')));return uiText(locale,'workRecovery.cancelWork');}
             if(choices===2){
-                if(action==='escape'){assert.equal(title,uiText(locale,'workRecovery.title',{id:f.child.workId,state:'ACTIVE'}));return undefined;}
+                if(action==='escape'){assert.equal(title.split('\n')[0],uiText(locale,'workRecovery.title',{id:f.child.workId,state:'ACTIVE'}));return undefined;}
                 assert.equal(rows[0],uiText(locale,'workRecovery.backCancel'));return action==='back'?rows[0]:uiText(locale,'workRecovery.confirmCancel');
             }
             return undefined;

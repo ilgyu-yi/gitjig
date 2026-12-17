@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, {before,after} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -8,6 +8,14 @@ import {uiText} from '../../dist/ui/i18n.js';
 import {captureProjectDependencies,ProjectChangeHeld,projectCommands} from '../../dist/ui/project-commands.js';
 import {reviewConversationInputs} from '../../dist/ui/input-commands.js';
 
+// Unqualified menu scripts below select English labels. Bilingual cases set
+// the conversation language explicitly and also exercise changes during review.
+const systemLocale = process.env.LC_ALL;
+before(() => { process.env.LC_ALL = 'en_US.UTF-8'; });
+after(() => {
+    if (systemLocale === undefined) delete process.env.LC_ALL;
+    else process.env.LC_ALL = systemLocale;
+});
 async function fixture(t){
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-recovery-navigation-')));
  const c=await openController({installationHome:path.join(root,'app')});
