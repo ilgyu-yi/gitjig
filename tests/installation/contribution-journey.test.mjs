@@ -76,7 +76,7 @@ registerHooks({resolve(specifier,context,next){const result=next(specifier,conte
   {wait:'Repository management · owner actions',send:'Close\r'},
   {wait:'More settings and details · current and saved configuration',assertDraft:'KEEP 한국어',send:'\x1b'},
   {wait:'Setup and next actions · configuration facts',assertDraft:'KEEP 한국어',send:'\x1b'},
-  {wait:'KEEP 한국어',assertDraft:'KEEP 한국어',send:'\x15/quit\x1b\r'},
+  {wait:'KEEP 한국어',assertDraft:'KEEP 한국어',send:'\x15/quit\x1b[27u\r'},
  ]);
  let serial=0;const cli=async(args,expected=0)=>{const text=await run(command,args,'cli-'+serial++,{env,expected});assert.doesNotMatch(text,/fixture-only/);return JSON.parse(text);};
  const read=callback=>{const db=new DatabaseSync(path.join(home,'state/controller.sqlite'),{readOnly:true});try{return callback(db);}finally{db.close();}},snapshot=(omit=[])=>read(db=>JSON.stringify(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().filter(({name})=>!omit.includes(name)).map(({name})=>[name,db.prepare('SELECT * FROM "'+name+'" ORDER BY rowid').all()])));
@@ -96,7 +96,7 @@ registerHooks({resolve(specifier,context,next){const result=next(specifier,conte
   {wait:'Retained pull-request #1',send:'Back\r'},
   {wait:'Tracked issues and pull requests · retained GitHub',send:'Back\r'},
   {wait:'Repository management · owner actions',send:'Close\r'},
-  {wait:'INPUT',send:'\x15/quit\x1b\r'},
+  {wait:'INPUT',send:'\x15/quit\x1b[27u\r'},
  ]);assert.equal(server.calls,requests);assert.equal(snapshot(['conversations','conversation_state','conversation_views','conversation_models','interaction_view','input_documents']),beforeReopen);
  const files=(await fs.readFile(trace,'utf8')).trim().split('\n').map(line=>JSON.parse(line));assert.ok(files.every(file=>file.startsWith(payload+path.sep)));for(const file of ['dist/cli/entry.js','dist/controller/contributions.js','dist/ui/contribution-browser.js','dist/platform/github-contributions.js'])assert.ok(files.includes(path.join(payload,file)),file+' actually imported');assert.ok(server.requests.every(req=>req.method==='GET'&&req.authorization==='Bearer fixture-only'));assert.equal(groups.size,0);passed=true;
 });

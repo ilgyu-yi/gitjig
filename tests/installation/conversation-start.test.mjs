@@ -219,10 +219,12 @@ process.on('exit',()=>{fs.writeFileSync(process.env.GITJIG_CONVERSATION_TRACE,JS
             {wait:text('goal.textSingleLine'),frame:{...form,contains:[objective,text('goal.textSingleLine')],excludes:['PASTE_MUST_NOT_BE_ADOPTED']},queries:[...retained,noGoal],send:'\x1b[200~'+suffix+'\x1b[201~\r'},
             {wait:text('goal.criterionInput',{index:1}),frame:form,queries:[...retained,noGoal],send:'\r'},
             {wait:text('goal.textRequired'),frame:{...form,contains:[text('goal.criterionInput',{index:1}),text('goal.textRequired')]},queries:[...retained,noGoal],send:criterion+'\r'},
-            {wait:text('goal.saveDefault',{limit:8}),frame:form,queries:[...retained,noGoal],send:'\r'},
+            {wait:text('goal.saveDefault',{limit:256}),frame:form,queries:[...retained,noGoal],send:'\r'},
+            {wait:text('goal.endpoint.choose'),frame:{...form,contains:['→ '+text('goal.endpoint.reviewed').split(' — ')[0]]},
+                queries:[...retained,noGoal],send:'\r'},
             {wait:text('goal.saved'),frame:{selected:target,editorFocused:true,draft:managed},queries:[...retained,
-                {sql:"SELECT conversation,state,json_extract(data,'$.objective'),json_extract(data,'$.criteria'),json_extract(data,'$.turnLimit'),json_extract(data,'$.startedAttempts') FROM goals",
-                    rows:[[target,'READY',objective+suffix,JSON.stringify([criterion]),8,0]]},
+                {sql:"SELECT conversation,state,json_extract(data,'$.objective'),json_extract(data,'$.criteria'),json_extract(data,'$.turnLimit'),json_extract(data,'$.startedAttempts'),json_extract(data,'$.endpoint') FROM goals",
+                    rows:[[target,'READY',objective+suffix,JSON.stringify([criterion]),256,0,'review-ready-change']]},
                 {sql:'SELECT COUNT(*) FROM goal_attempts',rows:[[0]]},
             ],send:'\x07q'},
         ],target);
@@ -234,7 +236,7 @@ process.on('exit',()=>{fs.writeFileSync(process.env.GITJIG_CONVERSATION_TRACE,JS
         }));
         const preserved=[...scoped,...goalState],overview=text('goal.overviewTitle',{state:text('goal.state.READY')});
         const blocked=await run(locale+'-goal-existing-prerequisite',[
-            {wait:'Ctrl+G',frame:{selected:target,editorFocused:true,draft:managed},queries:preserved,send:'\x15'+command+'\x1b\r'},
+            {wait:'Ctrl+G',frame:{selected:target,editorFocused:true,draft:managed},queries:preserved,send:'\x15'+command+'\x1b[27u\r'},
             {wait:text('goal.createBlockedGoal'),frame:{selected:target,editorFocused:false,draft:command,
                 contains:['→ '+text('goal.back'),text('goal.openExisting')],excludes:[text('goal.objectiveInput')]},
                 queries:preserved,send:text('goal.openExisting')+'\r'},
@@ -257,7 +259,7 @@ process.on('exit',()=>{fs.writeFileSync(process.env.GITJIG_CONVERSATION_TRACE,JS
             {sql:'SELECT kind,state FROM goal_attempts WHERE goal=? ORDER BY rowid',params:[created.goalId],rows:[['author','SETTLED'],['reviewer','SETTLED']]}];
         const start='/goal start',answer='INSTALLED-GOAL-ANSWER-'+locale,completion=text('goal.overviewTitle',{state:text('goal.state.COMPLETED')});
         const completed=await run(locale+'-goal-setup-to-completion',[
-            {wait:'Ctrl+G',frame:{selected:owner,editorFocused:true,draft:''},queries:beforeStart,send:start+'\x1b\r'},
+            {wait:'Ctrl+G',frame:{selected:owner,editorFocused:true,draft:''},queries:beforeStart,send:start+'\x1b[27u\r'},
             {wait:text('ready.modelNext'),frame:{selected:owner,editorFocused:false,draft:start},queries:beforeStart,send:'\r'},
             {wait:text('model.title'),frame:{selected:owner,editorFocused:false,draft:start},queries:beforeStart,send:'openai/fixture\r'},
             {wait:text('ready.goalNext'),frame:{selected:owner,editorFocused:false,draft:start,
@@ -298,7 +300,7 @@ console.log(JSON.stringify({conversationId}));} finally {await c.close();}
         }));
         const logout='/logout openai',hold=text('delegated.accountSetupHeld'),open=text('delegated.openAccountBlocker');
         const accountHold=await run(locale+'-account-hold-navigation',[
-            {wait:'Ctrl+G',frame:{selected:owner,editorFocused:true,draft:''},queries:heldLedger,assertStored:true,send:logout+'\x1b\r'},
+            {wait:'Ctrl+G',frame:{selected:owner,editorFocused:true,draft:''},queries:heldLedger,assertStored:true,send:logout+'\x1b[27u\r'},
             {wait:hold,frame:{selected:owner,editorFocused:false,draft:logout,contains:[blockerName,'→ '+text('input.recoveryBack'),open]},
                 queries:heldLedger,assertStored:true,send:'\r'},
             {wait:logout,frame:{selected:owner,editorFocused:true,draft:logout,excludes:[hold]},queries:heldLedger,assertStored:true,send:'\r'},

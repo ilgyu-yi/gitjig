@@ -174,7 +174,7 @@ test('installed operator cancels an active original work and reopens its retaine
         const cancelAction='Cancel this work and its delegated executions';
         try {
             await terminal('cancel-original-while-live', [
-                {wait:'Model: original',send:'/change resume '+id+'\x1b\r'},
+                {wait:'Model: original',send:'/change resume '+id+'\x1b[27u\r'},
                 {wait:'Open resume confirmation',send:'\r'},
                 {wait:'Resume · P · #',send:'Resume this original work\r'},
                 {wait:'Working on this change: Implementing',waitFiles:[{path:hold,value:'held'}],queries:active,send:'\x07t'},
@@ -188,7 +188,7 @@ test('installed operator cancels an active original work and reopens its retaine
                 openCancel,
                 {wait:cancelAction,queries:active,send:cancelAction+'\r'},
                 {wait:'Cancellation recorded',queries:cancelled,send:'\x1b'},
-                {wait:'INPUT · Project P · Conversation idle',queries:cancelled,send:'\x07q'},
+                {wait:'INPUT · Project P · Investigation',queries:cancelled,send:'\x07q'},
             ],75);
         } finally {setRoleResponseGate(null);}
         assert.ok(observed&&closed);
@@ -217,11 +217,11 @@ test('installed operator cancels an active original work and reopens its retaine
         } finally {db.close();}
         const unchanged=[...cancelled,...protectedRows];
         await terminal('cancelled-original-cold-result', [
-            {wait:'Model: original',queries:unchanged,send:'/result '+id+'\x1b\r'},
+            {wait:'Model: original',queries:unchanged,send:'/result '+id+'\x1b[27u\r'},
             {wait:'Cancellation is recorded for this work.',queries:unchanged,send:'\r'},
-            {wait:'Work recovery · #'+id,queries:unchanged,send:'\x1b'},
+            {wait:'Work recovery · CANCELLED · #'+id,queries:unchanged,send:'\x1b'},
             {wait:'Cancellation is recorded for this work.',queries:unchanged,send:'\x1b'},
-            {wait:'INPUT · Project P · Conversation idle',queries:unchanged,send:'\x07q'},
+            {wait:'INPUT · Project P · Investigation',queries:unchanged,send:'\x07q'},
         ]);
         assert.equal(requests.length,requestCount);
         assert.equal(await fs.readFile(implementer.data.historyRef,'utf8'),implementationHistory);
@@ -242,7 +242,7 @@ test('returning installed project conversation repairs runtime before explicitly
         });
         await terminal('returning-first-request', [
             {wait: 'Model: original', send: first + '\r'},
-            {wait: 'FIRST_PROJECT_ANSWER', waitIdle: true, send: '/quit\x1b\r'},
+            {wait: 'FIRST_PROJECT_ANSWER', waitIdle: true, send: '/quit\x1b[27u\r'},
         ], 24);
         const read = action => {
             const db = new DatabaseSync(path.join(home, 'state/controller.sqlite'), {readOnly: true});
@@ -274,7 +274,7 @@ test('returning installed project conversation repairs runtime before explicitly
             {wait: 'Open settings confirmation', ...kept, send: '\r'},
             {wait: 'Explicit runtime setup action', ...kept, send: 'Save and apply runtime\r'},
             {wait: 'Request still in the editor · press Enter to send', ...kept, send: '\r'},
-            {wait: 'SECOND_PROJECT_ANSWER', waitIdle: true, assertDraft:'', expectedSelected:selected, expectedInputs:2, send: '/quit\x1b\r'},
+            {wait: 'SECOND_PROJECT_ANSWER', waitIdle: true, assertDraft:'', expectedSelected:selected, expectedInputs:2, send: '/quit\x1b[27u\r'},
         ], 24);
         const after = ledgers();
         assert.deepEqual(after, [{...before, consumed: before.consumed + 1}]);

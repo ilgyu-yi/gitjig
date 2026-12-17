@@ -45,7 +45,7 @@ test('fresh npm installation shows EN/KO retained integration status without exe
         steps.push({wait: ko ? '저장된 통합 요청 · 기록 조회' : 'Retained integrations · recorded facts', send: ko ? '돌아가기\r' : 'Back\r'},
             {wait: ko ? '저장소 관리 · 소유자 동작' : 'Repository management · owner actions', send: ko ? '닫기\r' : 'Close\r'},
             {wait: ko ? '추가 설정과 상세 정보 · 현재 설정과 저장된 설정' : 'More settings and details · current and saved configuration', send: ko ? '요청으로 돌아가기\r' : 'Return to request\r'},
-            {wait: 'KEEP 한국어', assertDraft: 'KEEP 한국어', queries: originalDomain, send: '\x15/quit\x1b\r'});
+            {wait: 'KEEP 한국어', assertDraft: 'KEEP 한국어', queries: originalDomain, send: '\x15/quit\x1b[27u\r'});
         const file = path.join(root, 'ui-' + locale + '.json'), output = file + '.terminal';
         await fs.writeFile(file, JSON.stringify({command: [command, 'conversation', 'ui', '--conversation', seed.conversations[locale]], cwd,
             env: {...guarded, GITJIG_STATUS_LABEL: 'ui-' + locale}, steps, timeoutSeconds: 15, expectedInputs: 0, database: path.join(home, 'state/controller.sqlite'), output, gracefulShutdownSeconds: 3, noForceKill: true}), {mode: 0o600});

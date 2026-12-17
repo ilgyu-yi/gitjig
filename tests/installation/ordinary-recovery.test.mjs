@@ -66,7 +66,7 @@ process.on('exit',()=>{if(forbidden)process.exitCode=1;});
   {wait:'Integration targets · retained observations',send:'Back\r'},
   {wait:'Repository management · owner actions',send:'Close\r'},
   {wait:'More settings and details · current and saved configuration',send:'Return to request\r'},
-  {wait:draft,assertDraft:draft,send:'\x15/quit\x1b\r'},
+  {wait:draft,assertDraft:draft,send:'\x15/quit\x1b[27u\r'},
  ];
  const cfg=path.join(root,'terminal.json');await fs.writeFile(cfg,JSON.stringify({command:[process.execPath,'--import',hook,path.join(payload,'dist/cli/entry.js'),'conversation','ui','--conversation',original.conversationId],env:{...env,GITJIG_INSTALLED_MODE:'ui'},steps,timeoutSeconds:12,gracefulShutdownSeconds:2,expectedInputs:1,database,output:cfg+'.terminal'}));
  const terminal=JSON.parse(await run('/usr/bin/python3',[path.join(checkout,'tests/cli/fork-ui-pty.py'),cfg],'terminal',{timeout:16000}));assert.equal(terminal.exitCode,0);assert.equal(terminal.stages,steps.length);assert.equal(terminal.terminalRestored,true);assert.equal(await fs.readFile(launches,'utf8'),beforeLaunches);

@@ -158,7 +158,7 @@ export async function withInstalledManagedFixture(t, {runtime, shared, built, ma
             {wait: 'Runtime setup · staged values · More runtime options', send: 'Review and save runtime\r'},
             {wait: 'Review runtime setup before applying', send: '\r'},
             {wait: 'Explicit runtime setup action', send: 'Save and apply runtime\r'},
-            {wait: 'Runtime saved and applied for subsequent operations', queries: empty, send: '\x15/quit\x1b\r'}
+            {wait: 'Runtime saved and applied for subsequent operations', queries: empty, send: '\x15/quit\x1b[27u\r'}
         ]);
         assert.deepEqual(JSON.parse(await fs.readFile(path.join(home, 'config/startup.json'), 'utf8')).runtime, {...runtime, dockerBinary: await fs.realpath(runtime.dockerBinary)});
         await assert.rejects(fs.access(path.join(user, '.gitjig')), {code: 'ENOENT'});

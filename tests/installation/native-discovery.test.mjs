@@ -79,19 +79,19 @@ for(const key of ['spawnSync','exec','execSync','execFile','execFileSync','fork'
         {wait: 'Use this Docker route for discovery?', send: 'Discover with this route\r'},
         {wait: expectRecipeMarker ? 'Recipe marker · ' : 'Image contents are unchecked.', send: expectRecipeMarker ? '\r' : runtime.image.slice(7, 19) + '\r'}
     ];
-    await run('cancel', [...discover, {wait: 'Runtime setup · staged', queries: empty, send: 'Cancel\r'}, {wait: 'INPUT', assertDraft: '/setup runtime', send: '\x15/quit\x1b\r'}]);
+    await run('cancel', [...discover, {wait: 'Runtime setup · staged', queries: empty, send: 'Cancel\r'}, {wait: 'INPUT', assertDraft: '/setup runtime', send: '\x15/quit\x1b[27u\r'}]);
     await assert.rejects(fs.access(savedFile), {code: 'ENOENT'});
     await run('save', [...discover,
         {wait: 'Runtime setup · staged', send: 'Review and save runtime\r'},
         {wait: 'Review runtime setup before applying', queries: empty, send: '\r'},
         {wait: 'Explicit runtime setup action', send: 'Save and apply runtime\r'},
         {wait: 'Runtime saved and applied', queries: empty, send: '\x15/setup inspect\x1b\r'},
-        {wait: 'Runtime · current process kept', send: '\x1b'}, {wait: 'INPUT', send: '\x15/quit\x1b\r'}]);
+        {wait: 'Runtime · current process kept', send: '\x1b'}, {wait: 'INPUT', send: '\x15/quit\x1b[27u\r'}]);
     const saved = JSON.parse(await fs.readFile(savedFile, 'utf8'));
     assert.deepEqual(saved.runtime, {dockerBinary: binary, dockerConfigDirectory: config, dockerContext: runtime.dockerContext, image: runtime.image});
     const before = await fs.readFile(calls);
     await run('relaunch', [{wait: 'Model: not selected', send: '\x15/setup inspect\x1b\r'},
-        {wait: 'Sources · {"runtime":"saved","bridge":"none"}', queries: empty, send: '\x1b'}, {wait: 'INPUT', send: '\x15/quit\x1b\r'}]);
+        {wait: 'Sources · {"runtime":"saved","bridge":"none"}', queries: empty, send: '\x1b'}, {wait: 'INPUT', send: '\x15/quit\x1b[27u\r'}]);
     assert.deepEqual(await fs.readFile(calls), before, 'Relaunch does not discover or execute automatically');
     const native = before.toString().trim().split('\n').map(JSON.parse);
     assert.equal(native.filter(row => row.kind === 'start').length, 16);

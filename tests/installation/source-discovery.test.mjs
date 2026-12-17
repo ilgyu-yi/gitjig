@@ -117,7 +117,7 @@ test('public offline installed terminal starts EN and KO large-project work and 
    {wait:strings.actions,send:'\r'},
    {wait:strings.next,send:'\x1b'},
    {wait:strings.actions,send:'\x1b'},
-   {wait:strings.footer,send:'/quit\x1b\r',waitIdle:true},
+   {wait:strings.footer,send:'/quit\x1b[27u\r',waitIdle:true},
   ],90);
   const changes=await cli(['change','list'],'changes');assert.equal(changes.changes.length,1);const workId=changes.changes[0].workId;
   const view=await cli(['change','inspect','--work',workId],'inspect');assert.equal(view.reviewReady,true,JSON.stringify(view.blocked));assert.equal(view.phase,'REVIEW_READY');assert.deepEqual(view.execution,{limit:1000,consumed:8,reserved:0});assert.equal(current.discoveries.length,3);assert.deepEqual(current.errors,[]);
