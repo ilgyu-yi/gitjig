@@ -403,7 +403,7 @@ test('actual model-free terminal registers a read-only repository and inspects s
   {wait:'등록된 식별 정보',send:'뒤로\r'},
   {wait:'등록된 저장소 · 대화 프로젝트와 별개',send:'뒤로\r'},
   {wait:'저장소 관리',send:'닫기\r'},
-  {wait:'입력 · 대화 대기',assertDraft:'',send:'/repo register\x1b\r'},
+  {wait:'입력 · 새 대화',assertDraft:'',send:'/repo register\x1b[27u\r'},
   {wait:'저장소 제공자 · 식별 정보 등록',send:'gitea\r'},
   {wait:'신뢰하는 HTTPS API 주소',send:'\x15'+server.apiBase+'\r'},
   {wait:'저장소 소유자',send:'owner\r'},
