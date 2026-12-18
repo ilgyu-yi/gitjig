@@ -58,7 +58,7 @@ test('app keybindings validate complete candidates and reach existing editor, ne
     editor.handleInput('\x12'); assert.equal(editor.getText(), 'e');
     const input = new Input(); input.handleInput('new input'); input.handleInput('\x12'); assert.equal(input.getValue(), '');
     factory.bindings.setUserBindings({ 'tui.select.cancel': ['escape','f9'], 'tui.input.copy': 'ctrl+[' });
-    assert.equal(completionCancelKeyLabel(), 'f9');
+    assert.equal(completionCancelKeyLabel(), 'F9');
     passed = true;
 });
 
@@ -87,7 +87,7 @@ test('terminal owns keybindings across reload/restart and keeps fixed hierarchy 
         { wait: 'Gitjig keybindings', send: '\r' },
         { wait: 'Keybindings closed', keybindings: { 'tui.editor.deleteToLineStart': 'ctrl+r', 'tui.select.down': 'ctrl+n', 'tui.select.cancel': ['escape','ctrl+c','f9'] }, send: '/reload\u001b[27u\u001b[13u' },
         { wait: 'keybindings reloaded', send: '/' },
-        { wait: 'Esc/f9 closes suggestions', assertDraft: '/', send: '\x1b[20~' },
+        { wait: 'Esc/F9 closes suggestions', assertDraft: '/', send: '\x1b[20~' },
         { wait: '/ready setup', assertDraft: '/', send: 'discarded\u0012/login openai api_key\u001b[27u\u001b[13u' },
         { wait: 'Secret input (hidden)', send: '\u001b' },
         { wait: 'Sign in cancelled · stored credential: none', assertDraft: '/login openai api_key', send: '\u0012\u0007' },
@@ -95,8 +95,9 @@ test('terminal owns keybindings across reload/restart and keeps fixed hierarchy 
         { wait: '#' + parent.conversationId.slice(0, 8), assertDraft: '', expectedSelected: parent.conversationId, send: '/quit\u001b[27u\u001b[13u' },
     ];
     const first = await run('first', steps); assert.equal(first.exitCode, 0); assert.equal(first.stages, steps.length); assert.equal(first.terminalRestored, true);
-    const restarted = await run('restart', [{ wait: 'Model: not selected', send: 'discarded\u0012/hotkeys\u001b[27u\u001b[13u' }, { wait: 'Gitjig keybindings', send: '\r' }, { wait: 'Keybindings closed', assertDraft: '', send: '/quit\u001b[27u\u001b[13u' }]);
-    assert.equal(restarted.exitCode, 0); assert.equal(restarted.stages, 3); assert.equal(restarted.terminalRestored, true);
+    // Ctrl+C in an empty editor keeps running and explains how to leave; it replaces only first-run guidance.
+    const restarted = await run('restart', [{ wait: 'Model: not selected', send: '\u0003' }, { wait: 'To leave, press Ctrl+D', assertDraft: '', send: 'discarded\u0012/hotkeys\u001b[27u\u001b[13u' }, { wait: 'Gitjig keybindings', send: '\r' }, { wait: 'Keybindings closed', assertDraft: '', send: '/quit\u001b[27u\u001b[13u' }]);
+    assert.equal(restarted.exitCode, 0); assert.equal(restarted.stages, 4); assert.equal(restarted.terminalRestored, true);
     const invalidFile = '{"tui.select.cancel":"ctrl+c"}';
     await fs.writeFile(app.file, invalidFile, { mode: 0o600 });
     const invalid = await run('invalid-startup', [{ wait: 'Autocomplete has no usable cancel key', send: '' }]);

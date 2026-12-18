@@ -36,7 +36,7 @@ for(const locale of ['en','ko'])test('retained input preserves the exact review 
         await fs.mkdir(path.dirname(keys),{recursive:true,mode:0o700});
         await fs.writeFile(keys,JSON.stringify({'tui.input.submit':'ctrl+t'}),{mode:0o600});
     } finally {await c.close();}
-    const hint=uiText(locale,'input.reviewBeforeSend',{submit:'ctrl+t'});
+    const hint=uiText(locale,'input.reviewBeforeSend',{submit:'Ctrl+T'});
     const keep=uiText(locale,'activity.retained'),review=uiText(locale,'input.recoveryBlockedDraft');
     const setupBlockers=['blocker.model','blocker.runtime'].map(key=>uiText(locale,key).split(' · ')[0]);
     const withdrawn=locale==='ko'?'이전 요청을 철회했습니다':'Earlier request withdrawn';

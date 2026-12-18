@@ -1,6 +1,8 @@
 import { chooseUiItem, type UiChoiceHost } from './choices.js';
 import { hostUiLanguage, resolveUiLanguage, translator } from './i18n.js';
-import { basename, isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
+import { accessSync, constants, existsSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
 import type { Controller } from '../controller/controller.js';
 import { ControllerError, ConversationLifecycleHeld, ManagedConversationOperationActive, type LifecycleEffectHold, type Project } from '../controller/types.js';
 import type { HostCommand } from './host-commands.js';
@@ -74,6 +76,20 @@ export class ProjectChangeHeld extends ControllerError {
         this.isOriginalActive = original.isOriginalActive;
         this.effect = original.effect;
     }
+}
+/** The outermost Git working tree containing a folder, below the home folder when inside it, and a writable parent beside it. */
+function besideRepository(directory: string): { repository: string; parent: string } | undefined {
+    try {
+        const home = realpathSync(homedir());
+        let repository: string | undefined;
+        for (let current = directory; dirname(current) !== current && current !== home; current = dirname(current))
+            if (existsSync(join(current, '.git'))) repository = current;
+        if (!repository) return undefined;
+        const parent = dirname(repository);
+        if (dirname(parent) === parent) return undefined; // Never suggest the filesystem root.
+        accessSync(parent, constants.W_OK);
+        return { repository, parent };
+    } catch { return undefined; } // Unreadable or unwritable ancestors keep the launch folder suggestion.
 }
 /** Human project selection uses the same scope transition as the public CLI. */
 export function projectCommands(host: ProjectHost): HostCommand[] {
@@ -169,15 +185,24 @@ export function projectCommands(host: ProjectHost): HostCommand[] {
                     }
                 };
                 const reviewCreation = async (projects: Project[]): Promise<Project | undefined> => {
-                    const name = await host.input(t('project.createName'),'my-app',t('project.createNameHelp'));
-                    if (name === undefined) return;
-                    assertCurrent();
-                    if (!name.trim() || name === '.' || name === '..' || /[\/\\\x00-\x1f\x7f]/u.test(name))
-                        throw Error(t('project.createNameInvalid'));
+                    // Start empty: an example value would be appended to by direct typing.
+                    let name = '', nameIssue: string | undefined;
+                    while (true) {
+                        const entered = await host.input(t('project.createName'),name,nameIssue ?? t('project.createNameHelp'));
+                        if (entered === undefined) return;
+                        assertCurrent();
+                        if (entered.trim() && entered !== '.' && entered !== '..' && !/[\/\\\x00-\x1f\x7f]/u.test(entered)) { name = entered; break; }
+                        name = entered.trim() && !/[\x00-\x1f\x7f]/u.test(entered) ? entered : '';
+                        nameIssue = t('project.createNameInvalid');
+                    }
                     const base = name.replace(/[^A-Za-z0-9_-]/g,'-').replace(/^-+|-+$/g,'').slice(0,90) || 'project';
                     let projectId = base, suffix = 2;
                     while (projects.some(project=>project.id === projectId)) projectId = base + '-' + suffix++;
-                    let root = await host.input(t('project.createDirectory'),host.initialDirectory ? join(host.initialDirectory,name) : '',t('project.createDirectoryHelp'));
+                    // Suggest a new folder beside, not inside, a Git working tree that contains the launch folder.
+                    const beside = host.initialDirectory ? besideRepository(host.initialDirectory) : undefined;
+                    const parent = beside?.parent ?? host.initialDirectory;
+                    let root = await host.input(t('project.createDirectory'),parent ? join(parent,name) : '',
+                        [t('project.createDirectoryHelp'),...beside ? [t('project.createBesideRepository',{path:quoteIdentity(beside.repository)})] : []].join('\n'));
                     if (root === undefined) return;
                     while (true) {
                         assertCurrent();
@@ -185,6 +210,7 @@ export function projectCommands(host: ProjectHost): HostCommand[] {
                             {value:'back',label:t('result.back')},
                             {value:'create',label:t('project.createConfirm')},
                             {value:'directory',label:t('project.editDirectory')},
+                            {value:'id',label:t('project.editId')},
                         ]);
                         assertCurrent();
                         if (!action || action === 'back') return;
@@ -192,6 +218,21 @@ export function projectCommands(host: ProjectHost): HostCommand[] {
                             const edited = await host.input(t('project.createDirectory'),root,t('project.createDirectoryHelp'));
                             assertCurrent();
                             if (edited !== undefined) root = edited;
+                            continue;
+                        }
+                        if (action === 'id') {
+                            let value = projectId, issue: string | undefined;
+                            while (true) {
+                                const edited = await host.input(t('project.id'),value,issue ?? t('project.idHelp'));
+                                assertCurrent();
+                                if (edited === undefined) break;
+                                const candidate = edited.trim();
+                                // Same rule as controller registration; a duplicate would otherwise surface as a failed creation.
+                                issue = !/^[A-Za-z0-9_-]{1,100}$/u.test(candidate) ? t('project.idInvalid')
+                                    : projects.some(project => project.id === candidate) ? t('project.idTaken',{id:candidate}) : undefined;
+                                if (!issue) { projectId = candidate; break; }
+                                value = candidate && !/[\x00-\x1f\x7f]/u.test(edited) ? edited : '';
+                            }
                             continue;
                         }
                         let project: Project;

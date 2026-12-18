@@ -1,6 +1,7 @@
 import type { UiChoice } from './choices.js';
 import { plainTerminalText } from './chrome.js';
 import { commandNameKeys } from './command-input.js';
+import { displayKeys } from './command-key.js';
 import { uiText, type UiLocale } from './i18n.js';
 import { getSelectListTheme } from '@earendil-works/pi-coding-agent';
 import { Input, SelectList, fuzzyFilter, getKeybindings, stripTerminalSequences, truncateToWidth, wrapTextWithAnsi, type Component, type Focusable } from '@earendil-works/pi-tui';
@@ -111,7 +112,7 @@ export class HostPicker implements Component, Focusable {
             header[last] = header[last]! + ' …';
         }
         const bindings = getKeybindings();
-        const hint = `${uiText(this.locale, 'common.items', { shown: this.filtered.length, total: this.labels.length })} · ${bindings.getKeys('tui.select.cancel').join('/')} ${uiText(this.locale, 'common.cancel')} · ${uiText(this.locale, 'common.filter')} · ${bindings.getKeys('tui.select.up').join('/')} / ${bindings.getKeys('tui.select.down').join('/')} ${uiText(this.locale, 'common.select')} · ${bindings.getKeys('tui.select.confirm').join('/')} ${uiText(this.locale, 'common.confirm')}`;
+        const hint = `${uiText(this.locale, 'common.items', { shown: this.filtered.length, total: this.labels.length })} · ${displayKeys(bindings.getKeys('tui.select.cancel'))} ${uiText(this.locale, 'common.cancel')} · ${uiText(this.locale, 'common.filter')} · ${displayKeys(bindings.getKeys('tui.select.up'))} / ${displayKeys(bindings.getKeys('tui.select.down'))} ${uiText(this.locale, 'common.select')} · ${displayKeys(bindings.getKeys('tui.select.confirm'))} ${uiText(this.locale, 'common.confirm')}`;
         const commandArguments = this.search === 'commands' && /^\/\S+\s+\S/u.test(this.input.getValue().trimStart());
         const items = this.filtered.length ? this.list.render(width) : commandArguments
             ? wrapTextWithAnsi(uiText(this.locale,'command.discovery.arguments'),width)

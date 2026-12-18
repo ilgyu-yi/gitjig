@@ -22,7 +22,7 @@ for (const [locale,stale,nested] of [
             draft:'Parent draft · 한국어 · retained', parentModelUnavailable:nested && locale==='ko'};
         const text=(id,values)=>uiText(locale,id,...values?[values]:[]);
         const confirm=cfg.confirm==='enter'?'\r':'\x12';
-        const keys={key:'Ctrl+G',confirm:cfg.confirm};
+        const keys={key:'Ctrl+G',confirm:cfg.confirm==='enter'?'Enter':'Ctrl+R'};
         const open=text('delegated.inputKey',keys);
         const menu=text('delegated.inputMenu');
         const review=text('delegated.inputReview').split(/[.!?]/u)[0];
@@ -104,7 +104,7 @@ for (const [locale,removed] of [['en',false],['ko',false],['en',true]]) test(
         if (passed) await fs.rm(root, {recursive:true,force:true});
         else t.diagnostic('Retained interrupted dialog fixture '+root);
     });
-    const cfg = {root, locale, nested:true, confirm:'enter', home:path.join(root,'home'), start:path.join(root,'start'),
+    const cfg = {root, locale, nested:true, confirm:'Enter', home:path.join(root,'home'), start:path.join(root,'start'),
         crash:path.join(root,'crash'), crashProof:path.join(root,'crash-proof'), draft:'Parent draft · 한국어 · retained'};
     const fixture = path.join(root,'fixture.json');
     await fs.writeFile(fixture, JSON.stringify(cfg));
@@ -121,7 +121,7 @@ for (const [locale,removed] of [['en',false],['ko',false],['en',true]]) test(
     const tText = (id, values) => uiText(locale,id,...values?[values]:[]);
     const before = await runTerminal('before',[path.resolve('tests/ui/delegated-native-input-child.mjs'),fixture], [
         {wait:cfg.draft,releaseFile:cfg.start,send:''},
-        {wait:tText('delegated.inputKey',{key:'Ctrl+G',confirm:'enter'}),send:'\x07\r'},
+        {wait:tText('delegated.inputKey',{key:'Ctrl+G',confirm:'Enter'}),send:'\x07\r'},
         {wait:tText('delegated.inputReview').split(/[.!?]/u)[0],send:'Original investigation\r'},
         {wait:'Original delegated confirmation',releaseFile:cfg.crash,send:'',queries:[{
             sql:"SELECT json_array_length(json_extract(s.data,'$.dialogs')) FROM conversation_state s JOIN interaction_view v ON v.selected=s.conversation",

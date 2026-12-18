@@ -1,0 +1,56 @@
+/** MIT-licensed @earendil-works/pi-coding-agent 1.6.1
+ * dist/core/model-resolver.js `defaultModelPerProvider` (package.json declares MIT).
+ * Pi uses these per-provider chat models for its own initial and post-login
+ * selection but does not export them. tests/app/recommended-models.test.mjs
+ * compares this copy with the installed SDK, so a Pi upgrade cannot leave it
+ * stale unnoticed. A recommendation is catalogue metadata: it neither checks
+ * account access nor qualifies the model for gitjig execution. */
+const recommended: Readonly<Record<string, string>> = Object.freeze({
+    'amazon-bedrock': 'us.anthropic.claude-opus-5-5',
+    'ant-ling': 'Ring-2.6-1T',
+    anthropic: 'claude-opus-5-5',
+    openai: 'gpt-6.2-sol',
+    azure: 'gpt-6.2-sol',
+    'openai-codex': 'gpt-6.2-sol',
+    radius: 'balanced',
+    nvidia: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+    deepseek: 'deepseek-v4-pro',
+    google: 'gemini-4-argon',
+    'google-vertex': 'gemini-4-argon',
+    'github-copilot': 'gpt-6.1-sol',
+    openrouter: 'moonshotai/kimi-k2.7-code',
+    'vercel-ai-gateway': 'zai/glm-5.3',
+    xai: 'grok-4.7',
+    groq: 'openai/gpt-oss-120b',
+    cerebras: 'gpt-oss-120b',
+    zai: 'glm-5.3',
+    'zai-coding-cn': 'glm-5.3',
+    mistral: 'mistral-medium-latest',
+    minimax: 'MiniMax-M3',
+    'minimax-cn': 'MiniMax-M3',
+    moonshotai: 'kimi-k2.7-code',
+    'moonshotai-cn': 'kimi-k2.7-code',
+    huggingface: 'moonshotai/Kimi-K2.7-Code',
+    fireworks: 'accounts/fireworks/models/kimi-k3',
+    together: 'moonshotai/Kimi-K3',
+    baseten: 'zai-org/GLM-5.3',
+    opencode: 'kimi-k2.7-code',
+    'opencode-go': 'kimi-k3.1-pro',
+    'kimi-coding': 'kimi-for-coding',
+    meta: 'muse-spark-1.3',
+    'cloudflare-workers-ai': '@cf/moonshotai/kimi-k2.7-code',
+    'cloudflare-ai-gateway': 'workers-ai/@cf/moonshotai/kimi-k2.7-code',
+    'qwen-token-plan': 'qwen3.8-max',
+    'qwen-token-plan-cn': 'qwen3.8-max',
+    'qwen-token-plan-individual': 'qwen3.8-max',
+    'qwen-token-plan-individual-cn': 'qwen3.8-max',
+    xiaomi: 'mimo-v2.6-pro',
+    'xiaomi-token-plan-cn': 'mimo-v2.6-pro',
+    'xiaomi-token-plan-ams': 'mimo-v2.6-pro',
+    'xiaomi-token-plan-sgp': 'mimo-v2.6-pro',
+});
+export const recommendedModels: Readonly<Record<string, string>> = recommended;
+/** The provider's recommended model ID, if Pi names one. */
+export function recommendedModel(provider: string): string | undefined {
+    return Object.hasOwn(recommended, provider) ? recommended[provider] : undefined;
+}

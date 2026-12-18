@@ -7,6 +7,7 @@ import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
 import {openController} from '../../dist/controller/index.js';
 import {projectCommands} from '../../dist/ui/project-commands.js';
 import {HostCommands} from '../../dist/ui/host-commands.js';
+import {uiText} from '../../dist/ui/i18n.js';
 async function world(t){
  const root=await temporaryDirectory('project-create'),home=path.join(root,'home'),c=await openController({installationHome:home});let passed=false;
  t.after(async()=>{await c.close();if(passed)await fs.rm(root,{recursive:true,force:true});else t.diagnostic('Retained project creation '+root);});
@@ -19,7 +20,7 @@ for(const locale of ['en','ko'])test('create empty product folder → register �
  const before=f.c.inspectConversation(f.conversation),host={controller:f.c,hostLanguage:locale,initialDirectory:f.root,isCurrent:()=>true,
   choose:async()=>assert.fail('Use exact values'),chooseItems:async(_title,items)=>{
    if(++menus===1){assert.ok(items.some(item=>item.value==='create'));assert.ok(items.some(item=>item.value==='register'));return'create';}
-   assert.deepEqual(items.map(item=>item.value),['back','create','directory']);
+   assert.deepEqual(items.map(item=>item.value),['back','create','directory','id']);
    await assert.rejects(fs.stat(destination),error=>error.code==='ENOENT');return'create';},
   input:async(_title,value)=>++inputs===1?'나의 앱':(assert.equal(value,destination),value),
   notice:text=>notices.push(text),refresh:async id=>assert.equal(id,f.conversation),show:async()=>assert.fail('Successful create showed failure')};
@@ -28,6 +29,26 @@ for(const locale of ['en','ko'])test('create empty product folder → register �
  const project=f.c.listProjects()[0];assert.equal(project.sourceRoot,destination);assert.equal(project.id,'project');
  const after=f.c.inspectConversation(f.conversation);assert.equal(after.projectId,project.id);assert.equal(after.draft.text,before.draft.text);
  assert.equal(notices.length,2);assert.equal(f.c.store.one('SELECT COUNT(*) n FROM runs').n,0);assert.equal(f.c.store.one('SELECT COUNT(*) n FROM works').n,0);f.pass();
+});
+test('new folder name starts empty, re-asks after an invalid name and accepts an edited project ID',async t=>{
+ const f=await world(t),destination=path.join(f.root,'할일 CLI'),taken=path.join(f.root,'taken'),names=[],menus=[],ids=[];let step=0;
+ await fs.mkdir(taken);await f.c.registerProject({id:'taken',sourceRoot:taken});
+ f.c.setConversationLanguage({conversationId:f.conversation,expectedGeneration:0,expectedRevision:0,replyLanguage:'en'});
+ const host={controller:f.c,hostLanguage:'en',initialDirectory:f.root,isCurrent:()=>true,choose:async()=>assert.fail('Use exact values'),
+  chooseItems:async(_title,items)=>{menus.push(items.map(item=>item.value));return menus.length===1?'create':menus.length===2?'id':'create';},
+  input:async(title,value,description)=>{
+   step++;
+   if(step<=2){names.push({value,description});return step===1?'  ':'할일 CLI';}
+   if(step===3){assert.equal(value,destination);return value;}
+   assert.equal(title,uiText('en','project.id'));ids.push({value,description});return ['bad id!','taken',' todo-cli '][step-4];
+  },
+  notice:()=>{},refresh:async()=>{},show:async(_title,text)=>assert.fail(text)};
+ await new HostCommands(projectCommands(host)).execute('/project',f.conversation);
+ assert.deepEqual(names,[{value:'',description:uiText('en','project.createNameHelp')},{value:'',description:uiText('en','project.createNameInvalid')}]);
+ assert.deepEqual(ids,[{value:'CLI',description:uiText('en','project.idHelp')},{value:'bad id!',description:uiText('en','project.idInvalid')},
+  {value:'taken',description:uiText('en','project.idTaken',{id:'taken'})}]);
+ assert.deepEqual(menus.slice(1),[['back','create','directory','id'],['back','create','directory','id']]);
+ assert.deepEqual(f.c.listProjects().map(project=>[project.id,project.sourceRoot]).sort(),[['taken',taken],['todo-cli',destination]]);f.pass();
 });
 test('cancel before creation allocates no folder or registration',async t=>{
  const f=await world(t),before=f.c.inspectConversation(f.conversation),choices=['create','back',undefined];let input=0;
@@ -121,4 +142,39 @@ for(const stage of ['registration-complete','attachment-entry','attachment-compl
   input:async()=>++inputs===1?destination:'existing',notice(){assert.equal(current,true);},refresh:async()=>assert.fail('Changed view refreshed')}));
  await assert.rejects(commands.execute('/project',f.conversation),error=>{assert.equal(error.code,stage==='attachment-complete'?'PROJECT_REGISTERED_ATTACHED_VIEW_CHANGED':'PROJECT_REGISTERED_NOT_ATTACHED');assert.ok(error.message.includes(destination));assert.ok(error.recovery.includes('/project'));return true;});
  assert.equal(f.c.listProjects()[0].sourceRoot,destination);assert.equal(f.c.inspectConversation(f.conversation).projectId,stage==='attachment-complete'?'existing':null);f.pass();
+});
+test('a launch folder inside a Git repository suggests the new folder beside that repository',async t=>{
+ const f=await world(t),repository=path.join(f.root,'existing'),sub=path.join(repository,'vendor','sub'),inner=path.join(sub,'src'),suggestions=[];
+ await fs.mkdir(inner,{recursive:true});await fs.mkdir(path.join(repository,'.git'));await fs.writeFile(path.join(sub,'.git'),'gitdir: ../../.git/modules/sub\n');
+ // A submodule launch folder is suggested beside the outermost working tree.
+ for(const [launch,expected,note] of [[inner,path.join(f.root,'new-app'),true],[f.root,path.join(f.root,'new-app'),false]]){
+  let step=0;
+  const host={controller:f.c,hostLanguage:'en',initialDirectory:launch,isCurrent:()=>true,choose:async()=>assert.fail('Use exact values'),
+   chooseItems:async()=>step===0?'create':undefined,input:async(_title,value,description)=>{if(++step===1)return 'new-app';suggestions.push({value,description});return undefined;},
+   notice:()=>{},refresh:async()=>{},show:async(_title,text)=>assert.fail(text)};
+  await new HostCommands(projectCommands(host)).execute('/project',f.conversation);
+  const last=suggestions.at(-1);assert.equal(last.value,expected);
+  assert.equal(last.description.includes(uiText('en','project.createBesideRepository',{path:repository}).split(' ')[0])&&last.description.includes(repository),note);
+ }
+ assert.deepEqual(f.c.listProjects(),[]);f.pass();
+});
+test('the beside-repository suggestion stops at the home folder and skips an unwritable parent',async t=>{
+ const f=await world(t),root=await fs.realpath(f.root),originalHome=process.env.HOME,locked=path.join(root,'locked');
+ const restore=async()=>{if(originalHome===undefined)delete process.env.HOME;else process.env.HOME=originalHome;await fs.chmod(locked,0o755).catch(()=>{});};
+ const suggest=async launch=>{
+  let step=0,suggestion;
+  const host={controller:f.c,hostLanguage:'en',initialDirectory:launch,isCurrent:()=>true,choose:async()=>assert.fail('Use exact values'),
+   chooseItems:async()=>step===0?'create':undefined,input:async(_title,value)=>{if(++step===1)return 'new-app';suggestion=value;return undefined;},
+   notice:()=>{},refresh:async()=>{},show:async(_title,text)=>assert.fail(text)};
+  await new HostCommands(projectCommands(host)).execute('/project',f.conversation);return suggestion;
+ };
+ // A repository that contains the home folder is not the owner's project, so the scan stops at home.
+ const outer=path.join(root,'outer'),home=path.join(outer,'home'),work=path.join(home,'work');
+ await fs.mkdir(work,{recursive:true});await fs.mkdir(path.join(outer,'.git'));process.env.HOME=home;
+ try{assert.equal(await suggest(work),path.join(work,'new-app'));}finally{await restore();}
+ // A repository whose parent cannot be written keeps the launch folder suggestion.
+ const repository=path.join(locked,'repo'),inner=path.join(repository,'src');
+ await fs.mkdir(inner,{recursive:true});await fs.mkdir(path.join(repository,'.git'));await fs.chmod(locked,0o555);
+ try{assert.equal(await suggest(inner),path.join(inner,'new-app'));}finally{await restore();}
+ assert.deepEqual(f.c.listProjects(),[]);f.pass();
 });

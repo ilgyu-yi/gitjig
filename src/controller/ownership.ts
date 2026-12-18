@@ -24,8 +24,13 @@ export async function privateDirectory(directory: string, { create = true } = {}
     });
     if (!stat)
         return;
-    if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0)
-        throw new ControllerError('UNOWNED_STATE', `State directory ${directory} is not an owner-private directory`, `Inspect this path's type, owner and permissions. Use a dedicated directory owned by the current user with no group/other access; do not replace or chmod unrelated storage`);
+    if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0) {
+        // An empty directory that only has group/other access was most likely prepared by hand for this purpose.
+        const emptyOwned = stat.isDirectory() && !stat.isSymbolicLink() && stat.uid === process.getuid?.() &&
+            await fs.readdir(directory).then(entries => entries.length === 0, () => false);
+        const permissionHint = emptyOwned ? ` This empty directory is yours but allows group/other access (mode ${(stat.mode & 0o777).toString(8)}). If you created it only for gitjig, run chmod 700 on it, or remove it and let gitjig create it.` : '';
+        throw new ControllerError('UNOWNED_STATE', `State directory ${directory} is not an owner-private directory`, `Inspect this path's type, owner and permissions. Use a dedicated directory owned by the current user with no group/other access; do not replace or chmod unrelated storage.${permissionHint}`);
+    }
     const canonical = await fs.realpath(directory);
     if (canonical !== directory)
         throw new ControllerError('UNOWNED_STATE', `State directory ${directory} is not canonical`, `The resolved path is ${canonical}. Use the canonical path for this directory. For the application home, supply its canonical path with --home; do not substitute an internal state/artifacts directory. Leaf symlinks remain unsupported`);

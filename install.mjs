@@ -142,22 +142,23 @@ try {
         let emitted, artifact, artifactHash;
         const run = async (argv, capture = false) => {
             const command = [...argv];
+            const step = command[0] === 'run' ? `${command[0]} ${command[1]}` : command[0];
             while (true) {
                 const began = performance.now();
-                console.log(copy(`Starting npm ${command[0]}…`, `npm ${command[0]} 시작…`));
+                console.log(copy(`Starting npm ${step}…`, `npm ${step} 시작…`));
                 const result = spawnSync(process.execPath, [npm, ...command], { cwd: source, env: childEnv, shell: false, encoding: 'utf8', stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit' });
                 if (!result.error && result.status === 0) {
                     const seconds = ((performance.now() - began) / 1000).toFixed(1);
-                    console.log(copy(`Finished npm ${command[0]} · ${seconds}s`, `npm ${command[0]} 완료 · ${seconds}초`));
+                    console.log(copy(`Finished npm ${step} · ${seconds}s`, `npm ${step} 완료 · ${seconds}초`));
                     return result.stdout?.trim();
                 }
-                const failure = Error(`npm ${command[0]} failed; ${result.error?.message ?? result.signal ?? 'see output above'}. Package/build files may have changed; no rollback is claimed.`);
+                const failure = Error(`npm ${step} failed; ${result.error?.message ?? result.signal ?? 'see output above'}. Package/build files may have changed; no rollback is claimed.`);
                 if (!result.error && !result.signal && result.status > 0 && (command[0] === 'ci' || command[0] === 'install')) {
                     console.error(copy('If npm reported ENOTCACHED, the selected cache is missing data required by this installation. Retry after preparing the cache for this version of gitjig. To select a different cache, restart the installer with npm_config_cache set to its path.', 'npm이 ENOTCACHED를 보고했다면 선택한 캐시에 이번 설치에 필요한 자료가 없습니다. 이 gitjig 버전에 맞는 캐시를 준비한 뒤 재시도하세요. 다른 캐시를 사용하려면 npm_config_cache에 해당 경로를 지정하고 설치기를 다시 시작하세요.'));
                 }
                 if (result.error || result.signal || !process.stdin.isTTY || !process.stdout.isTTY) throw failure;
                 console.error(failure.message);
-                if (!await confirm(copy(`Retry only npm ${command[0]} after rechecking source and installation paths?`, `소스와 설치 경로를 다시 확인한 뒤 npm ${command[0]} 단계만 재시도할까요?`), false)) throw failure;
+                if (!await confirm(copy(`Retry only npm ${step} after rechecking source and installation paths?`, `소스와 설치 경로를 다시 확인한 뒤 npm ${step} 단계만 재시도할까요?`), false)) throw failure;
                 await validateRetry();
                 if (command[0] === 'pack') {
                     await fs.rm(scratch, {recursive: true, force: true});
@@ -254,6 +255,10 @@ try {
                 ? copy(`node currently resolves to ${resolvedNode}. Put ${path.dirname(installedNode)} before that entry`, `node는 현재 ${resolvedNode}을 가리킵니다. PATH에서 ${path.dirname(installedNode)}을 그 앞에 두세요`)
                 : copy(`add ${path.dirname(installedNode)} to PATH for the verified Node`, `검증된 Node를 사용하려면 PATH에 ${path.dirname(installedNode)}을 추가하세요`));
             console.log(copy(`PATH setup remains: ${corrections.join('; ')}, or use the Run command above. Your shell profile was not edited.`, `PATH 설정이 필요합니다: ${corrections.join('; ')}. 또는 위 실행 명령을 사용하세요. 셸 프로필은 수정하지 않았습니다.`));
+            // One copyable line; adding it to a shell profile remains the user's choice.
+            const pathDirectories = [...(resolvedCommand !== installedEntry ? [path.join(prefix, 'bin')] : []), ...(resolvedNode !== installedNode ? [path.dirname(installedNode)] : [])];
+            const exportLine = `export PATH=${pathDirectories.map(shellQuote).join(':')}:"$PATH"`;
+            console.log(copy(`For this terminal: ${exportLine}  (then run gitjig; add it to your shell profile to keep it)`, `현재 터미널에 적용: ${exportLine}  (그다음 gitjig 실행, 계속 쓰려면 셸 프로필에 추가)`));
         }
         console.log(copy('First conversation: describe what you want to do. If setup is needed, your request stays in place; /ready opens account/model setup directly. Ordinary questions need no project runtime; prepare it when project work needs it.', '첫 대화: 하고 싶은 일을 입력하세요. 계정·모델 설정이 필요하면 요청을 보존한 채 안내합니다. /ready로 설정을 바로 열 수도 있습니다. 실행 환경은 프로젝트 작업에 필요할 때 준비하면 됩니다. 일반 질문에는 필요하지 않습니다.'));
         if (process.stdin.isTTY && process.stdout.isTTY) {

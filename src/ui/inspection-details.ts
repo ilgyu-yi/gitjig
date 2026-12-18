@@ -2,6 +2,7 @@ import { uiText, type UiLocale } from './i18n.js';
 import { Text, VStack, getKeybindings } from '@earendil-works/pi-tui';
 import { LayoutScrollView } from './layout-scroll-view.js';
 import { chrome, plainTerminalText } from './chrome.js';
+import { displayKeys } from './command-key.js';
 /** Public Pi scrolling/layout primitives keep long recovery text out of the toolbar. */
 export class InspectionDetails extends VStack {
     private readonly scroll: LayoutScrollView;
@@ -14,14 +15,14 @@ export class InspectionDetails extends VStack {
         if (scrollTop > 0)
             scroll.afterNextLayout = () => scroll.scrollTo(scrollTop);
         const bindings = getKeybindings();
-        const confirm = bindings.getKeys('tui.select.confirm').join('/');
-        const cancel = bindings.getKeys('tui.select.cancel').join('/');
+        const confirm = displayKeys(bindings.getKeys('tui.select.confirm'));
+        const cancel = displayKeys(bindings.getKeys('tui.select.cancel'));
         const closeHint = primary ? `${cancel} ${uiText(locale, 'common.closes')}` :
             `${cancel} ${uiText(locale, 'common.or')} ${confirm} ${uiText(locale, 'common.closes')}`;
         super([{ component: new Text(chrome('active', title.slice(0, 200).replace(/[\r\n]/gu, ' ')), 0, 0), basis: 'auto', shrink: 0 },
             ...(primary ? [{ component: new Text(chrome('key', `${confirm} · ${primary.label}`), 0, 0), basis: 'auto' as const, shrink: 0 }] : []),
             { component: scroll, basis: 0, grow: 1, minSize: 1 },
-            { component: new Text(`${bindings.getKeys('tui.select.up').join('/')} / ${bindings.getKeys('tui.select.down').join('/')} ${uiText(locale, 'common.scroll')} · ${bindings.getKeys('tui.select.pageUp').join('/')} / ${bindings.getKeys('tui.select.pageDown').join('/')} ${uiText(locale, 'common.page')} · ${closeHint}`, 0, 0), basis: 'auto', shrink: 0 }]);
+            { component: new Text(`${displayKeys(bindings.getKeys('tui.select.up'))} / ${displayKeys(bindings.getKeys('tui.select.down'))} ${uiText(locale, 'common.scroll')} · ${displayKeys(bindings.getKeys('tui.select.pageUp'))} / ${displayKeys(bindings.getKeys('tui.select.pageDown'))} ${uiText(locale, 'common.page')} · ${closeHint}`, 0, 0), basis: 'auto', shrink: 0 }]);
         this.scroll = scroll;
     }
     get scrollTop(): number { return this.scroll.scrollTop; }

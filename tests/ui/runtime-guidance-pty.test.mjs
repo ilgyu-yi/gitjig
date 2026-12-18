@@ -30,7 +30,7 @@ for (const locale of ['en','ko']) for (const columns of [40,80]) {
         const text = key => uiText(locale,key), title = text('runtime.title');
         const queries = ['works','runs','conversation_inputs','budgets'].map(table => ({sql:'SELECT COUNT(*) FROM '+table,rows:[[0]]}));
         const step = (wait,send,frame) => ({wait,send,queries,assertDraft:draft,...frame ? {frame} : {}});
-        const overview = {contains:[text('runtime.context'),text('runtime.more')],excludes:[text('runtime.edit'),text('runtime.packages'),text('runtime.noCheckResult').split(' · ')[0]]};
+        const overview = {contains:[text('runtime.auto'),text('runtime.more')],excludes:[text('runtime.edit'),text('runtime.packages'),text('runtime.noCheckResult').split(' · ')[0]]};
         const steps = [
             step(draft,'\x07/'),step(text('command.discovery.title').split(' · ')[0],'/setup\r'),
             step(text('startup.menuTitle'),text('startup.menu.runtime')+'\r'),

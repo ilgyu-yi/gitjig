@@ -118,7 +118,7 @@ test('held-work recovery retains exact legacy refusal and leaves navigation fail
 });
 
 import {errorCommands} from '../../dist/ui/error-commands.js';
-import {bridgeProfileFailure,conversationStartupFailure,failurePresentation} from '../../dist/ui/failure-details.js';
+import {bridgeProfileFailure,conversationStartupFailure,failurePresentation,ordinaryResponseFailure} from '../../dist/ui/failure-details.js';
 
 test('Claude profile refusal routes only the original owned diagnostic and refuses stale navigation',async t=>{
  const f=await fixture(t),cid=f.c.createConversation().conversationId,marker='BRIDGE_HOST_NATIVE_PROFILE_MISMATCH: plugins';
@@ -140,6 +140,38 @@ test('Claude profile refusal routes only the original owned diagnostic and refus
  route=undefined;changeDuringMenu=true;
  assert.equal(await command.run('',cid),'cancelled');assert.equal(route,undefined);
  assert.deepEqual(notices,[uiText('en','error.sourceChanged')]);
+ assert.equal(f.c.store.one('SELECT COUNT(*) n FROM runs').n,0);f.pass();
+});
+
+test('provider authentication refusal leads with its cause and routes to the selected account',async t=>{
+ const f=await fixture(t),cid=f.c.createConversation().conversationId;errorLanguage(f.c,cid,'en');
+ const raw='401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"},"request_id":"req_1"}';
+ const projected=ordinaryResponseFailure({failure:raw,cleanup:'removed',workId:'W',runId:'R'},'en',true,'anthropic');
+ assert.equal(projected.recoveryRoute,'model-account');assert.equal(projected.accountProvider,'anthropic');
+ assert.equal(ordinaryResponseFailure({failure:'Native response unavailable: error 401 Unauthorized',cleanup:'removed'},'en',true).recoveryRoute,'model-account');
+ // Google reports an invalid key as HTTP 400 with the API_KEY_INVALID reason.
+ assert.equal(ordinaryResponseFailure({failure:'400 {"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT","details":[{"reason":"API_KEY_INVALID"}]}}',cleanup:'removed'},'en',true).recoveryRoute,'model-account');
+ assert.equal(ordinaryResponseFailure({failure:'400 {"error":{"code":400,"message":"Invalid JSON payload","status":"INVALID_ARGUMENT"}}',cleanup:'removed'},'en',true).recoveryRoute,undefined);
+ assert.equal(ordinaryResponseFailure({failure:raw,cleanup:'removed'},'en',false).recoveryRoute,undefined,'Without the application account entry there is no sign-in route');
+ assert.match(projected.summary,/^\/error · The model provider rejected the saved credentials/);
+ assert.ok(projected.detail.includes('invalid x-api-key'),'The original diagnostic remains available');
+ assert.match(ordinaryResponseFailure({failure:raw,cleanup:'removed'},'ko',true).summary,/모델 제공자가 저장된 인증 정보를 거부했습니다/);
+ for(const other of [{failure:'529 {"type":"error","error":{"type":"overloaded_error"}}',cleanup:'removed'},{failure:raw,cleanup:'unknown'},{cleanup:'removed'}])
+  assert.equal(ordinaryResponseFailure(other,'en',true).recoveryRoute,undefined);
+ // [selected provider, provider of the failed request, offered action, routed command, stored renewable sign-in]
+ // A key kept in model configuration (not renewable) cannot be replaced by /login, so only model choice is offered.
+ for(const [provider,failed,action,expected,renewable=true] of [['anthropic','anthropic','Reconnect the anthropic account','/login anthropic'],['claude-bridge','claude-bridge','Review Claude Code connection','/bridge',false],
+  ['x oauth','x oauth','Reconnect the x oauth account','/login'],['openai','anthropic',undefined,'/model'],['anthropic','anthropic',undefined,'/model',false]]){
+  const choice={kind:'managed',provider,modelId:'m',thinkingLevel:'low',revision:1},failure=ordinaryResponseFailure({failure:raw,cleanup:'removed'},'en',true,failed);
+  const controller=new Proxy(f.c,{get:(target,key)=>key==='getConversationModelChoice'?()=>choice:typeof target[key]==='function'?target[key].bind(target):target[key]});
+  let route;
+  const command=errorCommands({controller,isCurrent:()=>true,assertAvailable(){},failure:()=>failure,renewableSignIn:async name=>{assert.equal(name,failed);return renewable;},
+   choose:async(title,rows)=>{assert.match(title,/rejected the saved credentials/);assert.ok(rows.includes('Choose another model for this conversation'));
+    if(!action){assert.ok(!rows.some(row=>/^Reconnect /u.test(row)),'A later model change does not offer the old provider sign-in');return 'Choose another model for this conversation';}
+    return rows.find(row=>row===action);},
+   showReview:async()=>assert.fail('Unexpected details'),notice:()=>{},execute:async(command,target)=>{route=command;assert.equal(target,cid);return 'completed';}})[0];
+  assert.equal(await command.run('',cid),'completed');assert.equal(route,expected);
+ }
  assert.equal(f.c.store.one('SELECT COUNT(*) n FROM runs').n,0);f.pass();
 });
 

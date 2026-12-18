@@ -1,5 +1,6 @@
 import { ExtensionSelectorComponent, ExtensionInputComponent, ExtensionEditorComponent, type ExtensionUIContext, type ExtensionUIDialogOptions, type CustomEditor } from '@earendil-works/pi-coding-agent';
 import { Text, getKeybindings, type Component, type TUI } from '@earendil-works/pi-tui';
+import { displayKeys } from './command-key.js';
 type DialogComponent = Component & {
     dispose?(): void;
 };
@@ -41,7 +42,7 @@ export class NativeDialogs {
                         resolve(value as T | undefined);
                     this.changed();
                 } };
-            const opening = new Text(`Opening dialog… · ${getKeybindings().getKeys('tui.select.cancel').join('/')} cancels`, 0, 0);
+            const opening = new Text(`Opening dialog… · ${displayKeys(getKeybindings().getKeys('tui.select.cancel'))} cancels`, 0, 0);
             entry.component = {
                 render: width => opening.render(width), invalidate: () => opening.invalidate(),
                 handleInput: data => {

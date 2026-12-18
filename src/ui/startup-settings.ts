@@ -49,7 +49,7 @@ export async function editStartupSettings(startup: ApplicationStartup, signal: A
         });
     };
     const choose = (title: string, rows: string[]) => interact<string>(complete => new HostPicker(title, rows, complete, () => complete(), () => Math.max(1, terminal.rows - 6), locale));
-    const input = (title: string, value: string, description?: string) => interact<string>(complete => productInput(title, value, complete, () => complete(), screen, description));
+    const input = (title: string, value: string, description?: string) => interact<string>(complete => productInput(title, value, complete, () => complete(), screen, description, undefined, locale));
     const show: ReviewPageHost['show'] = async (title, text, action) => {
         const confirmed = await interact<boolean>(complete => new InspectionDetails(title, text, () => complete(), locale,
             action ? { label: action.label, confirm: () => complete(true) } : undefined));

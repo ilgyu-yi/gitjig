@@ -98,7 +98,7 @@ for (const [locale,held,unverified] of [['en',false],['ko',false],['ko',true],['
     const settled = {sql:`SELECT count(*) FROM conversation_inputs i JOIN conversation_assignments a ON a.work=i.work
         WHERE i.mode='reentry' AND i.state='CONSUMED' AND a.state='UNAVAILABLE'
         AND json_extract(a.data,'$.resultId')<>json_extract(i.text,'$.resumeResult')`,rows:[[held||unverified?0:1]]};
-    const status = uiText(locale,unverified?'delegated.resultListKey':'delegated.recoveryKey',{key:'Ctrl+G',confirm:'enter'});
+    const status = uiText(locale,unverified?'delegated.resultListKey':'delegated.recoveryKey',{key:'Ctrl+G',confirm:'Enter'});
     const idle = {sql:'SELECT s.resource FROM conversation_state s JOIN interaction_view v ON v.selected=s.conversation',rows:[['IDLE']]};
     const steps=[
         {wait:status,send:cfg.diagnose+'\r',queries:[untouched,idle,originalRuns]},

@@ -1,3 +1,4 @@
+import { stat } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { chooseUiItem, type UiChoiceHost } from './choices.js';
 import { translator, type UiLocale } from './i18n.js';
@@ -6,10 +7,11 @@ import type { ApplicationStartup, StartupConfiguration } from '../app/startup.js
 import { runtimePrerequisites, runtimeImageBuildHelp } from './runtime-setup-help.js';
 import { quoteIdentity } from './inspection-text.js';
 import { plainTerminalText } from './chrome.js';
-import { showExactReview, showReviewAction, type ReviewPageHost } from './exact-review.js';
+import { showExactInspection, showExactReview, showReviewAction, type ReviewPageHost } from './exact-review.js';
 import type { HostCommandContext } from './host-commands.js';
 import { startupSaveNotice } from './startup-guidance.js';
 import { isObservationCancellation } from '../execution/native-observation.js';
+import { dockerDefaultRouteInheritsEndpoint } from '../execution/docker-environment.js';
 interface Host extends UiChoiceHost, ReviewPageHost {
     locale?: UiLocale;
     fieldsOnly?: boolean;
@@ -48,6 +50,8 @@ export async function editRuntimeFields(host: Host, edit: RuntimeFieldEdit) {
     const replacesSaved = edit.draftSource === 'current' && edit.savedRuntime;
     const seeded = !!(edit.runtime || edit.activeRuntime || edit.savedRuntime);
     const actionCopy = {
+        'Automatic runtime setup': 'runtime.auto',
+        'Inspect runtime details': 'runtime.inspectDetails',
         'Interactive runtime installer': 'runtime.install',
         'Suggest local Docker paths': 'runtime.suggest',
         'Edit runtime fields': 'runtime.edit',
@@ -78,12 +82,15 @@ export async function editRuntimeFields(host: Host, edit: RuntimeFieldEdit) {
         'More runtime options': 'runtime.more',
         'Back to recommended setup': 'runtime.backRecommended',
     } as const;
+    let autoRecommended = false;
     const chooseActions = async (title: string, values: string[]) => {
         // Legacy action values remain exact; only authored labels are localized.
         const items = values.map(value => ({
             value,
-            label: Object.hasOwn(actionCopy, value) ? t(actionCopy[value as keyof typeof actionCopy]) : value,
+            label: value === 'Automatic runtime setup' && autoRecommended ? t('runtime.autoRecommended') :
+                Object.hasOwn(actionCopy, value) ? t(actionCopy[value as keyof typeof actionCopy]) : value,
         }));
+        autoRecommended = false;
         return chooseUiItem(host, title, items);
     };
     const guard = () => {
@@ -191,22 +198,106 @@ export async function editRuntimeFields(host: Host, edit: RuntimeFieldEdit) {
             pendingAction = selected;
         }
     };
+    /** Read-only candidate discovery on an already resolved route, with progress and cancellation. Undefined means cancelled. */
+    const runDiscovery = async (kind: 'contexts' | 'images', route: Awaited<ReturnType<typeof edit.discoveryRouteInputs>>) => {
+        const discover = async (signal?: AbortSignal) => {
+            try {
+                const observation = await edit.discover(kind, route, guard, { reviewed: true, ...(signal ? { signal } : {}) });
+                signal?.throwIfAborted();
+                return observation;
+            } catch (error) {
+                if (!isObservationCancellation(error,signal)) throw error;
+            }
+        };
+        const title = kind === 'contexts' ? t('runtime.discoveryContextsProgress') :
+            t('runtime.discoveryImagesProgress', { context: quoteIdentity(route.dockerContext!, 160) });
+        return host.runPreparation ? host.runPreparation(title, discover, {
+            running: t('runtime.discoveryRunning'), cancelling: t('runtime.discoveryCancelling'), cancelHint: t('runtime.discoveryCancelHint'),
+        }) : discover();
+    };
+    /** Metadata check on a resolved route; records the outcome and opens recovery on failure. */
+    const performCheck = async (input: CheckedRoute) => {
+        try {
+            let verify: (() => Promise<void>) | undefined;
+            await host.runPreparation!(t('runtime.checkProgress'), (signal, output) => edit.checkRuntime(input, guard, signal, output, check => { verify = check; }));
+            guard();
+            if (!verify) throw Error(t('runtime.checkStale'));
+            lastCheck = { kind: 'passed', route: input, verify };
+            return true;
+        }
+        catch (error) {
+            const code = (error as { code?: string })?.code;
+            if (code === 'RUNTIME_PREPARATION_CLEANUP_UNKNOWN')
+                throw error;
+            guard();
+            const kind = code === 'RUNTIME_PREPARATION_CANCELLED' ? 'cancelled' :
+                code === 'RUNTIME_ROUTE_METADATA_UNAVAILABLE' ? 'context' :
+                code === 'RUNTIME_DOCKER_IMAGE_UNAVAILABLE' ? 'image' : 'failed';
+            lastCheck = { kind, route: input, reason: checkDiagnostic(error) };
+            if (code === 'RUNTIME_DOCKER_SERVER_UNAVAILABLE') {
+                nextAction = 'Choose Docker context';
+                await recover(t('runtime.checkConnectionFailed', { context: quoteIdentity(input.dockerContext, 160) }), error,
+                    ['Choose Docker context', 'Check runtime connection and image', 'Edit runtime fields', 'Interactive runtime installer'],
+                    t('runtime.install.buildConnectionRecovery'));
+            } else if (kind === 'context') {
+                nextAction = 'Choose Docker context';
+                await recover(t('runtime.checkContextUnavailable'), error, ['Choose Docker context', 'Edit runtime fields'], t('runtime.install.contextRecovery'));
+            } else if (kind === 'image') {
+                nextAction = 'Choose existing runtime image';
+                await recover(t('runtime.checkImageUnavailable', {context: quoteIdentity(input.dockerContext, 160)}), error,
+                    ['Choose existing runtime image', 'Check runtime connection and image', 'Edit runtime fields'],
+                    t('runtime.checkImageRecovery', {image: quoteIdentity(input.image, 180)}));
+            } else {
+                if (kind === 'failed') nextAction = 'Edit runtime fields';
+                await recover(t('runtime.checkStopped'), error, ['Check runtime connection and image', 'Edit runtime fields', 'Choose Docker context', 'Choose existing runtime image', 'Interactive runtime installer']);
+            }
+            return false;
+        }
+    };
+    /** Unambiguous context only: the staged one, the configured current one, gitjig's Colima profile, or a sole named candidate. */
+    const unambiguousContext = async (all: readonly string[], draft: typeof staged) => {
+        // Preparation refuses a default context that inherits endpoint/TLS variables, so it is never chosen silently.
+        const candidates = all.filter(name => !dockerDefaultRouteInheritsEndpoint(name));
+        if (draft.dockerContext && candidates.includes(draft.dockerContext)) return draft.dockerContext;
+        try {
+            const helper = await import(new URL('../../runtime/setup.mjs', import.meta.url).href);
+            // Without the staged name, so a stale staged context cannot hide the configured current one.
+            const preferred = await helper.suggestedContext(draft.dockerConfigDirectory, { ...draft, dockerContext: '' }, { checkPath: edit.checkPath });
+            guard();
+            if (preferred !== 'default' && candidates.includes(preferred)) return preferred;
+        } catch { guard(); /* A missing or unreadable preference only means asking. */ }
+        if (candidates.includes('colima-gitjig')) return 'colima-gitjig';
+        const named = candidates.filter(name => name !== 'default');
+        return candidates.length === 1 ? candidates[0] : named.length === 1 ? named[0] : undefined;
+    };
+    // A staged path that no longer resolves, for example a versioned Homebrew path after an upgrade.
+    const vanished = (file: string) => file.startsWith('/') ? stat(file).then(() => false,
+        (error: NodeJS.ErrnoException) => error.code === 'ENOENT' || error.code === 'ENOTDIR') : Promise.resolve(false);
+    let summarySave = false;
     while (true) {
         guard();
+        const summaryRequested = summarySave && pendingAction === 'Review and save runtime';
+        summarySave = false;
         const canCheck = !host.fieldsOnly && !!host.runPreparation && fields.every(([key]) => staged[key].trim());
         const outcome = lastCheck;
         const problem = outcome && 'reason' in outcome ? outcome : undefined;
         const prepareCompleteRoute = canCheck && outcome?.kind !== 'passed' ? 'Check runtime connection and image' : 'Review and save runtime';
         let recommended = nextAction;
+        const automatic = !host.fieldsOnly && !!host.runPreparation;
+        const staleRoute = automatic && (await vanished(staged.dockerBinary) || await vanished(staged.dockerConfigDirectory));
+        guard();
         if (!recommended) {
-            if (staged.dockerBinary && staged.dockerContext && staged.image) recommended = prepareCompleteRoute;
+            if (staleRoute) recommended = 'Automatic runtime setup';
+            else if (staged.dockerBinary && staged.dockerContext && staged.image) recommended = prepareCompleteRoute;
+            // The default path finds Docker, its context and image itself; manual controls stay under more options.
+            else if (automatic && (!suggested || staged.dockerBinary && staged.dockerConfigDirectory)) recommended = 'Automatic runtime setup';
             else if (!staged.dockerBinary || !staged.dockerConfigDirectory)
                 recommended = !suggested ? 'Suggest local Docker paths' : host.runPreparation ? 'Interactive runtime installer' : 'Edit runtime fields';
             else if (!staged.dockerContext) recommended = 'Choose Docker context';
             else recommended = host.runPreparation ? 'Prepare an execution image' : 'Choose existing runtime image';
         }
         const actions = [...host.fieldsOnly ? ['Edit runtime fields', 'Review and save runtime', 'Runtime setup help'] :
-            ['Interactive runtime installer', 'Suggest local Docker paths', 'Edit runtime fields', 'Choose Docker context', 'Choose existing runtime image', 'Prepare an execution image', 'Extra image packages', 'Check runtime connection and image', 'Review and save runtime', 'Runtime setup help'],
+            [...automatic ? ['Automatic runtime setup'] : [], 'Interactive runtime installer', 'Suggest local Docker paths', 'Edit runtime fields', 'Choose Docker context', 'Choose existing runtime image', 'Prepare an execution image', 'Extra image packages', 'Check runtime connection and image', 'Review and save runtime', 'Runtime setup help'],
             ...edit.activeRuntime ? ['Inspect current runtime'] : [],
             ...edit.savedRuntime ? ['Inspect saved runtime'] : [],
             ...problem ? ['Inspect last runtime check'] : [], 'Cancel'];
@@ -226,15 +317,18 @@ export async function editRuntimeFields(host: Host, edit: RuntimeFieldEdit) {
             ...(replacesSaved ? [t('runtime.replacesSaved')] : []),
             ...(suggestedDefaults ? [t('runtime.defaultsSuggested')] : []),
             ...(cancelledDiscovery ? [t('runtime.discoveryCancelled')] : []),
+            ...(staleRoute ? [t('runtime.autoRouteMissing')] : []),
             ...(!host.fieldsOnly && (outcome || moreOptions || seeded) ? [checkStatus(outcome)] : []),
         ].join('\n');
         const overview = [recommended,
             ...(recommended === 'Prepare an execution image' ? ['Choose existing runtime image'] : []),
             ...(problem && recommended !== 'Inspect last runtime check' ? ['Inspect last runtime check'] : []),
             'More runtime options', 'Cancel'];
+        autoRecommended = recommended === 'Automatic runtime setup' && !moreOptions;
         const visible = host.fieldsOnly ? [recommended, ...actions.filter(label => label !== recommended)] : moreOptions
             ? [recommended, 'Back to recommended setup', ...actions.filter(label => label !== recommended)] : overview;
         const action = pendingAction ?? await chooseActions(title, visible);
+        autoRecommended = false;
         pendingAction = undefined;
         guard();
         if ((!action && moreOptions) || action === 'Back to recommended setup') {
@@ -351,6 +445,127 @@ export async function editRuntimeFields(host: Host, edit: RuntimeFieldEdit) {
                 nextAction = 'Suggest local Docker paths';
             continue;
         }
+        if (action === 'Automatic runtime setup') {
+            // Read-only discovery and the metadata check need no separate review; only a build and Save ask, each once.
+            let next = { ...staged };
+            // A vanished staged path is replaced like a missing one; the check and Save still review the result.
+            if (await vanished(next.dockerBinary)) next.dockerBinary = '';
+            if (await vanished(next.dockerConfigDirectory)) next.dockerConfigDirectory = '';
+            guard();
+            if (!next.dockerBinary || !next.dockerConfigDirectory) {
+                const found = await edit.suggestPaths(guard);
+                guard();
+                suggested = true;
+                if (!next.dockerBinary && found.dockerBinary) next.dockerBinary = found.dockerBinary;
+                if (!next.dockerConfigDirectory && found.dockerConfigDirectory) next.dockerConfigDirectory = found.dockerConfigDirectory;
+            }
+            if (!next.dockerBinary || !next.dockerConfigDirectory) {
+                nextAction = 'Interactive runtime installer';
+                await explain(t('runtime.autoNoDockerTitle'), t('runtime.autoNoDocker'));
+                continue;
+            }
+            try {
+                const contexts = await runDiscovery('contexts', await edit.discoveryRouteInputs('contexts', next, guard));
+                guard();
+                if (!contexts) {
+                    cancelledDiscovery = true;
+                    continue;
+                }
+                next.dockerBinary = contexts.dockerBinary;
+                next.dockerConfigDirectory = contexts.dockerConfigDirectory;
+                if (!contexts.candidates.length) {
+                    nextAction = 'Interactive runtime installer';
+                    await explain(t('runtime.emptyContexts', { config: quoteIdentity(contexts.dockerConfigDirectory, 160) }), t('runtime.autoNoDocker'));
+                    continue;
+                }
+                const usable = contexts.candidates.filter(name => !dockerDefaultRouteInheritsEndpoint(name));
+                if (!usable.length) {
+                    nextAction = 'Interactive runtime installer';
+                    await explain(t('runtime.autoNoNamedContextTitle'), t('runtime.autoNoNamedContext'));
+                    continue;
+                }
+                let context = await unambiguousContext(usable, next);
+                if (!context) {
+                    context = await chooseUiItem(host, t('runtime.autoChooseContext'), usable.map(value => ({ value, label: contexts.labels[contexts.candidates.indexOf(value)]! })));
+                    guard();
+                    if (context === undefined) continue;
+                }
+                next.dockerContext = context;
+                stage(next);
+                const images = await runDiscovery('images', await edit.discoveryRouteInputs('images', next, guard));
+                guard();
+                if (!images) {
+                    cancelledDiscovery = true;
+                    continue;
+                }
+                const recipe = images.candidates.filter(id => images.recipeImages.includes(id));
+                const pick = (title: string, ids: readonly string[]) => chooseUiItem(host, title, ids.map(id => {
+                    const label = images.labels[images.candidates.indexOf(id)]!;
+                    return { value: id, label: images.recipeImages.includes(id) ? t('runtime.recipeImageLabel', { image: label }) : label };
+                }));
+                // A staged image that is still listed is kept, as a staged context is.
+                let image = next.image && images.candidates.includes(next.image) ? next.image : recipe.length === 1 ? recipe[0] : recipe.length ? await pick([t('runtime.autoChooseImage'), t('runtime.observedImagesScope')].join('\n'), recipe) : undefined;
+                guard();
+                if (!image && recipe.length) continue;
+                if (!image) {
+                    const route = { dockerBinary: images.dockerBinary, dockerConfigDirectory: images.dockerConfigDirectory, dockerContext: images.dockerContext! };
+                    // The canonical executable and context are shown before the build; building is the default here.
+                    const decision = await chooseActions([t('runtime.autoBuildTitle'),
+                        t('runtime.autoSummaryRoute', { docker: quoteIdentity(route.dockerBinary, 200), context: quoteIdentity(route.dockerContext, 160) }),
+                        t('runtime.autoSummaryConfig', { config: quoteIdentity(route.dockerConfigDirectory, 200) }),
+                        t('runtime.autoBuildPackages', { packages: extraPackages || t('runtime.standardRecipe') }),
+                    ].join('\n'), ['Build execution image', ...images.candidates.length ? ['Choose existing runtime image'] : [], 'Back to runtime setup']);
+                    guard();
+                    if (decision === 'Choose existing runtime image') {
+                        image = await pick([t('runtime.autoChooseImage'), t('runtime.observedImagesScope')].join('\n'), images.candidates);
+                        guard();
+                        if (!image) continue;
+                    } else if (decision !== 'Build execution image') continue;
+                    else {
+                        const input = await edit.runtimeRouteInputs(route, guard);
+                        guard();
+                        if (!isDeepStrictEqual(route, input)) throw Error(t('runtime.discoveredBuildRouteChanged'));
+                        const built = await host.runPreparation!(t('runtime.prepareImageProgress'), (signal, output) => edit.buildImage(input, guard, signal, output, extraPackages));
+                        guard();
+                        next = { dockerBinary: built.dockerBinary, dockerConfigDirectory: built.dockerConfigDirectory ?? '', dockerContext: built.dockerContext, image: built.image };
+                    }
+                }
+                if (image) next = { ...next, dockerBinary: images.dockerBinary, dockerConfigDirectory: images.dockerConfigDirectory, dockerContext: images.dockerContext!, image };
+                stage(next);
+            }
+            catch (error) {
+                const code = (error as { code?: string })?.code;
+                if (code === 'RUNTIME_DISCOVERY_CLEANUP_UNKNOWN' || code === 'RUNTIME_PREPARATION_CLEANUP_UNKNOWN')
+                    throw error;
+                guard();
+                if (code === 'RUNTIME_ROUTE_METADATA_UNAVAILABLE') {
+                    nextAction = 'Choose Docker context';
+                    await recover(t('runtime.discoveryContextUnavailable'), error, ['Choose Docker context', 'Edit runtime fields'], t('runtime.install.contextRecovery'));
+                } else if (code === 'RUNTIME_DOCKER_SERVER_UNAVAILABLE') {
+                    nextAction = 'Choose Docker context';
+                    await recover(t('runtime.buildConnectionFailed'), error, ['Choose Docker context', 'Automatic runtime setup', 'Interactive runtime installer'], t('runtime.install.buildConnectionRecovery'));
+                } else
+                    await recover(t('runtime.autoStopped'), error, ['Automatic runtime setup', 'Choose Docker context', 'Choose existing runtime image', 'Edit runtime fields', 'Interactive runtime installer']);
+                continue;
+            }
+            let input: CheckedRoute;
+            try {
+                input = await edit.checkRuntimeInputs(staged, guard);
+            }
+            catch (error) {
+                guard();
+                lastCheck = { kind: 'prerequisite', reason: checkDiagnostic(error) };
+                nextAction = 'Edit runtime fields';
+                await recover(t('runtime.checkPrerequisites'), error, ['Edit runtime fields', 'Choose Docker context', 'Choose existing runtime image', 'Interactive runtime installer'], t('runtime.checkNotStarted'));
+                continue;
+            }
+            forgetCheckForDifferentRoute(input);
+            if (!await performCheck(input))
+                continue;
+            summarySave = true;
+            pendingAction = 'Review and save runtime';
+            continue;
+        }
         if (action === 'Prepare an execution image') {
             const discoveredRoute = pendingBuildRoute;
             pendingBuildRoute = undefined;
@@ -445,40 +660,7 @@ export async function editRuntimeFields(host: Host, edit: RuntimeFieldEdit) {
             if (await chooseActions(t('runtime.checkTitle'), ['Back', 'Check connection and image']) !== 'Check connection and image')
                 continue;
             guard();
-            try {
-                let verify: (() => Promise<void>) | undefined;
-                await host.runPreparation(t('runtime.checkProgress'), (signal, output) => edit.checkRuntime(input, guard, signal, output, check => { verify = check; }));
-                guard();
-                if (!verify) throw Error(t('runtime.checkStale'));
-                lastCheck = { kind: 'passed', route: input, verify };
-            }
-            catch (error) {
-                const code = (error as { code?: string })?.code;
-                if (code === 'RUNTIME_PREPARATION_CLEANUP_UNKNOWN')
-                    throw error;
-                guard();
-                const kind = code === 'RUNTIME_PREPARATION_CANCELLED' ? 'cancelled' :
-                    code === 'RUNTIME_ROUTE_METADATA_UNAVAILABLE' ? 'context' :
-                    code === 'RUNTIME_DOCKER_IMAGE_UNAVAILABLE' ? 'image' : 'failed';
-                lastCheck = { kind, route: input, reason: checkDiagnostic(error) };
-                if (code === 'RUNTIME_DOCKER_SERVER_UNAVAILABLE') {
-                    nextAction = 'Choose Docker context';
-                    await recover(t('runtime.checkConnectionFailed', { context: quoteIdentity(input.dockerContext, 160) }), error,
-                        ['Choose Docker context', 'Check runtime connection and image', 'Edit runtime fields', 'Interactive runtime installer'],
-                        t('runtime.install.buildConnectionRecovery'));
-                } else if (kind === 'context') {
-                    nextAction = 'Choose Docker context';
-                    await recover(t('runtime.checkContextUnavailable'), error, ['Choose Docker context', 'Edit runtime fields'], t('runtime.install.contextRecovery'));
-                } else if (kind === 'image') {
-                    nextAction = 'Choose existing runtime image';
-                    await recover(t('runtime.checkImageUnavailable', {context: quoteIdentity(input.dockerContext, 160)}), error,
-                        ['Choose existing runtime image', 'Check runtime connection and image', 'Edit runtime fields'],
-                        t('runtime.checkImageRecovery', {image: quoteIdentity(input.image, 180)}));
-                } else {
-                    if (kind === 'failed') nextAction = 'Edit runtime fields';
-                    await recover(t('runtime.checkStopped'), error, ['Check runtime connection and image', 'Edit runtime fields', 'Choose Docker context', 'Choose existing runtime image', 'Interactive runtime installer']);
-                }
-            }
+            await performCheck(input);
             continue;
         }
         if (action === 'Runtime setup help') {
@@ -520,20 +702,7 @@ export async function editRuntimeFields(host: Host, edit: RuntimeFieldEdit) {
                 guard();
                 if (confirmed !== 'Discover with this route')
                     continue;
-                const discover = async (signal?: AbortSignal) => {
-                    try {
-                        const observation = await edit.discover(kind, route, guard, { reviewed: true, ...(signal ? { signal } : {}) });
-                        signal?.throwIfAborted();
-                        return observation;
-                    } catch (error) {
-                        if (!isObservationCancellation(error,signal)) throw error;
-                    }
-                };
-                const title = kind === 'contexts' ? t('runtime.discoveryContextsProgress') :
-                    t('runtime.discoveryImagesProgress', { context: quoteIdentity(route.dockerContext!, 160) });
-                result = await (host.runPreparation ? host.runPreparation(title, discover, {
-                    running: t('runtime.discoveryRunning'), cancelling: t('runtime.discoveryCancelling'), cancelHint: t('runtime.discoveryCancelHint'),
-                }) : discover());
+                result = await runDiscovery(kind, route);
             }
             catch (error) {
                 const code = (error as { code?: string })?.code;
@@ -635,7 +804,7 @@ export async function editRuntimeFields(host: Host, edit: RuntimeFieldEdit) {
         const checkedReview = reviewedCheck?.kind === 'passed';
         const observation = checkStatus(reviewedCheck);
         const reviewTitle = t(stageForReview ? 'runtime.reviewStageTitle' : appliesRuntime ? 'runtime.reviewTitle' : 'runtime.reviewNextTitle');
-        const review = JSON.stringify({
+        const reviewRecord = {
             metadataObservation: observation, runtime: valid.runtime, preservedBridge: valid.bridge ?? null, existingOperationsChanged: false,
             ...(reviewedCheck && 'reason' in reviewedCheck ? { metadataDiagnostic: reviewedCheck.reason } : {}),
             ...(draftSource ? { draftSource } : {}),
@@ -643,16 +812,42 @@ export async function editRuntimeFields(host: Host, edit: RuntimeFieldEdit) {
             ...(edit.savedRuntime && !isDeepStrictEqual(edit.savedRuntime, valid.runtime) ? { previousSavedRuntime: edit.savedRuntime } : {}),
             ...(stageForReview ? { pendingCombinedReview: true } : {}),
             scope: t(stageForReview ? 'runtime.stageScope' : appliesRuntime ? 'runtime.applyScope' : 'runtime.nextLaunchScope')
-        }, null, 2);
+        };
+        const review = JSON.stringify(reviewRecord, null, 2);
         guard();
-        const confirm = await showReviewAction(host, reviewTitle, review, t('common.openSettingsConfirmation'));
-        guard();
-        if (!confirm)
-            continue;
-        const saveTitle = t(stageForReview ? 'runtime.combinedStageTitle' : appliesRuntime ? 'runtime.saveTitle' : 'runtime.saveNextTitle');
         const checkFirst = 'Check connection and image first';
-        const decision = await chooseActions(saveTitle + '\n' + observation, ['Back without saving', ...(canCheck && !checkedReview ? [checkFirst] : []), saveAction]);
-        guard();
+        let decision: string | undefined;
+        const checkedRuntime = valid.runtime;
+        if (summaryRequested && checkedReview && checkedRuntime) {
+            // A checked automatic route gets a readable summary with Save first; the exact record stays one action away.
+            const summary = [
+                t('runtime.autoSummaryTitle'),
+                t('runtime.autoSummaryRoute', { docker: quoteIdentity(checkedRuntime.dockerBinary, 200), context: quoteIdentity(checkedRuntime.dockerContext, 160) }),
+                t('runtime.autoSummaryConfig', { config: checkedRuntime.dockerConfigDirectory ? quoteIdentity(checkedRuntime.dockerConfigDirectory, 200) : t('value.unselected') }),
+                t('runtime.autoSummaryImage', { image: quoteIdentity(checkedRuntime.image, 180) }),
+                ...(edit.savedRuntime && !isDeepStrictEqual(edit.savedRuntime, checkedRuntime) ? [t('runtime.autoSummaryReplaces', {
+                    // Name what changes from the saved runtime, not its old values.
+                    fields: fields.filter(([key]) => (edit.savedRuntime![key] ?? '') !== (checkedRuntime[key] ?? '')).map(([, label]) => label.split(' · ')[0]!).join(', ') || t('runtime.otherSettings'),
+                })] : []),
+                observation,
+                t(stageForReview ? 'runtime.stageScope' : appliesRuntime ? 'runtime.applyScope' : 'runtime.nextLaunchScope'),
+            ].join('\n');
+            while (true) {
+                decision = await chooseActions(summary, [saveAction, 'Inspect runtime details', 'Back without saving']);
+                guard();
+                if (decision !== 'Inspect runtime details') break;
+                await showExactInspection(host, reviewTitle, reviewRecord, guard, t('review.only'), locale);
+                guard();
+            }
+        } else {
+            const confirm = await showReviewAction(host, reviewTitle, review, t('common.openSettingsConfirmation'));
+            guard();
+            if (!confirm)
+                continue;
+            const saveTitle = t(stageForReview ? 'runtime.combinedStageTitle' : appliesRuntime ? 'runtime.saveTitle' : 'runtime.saveNextTitle');
+            decision = await chooseActions(saveTitle + '\n' + observation, ['Back without saving', ...(canCheck && !checkedReview ? [checkFirst] : []), saveAction]);
+            guard();
+        }
         if (!decision || decision === 'Back without saving')
             continue;
         if (decision === checkFirst && canCheck && !checkedReview) {

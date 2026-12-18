@@ -4,6 +4,7 @@ import {getKeybindings, KeybindingsManager, setKeybindings, stripTerminalSequenc
 import {entryIssues, entrySetupSummary, isCommandDraft, isPlainRequest} from '../../dist/ui/entry-guidance.js';
 import {ConversationActivity} from '../../dist/ui/conversation-activity.js';
 import {uiText} from '../../dist/ui/i18n.js';
+import {displayKeys} from '../../dist/ui/command-key.js';
 
 const idle = {state: 'IDLE', projectId: null};
 const setup = {runtime: false, bridge: false, managed: false};
@@ -55,7 +56,7 @@ test('terminal Goal status keeps its focus-owned composer action through a narro
     const activity = new ConversationActivity(() => {});
     setKeybindings(new KeybindingsManager(TUI_KEYBINDINGS, {'tui.input.submit': keys}));
     try {
-        const width = 32, submit = keys.join('/'), context = uiText('en', 'task.goal.CANCELLED');
+        const width = 32, submit = displayKeys(keys), context = uiText('en', 'task.goal.CANCELLED');
         const displayedContext = stripTerminalSequences(truncateToWidth(context, width, '…'));
         const stripSpace = value => value.replace(/\s/gu, '');
         let keyOwner = 'composer';

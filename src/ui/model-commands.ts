@@ -103,9 +103,9 @@ export function modelCommands(h: Host) {
                 guard();
                 let reference = argument;
                 if (!reference) {
-                    const catalogue = await h.accounts.models(), accounts = await h.accounts.status();
+                    const catalogue = await h.accounts.models(), accounts = await h.accounts.status(), customized = await h.accounts.customizedProviders();
                     guard();
-                    reference = await pickApplicationModel({ ...h, locale }, catalogue, { guard, title: translator(locale)('model.title'), choice, accounts }) ?? '';
+                    reference = await pickApplicationModel({ ...h, locale }, catalogue, { guard, title: translator(locale)('model.title'), choice, accounts, customized }) ?? '';
                 }
                 guard();
                 if (!reference)

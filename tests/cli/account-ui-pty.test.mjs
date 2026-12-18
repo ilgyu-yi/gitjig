@@ -52,7 +52,9 @@ test('actual TUI original API-key login/status/logout and Esc/Ctrl+D protect sec
         const reopened = await openController({ installationHome: home });
         try {
             const [conversation] = reopened.listConversations(); assert.equal(reopened.store.all('SELECT id FROM conversation_inputs').length, 0);
-            assert.equal(reopened.getConversationModelChoice(conversation.conversationId).kind, 'unbound');
+            // A completed first sign-in selects the recommended model; leaving or a refused secret changes no choice.
+            const choice = reopened.getConversationModelChoice(conversation.conversationId);
+            assert.deepEqual([choice.kind, choice.provider, choice.modelId], mode === 'success-cancel' ? ['managed', 'openai', 'gpt-6.2-sol'] : ['unbound', undefined, undefined]);
             assert.ok(!(await fs.readFile(path.join(home, 'state/controller.sqlite'))).includes(Buffer.from(secret)));
         } finally { await reopened.close(); }
     }

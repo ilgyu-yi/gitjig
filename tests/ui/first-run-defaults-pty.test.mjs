@@ -37,10 +37,11 @@ test('explicit setup applies runtime and admits original managed work despite a 
         file:executable,sha256:createHash('sha256').update(await fs.readFile(executable)).digest('hex')}},nativeAccountDirectory:account};
     await fs.writeFile(calls, '');
     const c = await openController({ installationHome: home });
-    const chosen = (await new ApplicationModels(c).list()).models.find(model => model.provider === 'openai');
+    // A first sign-in selects the provider's recommended model instead of a separate model step.
+    const chosen = (await new ApplicationModels(c).list()).models.find(model => model.provider === 'openai' && model.id === 'gpt-6.2-sol');
     assert.ok(chosen);
     await c.close();
-    await fs.writeFile(binary, '#!' + process.execPath + '\n' + `import fs from 'node:fs';const args=process.argv.slice(2);fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify(args)+'\\n');${await dockerContextInspection(config)}if(JSON.stringify(args)===JSON.stringify(['--config',${JSON.stringify(config)},'context','ls','--quiet']))process.stdout.write('owned\\n');else if(JSON.stringify(args)===JSON.stringify(['--config',${JSON.stringify(config)},'--context','owned','image','ls','--no-trunc','--format','{{json .}}']))process.stdout.write(JSON.stringify({ID:${JSON.stringify(image)},Repository:'gitjig-runtime',Tag:'prepared'})+'\\n');else if(JSON.stringify(args.slice(2))===JSON.stringify(['--context','owned','image','ls','--all','--no-trunc','--quiet','--filter','label=io.gitjig.runtime.recipe=1']))process.stdout.write(${JSON.stringify(image+'\n')});else if(JSON.stringify(args.slice(2))!==JSON.stringify(['--context','owned','image','ls','--no-trunc','--format','{{json .}}','--filter','dangling=true'])||args[0]!=='--config'||args[1]!==${JSON.stringify(config)})throw Error('Only explicit fixture metadata commands are allowed');`, { mode: 0o700 });
+    await fs.writeFile(binary, '#!' + process.execPath + '\n' + `import fs from 'node:fs';const args=process.argv.slice(2);fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify(args)+'\\n');${await dockerContextInspection(config)}if(JSON.stringify(args)===JSON.stringify(['--config',${JSON.stringify(config)},'context','ls','--quiet']))process.stdout.write('owned\\n');else if(JSON.stringify(args)===JSON.stringify(['--config',${JSON.stringify(config)},'--context','owned','image','ls','--no-trunc','--format','{{json .}}']))process.stdout.write(JSON.stringify({ID:${JSON.stringify(image)},Repository:'gitjig-runtime',Tag:'prepared'})+'\\n');else if(JSON.stringify(args.slice(2))===JSON.stringify(['--context','owned','image','ls','--all','--no-trunc','--quiet','--filter','label=io.gitjig.runtime.recipe=1']))process.stdout.write(${JSON.stringify(image+'\n')});else if(JSON.stringify(args.slice(2))===JSON.stringify(['--context','owned','version','--format','{{json .Server.Version}}']))process.stdout.write('"29.0.0"\\n');else if(JSON.stringify(args.slice(2))===JSON.stringify(['--context','owned','image','inspect','--format','{{json .Id}}',${JSON.stringify(image)}]))process.stdout.write(JSON.stringify(${JSON.stringify(image)})+'\\n');else if(JSON.stringify(args.slice(2))!==JSON.stringify(['--context','owned','image','ls','--no-trunc','--format','{{json .}}','--filter','dangling=true'])||args[0]!=='--config'||args[1]!==${JSON.stringify(config)})throw Error('Only explicit fixture metadata commands are allowed');`, { mode: 0o700 });
     const url = relative => new URL(relative, import.meta.url).href;
     const entry = await fs.realpath(process.env.GITJIG_TEST_CLI_ENTRY ?? 'dist/cli/entry.js');
     const entryModule = relative => pathToFileURL(path.resolve(path.dirname(entry), '..', relative)).href;
@@ -108,7 +109,7 @@ let drives=0;ChangeCore.prototype.drive=async function(input){if(++drives!==1)th
     };
     const enter = (wait, extra = {}) => ({ wait, send: '\r', ...extra });
     const request = 'Make the first project change';
-    await run('setup', [
+    const setupTerminal = await run('setup', [
         { wait: 'Type a question or describe', send: '/ready\r' },
         { wait: 'Next step · Connect your model account', send: 'Project · none · select/register\r' },
         enter('Project for this conversation'),
@@ -122,24 +123,10 @@ let drives=0;ChangeCore.prototype.drive=async function(input){if(++drives!==1)th
         { wait: 'Model account · Sign in', send: 'openai\r' },
         { wait: 'Login method', send: 'OpenAI API key\r' },
         { wait: 'Secret input (hidden)', send: secret + '\r' },
-        enter('Next step · Choose a model for this conversation', { assertStored: true }),
-        enter('Model for this conversation'),
-        enter('Next step · Prepare the project execution environment'),
-        enter('Runtime setup · staged'),
-        enter('Explicit Docker discovery'),
-        { wait: 'Use this Docker route for discovery?', send: 'Discover with this route\r' },
-        enter('Observed contexts'),
-        enter('Runtime setup · staged'),
-        enter('Continue to confirmation', { queries: empty }),
-        enter('Build execution image?', { queries: empty }),
-        enter('Runtime setup · staged'),
-        enter('Explicit Docker discovery'),
-        { wait: 'Use this Docker route for discovery?', send: 'Discover with this route\r' },
-        enter('Image contents are unchecked.', { queries: empty }),
-        { wait: 'Runtime setup · staged', send: 'More runtime options\r' },
-        { wait: 'Runtime setup · staged', send: 'Review and save runtime\r' },
-        enter('Review runtime setup before applying'),
-        { wait: 'Explicit runtime setup action', send: 'Save and apply runtime\r' },
+        enter('Next step · Prepare the project execution environment', { assertStored: true }),
+        // Default path: one Enter finds the sole context and recipe image and checks them; one Enter saves.
+        enter('Set up automatically (recommended)'),
+        enter('Runtime found and checked. Save it?', { queries: empty }),
         enter('Next step · Choose how to give your request', { queries: empty }),
         { wait: 'Give your request · choose a method', queries: empty, send: 'How prompts\r' },
         { wait: 'Two ways to give your request', queries: empty, send: '\x1b' },
@@ -162,6 +149,7 @@ let drives=0;ChangeCore.prototype.drive=async function(input){if(++drives!==1)th
             send: ''
         },
     ]);
+    assert.ok(setupTerminal.includes('Selected recommended model openai/gpt-6.2-sol, also saved as the default'), 'Sign-in names the model it selected');
     const saved = JSON.parse(await fs.readFile(path.join(home, 'config/startup.json'), 'utf8'));
     assert.deepEqual(saved.runtime, { dockerBinary: binary, dockerConfigDirectory: config, dockerContext: 'owned', image });
     assert.deepEqual(saved.bridge, bridge);
@@ -169,7 +157,13 @@ let drives=0;ChangeCore.prototype.drive=async function(input){if(++drives!==1)th
     const [conversation] = inspect.listConversations();
     assert.equal(conversation.projectId, 'project');
     assert.equal(inspect.getConversationModelChoice(conversation.conversationId).modelId, chosen.id);
+    const preferences = JSON.parse(await fs.readFile(path.join(home, 'config/settings.json'), 'utf8'));
+    assert.deepEqual([preferences.defaultProvider, preferences.defaultModel], ['openai', chosen.id]);
     await inspect.close();
-    assert.equal((await fs.readFile(calls, 'utf8')).trim().split('\n').length, 8);
+    // Automatic setup: discovery plus the connection/image check, all read-only Docker commands.
+    const dockerCalls = (await fs.readFile(calls, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(dockerCalls.length, 13);
+    assert.ok(dockerCalls.some(args => args.includes('version')) && dockerCalls.some(args => args.includes('inspect') && args.includes('image')), 'The automatic route checks the selected image');
+    assert.ok(dockerCalls.every(args => !['build', 'run', 'pull', 'create', 'rm', 'start'].some(verb => args.includes(verb))), 'Automatic setup issues no engine write');
     passed = true;
 });

@@ -114,7 +114,7 @@ if ! compatible_node; then
     export PATH="$node_prefix/bin:$PATH"
     compatible_node || { printf '%s\n' "$(copy 'Node/npm preparation did not produce compatible tools; inspect Homebrew output.' '준비한 Node/npm이 호환되지 않습니다. Homebrew 출력을 확인하세요.')" >&2; exit 1; }
     printf '%s\n' "$(copy "Node/npm prepared · $((SECONDS-began))s" "Node/npm 준비 완료 · $((SECONDS-began))초")"
-    printf '%s\n' "$(copy "This terminal will use $node_bin. Future terminals still need this Node bin directory on PATH: $node_prefix/bin" "이 터미널은 ${node_bin}을 사용합니다. 새 터미널의 PATH에는 이 Node 경로가 필요합니다: $node_prefix/bin")"
+    printf '%s\n' "$(copy "This terminal will use $node_bin. Future terminals still need this Node bin directory on PATH: $node_prefix/bin" "이 터미널에서 사용할 Node: $node_bin. 새 터미널의 PATH에는 이 Node 경로가 필요합니다: $node_prefix/bin")"
 fi
 export PATH="$(dirname -- "$node_bin"):$PATH"
 # Offer prerequisite provisioning while the original terminal owns password input.
@@ -123,6 +123,6 @@ if [ "$setup_runtime" -eq 1 ] && ! command -v docker >/dev/null && ! find_brew; 
     if confirm "$(copy 'No Docker client found. Prepare Homebrew for optional Colima runtime setup?' 'Docker 클라이언트를 찾지 못했습니다. 선택적 Colima 실행 환경 설정을 위해 Homebrew를 준비할까요?')"; then ensure_brew || exit 1; fi
 fi
 if find_brew; then export PATH="$(dirname -- "$brew_bin"):$PATH"; fi
-printf '%s\n' "$(copy "Starting gitjig installer with $node_bin" "${node_bin}으로 gitjig 설치기를 시작합니다")"
+printf '%s\n' "$(copy "Starting gitjig installer with $node_bin" "gitjig 설치기를 시작합니다 · Node: $node_bin")"
 if [ -n "$scratch" ]; then rm -rf -- "$scratch"; scratch=''; fi
 exec "$node_bin" "$source_dir/install.mjs" "$@"

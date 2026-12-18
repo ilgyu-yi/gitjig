@@ -4,6 +4,7 @@ import { readLocalGitProcess } from './local-git-process.js';
 import { ControllerError, type Project } from './types.js';
 import { inside } from './ownership.js';
 import { createHash } from 'node:crypto';
+import { homedir } from 'node:os';
 export interface LocalGitIndex {
     objectFormat: 'sha1' | 'sha256';
     entries: {
@@ -129,6 +130,15 @@ export async function inspectLocalGit(input: {
             throw refuse('Registered source changed during Git inspection');
     };
     await assertRoot();
+    // Message-only refinements; they never refuse a case that Git accepts.
+    const missingGitEntry = () => fs.lstat(path.join(root, '.git')).then(() => false, issue => (issue as NodeJS.ErrnoException).code === 'ENOENT');
+    // An ancestor .git means Git could not open an enclosing repository (for example dubious ownership); git init would nest one inside it.
+    const enclosingGitEntry = async () => {
+        for (let current = path.dirname(root); ; current = path.dirname(current)) {
+            if (await fs.lstat(path.join(current, '.git')).then(() => true, () => false)) return true;
+            if (path.dirname(current) === current) return false;
+        }
+    };
     const env: NodeJS.ProcessEnv = { PATH: path.dirname(binary) + ':/usr/bin:/bin', LANG: 'C', LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1' };
     const fixed = ['--no-pager', '--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-c', 'submodule.recurse=false', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0', '-c', 'log.showSignature=false', '-c', 'core.quotePath=false'];
     const run = async (args: string[]) => {
@@ -141,6 +151,10 @@ export async function inspectLocalGit(input: {
         catch (error) {
             if (error instanceof ControllerError)
                 throw error;
+            // Git itself exited unsuccessfully (not cancellation, a limit or source drift) with no .git entry here or above.
+            if (!input.signal.aborted && error instanceof Error && error.message === 'Native Git observation failed' && await missingGitEntry() && !await enclosingGitEntry())
+                throw refuse('Registered project must be the exact Git worktree root; this folder has no .git entry, so it is not a Git working tree.',
+                    'To start a repository here, run git init in this folder and retry. Bare repositories are not supported by local git; register a working tree instead.');
             throw refuse('Git inspection failed, was cancelled, exceeded its 5-second command limit or exceeded 1 MiB of output. No complete observation is available.', 'Inspect the trusted executable and repository configuration, including possible helper effects. Failure does not prove that no helper ran. Stop configuration-changing tools and retry only with stable trusted configuration.');
         }
     };
@@ -154,8 +168,16 @@ export async function inspectLocalGit(input: {
             throw refuse('Partial-clone/promisor repositories are unavailable for offline inspection.', 'Use trusted Git to obtain a complete local repository before retrying; gitjig will not fetch objects.');
     }
     const top = decode(await run(['rev-parse', '--show-toplevel'])).replace(/\n$/u, '');
-    if (top !== root)
-        throw refuse('Registered project must be the exact Git worktree root', 'Register the canonical Git worktree root explicitly; nested directories and bare repositories are not supported by local git.');
+    if (top !== root) {
+        // A repository at or above the home folder (for example dotfiles) is not the owner's project, so it is not suggested.
+        const home = await fs.realpath(homedir()).catch(() => undefined);
+        const enclosesHome = home !== undefined && path.isAbsolute(top) && inside(top, home);
+        throw await missingGitEntry()
+            ? refuse(`Registered project must be the exact Git worktree root; this folder is inside the Git working tree at ${JSON.stringify(top)}`, enclosesHome
+                ? 'That repository contains your home folder. To give this project its own repository, run git init in this folder and retry. Nested directories and bare repositories are not supported by local git.'
+                : 'Register that repository root instead. Nested directories and bare repositories are not supported by local git.')
+            : refuse('Registered project must be the exact Git worktree root', 'Register the canonical Git worktree root explicitly; nested directories and bare repositories are not supported by local git.');
+    }
     const readIndex = async (): Promise<LocalGitIndex> => {
         const objectFormat = decode(await run(['rev-parse', '--show-object-format'])).trim();
         if (objectFormat !== 'sha1' && objectFormat !== 'sha256')

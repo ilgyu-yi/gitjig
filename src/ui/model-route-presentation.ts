@@ -22,6 +22,14 @@ export function conversationModelReference(choice: ConversationModelChoice, exte
     return current ? `${current.provider}/${current.modelId}` : undefined;
 }
 
+/** Widely used direct providers lead sign-in; providers with saved credentials lead sign-out. Others keep catalogue order. */
+const leadingLoginProviders = ['anthropic', 'openai', 'google', 'openrouter'];
+export function orderAccountProviders(accounts: readonly { provider: string; stored?: unknown }[], operation: 'login' | 'logout'): string[] {
+    const lead = operation === 'logout' ? accounts.filter(account => account.stored).map(account => account.provider)
+        : leadingLoginProviders.filter(provider => accounts.some(account => account.provider === provider));
+    return [...lead, ...accounts.map(account => account.provider).filter(provider => !lead.includes(provider))];
+}
+
 export function providerLoginCommand(provider: string): string {
     return /\s/u.test(provider) ? '/login' : `/login ${provider}`;
 }

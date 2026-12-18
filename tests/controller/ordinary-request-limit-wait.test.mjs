@@ -294,9 +294,9 @@ for(const governed of [false,true])test('a nested original assignment exposes on
  const action=uiText(locale,'result.openActions');
  const options=uiText(locale,'delegated.ownerActions');
  const openCoordinator=governed?'원래 코디네이터 열기':'Open original coordinator';
- const returning={key:'Ctrl+G',confirm:'enter'};
+ const returning={key:'Ctrl+G',confirm:'Enter'};
  const step = (wait,send)=>({wait,send,assertDraft:draft,expectedSelected:top,queries});
- const steps = [step(uiText(locale,'delegated.recoveryKey',{key:'Ctrl+G',confirm:'enter'}),'\x07'),step(uiText(locale,'command.recovery'),'\r'),
+ const steps = [step(uiText(locale,'delegated.recoveryKey',{key:'Ctrl+G',confirm:'Enter'}),'\x07'),step(uiText(locale,'command.recovery'),'\r'),
   step(action,'\r'),step(options,'\r'),step(action,'\r'),
   step(options,'\x1b[B\r'),step(workTitle,'\x1b'),
   step(action,'\r'),step(openCoordinator,'\x1b[B\x1b[B\r'),

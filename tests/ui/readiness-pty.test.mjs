@@ -633,9 +633,9 @@ for (const [scope,locale] of [['unbound','en'],['unbound','ko'],['active runtime
             command.push('--docker-binary', '/usr/bin/false', '--docker-context', 'CURRENT_RUNTIME', '--image', 'sha256:' + '0'.repeat(64));
         }
         const tr = translator(locale);
-        const submit = {submit:'ctrl+t'};
+        const submit = {submit:'Ctrl+T'};
         const draftNext = locale==='ko'?'다음 단계 · 초안으로 돌아가기':'Next step · Return to your draft';
-        const draftAction = locale==='ko'?'초안으로 돌아가기 · ctrl+t로 별도 전송':'Return to draft · send separately with ctrl+t';
+        const draftAction = locale==='ko'?'초안으로 돌아가기 · Ctrl+T로 별도 전송':'Return to draft · send separately with Ctrl+T';
         const next = scope === 'unbound' ? draftNext : tr(scope === 'active runtime' ? 'request.next' : 'ready.setupNext');
         const steps = [
             {editorFocused: true, draft: '', contains: [tr('model.footer', {model: 'current', provider: 'ready-explicit'})], baseline: true,

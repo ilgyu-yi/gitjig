@@ -1492,7 +1492,10 @@ export function inspectConversationResponseFailure(s: Store, conversationId: str
     try {
         const current = s.one(`SELECT c.project,r.id AS runId,r.work AS workId,json_extract(r.data,'$.cleanup') AS cleanup,
             CASE WHEN length(CAST(json_extract(r.data,'$.ordinaryRoleBinding') AS BLOB))<=4096
-                THEN json_extract(r.data,'$.ordinaryRoleBinding') END AS binding
+                THEN json_extract(r.data,'$.ordinaryRoleBinding') END AS binding,
+            CASE WHEN json_extract(r.data,'$.conversationModelMode.kind')='application'
+                THEN json_extract(r.data,'$.conversationModelMode.choiceRevision') END AS choiceRevision,
+            json_extract(r.data,'$.createdAt') AS requestedAt
             ${settledOwnerResponseSource}
             JOIN conversation_directions d ON d.conversation=c.id AND d.revision=st.direction AND d.source=i.source
                 AND json_extract(d.data,'$.inputId')=i.id
@@ -1508,8 +1511,13 @@ export function inspectConversationResponseFailure(s: Store, conversationId: str
         if (!result || result.answer?.state === 'delivered' || result.coordinatorReport?.state === 'delivered' ||
             typeof result.failure !== 'string' || !result.failure.trim() || result.failure.length > 4096) return null;
         const mismatch = retainedBridgeProfileMismatch(s, result, current.binding);
+        // Request facts let presentation match the failure to the still-selected model choice.
+        const request = {
+            ...(Number.isSafeInteger(current.choiceRevision) ? { choiceRevision: current.choiceRevision as number } : {}),
+            ...(Number.isSafeInteger(current.requestedAt) ? { requestedAt: current.requestedAt as number } : {}),
+        };
         return { workId: current.workId as string, runId: current.runId as string, cleanup: current.cleanup as string,
-            failure: result.failure as string, ...(mismatch ? { bridgeProfileMismatch: mismatch } : {}) };
+            failure: result.failure as string, ...request, ...(mismatch ? { bridgeProfileMismatch: mismatch } : {}) };
     } catch { return null; }
 }
 

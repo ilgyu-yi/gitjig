@@ -94,3 +94,34 @@ test('unlisted saved choices remain diagnostic facts and a complete local catalo
         assert.ok(!items.some(item=>item.value==='all'));
     }},catalogue,{guard(){},title:'Model',choice,accounts:f.accounts});
 });
+
+for(const locale of ['en','ko'])for(const saved of [false,true])test(`a configured provider's recommended model leads and is marked · ${locale} · saved default ${saved}`,async t=>{
+    const f=await world(t),mark=' · '+uiText(locale,'model.recommended');let round=0,shortlist,all;
+    const catalogue={...f.catalogue,default:saved?{provider:'openai',model:'gpt-older'}:{provider:null,model:null},
+        models:[{provider:'openai',id:'gpt-older'},{provider:'openai',id:'gpt-6.2-sol'},...f.catalogue.models,{provider:'anthropic',id:'claude-opus-5-5'}]};
+    const accounts=[{provider:'openai',stored:'api_key',configured:false,methods:[],verification:'not-checked'}];
+    assert.equal(await pickApplicationModel({controller:f.controller,locale,choose:async()=>assert.fail(),chooseItems:async(_title,items)=>{
+        const models=items.filter(item=>item.value.startsWith('model:'));
+        if(++round===1){shortlist=models;return 'all';}
+        if(round===2){all=models;return 'back';}
+        assert.deepEqual(models,shortlist);return undefined;
+    }},catalogue,{guard(){},title:'Model',choice:{kind:'unbound',reason:'Choose',revision:0},accounts}),undefined);
+    const order=saved?['model:openai/gpt-older','model:openai/gpt-6.2-sol']:['model:openai/gpt-6.2-sol','model:openai/gpt-older'];
+    assert.deepEqual(shortlist.map(item=>item.value),order);
+    assert.ok(shortlist.find(item=>item.value==='model:openai/gpt-6.2-sol').label.includes(mark));
+    assert.ok(!shortlist.find(item=>item.value==='model:openai/gpt-older').label.includes(mark));
+    // Unconfigured providers keep catalogue order in the full view; their recommendation is only marked.
+    assert.deepEqual(all.slice(0,2).map(item=>item.value),order);
+    assert.equal(all.at(-1).value,'model:anthropic/claude-opus-5-5');assert.ok(all.at(-1).label.includes(mark));
+});
+
+test('a customized provider route keeps catalogue order without a recommendation mark',async t=>{
+    const f=await world(t),mark=' · '+uiText('en','model.recommended');let shortlist;
+    const catalogue={...f.catalogue,default:{provider:null,model:null},models:[{provider:'openai',id:'gpt-older'},{provider:'openai',id:'gpt-6.2-sol'},...f.catalogue.models]};
+    const accounts=[{provider:'openai',stored:'api_key',configured:false,methods:[],verification:'not-checked'}];
+    assert.equal(await pickApplicationModel({controller:f.controller,choose:async()=>assert.fail(),chooseItems:async(_title,items)=>{
+        shortlist=items.filter(item=>item.value.startsWith('model:'));return undefined;
+    }},catalogue,{guard(){},title:'Model',choice:{kind:'unbound',reason:'Choose',revision:0},accounts,customized:['openai']}),undefined);
+    assert.deepEqual(shortlist.map(item=>item.value),['model:openai/gpt-older','model:openai/gpt-6.2-sol']);
+    assert.ok(shortlist.every(item=>!item.label.includes(mark)));
+});

@@ -157,8 +157,11 @@ for (const {profile, locale, columns} of [
         ];
         const setupOptions = [text('activity.setup', {submit: 'Enter'}), text('activity.setupShort', {submit: 'Enter'})];
         const make = (draft, focused, expected, send) => screen(f.cid, draft, focused, expected, send);
+        // Both setup labels end with the kept-request note; waiting for it (not only the key name, which other hints
+        // also show) keeps the observed frame after the setup action has rendered.
+        const setupKept = text('activity.setupShort', {submit: 'Enter'}).split(' · ').at(-1);
         const composer = (draft, send) => make(draft, true, {
-            contains: [model, ...causes, draft ? 'Enter' : text('activity.setupBlocked')],
+            contains: [model, ...causes, ...(draft ? ['Enter', setupKept] : [text('activity.setupBlocked')])],
             excludes: [...redundant, ...(!bound ? [text('entrySetup.model')] : [])],
             autocomplete: false,
         }, send);
@@ -324,7 +327,7 @@ test('a cancelled unstarted Goal keeps the original draft and its own setup and 
         c.setDraft({conversationId: cid, expectedRevision: 0, text: draft});
         return {cid, goal};
     });
-    const text = (key, values) => uiText('en', key, values), submit = {submit: 'ctrl+t'};
+    const text = (key, values) => uiText('en', key, values), submit = {submit: 'Ctrl+T'};
     const setup = text('activity.setupShort', submit), send = text('activity.ready', submit);
     const recorded = text('task.goal.CANCELLED'), model = text('model.footer', {provider, model: 'owner-model'});
     const setupRoute = text('ready.requestTitle');
@@ -380,9 +383,9 @@ test('a delivered reply gives the focused ordinary follow-up its real submit key
         {sql: "SELECT COUNT(*) FROM conversation_inputs WHERE state='CONSUMED'", rows: [[n]]},
     ];
     const done = text('response.delivered');
-    const followup = text('activity.completedSend', {submit: 'ctrl+t'});
+    const followup = text('activity.completedSend', {submit: 'Ctrl+T'});
     const stages = [
-        screen(f.cid, '', true, {contains: [text('activity.ready', {submit: 'ctrl+t'})]}, paste(first) + '\x14'),
+        screen(f.cid, '', true, {contains: [text('activity.ready', {submit: 'Ctrl+T'})]}, paste(first) + '\x14'),
         screen(f.cid, '', true, {contains: [replies[0], done], excludes: [followup], queries: settled(1)}, paste(second)),
         screen(f.cid, second, true, {contains: [followup], excludes: ['Enter send'], queries: settled(1)}, '\x07'),
         screen(f.cid, second, false, {contains: [text('command.title', {key: 'Ctrl+G'}).split(' · ')[0]],
