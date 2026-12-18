@@ -2,6 +2,7 @@ import { getSelectListTheme } from '@earendil-works/pi-coding-agent';
 import { Container, Input, SelectList, Text, getKeybindings, matchesKey, sliceByColumn, visibleWidth, truncateToWidth, stripTerminalSequences, type SelectItem } from '@earendil-works/pi-tui';
 import type { ConversationView } from '../controller/interaction-types.js';
 import { uiText, type UiLocale } from './i18n.js';
+import { displayKeys } from './command-key.js';
 type Conversation = Pick<ConversationView, 'conversationId' | 'parentId' | 'label' | 'projectId' | 'state' | 'inputNeeded'>;
 type NavigationConversation = Conversation & Partial<Pick<ConversationView, 'archived' | 'deleted'>>;
 export type ConversationNavigationMode = 'select' | 'split' | 'children';
@@ -249,11 +250,11 @@ export class ConversationNavigator extends Container {
         this.selectedSummary = item?.description ?? '';
         const locale = this.locale, bindings = getKeybindings();
         this.path.setText(item ? conversationPath(this.roster, item.value, locale) : uiText(locale, 'navigation.noMatches'));
-        const select = `${bindings.getKeys('tui.select.up').join('/')} / ${bindings.getKeys('tui.select.down').join('/')} ${uiText(locale, 'common.select')}`;
-        const cancel = `${bindings.getKeys('tui.select.cancel').join('/')} ${uiText(locale, 'common.cancel')}`;
+        const select = `${displayKeys(bindings.getKeys('tui.select.up'))} / ${displayKeys(bindings.getKeys('tui.select.down'))} ${uiText(locale, 'common.select')}`;
+        const cancel = `${displayKeys(bindings.getKeys('tui.select.cancel'))} ${uiText(locale, 'common.cancel')}`;
         const actions = [select, cancel, uiText(locale, 'navigation.branches')];
         if (item && this.canOpen(item.value)) {
-            const key = bindings.getKeys('tui.select.confirm').map(key => key === 'enter' ? 'Enter' : key).join('/');
+            const key = displayKeys(bindings.getKeys('tui.select.confirm'));
             actions.splice(1, 0, uiText(locale, 'navigation.open', { key }));
         }
         const guidance = this.selectionChanged ? uiText(locale, 'navigation.selectionChanged')

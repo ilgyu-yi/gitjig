@@ -64,3 +64,37 @@ test('late configuration replacement can execute a helper; original CLI refuses 
  const result=await f.cli(['local','git','--home',f.home,'--project','p','--git-binary',driver]);assert.equal(result.code,2);assert.equal(result.stdout,'');assert.match(result.stderr,/configuration or observed status changed/);assert.match(result.stderr,/does not prove that no helper ran/);assert.equal(await fs.readFile(marker,'utf8'),'ran');
  const db=new DatabaseSync(path.join(f.home,'state/controller.sqlite'),{readOnly:true});try{assert.equal(db.prepare('SELECT COUNT(*) AS n FROM works').get().n,0);}finally{db.close();}
 });
+test('a registered folder without a .git entry names the missing repository and its recovery',async t=>{
+ const f=await fixture(t),plain=path.join(f.root,'plain');await fs.mkdir(plain);
+ assert.equal((await f.cli(['project','register','--home',f.home,'--id','plain','--root',plain])).code,0);
+ const refused=await f.cli(['local','git','--home',f.home,'--project','plain','--git-binary',git]);assert.equal(refused.code,2);
+ const error=JSON.parse(refused.stderr);assert.equal(error.error,'LOCAL_GIT_UNAVAILABLE');
+ assert.match(error.message,/exact Git worktree root; this folder has no \.git entry/);assert.match(error.recovery,/git init/);
+ assert.deepEqual(await fs.readdir(plain),[],'The refusal creates no repository');
+});
+test('a nested folder names its containing repository root instead of suggesting git init',async t=>{
+ const f=await fixture(t),nested=path.join(f.source,'nested');await fs.mkdir(nested);await fs.writeFile(path.join(nested,'keep.txt'),'kept');
+ assert.equal((await f.cli(['project','register','--home',f.home,'--id','nested','--root',nested])).code,0);
+ const refused=await f.cli(['local','git','--home',f.home,'--project','nested','--git-binary',git]);assert.equal(refused.code,2);
+ const error=JSON.parse(refused.stderr);assert.equal(error.error,'LOCAL_GIT_UNAVAILABLE');
+ assert.ok(error.message.includes('inside the Git working tree at '+JSON.stringify(await fs.realpath(f.source))),error.message);
+ assert.match(error.recovery,/Register that repository root/);assert.doesNotMatch(error.recovery,/git init/);
+});
+test('a folder below a repository Git cannot open keeps the generic refusal instead of suggesting git init',async t=>{
+ const f=await fixture(t),outer=path.join(f.root,'outer'),inner=path.join(outer,'inner');await fs.mkdir(inner,{recursive:true});
+ await fs.writeFile(path.join(outer,'.git'),'gitdir: '+path.join(f.root,'missing-git-dir')+'\n');
+ assert.equal((await f.cli(['project','register','--home',f.home,'--id','inner','--root',inner])).code,0);
+ const refused=await f.cli(['local','git','--home',f.home,'--project','inner','--git-binary',git]);assert.equal(refused.code,2);
+ const error=JSON.parse(refused.stderr);assert.equal(error.error,'LOCAL_GIT_UNAVAILABLE');
+ assert.match(error.message,/Git inspection failed/);assert.doesNotMatch(error.recovery,/git init/);
+ assert.deepEqual(await fs.readdir(inner),[],'The refusal creates no repository');
+});
+test('a folder inside a repository that contains the home folder suggests git init, not registering that repository',async t=>{
+ const f=await fixture(t),dotHome=path.join(f.root,'dot-home'),project=path.join(dotHome,'projects','app');await fs.mkdir(project,{recursive:true});
+ await execute(git,['init','-q',dotHome],{env:{...process.env,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'}});
+ assert.equal((await f.cli(['project','register','--home',f.home,'--id','app','--root',project])).code,0);
+ const refused=await f.cli(['local','git','--home',f.home,'--project','app','--git-binary',git],{HOME:dotHome});assert.equal(refused.code,2);
+ const error=JSON.parse(refused.stderr);assert.equal(error.error,'LOCAL_GIT_UNAVAILABLE');
+ assert.match(error.message,/inside the Git working tree/);assert.match(error.recovery,/contains your home folder/);assert.match(error.recovery,/git init/);
+ assert.doesNotMatch(error.recovery,/Register that repository root/);assert.deepEqual(await fs.readdir(project),[]);
+});

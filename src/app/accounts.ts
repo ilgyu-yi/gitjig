@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { unlinkSync, constants, openSync, writeFileSync, fsyncSync, closeSync, lstatSync } from 'node:fs';
+import { unlinkSync, constants, openSync, writeFileSync, fsyncSync, closeSync, lstatSync, statSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { ModelRuntime, CredentialSynchronizationError } from '@earendil-works/pi-coding-agent';
 import { InMemoryModelsStore, type AuthInteraction, type AuthType } from '@earendil-works/pi-ai';
@@ -12,6 +12,7 @@ import { ownSelectedProvider } from '../pi/selected-provider.js';
 import { advanceSourceEpoch } from './source-generations.js';
 import { admitCredentials, admitModelConfiguration, isObject, literalValue, configuredCredentialType, metadataCredentials } from './model-config.js';
 import { ApplicationModels } from './models.js';
+import { recommendedModel } from '../pi/recommended-models.js';
 export interface AccountView {
     provider: string;
     methods: {
@@ -144,6 +145,15 @@ export class ApplicationAccounts {
         const inputs = this.inputs();
         return Object.fromEntries([...new Set(providers)].map(provider => [provider, configuredCredentialType(inputs.config, inputs.credentials, provider) !== undefined]));
     }
+    /** Latest change to saved credentials or provider keys, used only to tell whether sign-in happened after an observed refusal.
+     * File-level, so any provider's sign-in or a token refresh also counts; that only withholds a reconnect recommendation. */
+    credentialsModifiedAt(): number | undefined {
+        this.assertOwner();
+        const times = ['auth.json', 'models.json'].flatMap(name => {
+            try { return [statSync(join(this.directory, name)).mtimeMs]; } catch { return []; }
+        });
+        return times.length ? Math.max(...times) : undefined;
+    }
     status(): Promise<AccountView[]> {
         return this.serial(async () => {
             const inputs = this.inputs(), runtime = await this.catalogue();
@@ -171,6 +181,56 @@ export class ApplicationAccounts {
             manager.setDefaultModelAndProvider(provider, model);
             await this.settings.flush(manager);
             return { savedScope: 'application', provider, model, activeExecutionChanged: false };
+        }, true);
+    }
+    /** Providers that model configuration customizes; their built-in recommendation may not be served there. */
+    customizedProviders() {
+        return this.serial(async () => {
+            const { config } = this.inputs();
+            return isObject(config.providers) ? Object.keys(config.providers) : [];
+        });
+    }
+    /** A first sign-in's model: Pi recommends one for the provider, the application catalogue lists it,
+     * model configuration does not customize that provider, and no application or project default is
+     * saved, including an invalid saved value. Otherwise existing defaults and custom routes decide. */
+    recommendedSignInModel(provider: string, projectId?: string) {
+        return this.serial(async () => this.firstSignInModel(provider, this.inputs().config, projectId));
+    }
+    private async firstSignInModel(provider: string, config: Record<string, unknown>, projectId?: string) {
+        const modelId = recommendedModel(provider);
+        if (!modelId || isObject(config.providers) && Object.hasOwn(config.providers, provider))
+            return undefined;
+        const saved = readObject(join(this.settings.directory, 'settings.json'), true);
+        if (Object.hasOwn(saved, 'defaultProvider') || Object.hasOwn(saved, 'defaultModel'))
+            return undefined;
+        const preferences = this.settings.manager(projectId);
+        if (preferences.getDefaultProvider() !== undefined || preferences.getDefaultModel() !== undefined)
+            return undefined;
+        const { models } = await new ApplicationModels(this.controller).list();
+        return models.some(model => model.provider === provider && model.id === modelId) ? modelId : undefined;
+    }
+    /** After an interactive sign-in selected the first sign-in model: save it as the application
+     * default under the exact preference-byte guard, unless a default appeared meanwhile. */
+    adoptRecommendedDefault(provider: string, validate?: () => void, projectId?: string) {
+        return this.serial(async () => {
+            this.controller.assertApplicationMutationAllowed();
+            const config = this.inputs().config;
+            validate?.();
+            const edit = this.settings.prepareEdit(), modelId = await this.firstSignInModel(provider, config, projectId);
+            if (!modelId)
+                return undefined;
+            const models = new ApplicationModels(this.controller);
+            const choice = await models.choice(provider, modelId), sourceCurrent = await models.prepareChoiceGuard(choice);
+            const assertCurrent = () => {
+                sourceCurrent();
+                edit.assertCurrent();
+                validate?.();
+            };
+            const manager = this.settings.manager(undefined, assertCurrent);
+            assertCurrent();
+            manager.setDefaultModelAndProvider(provider, modelId);
+            await this.settings.flush(manager);
+            return { provider, model: modelId };
         }, true);
     }
     setScope(patterns: string[], validate?: () => void) {

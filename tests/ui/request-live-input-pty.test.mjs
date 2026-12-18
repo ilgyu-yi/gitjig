@@ -98,13 +98,13 @@ Interactions.prototype.deliverNotices = async function(conversationId) {
 `);
     const observation=path.join(root,'current'),output=path.join(root,'terminal'),config=path.join(root,'config.json');
     const copy=locale==='ko'?{waiting:'모델 응답 기다리는 중',writing:'응답 작성 중',cancelled:'요청 준비 취소됨',stopping:'요청 중단 중',finishing:'응답 결과 정리 중',complete:'응답 완료',hint:'Enter 현재 응답에 추가'}:
-        {waiting:'Waiting for model response',writing:'Writing response',cancelled:'Request preparation cancelled',stopping:'Stopping request',finishing:'Finalizing response',complete:'Response complete',hint:'ctrl+t add to current response'};
+        {waiting:'Waiting for model response',writing:'Writing response',cancelled:'Request preparation cancelled',stopping:'Stopping request',finishing:'Finalizing response',complete:'Response complete',hint:'Ctrl+T add to current response'};
     const prepare=uiText(locale,'input.concurrentStage',{stage:uiText(locale,postReceipt?'input.stage.routing':'input.stage.context')});
     const cancelling=uiText(locale,'input.concurrentStage',{stage:uiText(locale,postReceipt?'input.stoppingReceived':'input.cancelling')});
     const responseInterrupt=uiText(locale,'activity.interrupt').replace(/^ · /u,'');
     const sendInterrupt=uiText(locale,postReceipt?'footer.stopReceivedSend':'footer.cancelSend');
     const closeSuggestions=uiText(locale,'footer.closeSuggestions',{key:'Esc'});
-    const submitKey=locale==='en'?'ctrl+t':'Enter';
+    const submitKey=locale==='en'?'Ctrl+T':'Enter';
     const retainInput=uiText(locale,'footer.retainInput',{submit:submitKey});
     const queueInput=uiText(locale,'footer.queueInput',{submit:submitKey}).split(' · ')[0];
     const absent=[copy.stopping,responseInterrupt,uiText(locale,'footer.interrupt')];
@@ -123,7 +123,7 @@ Interactions.prototype.deliverNotices = async function(conversationId) {
         command:[process.execPath,...moduleGuard,'--import',guard,'--import',path.resolve('tests/ui/inspection-pty-observer.mjs'),cli,'conversation','ui','--home',home,'--conversation',view.conversationId],
         env:{...process.env,HOME:root,GITJIG_HOME:home,LANG:locale==='ko'?'ko_KR.UTF-8':'en_US.UTF-8',LC_ALL:locale==='ko'?'ko_KR.UTF-8':'en_US.UTF-8',TERM:'xterm-256color',NODE_OPTIONS:'',NODE_PATH:'',GITJIG_RESULT_OBSERVATION:observation},
         steps:[
-            step('',[locale==='en'?'Ready · ctrl+t send':'입력 대기 · Enter 전송'],'Original live request'+submit),
+            step('',[locale==='en'?'Ready · Ctrl+T send':'입력 대기 · Enter 전송'],'Original live request'+submit),
             step('',[copy.waiting],'',{waitFiles:[{path:providerEntered}],releaseFile:firstOutput}),
             ...retainAtSettlement?settledSteps:[
             step('',[copy.writing,copy.hint,'Alt+Enter'],'/',{baseline:true}),

@@ -24,6 +24,7 @@ import { InspectionDetails } from './inspection-details.js';
 import type { ReviewPageHost } from './exact-review.js';
 import { readinessCommands } from './readiness-commands.js';
 import { acceptsDialogKeyEvent, hostFunctionKey, matchesHostKey } from './command-input.js';
+import { orderAccountProviders } from './model-route-presentation.js';
 import { productInput } from './product-input.js';
 import { conversationStartupFailure, failurePresentation, ordinaryResponseFailure, type FailurePresentation } from './failure-details.js';
 import { isProjectChangeHold, ProjectChangeHeld, projectCommands } from './project-commands.js';
@@ -49,7 +50,7 @@ import { createNativeScreen, NativeTerminal } from './native-screen.js';
 import { NativeDialogs } from './native-dialogs.js';
 import { ConversationNavigator, compactConversationPath, conversationRelations, isNavigationTarget, type ConversationNavigationMode } from './conversation-navigator.js';
 import { CommandMenu } from './command-menu.js';
-import { commandKeyLabel, defaultCommandKey, isCommandKey, type CommandKey, type ConversationCommand } from './command-key.js';
+import { commandKeyLabel, defaultCommandKey, displayKeys, isCommandKey, type CommandKey, type ConversationCommand } from './command-key.js';
 import { commandInputNotice, HostCommandInputError, settleHostCommands, HostCommands, type HostCommand, type HostCommandExecutor, type HostCommandContext, type HostCommandOutcome } from './host-commands.js';
 import { AccountDialog } from './account-dialog.js';
 import { reviewAccountSetupHold } from './account-setup-hold.js';
@@ -70,6 +71,8 @@ export interface StartConversationUIOptions {
     models?: import('../app/models.js').ApplicationModels;
     conversationId: string;
     restoreView?: boolean;
+    /** The saved runtime was not applied because its Docker path no longer exists. */
+    runtimeRouteVanished?: boolean;
     onReset?: (handoff: ResetHandoff, locale: UiLocale, conversation: string) => void;
     commandKey?: CommandKey;
     signal?: AbortSignal;
@@ -242,6 +245,12 @@ export async function startConversationUI(options: StartConversationUIOptions): 
     const label = (view: ConversationView) => 'label' in view && typeof view.label === 'string' ? view.label : 'Conversation';
     const hostLanguage = hostUiLanguage();
     const localeFor = (id: string) => resolveUiLanguage(controller.getConversationLanguage(id).replyLanguage, hostLanguage).locale;
+    const managedProvider = (id: string, choiceRevision?: number) => {
+        try {
+            const choice = controller.getConversationModelChoice(id);
+            return choice.kind === 'managed' && (choiceRevision === undefined || choice.revision === choiceRevision) ? choice.provider : undefined;
+        } catch { return undefined; } // Presentation keeps the diagnostic without an account route.
+    };
     const initialView = controller.inspectConversation(options.conversationId);
     if (initialView.deleted || initialView.archived)
         throw Error('Restore an archived conversation or choose a nondeleted conversation before UI entry');
@@ -513,9 +522,11 @@ export async function startConversationUI(options: StartConversationUIOptions): 
             waitReviewUnavailable: recorded?.waitReviewUnavailable};
     };
     const initiallyRetained = initialView.state === 'IDLE' && !!controller.inspectConversationInputStatus(initialView.conversationId);
-    let noticeMessage = !initiallyRetained && guidance(initialView, !!initialView.workId && !!controller.inspectChangeActivity(initialView.workId)).some(issue => issue.kind === 'setup')
+    let noticeMessage = options.runtimeRouteVanished ? uiText(localeFor(initialView.conversationId), 'pane.runtimeRouteVanished') :
+        !initiallyRetained && guidance(initialView, !!initialView.workId && !!controller.inspectChangeActivity(initialView.workId)).some(issue => issue.kind === 'setup')
         ? uiText(localeFor(initialView.conversationId), 'pane.firstRun') : '';
-    let noticeRevision = 0, wrapNotice = false;
+    // The vanished-path notice names its repair route, so it wraps rather than losing that route on a narrow terminal.
+    let noticeRevision = 0, wrapNotice = !!options.runtimeRouteVanished;
     const setNotice = (message: string, wrap = false) => { noticeMessage = message; wrapNotice = wrap; noticeRevision++; render(); };
     let selected = options.conversationId, second: string | null = null, closing = false, sequence = 0, terminalStarted = false;
     let delegatedInputVisit: { child: string; parent: string; parentProject: ConversationView['projectId'] } | undefined;
@@ -895,7 +906,9 @@ export async function startConversationUI(options: StartConversationUIOptions): 
                     setResponseFailure(cache, conversationStartupFailure(retained.value, locale));
                     break;
                 case 'response-failure':
-                    setResponseFailure(cache, ordinaryResponseFailure(retained.value, locale, bridgeRecoveryAvailable));
+                    // The failed request recorded its model choice revision; sign-in is offered only while that choice is selected.
+                    setResponseFailure(cache, ordinaryResponseFailure(retained.value, locale, bridgeRecoveryAvailable,
+                        retained.value.choiceRevision === undefined ? undefined : managedProvider(view.conversationId, retained.value.choiceRevision)));
                     break;
                 case 'interruption':
                     cache.responseStatus = { ...retained.value, generation: view.generation };
@@ -1182,7 +1195,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
                 stoppedWait: recovery.stoppedWait,
                 continuationBlocked: recovery.continuationFailure ? 'parent' :
                     recovery.descendantContinuations?.length && !recovery.stoppedWait?.cleanupUnconfirmed ? 'delegated' : undefined,
-                confirm: getKeybindings().getKeys('tui.select.confirm').join('/') } : undefined));
+                confirm: displayKeys(getKeybindings().getKeys('tui.select.confirm')) } : undefined));
         cache.pane.status.setText([heading, ...(view.parentId || !simpleEntry && !quietHeading ? [chrome('secondary', compactConversationPath(roster, view.conversationId, paneWidth(), paneLocale))] : []), ...relations,
             ...task.lines.filter(text => text !== activityLabel).map(text => chrome(task.attention ? 'attention' : 'context', truncateToWidth(text, paneWidth(), '…'))),
             ...(cache.manualStatus ? [chrome(cache.manualPending ? 'attention' : 'context', cache.manualStatus)] : []),
@@ -1309,7 +1322,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
                     keyOwner === 'composer' && primary.roleFeedbackEntry ? uiText(locale, 'footer.roleFeedback', { submit: submitKeyLabel() }) : uiText(locale, 'footer.setup'),
                 uiText(locale, 'footer.commands', { key: keyLabel }),
                 ...(delegatedInputReturn() ? [uiText(locale, 'delegated.inputReturnKey', {
-                    key: keyLabel, confirm: getKeybindings().getKeys('tui.select.confirm').join('/'),
+                    key: keyLabel, confirm: displayKeys(getKeybindings().getKeys('tui.select.confirm')),
                 })] : []),
                 ...(available.some(view => view.conversationId === selectedView.parentId) ? [uiText(locale, 'footer.parent')] : []),
                 ...(available.some(view => view.parentId === selected) ? [uiText(locale, 'footer.child')] : []),
@@ -1496,7 +1509,18 @@ export async function startConversationUI(options: StartConversationUIOptions): 
             } else if (startup && result.conversationId === cache.pane.conversationId &&
                 startup.workId === workId && startup.runId === runId) {
                 setResponseFailure(cache, conversationStartupFailure(startup, localeFor(cache.pane.conversationId)));
-            } else setResponseFailure(cache, ordinaryResponseFailure(result, localeFor(cache.pane.conversationId), bridgeRecoveryAvailable));
+            } else {
+                // Bind the account route to the choice the failed request used when its record names it.
+                // A recorded run without an application choice (an explicit model) has no account route; an unavailable record
+                // keeps the current choice, which cannot change while the failed run held the conversation.
+                let provider: string | undefined;
+                try {
+                    const retained = controller.inspectConversationResponseFailure(cache.pane.conversationId);
+                    provider = retained?.runId !== runId ? managedProvider(cache.pane.conversationId)
+                        : retained.choiceRevision === undefined ? undefined : managedProvider(cache.pane.conversationId, retained.choiceRevision);
+                } catch { provider = managedProvider(cache.pane.conversationId); }
+                setResponseFailure(cache, ordinaryResponseFailure(result, localeFor(cache.pane.conversationId), bridgeRecoveryAvailable, provider));
+            }
         } else if (result.status === 'delivered' && hasCleanCleanup(result.cleanup) && retriedFailure &&
             result.conversationId === cache.pane.conversationId && result.workId === retriedFailure.workId &&
             result.runId !== retriedFailure.runId && cache.errorRevision === retriedFailure.revision && failureIsActive(cache)) {
@@ -2439,7 +2463,8 @@ export async function startConversationUI(options: StartConversationUIOptions): 
     };
     const captureAccountSource = (target = selected, context?: HostCommandContext) => {
         const source = controller.inspectConversation(target), languageRevision = controller.getConversationLanguage(target).revision,
-            modelRevision = controller.getConversationModelChoice(target).revision, locale = localeFor(target);
+            locale = localeFor(target);
+        let modelRevision = controller.getConversationModelChoice(target).revision;
         const current = () => {
             if (closing || selected !== target) return false;
             const now = controller.inspectConversation(target);
@@ -2447,7 +2472,36 @@ export async function startConversationUI(options: StartConversationUIOptions): 
                 controller.getConversationLanguage(target).revision === languageRevision && controller.getConversationModelChoice(target).revision === modelRevision &&
                 (!context?.goalSetupCurrent || context.goalSetupCurrent());
         };
-        return {current,locale,guard:()=>{if(!current())throw Error(uiText(locale,'account.sourceChanged'));}};
+        return {current,locale,guard:()=>{if(!current())throw Error(uiText(locale,'account.sourceChanged'));},
+            /** Follow this command's own model selection; any other change still ends the source. */
+            adopt:(revision:number)=>{modelRevision=revision;}};
+    };
+    /** After a committed sign-in with no saved default: an unselected current conversation takes the
+     * provider's first sign-in model, then saves it as the application default. A refusal keeps the sign-in. */
+    const adoptRecommendedModel = async (provider: string, target: string, scope: ReturnType<typeof captureAccountSource>) => {
+        const choice = controller.getConversationModelChoice(target);
+        if (model || !options.models || !applicationAccounts || choice.kind !== 'unbound' || !scope.current())
+            return undefined;
+        let modelId: string | undefined, projectId: string | undefined;
+        try {
+            const view = controller.inspectConversation(target);
+            projectId = view.projectId ?? undefined;
+            modelId = await applicationAccounts.recommendedSignInModel(provider, projectId);
+            scope.guard();
+            if (!modelId)
+                return undefined;
+            const receipt = await options.models.select({ conversationId: target, expectedGeneration: view.generation,
+                expectedRevision: choice.revision, provider, modelId }, scope.guard);
+            if (controller.getConversationModelChoice(target).revision !== receipt.revision)
+                return undefined;
+            scope.adopt(receipt.revision);
+        }
+        catch {
+            return undefined;
+        }
+        // The conversation choice stands even if the separate default save is refused.
+        const savedDefault = await applicationAccounts.adoptRecommendedDefault(provider, scope.guard, projectId).then(saved => !!saved, () => false);
+        return { reference: provider + '/' + modelId, savedDefault };
     };
     const accountCommand = async (operation: 'login' | 'logout', argument: string, context?: HostCommandContext): Promise<'completed' | 'cancelled'> => {
         if (!applicationAccounts)
@@ -2462,7 +2516,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
         if (await reviewHold()) return 'cancelled';
         const accounts = await applicationAccounts.status();
         assertAccountSource();
-        const provider = words[0] || await chooseHost(uiText(authLocale, 'account.title', { operation: uiText(authLocale, `account.${operation}`) }), accounts.filter(account => operation === 'logout' || account.methods.length).map(account => account.provider));
+        const provider = words[0] || await chooseHost(uiText(authLocale, 'account.title', { operation: uiText(authLocale, `account.${operation}`) }), orderAccountProviders(accounts.filter(account => operation === 'logout' || account.methods.length), operation));
         assertAccountSource();
         if (!provider)
             return 'cancelled';
@@ -2493,11 +2547,14 @@ export async function startConversationUI(options: StartConversationUIOptions): 
         try {
             const result = operation === 'login' ? await applicationAccounts.login(provider, method!, dialog.interaction) : await applicationAccounts.logout(provider, dialog.signal);
             if (!scope.current()) return 'completed';
-            setNotice([
+            const adopted = operation === 'login' ? await adoptRecommendedModel(provider, target, scope) : undefined;
+            if (!scope.current()) return 'completed';
+            setNotice([[
                 uiText(authLocale, operation === 'login' ? 'account.signInSaved' : 'account.signInRemoved', {provider}),
                 ...(result.account.configured ? [uiText(authLocale,'account.configurationRemains')] : []),
                 ...(!result.synchronized ? [uiText(authLocale,'account.synchronizationUnavailable')] : []),
-            ].join(' · '));
+            ].join(' · '), ...(adopted ? [uiText(authLocale, adopted.savedDefault ? 'account.recommendedModelDefault' : 'account.recommendedModel',
+                {model: adopted.reference})] : [])].join('\n'), !!adopted);
             return 'completed';
         }
         catch (error) {
@@ -2529,7 +2586,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
             return undefined;
         return new Promise(resolve => {
             const complete = (value?: string) => { hostDialog = undefined; hostDialogCancel = undefined; component.dispose(); render(); resolve(value); };
-            const component = productInput(title, value, value => complete(value), () => complete(), screen, description, pasteIssue);
+            const component = productInput(title, value, value => complete(value), () => complete(), screen, description, pasteIssue, localeFor(selected));
             hostDialog = component;
             hostDialogCancel = () => complete();
             render();
@@ -2571,7 +2628,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
                     const component = new TreeSelectorComponent(history.sessionManager.getTree(), history.sessionManager.getLeafId(), terminal.rows, entryId => complete(entryId), () => complete());
                     hostDialog = component;
                     hostDialogCancel = () => complete();
-                    setNotice(uiText(localeFor(target), 'interaction.forkGuide', { confirm: getKeybindings().getKeys('tui.select.confirm').join('/'), cancel: getKeybindings().getKeys('tui.select.cancel').join('/') }));
+                    setNotice(uiText(localeFor(target), 'interaction.forkGuide', { confirm: displayKeys(getKeybindings().getKeys('tui.select.confirm')), cancel: displayKeys(getKeybindings().getKeys('tui.select.cancel')) }));
                     guidanceRevision = noticeRevision;
                 }),
             }, kind, target);
@@ -2804,6 +2861,10 @@ export async function startConversationUI(options: StartConversationUIOptions): 
         ...readinessCommands({ controller, reviewInput, localRequest: localRequestStatus, restartArguments: options.restartArguments, hostLanguage, chooseItems: chooseHost, ...externalModel, ...(applicationAccounts ? { accounts: applicationAccounts } : {}), ...(options.models ? { models: options.models } : {}),
             isCurrent: target => !closing && selected === target, choose: chooseHost, show: showInspection, notice: setNotice, execute: executeSelectedCommand }),
         ...errorCommands({ controller, commandKeyLabel: keyLabel, isCurrent: target => !closing && selected === target,
+            ...applicationAccounts ? { renewableSignIn: async (provider: string) => {
+                const account = (await applicationAccounts.status()).find(entry => entry.provider === provider);
+                return !!account?.stored && account.methods.length > 0;
+            } } : {},
             assertAvailable: () => { if (hostDialog || closing || switchPending)
                 throw Error('Finish the current dialog before opening error details'); },
             failure: target => views.get(target)?.failure ?? null,
@@ -3119,7 +3180,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
                 : recovery.continuationFailure ? uiText(localeFor(selected), 'delegated.continuationReview')
                 : recovery.descendantContinuations?.length && !recovery.stoppedWait?.cleanupUnconfirmed ? uiText(localeFor(selected), 'delegated.nestedContinuationReview')
                 : recovery.record ? uiText(localeFor(selected), recovery.planningQuestion ? 'delegated.planningQuestionReview' : 'command.recovery') + ' · #' + recovery.record.assignmentId.slice(0, 8)
-                : uiText(localeFor(selected), 'delegated.resultsTitle') : undefined);
+                : uiText(localeFor(selected), 'delegated.resultsTitle') : undefined, () => terminal.rows);
         hostDialogCancel = () => complete();
         render();
     };
@@ -3206,6 +3267,14 @@ export async function startConversationUI(options: StartConversationUIOptions): 
             if (functionKey?.key === 'f4') {
                 void runHostInteraction(() => toggleSplit(), uiText(localeFor(selected), 'command.s')).catch(error => report(cache, error));
                 return { consume: true };
+            }
+            // Ctrl+C keeps its native copy binding; an empty editor has nothing to copy, so explain how to leave.
+            if (press && matchesHostKey(data, 'ctrl+c') && !screen.hasOverlay() && screen.getFocusedComponent() === cache.pane.editor &&
+                !cache.pane.editor.isShowingAutocomplete() && cache.pane.editor.getText().length === 0) {
+                const leaveHint = uiText(localeFor(selected), 'interaction.leaveHint', { key: keyLabel });
+                // Replace only the hint itself or first-run guidance (still reachable through /ready); other notices stay.
+                if (!noticeMessage || noticeMessage === leaveHint || noticeMessage === uiText(localeFor(selected), 'pane.firstRun')) setNotice(leaveHint);
+                return undefined;
             }
             const followUp = matchesKey(data, 'alt+enter');
             if (followUp || submitKey || completionKey) {

@@ -32,7 +32,7 @@ for (const locale of ['en','ko']) test('fresh runtime defaults use trusted launc
  await editRuntimeFields({locale,guard(){},notice(){},choose:async()=>assert.fail('Expected typed choices'),
   chooseItems:async(title,rows)=>{
    const choices=rows.map(row=>row.value);menus++;
-   if(menus===1){assert.deepEqual(choices,['Choose Docker context','More runtime options','Cancel']);assert.ok(title.includes(uiText(locale,'runtime.defaultsSuggested')));return 'More runtime options';}
+   if(menus===1){assert.deepEqual(choices,['Automatic runtime setup','More runtime options','Cancel']);assert.ok(title.includes(uiText(locale,'runtime.defaultsSuggested')));return 'More runtime options';}
    if(menus===2){assert.ok(choices.includes('Edit runtime fields'));return 'Edit runtime fields';}
    if(menus===3)return 'Back to recommended setup';
    assert.equal(menus,4);assert.deepEqual(choices,['Interactive runtime installer','More runtime options','Cancel']);
@@ -314,4 +314,121 @@ for(const locale of ['en','ko'])test('setup inspection labels a saved runtime re
  await (await f.startup.prepareRuntimeEdit()).save(runtime);await f.startup.save({version:1,runtime:{...runtime,dockerContext:'pending'}});let shown;
  const registry=new HostCommands(configurationCommands({isCurrent:()=>true,controller:f.c,models:f.models,accounts:f.accounts,settings:f.settings,uiLocale:()=>locale,choose:async()=>undefined,show:async(title,text)=>{shown={title,text};},apply(){},assertPresentationChange(){},commandKey:'Ctrl+G'}));
  await registry.execute('/setup inspect',f.conversation.conversationId);assert.match(shown.text.split('\n')[0],locale==='en'?/^Runtime · .*available to review and apply/:/^실행 환경 · .*검토 및 적용 가능/);assert.ok(shown.text.includes('active'));assert.ok(shown.text.includes('pending'));assert.equal(f.c.options.runtimeProfile.dockerContext,'active');assert.equal(f.c.store.one('SELECT COUNT(*) n FROM runs').n,0);
+});
+
+function automaticEdit(prepared,{contexts,images,recipe,built,found}){
+ const calls={discovered:[],checks:0,builds:0};
+ return {calls,edit:{...prepared,
+  suggestPaths:async()=>found,
+  discoveryRouteInputs:async(kind,draft)=>({dockerBinary:draft.dockerBinary,dockerConfigDirectory:draft.dockerConfigDirectory,...kind==='images'?{dockerContext:draft.dockerContext}:{}}),
+  discover:async(kind,input)=>{calls.discovered.push(kind);return kind==='contexts'?{kind,...input,candidates:contexts,labels:contexts,recipeImages:[]}
+   :{kind,...input,candidates:images,labels:images.map(id=>'ref:'+id.slice(7,12)),recipeImages:recipe};},
+  runtimeRouteInputs:async route=>({...route}),
+  buildImage:async input=>{calls.builds++;return {...input,image:built};},
+  checkRuntimeInputs:async staged=>({...staged}),
+  checkRuntime:async(_input,_guard,_signal,_output,checked)=>{calls.checks++;checked(async()=>{});}}};
+}
+function automaticHost(locale,menus,extra={}){
+ return {locale,guard(){},notice(){},choose:async()=>assert.fail('Expected typed choices'),
+  chooseItems:async(title,rows)=>{menus.push({title,values:rows.map(row=>row.value)});return rows[0].value;},
+  input:async()=>assert.fail('Automatic setup asked for a field'),show:async()=>assert.fail('Automatic setup opened a review page'),
+  runPreparation:async(_title,task)=>task(new AbortController().signal,()=>{}),...extra};
+}
+for (const locale of ['en','ko']) test('automatic runtime setup checks the sole named context and recipe image, then saves from one summary · '+locale,async t=>{
+ const f=await world(t),config=path.join(f.root,'docker'),menus=[],other='sha256:'+'1'.repeat(64);
+ const {calls,edit}=automaticEdit(await f.startup.prepareRuntimeEdit(),{contexts:['default','owned'],images:[other,image],recipe:[image],found:{dockerBinary:'/usr/bin/false',dockerConfigDirectory:config}});
+ edit.buildImage=async()=>assert.fail('A recipe image needs no build');
+ assert.equal(await editRuntimeFields(automaticHost(locale,menus),edit),'completed');
+ assert.deepEqual(calls.discovered,['contexts','images']);assert.equal(calls.checks,1);assert.equal(menus.length,2,'Only the entry and the save summary ask');
+ assert.equal(menus[0].values[0],'Automatic runtime setup');
+ assert.match(menus[1].values[0],/^Save /);assert.deepEqual(menus[1].values.slice(1),['Inspect runtime details','Back without saving']);
+ assert.ok(menus[1].title.startsWith(uiText(locale,'runtime.autoSummaryTitle')));assert.ok(menus[1].title.includes(image)&&menus[1].title.includes('owned'));
+ const saved=(await f.startup.inspect()).saved.runtime;assert.equal(saved.dockerContext,'owned');assert.equal(saved.image,image);assert.equal(saved.dockerBinary,'/usr/bin/false');
+ assert.equal(f.c.store.one('SELECT COUNT(*) n FROM runs').n,0);
+});
+test('automatic runtime setup builds by default when no recipe image exists and shows the route first',async t=>{
+ const f=await world(t),config=path.join(f.root,'docker'),menus=[],built='sha256:'+'2'.repeat(64);
+ const {calls,edit}=automaticEdit(await f.startup.prepareRuntimeEdit(),{contexts:['owned'],images:[],recipe:[],built,found:{dockerBinary:'/usr/bin/false',dockerConfigDirectory:config}});
+ assert.equal(await editRuntimeFields(automaticHost('en',menus),edit),'completed');
+ assert.deepEqual(menus[1].values,['Build execution image','Back to runtime setup']);
+ for(const part of ['/usr/bin/false','owned',config,uiText('en','runtime.standardRecipe')])assert.ok(menus[1].title.includes(part),part);
+ assert.equal(calls.builds,1);assert.equal(calls.checks,1);assert.equal((await f.startup.inspect()).saved.runtime.image,built);
+});
+test('automatic runtime setup asks among several recipe images and returns without saving on Back',async t=>{
+ const f=await world(t),config=path.join(f.root,'docker'),menus=[],second='sha256:'+'3'.repeat(64);
+ const {calls,edit}=automaticEdit(await f.startup.prepareRuntimeEdit(),{contexts:['owned'],images:[image,second],recipe:[image,second],found:{dockerBinary:'/usr/bin/false',dockerConfigDirectory:config}});
+ const answers=['Automatic runtime setup',second,'Back without saving','Review and save runtime',undefined],reviews=[];
+ assert.equal(await editRuntimeFields(automaticHost('en',menus,{chooseItems:async(title,rows)=>{menus.push({title,values:rows.map(row=>row.value)});return answers.shift();},
+  show:async title=>{reviews.push(title);}}),edit),'cancelled');
+ assert.ok(menus[1].title.startsWith(uiText('en','runtime.autoChooseImage')));assert.ok(menus[1].title.includes(uiText('en','runtime.observedImagesScope')));assert.deepEqual(menus[1].values,[image,second]);
+ assert.equal(calls.checks,1);assert.equal((await f.startup.inspect()).saved,null,'Back from the summary saves nothing');
+ assert.equal(reviews.length,1,'A later manual save opens the exact review');assert.ok([uiText('en','runtime.reviewTitle'),uiText('en','runtime.reviewNextTitle')].includes(reviews[0]),reviews[0]);
+ assert.ok(!menus.slice(3).some(menu=>menu.title.startsWith(uiText('en','runtime.autoSummaryTitle'))),'The summary does not leak into a manual save');
+});
+test('without Docker the editor leads with the installer, and automatic setup explains the missing client',async t=>{
+ const f=await world(t),menus=[],shown=[],answers=['More runtime options','Automatic runtime setup',undefined,undefined];
+ const {calls,edit}=automaticEdit(await f.startup.prepareRuntimeEdit(),{contexts:[],images:[],recipe:[],found:{}});
+ const host=automaticHost('en',menus,{chooseItems:async(title,rows)=>{menus.push({title,values:rows.map(row=>row.value)});return answers.shift();},show:async title=>{shown.push(title);}});
+ assert.equal(await editRuntimeFields(host,edit),'cancelled');
+ assert.equal(menus[0].values[0],'Interactive runtime installer');assert.ok(menus[1].values.includes('Automatic runtime setup'));
+ assert.deepEqual(shown,[uiText('en','runtime.autoNoDockerTitle')]);assert.deepEqual(calls.discovered,[]);
+ assert.equal(menus[2].values[0],'Interactive runtime installer');
+});
+
+for (const [name,contexts,setup,expected] of [
+ ['the configured current context',['other','work'],async config=>{await fs.writeFile(path.join(config,'config.json'),JSON.stringify({currentContext:'work'}),{mode:0o600});},'work'],
+ ['the gitjig Colima profile',['colima-gitjig','other'],async()=>{},'colima-gitjig'],
+ ['asking among several named contexts',['first','second'],async()=>{},undefined],
+]) test('automatic runtime setup chooses '+name,async t=>{
+ const f=await world(t),config=path.join(f.root,'docker'),menus=[];await setup(config);
+ const {calls,edit}=automaticEdit(await f.startup.prepareRuntimeEdit(),{contexts,images:[image],recipe:[image],found:{dockerBinary:'/usr/bin/false',dockerConfigDirectory:config}});
+ const answers=['Automatic runtime setup',...expected?[]:['second'],'Back without saving',undefined];
+ await editRuntimeFields(automaticHost('en',menus,{chooseItems:async(title,rows)=>{menus.push({title,values:rows.map(row=>row.value)});return answers.shift();}}),edit);
+ if(expected)assert.ok(menus[1].title.includes(expected)&&menus[1].title.startsWith(uiText('en','runtime.autoSummaryTitle')),'No context question');
+ else{assert.equal(menus[1].title,uiText('en','runtime.autoChooseContext'));assert.deepEqual(menus[1].values,contexts);assert.ok(menus[2].title.includes('second'));}
+ assert.equal(calls.checks,1);
+});
+for (const contexts of [['default'],['default','first','second']]) test('automatic runtime setup never offers a default context that inherits a Docker endpoint · '+contexts.length,async t=>{
+ const f=await world(t),config=path.join(f.root,'docker'),menus=[],shown=[],previous=process.env.DOCKER_HOST;
+ process.env.DOCKER_HOST='tcp://127.0.0.1:1';t.after(()=>{if(previous===undefined)delete process.env.DOCKER_HOST;else process.env.DOCKER_HOST=previous;});
+ const {calls,edit}=automaticEdit(await f.startup.prepareRuntimeEdit(),{contexts,images:[image],recipe:[image],found:{dockerBinary:'/usr/bin/false',dockerConfigDirectory:config}});
+ const answers=['Automatic runtime setup',undefined,undefined];
+ assert.equal(await editRuntimeFields(automaticHost('en',menus,{chooseItems:async(title,rows)=>{menus.push({title,values:rows.map(row=>row.value)});return answers.shift();},show:async title=>{shown.push(title);}}),edit),'cancelled');
+ assert.deepEqual(calls.discovered,['contexts']);
+ if(contexts.length===1){assert.deepEqual(shown,[uiText('en','runtime.autoNoNamedContextTitle')]);assert.equal(menus[1].values[0],'Interactive runtime installer');}
+ else{assert.equal(menus[1].title,uiText('en','runtime.autoChooseContext'));assert.deepEqual(menus[1].values,['first','second']);}
+});
+test('a failed validation after automatic setup does not carry its summary into a later manual save',async t=>{
+ const f=await world(t),config=path.join(f.root,'docker'),menus=[],shown=[];
+ const {edit}=automaticEdit(await f.startup.prepareRuntimeEdit(),{contexts:['owned'],images:[image],recipe:[image],found:{dockerBinary:'/usr/bin/false',dockerConfigDirectory:config}});
+ const validate=edit.validate;let validations=0;edit.validate=async(...args)=>{if(++validations===1)throw Error('validation unavailable');return validate(...args);};
+ const answers=['Automatic runtime setup','More runtime options','Review and save runtime',undefined,undefined];
+ await editRuntimeFields(automaticHost('en',menus,{chooseItems:async(title,rows)=>{menus.push({title,values:rows.map(row=>row.value)});return answers.shift();},show:async title=>{shown.push(title);}}),edit);
+ assert.equal(validations,2);assert.equal(shown[0],uiText('en','runtime.unavailable'));
+ assert.ok([uiText('en','runtime.reviewTitle'),uiText('en','runtime.reviewNextTitle')].includes(shown[1]),'The manual save opens the exact review');
+ assert.ok(!menus.some(menu=>menu.title.startsWith(uiText('en','runtime.autoSummaryTitle'))));assert.equal((await f.startup.inspect()).saved,null);
+});
+test('automatic runtime setup keeps staged values on cancelled discovery and stages only the chosen context on image failure',async t=>{
+ const f=await world(t),config=path.join(f.root,'docker'),menus=[],shown=[];
+ const {edit}=automaticEdit(await f.startup.prepareRuntimeEdit(),{contexts:['owned'],images:[],recipe:[],found:{dockerBinary:'/usr/bin/false',dockerConfigDirectory:config}});
+ let runs=0;const answers=['Automatic runtime setup','Automatic runtime setup',undefined,undefined];
+ edit.discover=async(kind,input)=>{if(kind==='images')throw Error('image listing failed');return {kind,...input,candidates:['owned'],labels:['owned'],recipeImages:[]};};
+ const host=automaticHost('en',menus,{chooseItems:async(title,rows)=>{menus.push({title,values:rows.map(row=>row.value)});return answers.shift();},show:async title=>{shown.push(title);},
+  runPreparation:async(_title,task)=>++runs===1?undefined:task(new AbortController().signal,()=>{})});
+ assert.equal(await editRuntimeFields(host,edit),'cancelled');
+ assert.ok(menus[1].title.includes(uiText('en','runtime.discoveryCancelled')),'Cancelled discovery is reported');assert.ok(menus[1].title.includes(uiText('en','runtime.stagedContext',{value:uiText('en','value.unselected')})));
+ assert.deepEqual(shown,[uiText('en','runtime.autoStopped')]);assert.ok(menus[2].title.includes('"owned"'),'The chosen context stays staged like the explicit context action');
+ assert.equal((await f.startup.inspect()).saved,null);
+});
+test('automatic runtime setup replaces a vanished saved Docker executable and keeps the still-listed context and image',async t=>{
+ const f=await world(t),root=await fs.realpath(f.root),config=path.join(root,'docker'),old=path.join(root,'docker-old'),menus=[],recipe='sha256:'+'4'.repeat(64);
+ await fs.mkdir(config,{recursive:true,mode:0o700});await fs.writeFile(old,'#!/bin/sh\n',{mode:0o755});
+ await (await f.startup.prepareRuntimeEdit()).save({dockerBinary:old,dockerConfigDirectory:config,dockerContext:'owned',image});
+ await fs.rm(old);
+ const {calls,edit}=automaticEdit(await f.startup.prepareRuntimeEdit(),{contexts:['other','owned'],images:[recipe,image],recipe:[recipe],found:{dockerBinary:'/usr/bin/false',dockerConfigDirectory:config}});
+ edit.buildImage=async()=>assert.fail('A listed staged image needs no build');
+ assert.equal(await editRuntimeFields(automaticHost('en',menus),edit),'completed');
+ assert.equal(menus[0].values[0],'Automatic runtime setup');assert.ok(menus[0].title.includes(uiText('en','runtime.autoRouteMissing')));
+ assert.equal(menus.length,2,'No context or image question');assert.deepEqual(calls.discovered,['contexts','images']);assert.equal(calls.checks,1);
+ assert.deepEqual((await f.startup.inspect()).saved.runtime,{dockerBinary:'/usr/bin/false',dockerConfigDirectory:config,dockerContext:'owned',image});
 });

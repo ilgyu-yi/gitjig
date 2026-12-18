@@ -40,6 +40,8 @@ The finite compatibility names in `src/pi/sdk-metadata.ts` come from the MIT-lic
 
 The copied metadata names and their upstream source attribution are also recorded in the distributed [third-party notices](../THIRD_PARTY_NOTICES.md). Keep the attribution when moving or replacing this compatibility surface.
 
+`src/pi/recommended-models.ts` copies the per-provider `defaultModelPerProvider` map from Pi coding-agent 1.6.1 `dist/core/model-resolver.js`, which the SDK uses for its own initial and post-login choice but does not export. `tests/app/recommended-models.test.mjs` imports the installed module by file path and requires an exact match, so a Pi upgrade that changes the map fails there: copy the new map, update the version in the provenance comment and [third-party notices](../THIRD_PARTY_NOTICES.md), and rerun the account and model-picker tests. A recommendation only orders and labels catalogue entries and seeds a sign-in choice; it is not execution qualification.
+
 Integer operands that bind freshness, original recovery and exact target identity use public opaque integer schemas. Keep the native JSON schema unchanged while refusing lossy fractional conversion through Pi; exercise actual mutation boundaries as well as schema validation when upgrading the SDK. Existing canonical conversion of whole-number strings and booleans is separate from fractional truncation.
 
 ## Bounded conversation results

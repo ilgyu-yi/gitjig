@@ -1,6 +1,6 @@
 import { prepareClaudeBridgeConnection, type ClaudeOperatorEnvironment } from './bridge-connection.js';
 import { homedir } from 'node:os';
-import { realpath, lstat } from 'node:fs/promises';
+import { realpath, lstat, stat } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -206,6 +206,33 @@ export async function prepareApplicationStartup(home: string, projectRoots: read
     const configuration = await validateStartupConfiguration(selected, projectRoots, home);
     return Object.freeze({ configuration, sources: Object.freeze({ runtime: configuration.runtime ? options.runtime ? 'invocation' : 'saved' : 'none', bridge: configuration.bridge ? 'saved' : 'none' }) });
 }
+/** Whether the saved runtime names a Docker executable or configuration directory that no longer exists, for example after a package upgrade. */
+export async function savedRuntimeRouteVanished(home: string): Promise<boolean> {
+    let runtime: unknown;
+    try {
+        const saved = snapshot(home);
+        if (saved.invalid || !object(saved.value)) return false;
+        startupFields(saved.value); // Only a well-formed saved setup qualifies; any other defect keeps its refusal.
+        runtime = saved.value.runtime;
+    } catch { return false; }
+    if (!object(runtime)) return false;
+    for (const file of [runtime.dockerBinary, runtime.dockerConfigDirectory]) {
+        if (typeof file !== 'string' || !isAbsolute(file)) continue;
+        // Follow links like the runtime editor does: a link whose target was removed by an upgrade has vanished too.
+        try { await stat(file); }
+        catch (error) { if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return true; }
+    }
+    return false;
+}
+/** A vanished saved Docker path that is the only saved defect: the saved setup without its runtime still validates,
+ * bridge included whatever the launch flags, so a repaired runtime can be saved. Launch and readiness share this rule. */
+export async function savedRuntimeRouteOnlyDefect(home: string, projectRoots: readonly string[]): Promise<boolean> {
+    if (!await savedRuntimeRouteVanished(home)) return false;
+    const saved = snapshot(home);
+    if (saved.invalid || !object(saved.value)) return false;
+    const rest = Object.fromEntries(Object.entries(saved.value).filter(([key]) => key !== 'runtime'));
+    return validateStartupConfiguration(rest, projectRoots, home).then(() => true, () => false);
+}
 /** Optional execution metadata for local rule inspection; never prepares a bridge or applies a runtime. */
 export async function inspectRuntimeConfiguration(home: string, projectRoots: readonly string[], invocation?: RuntimeProfile): Promise<LocalRuntimeConfiguration> {
     if (invocation) {
@@ -264,7 +291,7 @@ export class ApplicationStartup {
         const preparedAtCapture = this.prepared;
         const prepared = structuredClone(preparedAtCapture);
         const activeRuntime = this.controller.options.runtimeProfile;
-        let configuration: StartupConfiguration | undefined, diagnostic: string | undefined;
+        let configuration: StartupConfiguration | undefined, diagnostic: string | undefined, runtimeRouteVanished = false;
         try {
             if (saved.invalid)
                 throw Error('invalid');
@@ -272,12 +299,17 @@ export class ApplicationStartup {
                 configuration = await validateStartupConfiguration(saved.value, roots, home);
         }
         catch (error) {
-            diagnostic = error instanceof StartupAuthorityOverlap ? error.message : 'Saved startup setup requires repair; use setup save or clear';
+            // Route to runtime repair only when the vanished path is the only defect, as the UI launch exception requires;
+            // otherwise the repaired runtime could not be saved over the other unavailable settings.
+            runtimeRouteVanished = !(error instanceof StartupAuthorityOverlap) && await savedRuntimeRouteOnlyDefect(home, roots);
+            diagnostic = error instanceof StartupAuthorityOverlap ? error.message : runtimeRouteVanished
+                ? 'Saved runtime Docker path no longer exists; repair it with automatic runtime setup (/setup runtime in the conversation UI)'
+                : 'Saved startup setup requires repair; use setup save or clear';
         }
         this.controller.applicationHome();
         const activation = activationFor(diagnostic ? undefined : configuration ?? { version: 1 }, prepared);
         const view = {
-            path: join(home, 'config/startup.json'), saved: configuration ?? null, diagnostic: diagnostic ?? null,
+            path: join(home, 'config/startup.json'), saved: configuration ?? null, diagnostic: diagnostic ?? null, runtimeRouteVanished,
             effective: prepared?.configuration ?? null, sources: prepared?.sources ?? { runtime: 'none' as const, bridge: 'none' as const },
             activation, restartRequired: Object.values(activation).includes('relaunch'),
             activeExecutionChanged: false

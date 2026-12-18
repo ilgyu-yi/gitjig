@@ -231,7 +231,7 @@ for (const locale of ['en','ko']) test('native block starts update the terminal 
 });
 
 for (const locale of ['en','ko']) test('reopen shows the original provider failure and keeps the newer draft in '+locale, {timeout:25000}, async t => {
-    const f = await fixture(t), release = path.join(f.root,'reject-request');
+    const f = await fixture(t), release = path.join(f.root,'reject-request'), startedAt = Date.now();
     const failure = 'Owned provider rejected this exact request before answering';
     const {requests, view} = await startResponseProvider(t,f.home,release,failure);
     const original = 'Original request whose response failed', draft = 'Keep this unsent draft · 한글';
@@ -253,6 +253,16 @@ for (const locale of ['en','ko']) test('reopen shows the original provider failu
     try {
         persisted = c.inspectConversationResponseFailure(view.conversationId);
         assert.ok(persisted?.failure.includes(failure));
+        // Readiness binds a credential refusal to the exact application choice and request time retained here.
+        assert.equal(persisted.choiceRevision, c.getConversationModelChoice(view.conversationId).revision);
+        assert.ok(Number.isSafeInteger(persisted.requestedAt) && persisted.requestedAt >= startedAt && persisted.requestedAt <= Date.now());
+        const recordOnly = Error('Discard the changed run record');
+        assert.throws(() => c.store.tx(() => {
+            c.store.run("UPDATE runs SET data=json_set(data,'$.conversationModelMode.choiceRevision',987,'$.createdAt',123)");
+            const changed = c.inspectConversationResponseFailure(view.conversationId);
+            assert.equal(changed?.choiceRevision, 987);assert.equal(changed?.requestedAt, 123);
+            throw recordOnly;
+        }), error => error === recordOnly);
         if (locale === 'en') {
             const rollback = Error('Discard the changed diagnostic fixture');
             for (const [reason,sql] of [

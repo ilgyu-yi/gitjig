@@ -26,7 +26,7 @@ test(`actual ${locale} role composer describes feedback without hiding ${mode} s
     }
     await c.close();
     const observation=path.join(root,'frame.json'),output=path.join(root,'terminal'),config=path.join(root,'driver.json');
-    const hint=uiText(locale,'input.roleFeedbackHint',{work:workId}),key=mode==='custom-key'?'ctrl+t':'Enter',footer=uiText(locale,'footer.roleFeedback',{submit:key});
+    const hint=uiText(locale,'input.roleFeedbackHint',{work:workId}),key=mode==='custom-key'?'Ctrl+T':'Enter',footer=uiText(locale,'footer.roleFeedback',{submit:key});
     const idle=['feedback','held-work','custom-key'].includes(mode);
     const initial={editorFocused:true,draft:'',baseline:true,contains:idle?[hint,footer,...(mode==='held-work'?[uiText(locale,'task.change.blocked')]:[])]:[uiText(locale,mode==='unknown'?'task.resource.UNKNOWN':'activity.retained')],absent:idle?[uiText(locale,'footer.setup')]:[hint,footer],send:mode==='feedback'?'Correction @missing.txt\x1b\r':'\x07q'};
     if(mode==='custom-key')initial.send='/help';

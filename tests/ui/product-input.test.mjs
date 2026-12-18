@@ -14,6 +14,13 @@ test('product form defaults append at end, replace with CtrlU, submit literally 
     input=form();input.handleInput('\r');assert.equal(values.at(-1),'/한글 작업');
     input=form();input.handleInput('\x1b');assert.equal(cancelled,1);assert.equal(values.length,3);
 });
+test('product form key hint follows the UI language and readable key names',()=>{
+    initTheme('dark',false);createNativeEditorFactory();const screen=new TuiAltScreen(terminal,true);
+    const plain=locale=>productInput('Name','',()=>{},()=>{},screen,undefined,undefined,locale).render(80).join('\n').replace(/\x1b\[[0-9;]*m/gu,'');
+    assert.match(plain('ko'),/Enter 확인  Esc\/Ctrl\+C 취소/);assert.doesNotMatch(plain('ko'),/submit|escape/);
+    assert.match(plain('en'),/Enter confirm  Esc\/Ctrl\+C cancel/);
+    assert.match(plain(undefined),/submit/,'Callers without a locale keep the SDK hint');
+});
 test('initialization cannot trigger remapped End/CtrlE controls or reinterpret control-bearing defaults',t=>{
     initTheme('dark',false);createNativeEditorFactory({'tui.editor.cursorLineEnd':'ctrl+t','tui.editor.deleteToLineEnd':'end','tui.editor.deleteToLineStart':'ctrl+e'});
     t.after(()=>createNativeEditorFactory());const screen=new TuiAltScreen(terminal,true),values=[];

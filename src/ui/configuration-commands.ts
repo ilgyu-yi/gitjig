@@ -63,9 +63,9 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
             if (!reference) {
                 const locale = host.uiLocale?.(target) ?? 'en';
                 const choice = controller.getConversationModelChoice(target);
-                const catalogue = await accounts.models(), accountStatus = await accounts.status();
+                const catalogue = await accounts.models(), accountStatus = await accounts.status(), customized = await accounts.customizedProviders();
                 reference = await pickApplicationModel({ ...host, locale }, catalogue, {
-                    guard: edit.assertCurrent, title: uiText(locale, 'model.defaultTitle'), choice, accounts: accountStatus,
+                    guard: edit.assertCurrent, title: uiText(locale, 'model.defaultTitle'), choice, accounts: accountStatus, customized,
                 }) ?? '';
             }
             edit.assertCurrent();

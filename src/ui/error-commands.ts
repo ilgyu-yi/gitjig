@@ -13,6 +13,7 @@ import { retainedOperationCommand } from './repository-commands.js';
 import { quoteIdentity } from './inspection-text.js';
 import { projectSourceUnavailableCode } from './project-source.js';
 import { observeRecovery } from './recovery-navigation.js';
+import { providerLoginCommand } from './model-route-presentation.js';
 interface ErrorHost {
     controller: Controller;
     commandKeyLabel?: string;
@@ -29,6 +30,8 @@ interface ErrorHost {
     openProject(target: string, project: IndependentProjectTarget, validateSource: () => void): Promise<'completed' | 'cancelled'>;
     openConversation?(target: string): Promise<void>;
     reviewInput?: ReviewRetainedInput;
+    /** Whether /login can renew this provider: a stored sign-in with a sign-in method, as readiness requires. */
+    renewableSignIn?(provider: string): Promise<boolean>;
 }
 class ErrorReviewChanged extends Error {}
 
@@ -210,8 +213,18 @@ export function errorCommands(host: ErrorHost): HostCommand[] {
                 const setupRoute = previous || status?.retrying ? undefined : failure?.recoveryRoute;
                 const projectSourceUnavailable = !previous && !status?.retrying && !!view.projectId && failure?.code === projectSourceUnavailableCode;
                 const runtimeRepair = runtimeRepairAction(setupRoute);
-                const setupActions = new Map<string, string>(setupRoute === 'claude-bridge' ? [
+                // A rejected credential belongs to the provider used by the failed request; a later model change offers only model selection.
+                const failedProvider = setupRoute === 'model-account' && choice.kind === 'managed' && failure?.accountProvider === choice.provider ? choice.provider : undefined;
+                // A key kept in model configuration cannot be replaced by /login; offer only model selection then.
+                const renewable = !!failedProvider && failedProvider !== 'claude-bridge' && !!host.renewableSignIn &&
+                    await host.renewableSignIn(failedProvider).catch(() => false);
+                if (failedProvider && failedProvider !== 'claude-bridge') current();
+                const accountProvider = failedProvider === 'claude-bridge' || renewable ? failedProvider : undefined;
+                const setupActions = new Map<string, string>(setupRoute === 'claude-bridge' || accountProvider === 'claude-bridge' ? [
                     [t('error.bridgeSettings'), '/bridge'], [t('error.bridgeModel'), '/model'],
+                ] : setupRoute === 'model-account' ? [
+                    ...(accountProvider ? [[t('error.accountLogin', { provider: accountProvider }), providerLoginCommand(accountProvider)] as [string, string]] : []),
+                    [t('error.bridgeModel'), '/model'],
                 ] : runtimeRepair ? [
                     [t(runtimeRepair.label), '/setup runtime'],
                 ] : []);

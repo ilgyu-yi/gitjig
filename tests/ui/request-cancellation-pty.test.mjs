@@ -69,7 +69,7 @@ ${['model','autocomplete','close','navigation'].includes(boundary)?`const origin
     const waitForAdmission=locale==='ko'?'실행 시작 후 전송 가능 · 초안 보존':'Send after execution starts · draft kept';
     const queued=locale==='ko'?'요청 접수됨 · 실행 시작 대기':'Request received · waiting to start';
     const cancelSend = locale === 'ko' ? 'Esc 이번 전송 취소' : 'Esc cancels this send';
-    const closeSuggestions = customCompletionCancel ? 'f9 closes suggestions' : 'Esc 자동완성 닫기';
+    const closeSuggestions = customCompletionCancel ? 'F9 closes suggestions' : 'Esc 자동완성 닫기';
     const escapeRepeatAndRelease='\x1b[27;1:2u\x1b[27;1:3u';
     const draft=boundary==='autocomplete'?'/':'NEWER 한글 draft',original=boundary==='context'?'Read @context.txt':'Original request';
     const step=(text,contains,send,extra={})=>({editorFocused:true,draft:text,contains,send,...extra});

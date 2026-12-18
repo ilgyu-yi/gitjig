@@ -2,6 +2,7 @@ import { CustomEditor, getSelectListTheme } from '@earendil-works/pi-coding-agen
 import { KeybindingsManager, TUI_KEYBINDINGS, setKeybindings, getKeybindings, fuzzyFilter, type KeybindingDefinitions, type KeybindingsConfig, type TUI, type SlashCommand } from '@earendil-works/pi-tui';
 import { reachableCompletionCancelKeys } from '../app/keybindings.js';
 import { commandNameKeys } from './command-input.js';
+import { displayKeys } from './command-key.js';
 export const nativeHostDefinitions: KeybindingDefinitions = { ...TUI_KEYBINDINGS,
     'app.interrupt': { defaultKeys: 'escape', description: 'Interrupt this response (fixed)' },
     'app.exit': { defaultKeys: 'ctrl+d', description: 'Leave with an empty editor (fixed)' },
@@ -49,8 +50,8 @@ export function handleHostEditorConfirmation(editor: CustomEditor, data: string,
 
 /** Reflect the live public binding, including application reloads. */
 export function submitKeyLabel(): string {
-    return getKeybindings().getKeys('tui.input.submit').map(key => key === 'enter' ? 'Enter' : key).join('/');
+    return displayKeys(getKeybindings().getKeys('tui.input.submit'));
 }
 export function completionCancelKeyLabel(): string {
-    return reachableCompletionCancelKeys(getKeybindings()).map(key => key === 'escape' ? 'Esc' : key).join('/');
+    return displayKeys(reachableCompletionCancelKeys(getKeybindings()));
 }

@@ -4,6 +4,7 @@ import {initTheme} from '@earendil-works/pi-coding-agent';
 import {TuiAltScreen, HStack, VStack, Text, matchesKey, visibleWidth} from '@earendil-works/pi-tui';
 import {ConversationNavigator, conversationPath, compactConversationPath, conversationRelations} from '../../dist/ui/conversation-navigator.js';
 import {CommandMenu} from '../../dist/ui/command-menu.js';
+import {displayKey,displayKeys} from '../../dist/ui/command-key.js';
 import {NativePane} from '../../dist/ui/native-pane.js';
 import {createNativeEditorFactory} from '../../dist/ui/native-editor.js';
 import {taskPresentation} from '../../dist/ui/task-presentation.js';
@@ -105,6 +106,23 @@ test('command menu requires an explicit exact command, preserves unknown/paste s
   assert.match(configured.render(120).join('\n'),new RegExp('Ctrl\\+'+key.at(-1).toUpperCase()));
   configured.handleInput(raw);assert.equal(cancelled,1);
  }
+});
+
+test('key hints use readable names and the command menu uses available terminal rows',()=>{
+ assert.equal(displayKeys(['escape','ctrl+c']),'Esc/Ctrl+C');
+ for(const [key,label] of [['enter','Enter'],['pageUp','PgUp'],['pageDown','PgDn'],['shift+tab','Shift+Tab'],['alt+enter','Alt+Enter'],['f9','F9'],['ctrl+g','Ctrl+G'],['up','Up']])assert.equal(displayKey(key),label);
+ initTheme('dark',false);createNativeEditorFactory();
+ for(const [rows,visible] of [[40,14],[30,6],[24,4],[undefined,4]]){
+  const lines=new CommandMenu(()=>{},()=>{},undefined,'en',undefined,rows===undefined?undefined:()=>rows).render(120).map(line=>line.replace(/\x1b\[[0-9;]*m/gu,''));
+  assert.equal(lines.filter(line=>/^(?:→ | {2})[a-z] /u.test(line)).length,visible,`rows ${rows}`);
+  assert.equal(lines.some(line=>/\(1\/14\)/u.test(line)),visible<14);
+  assert.match(lines.join('\n'),/Up \/ Down · Enter confirm/);
+ }
+ // An open menu follows a terminal resize and keeps its selected command.
+ let height=40,chosen;const resized=new CommandMenu(key=>chosen=key,()=>{},undefined,'en',undefined,()=>height);
+ const commandRows=()=>resized.render(120).map(line=>line.replace(/\x1b\[[0-9;]*m/gu,'')).filter(line=>/^(?:→ | {2})[a-z] /u.test(line)).length;
+ assert.equal(commandRows(),14);for(let i=0;i<6;i++)resized.handleInput('\x1b[B');
+ height=24;assert.equal(commandRows(),4);resized.handleInput('\r');assert.equal(chosen,'n');
 });
 
 test('native split keeps pane identities while keyboard scrolling/search and pointer wheel target the proper pane',{timeout:5000},async()=>{

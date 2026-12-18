@@ -8,6 +8,8 @@ The official `@earendil-works/pi-ai`, `@earendil-works/pi-coding-agent` and `@ea
 
 The seven compatibility metadata names in gitjig's `src/pi/sdk-metadata.ts` come from Pi coding-agent 1.3.0 `dist/core/provider-attribution.js`, under the package's declared MIT license. The copied surface consists of names, not provider routing or authentication-header values.
 
+The provider-to-model recommendation table in gitjig's `src/pi/recommended-models.ts` copies `defaultModelPerProvider` from Pi coding-agent 1.6.1 `dist/core/model-resolver.js`, under the package's declared MIT license. The copied surface consists of provider and model identifiers only.
+
 ## Claude bridge derivative
 
 The source/build links in this section refer to the [source repository](https://github.com/ilgyu-yi/gitjig). Installed bundles retain the derivative's package license and matching compiled dependency; they do not require a source checkout.

@@ -199,7 +199,7 @@ async function dockerPreparationOptions(context, options) {
 }
 
 /** A local form suggestion only; the selected route is still validated at build. */
-async function suggestedContext(directory, draft, options) {
+export async function suggestedContext(directory, draft, options) {
     const selected = await configurationDirectory(directory).catch(() => undefined);
     check(options);
     if (!selected) return 'default';

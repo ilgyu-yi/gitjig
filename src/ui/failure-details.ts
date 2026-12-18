@@ -19,7 +19,9 @@ export interface FailurePresentation {
     readonly runId?: string;
     readonly submittedRequest?: true;
     readonly relatedWorkIds?: readonly string[];
-    readonly recoveryRoute?: 'claude-bridge' | 'runtime-context' | 'runtime-image';
+    readonly recoveryRoute?: 'claude-bridge' | 'model-account' | 'runtime-context' | 'runtime-image';
+    /** Provider selected when an authentication refusal was projected; recovery offers sign-in only while it is still selected. */
+    readonly accountProvider?: string;
     readonly projectTarget?: IndependentProjectTarget;
     readonly createdConversation?: RetainedIndependentConversation;
     readonly projectDependency?: ProjectDependencyHold;
@@ -69,10 +71,28 @@ export function bridgeProfileFailure(result: Pick<ConversationTurnResult, 'bridg
     });
     return { ...failure, recoveryRoute: 'claude-bridge' };
 }
+/** Provider HTTP 401 or a typed authentication refusal, including Google's HTTP 400 invalid-key reason.
+ * The original diagnostic stays in the detail. */
+export function isProviderAuthenticationFailure(failure: string | undefined): boolean {
+    if (!failure) return false;
+    const text = failure.slice(0, 4096);
+    return /^\s*(?:Native response unavailable:\s*error\s+)?(?:Error:\s*)?401\b/u.test(text) ||
+        /"type"\s*:\s*"authentication_error"|"code"\s*:\s*"invalid_api_key"|\binvalid[ _-]?(?:x-)?api[ _-]?key\b|\bincorrect api key\b|\bAPI key not valid\b|\bAPI_KEY_INVALID\b/iu.test(text);
+}
 export function ordinaryResponseFailure(result: Pick<ConversationTurnResult, 'bridgeProfileMismatch' | 'cleanup' | 'workId' | 'runId' | 'failure'>,
-    locale: UiLocale, bridgeRecoveryAvailable: boolean): FailurePresentation {
+    locale: UiLocale, bridgeRecoveryAvailable: boolean, accountProvider?: string): FailurePresentation {
     if (result.bridgeProfileMismatch && bridgeRecoveryAvailable && hasCleanCleanup(result.cleanup))
         return bridgeProfileFailure(result, locale);
+    // bridgeRecoveryAvailable reports the application account entry, which also owns /login.
+    if (bridgeRecoveryAvailable && hasCleanCleanup(result.cleanup) && isProviderAuthenticationFailure(result.failure)) {
+        const failure = failurePresentation({
+            message: uiText(locale, 'error.providerAuthentication') + '\n\n' + result.failure,
+            recovery: uiText(locale, 'error.providerAuthenticationRecovery'),
+            workId: result.workId,
+            runId: result.runId,
+        });
+        return { ...failure, recoveryRoute: 'model-account', ...(accountProvider ? { accountProvider } : {}) };
+    }
     return failurePresentation({
         message: result.failure ?? uiText(locale, 'response.unavailable'),
         recovery: uiText(locale, 'error.responseRecovery'),

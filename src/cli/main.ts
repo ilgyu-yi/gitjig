@@ -477,7 +477,7 @@ async function main(args: readonly string[]): Promise<number> {
     if (publicationListLimit !== undefined && (publicationListLimit < 1 || publicationListLimit > 100))
         throw new UsageError('--limit must be between1 and100');
     const invocationRuntime = profile, launchMode = startupMode(command), managementOnly = launchMode !== 'full';
-    let preparedStartup: import('../app/startup.js').PreparedStartup | undefined, startupDiagnostic: string | undefined;
+    let preparedStartup: import('../app/startup.js').PreparedStartup | undefined, startupDiagnostic: string | undefined, runtimeRouteVanished = false;
     const { openController, ControllerError } = await import('../controller/index.js');
     const controller = await openController({ installationHome, sourceGitRoute, completedResources: { mode: resourceMode as 'immediate' | 'finite', idleMs: resourceIdleMs, maxRetained: resourceLimit }, ...(profile ? { runtimeProfile: profile } : {}),
         ...(effectProfile ? { effectsProfile: effectProfile } : {}), ...(effectDelegations ? { effectDelegations } : {}),
@@ -487,8 +487,17 @@ async function main(args: readonly string[]): Promise<number> {
     }, { managementOnly, prepareStartup: async (context) => {
             if (launchMode === 'none')
                 return {};
-            const { prepareApplicationStartup } = await import('../app/startup.js');
+            const { prepareApplicationStartup, savedRuntimeRouteOnlyDefect } = await import('../app/startup.js');
             const { validateApplicationStartup } = await import('./application-startup.js');
+            // The UI opens without a saved runtime whose Docker path vanished; the saved file is kept for automatic repair.
+            if (command === 'conversation ui' && !invocationRuntime && await savedRuntimeRouteOnlyDefect(context.installationHome, context.projectRoots).catch(() => false)) {
+                try {
+                    preparedStartup = await prepareApplicationStartup(context.installationHome, context.projectRoots, { bridge: !options.has('model-profile'), ignoreRuntime: true });
+                    await validateApplicationStartup(preparedStartup, context.installationHome);
+                    runtimeRouteVanished = true;
+                    return {};
+                } catch { preparedStartup = undefined; } // Another unavailable setting keeps the original refusal and its repair route.
+            }
             try {
                 preparedStartup = await prepareApplicationStartup(context.installationHome, context.projectRoots, { ...(invocationRuntime ? { runtime: invocationRuntime } : {}), bridge: !options.has('model-profile'), ignoreRuntime: managementOnly });
                 await validateApplicationStartup(preparedStartup, context.installationHome);
@@ -965,6 +974,7 @@ async function main(args: readonly string[]): Promise<number> {
                 }, controller, ...(model ? { model } : {}), models, conversationId, signal: abort.signal,
                     ...(options.has('command-key') ? { commandKey: options.get('command-key') as CommandKey } : {}),
                     ...(retained ? { restoreView: true } : {}),
+                    ...(runtimeRouteVanished ? { runtimeRouteVanished: true } : {}),
                     retention: { completedLimit: completedViewLimit, idleGraceMs: viewIdleGraceMs },
                 });
                 if (resetRequest) {

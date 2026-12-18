@@ -185,7 +185,7 @@ for (const projectScoped of [false,true]) {
             await fs.writeFile(keys,JSON.stringify({'tui.input.submit':'ctrl+t'}),{mode:0o600});
             cid=c.createConversation(projectScoped?{projectId:'p'}:undefined).conversationId;
         } finally {await c.close();}
-        const setup='Setup needed · ctrl+t for options · request kept', returned=tr('requestSetup.kept',{submit:'ctrl+t'});
+        const setup='Setup needed · Ctrl+T for options · request kept', returned=tr('requestSetup.kept',{submit:'Ctrl+T'});
         const steps=[
             {editorFocused:true,draft:'',contains:[cases[0].setupBlocked],send:paste(request)},
             {editorFocused:true,draft:request,contains:[setup],absent:['Enter for options'],send:'\x14'},

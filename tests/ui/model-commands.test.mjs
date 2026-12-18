@@ -9,7 +9,7 @@ import {ApplicationModels} from '../../dist/app/models.js';
 import {ApplicationSettings} from '../../dist/app/settings.js';
 import {HostCommands} from '../../dist/ui/host-commands.js';
 import {modelCommands} from '../../dist/ui/model-commands.js';
-import {modelRouteDetails} from '../../dist/ui/model-route-presentation.js';
+import {modelRouteDetails,orderAccountProviders} from '../../dist/ui/model-route-presentation.js';
 import {ApplicationStartup} from '../../dist/app/startup.js';
 import {configurationCommands} from '../../dist/ui/configuration-commands.js';
 import {uiText} from '../../dist/ui/i18n.js';
@@ -162,4 +162,11 @@ test('model prefix completion opens ordinary selection while explicit repair rem
   assert.deepEqual(choice(f),before);
   assert.deepEqual(f.c.inspectConversation(f.a.conversationId).draft,draft);
  }finally{await h.ui.close();}
+});
+
+test('account provider choices lead with common sign-in providers and with saved accounts for sign-out',()=>{
+ const accounts=['amazon-bedrock','anthropic','azure','google','groq','openai','openrouter','xai'].map(provider=>({provider,stored:provider==='xai'?'api_key':provider==='groq'?'oauth':null}));
+ assert.deepEqual(orderAccountProviders(accounts,'login'),['anthropic','openai','google','openrouter','amazon-bedrock','azure','groq','xai']);
+ assert.deepEqual(orderAccountProviders(accounts,'logout'),['groq','xai','amazon-bedrock','anthropic','azure','google','openai','openrouter']);
+ assert.deepEqual(orderAccountProviders([{provider:'zai'},{provider:'openai'}],'login'),['openai','zai'],'Only listed providers appear');
 });

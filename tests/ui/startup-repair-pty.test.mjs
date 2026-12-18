@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
+import {uiText} from '../../dist/ui/i18n.js';
 const execute=promisify(execFile);
 const cliEntry=process.env.GITJIG_TEST_CLI_ENTRY??'dist/cli/entry.js';
 
@@ -101,17 +102,19 @@ async function settingsRepairWorld(t,locale='en',dual=false) {
  await fs.writeFile(guard,`import ${JSON.stringify(new URL('./readiness-no-execution.mjs',import.meta.url).href)};import {Controller} from ${JSON.stringify(new URL('../../dist/controller/index.js',import.meta.url).href)};const fail=()=>{process.exitCode=1;throw Error('SETTINGS_ONLY_EXECUTION_FORBIDDEN');};Controller.prototype.applyRuntimeProfile=fail;Controller.prototype.createConversation=fail;Controller.prototype.runConversation=fail;`,{mode:0o600});
  const env={PATH:path.dirname(process.execPath)+':/usr/bin:/bin',HOME:root,USER:'gitjig-fixture',LOGNAME:'gitjig-fixture',GITJIG_HOME:home,TMPDIR:root,TERM:'xterm-256color',LANG:locale==='ko'?'ko_KR.UTF-8':'en_US.UTF-8',LC_ALL:locale==='ko'?'ko_KR.UTF-8':'en_US.UTF-8',SHELL:'/bin/sh',NODE_OPTIONS:'',NODE_PATH:''};
  const empty=['works','runs','conversation_inputs'].map(table=>({sql:'SELECT COUNT(*) FROM '+table,rows:[[0]]}));
- const run=async(label,steps,args=['setup','edit'],{expectedExit=0,alternate=true}={})=>{
-  const config=path.join(root,label+'.json');await fs.writeFile(config,JSON.stringify({command:[process.execPath,'--import',guard,cliEntry,...args],env,steps,timeoutSeconds:10,expectedInputs:0,database:path.join(home,'state/controller.sqlite'),output:config+'.terminal',noForceKill:true,gracefulShutdownSeconds:3}));
+ const run=async(label,steps,args=['setup','edit'],{expectedExit=0,alternate=true,columns}={})=>{
+  const config=path.join(root,label+'.json');await fs.writeFile(config,JSON.stringify({...(columns?{columns}:{}),command:[process.execPath,'--import',guard,cliEntry,...args],env,steps,timeoutSeconds:10,expectedInputs:0,database:path.join(home,'state/controller.sqlite'),output:config+'.terminal',noForceKill:true,gracefulShutdownSeconds:3}));
   const result=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',config],{timeout:15000,maxBuffer:2**20})).stdout);
   assert.equal(result.exitCode,expectedExit);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);assert.equal(result.alternateEntered,alternate);assert.equal(result.alternateExited,alternate);
   const progress=JSON.parse(await fs.readFile(config+'.terminal.progress.json'));assert.equal(progress.forceKilled,false);assert.equal(progress.error,null);assert.equal(progress.outputTruncated,false);for(const pid of [progress.childPid,-progress.childPid])assert.throws(()=>process.kill(pid,0),{code:'ESRCH'});return {result,output:await fs.readFile(config+'.terminal','utf8')};
  };
  return {root,home,file,before,runtime,bridge,newBridge,env,guard,empty,run,pass(){passed=true;}};
 }
-for(const locale of ['en','ko'])test('public '+locale+' setup repair reaches vanished-runtime fields while normal startup refuses, then permits a normal relaunch',{timeout:25000},async t=>{
+for(const locale of ['en','ko'])test('public '+locale+' vanished saved runtime opens the UI, setup repair saves fixed fields, then permits a normal relaunch',{timeout:25000},async t=>{
  const f=await settingsRepairWorld(t,locale),ko=locale==='ko';
- const refused=await f.run('startup-refusal',[],['conversation','ui'],{expectedExit:2,alternate:false});assert.ok(refused.output.includes('gitjig setup edit'));assert.ok(refused.output.includes('old-docker'));assert.deepEqual(await fs.readFile(f.file),f.before);
+ // A vanished saved Docker executable alone opens the UI without that runtime and keeps the saved file for repair.
+ await f.run('vanished-runtime-open',[{wait:uiText(locale,'pane.runtimeRouteVanished'),queries:f.empty,assertDraft:'Retained setup-only 한국어 draft',terminate:true,send:''}],['conversation','ui']);
+ assert.deepEqual(await fs.readFile(f.file),f.before);
  const proof=await f.run('saved-only',[
   {wait:ko?'시작 설정 · 복구 전용':'Startup settings · repair only',queries:f.empty,
    send:'\x1b['+'ㅇ'.codePointAt(0)+';5:2u'+(ko?'실행 환경 설정 편집':'Edit runtime settings')+'\r'},
@@ -130,6 +133,21 @@ for(const locale of ['en','ko'])test('public '+locale+' setup repair reaches van
  assert.ok(!proof.output.includes(ko?'환경을 저장하고 적용했습니다':'Runtime saved and applied'));
  assert.deepEqual(JSON.parse(await fs.readFile(f.file)),{version:1,runtime:{...f.runtime,dockerBinary:'/usr/bin/false'}});
  await f.run('normal-relaunch',[{wait:ko?'입력 · 새 대화':'Model: not selected',assertDraft:'Retained setup-only 한국어 draft',queries:f.empty,send:'\x15/quit\x1b[27u\r'}],['conversation','ui']);f.pass();
+});
+test('a vanished Docker configuration directory opens the UI, while a launch-time runtime replaces the saved one without that notice',{timeout:20000},async t=>{
+ const f=await settingsRepairWorld(t,'en');
+ // Restore the executable and remove only the saved Docker configuration directory.
+ const config=path.join(f.root,'vanished-docker-config');await fs.writeFile(f.runtime.dockerBinary,'#!/bin/sh\nexit 99\n',{mode:0o700});
+ await fs.writeFile(f.file,JSON.stringify({version:1,runtime:{...f.runtime,dockerConfigDirectory:config}}));const before=await fs.readFile(f.file);
+ // At 80 columns the notice wraps instead of truncating its repair route.
+ const narrow=await f.run('vanished-config-open',[{wait:'automatically',queries:f.empty,assertDraft:'Retained setup-only 한국어 draft',terminate:true,send:''}],['conversation','ui'],{columns:80});
+ assert.ok(narrow.output.includes('Saved Docker path is gone'));
+ assert.deepEqual(await fs.readFile(f.file),before);
+ // A runtime given at launch replaces the saved runtime for that launch, so the vanished saved path needs no notice.
+ const explicit=['conversation','ui','--docker-binary','/usr/bin/false','--docker-context','launch-route','--image','sha256:'+'1'.repeat(64)];
+ const launched=await f.run('launch-runtime',[{wait:'Retained setup-only 한국어 draft',waitIdle:true,queries:f.empty,terminate:true,send:''}],explicit);
+ assert.ok(!launched.output.includes(uiText('en','pane.runtimeRouteVanished')));
+ assert.deepEqual(await fs.readFile(f.file),before);f.pass();
 });
 for(const phase of ['picker','input'])test('public setup repair joins '+phase+' cancellation without writing saved setup',{timeout:15000},async t=>{
  const f=await settingsRepairWorld(t),steps=[{wait:'Startup settings · repair only',send:'Edit runtime settings\r'}];
@@ -310,7 +328,7 @@ for(const locale of ['en','ko'])test('submitted '+locale+' combined repair repor
   {wait:ko?'함께 편집한 내용을 저장하지 않고 나갈까요?':'Leave without saving combined changes?',send:(ko?'편집한 변경안 버리기':'Discard staged changes')+'\r'},
   {wait:ko?'함께 편집한 변경안을 버렸습니다':'Combined draft discarded',queries:f.empty,waitFiles:original,assertDraft:draft,send:submit},
   {wait:title,send:leave+'\r'},
-  {wait:ko?'명령 취소 · 초안 유지 · ctrl+t로 다시 실행':'Command cancelled · draft kept · Enter to retry',queries:f.empty,waitFiles:original,assertDraft:draft,send:'\x07q'},
+  {wait:ko?'명령 취소 · 초안 유지 · Ctrl+T로 다시 실행':'Command cancelled · draft kept · Enter to retry',queries:f.empty,waitFiles:original,assertDraft:draft,send:'\x07q'},
  ],['conversation','ui']);
  assert.equal(proof.result.exitCode,0);assert.doesNotMatch(proof.output,/draft kept · [0-9a-f]{8}/);assert.deepEqual(await fs.readFile(f.file),f.before);f.pass();
 });

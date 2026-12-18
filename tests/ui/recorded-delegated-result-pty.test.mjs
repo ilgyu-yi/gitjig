@@ -93,7 +93,7 @@ for(const {navigate,locale,missingResult,cleanupUnknown,cancelled,nested,unreada
  const blockedActions=nested ? [
   ...nestedSteps, pick(blockedNext,'\r'),
   {...pick(copy('ready.title'),'\x1b'),atMiddle:true},
-  {...pick(copy('delegated.inputReturnKey',{key:'Ctrl+G',confirm:'enter'}),'\x07'),atMiddle:true},
+  {...pick(copy('delegated.inputReturnKey',{key:'Ctrl+G',confirm:'Enter'}),'\x07'),atMiddle:true},
   {...pick(copy('delegated.inputReturn'),'\r'),atMiddle:true},
  ] : [
   pick(copy('delegated.continuationReview'),'\r'), pick(blockedNext,'\r'),
@@ -129,7 +129,7 @@ for(const {navigate,locale,missingResult,cleanupUnknown,cancelled,nested,unreada
    pick('Preserved owner draft','\x07q'),
   ] : dependencyBlocked?[{wait:blockedTitle,waitFiles:[{path:ready,value:'settled'}],send:'\x07'},...blockedActions]
    :dependencyDelivered?[{wait:'Received the original unavailable result',waitFiles:[{path:ready,value:'settled'}],send:'\x07q'}]:[
-  {wait:unreadableLive ? copy('delegated.waitUnverified') : copy(missingResult?'delegated.resultListKey':'delegated.recoveryKey',{key:'Ctrl+G',confirm:'enter'}),
+  {wait:unreadableLive ? copy('delegated.waitUnverified') : copy(missingResult?'delegated.resultListKey':'delegated.recoveryKey',{key:'Ctrl+G',confirm:'Enter'}),
    waitFiles:[{path:ready,value:'settled'}],send:'\x07'},
   pick(copy(missingResult?'delegated.resultsTitle':'command.recovery'),'\r'),
   ...(quota?quotaActions:unreadableLive?unavailableActions
@@ -269,7 +269,7 @@ for(const {navigate,locale,missingResult,cleanupUnknown,cancelled,nested,unreada
    db.close();
    const output=cold+'.unverifiable-work';
    const steps=[
-    pick(copy('delegated.resultListKey',{key:'Ctrl+G',confirm:'enter'}),'\x07\r'),
+    pick(copy('delegated.resultListKey',{key:'Ctrl+G',confirm:'Enter'}),'\x07\r'),
     pick(copy('delegated.resultsTitle'),copy('task.awaitedUnavailable')+'\r'),
     pick(copy('delegated.supportConversation',{id:result.parent}),'\x1b'),
     pick(copy('delegated.resultsTitle'),'\x1b'),
@@ -331,7 +331,7 @@ for (const locale of ['en','ko']) test('cold delegated local-cap recommendation 
  const work=uiText(locale,'workRecovery.title',{id:stop.workId,state:c.inspectWorkRecovery(stop.workId).state});
  await c.close();
  const pick=(wait,send)=>({wait,send,assertDraft:draft,expectedSelected:parent,queries});
- const hint=uiText(locale,'delegated.recoveryKey',{key:'Ctrl+G',confirm:'enter'});
+ const hint=uiText(locale,'delegated.recoveryKey',{key:'Ctrl+G',confirm:'Enter'});
  const editor=uiText(locale,'footer.leave',{key:'Ctrl+G'});
  const menu=uiText(locale,'command.recovery');
  const stale=locale==='en' ? [
@@ -379,7 +379,7 @@ for (const locale of ['en', 'ko']) test(`cold parent reads the recorded provider
  await c.close();
  const pick = (wait, send) => ({wait, send, assertDraft:draft, expectedSelected:parent, queries});
  const reset = locale === 'ko' ? '제공자가 알린 한도 초기화 시각' : 'Provider-reported reset';
- const hint = uiText(locale,'delegated.recoveryKey',{key:'Ctrl+G',confirm:'enter'});
+ const hint = uiText(locale,'delegated.recoveryKey',{key:'Ctrl+G',confirm:'Enter'});
  const work = uiText(locale,'workRecovery.title',{id:result.workId,state:coldWorkState});
  const kind=uiText(locale,'workRecovery.executionKind');
  const steps = [pick(hint,'\x07'), pick(uiText(locale,'command.recovery'),'\r'), pick(reset,'\r'),
@@ -414,7 +414,7 @@ for(const locale of ['en','ko'])for(const [columns,rows] of [[40,18],[40,24],[40
  const candidate=locale==='ko'?'격리된 변경본 보관됨':'Isolated candidate retained',checks=locale==='ko'?'공식 검사 기록: 0건':'Formal check records: 0';
  const outcome=locale==='ko'?'기록된 결과: 진행 막힘':'Recorded result: blocked';
  const openNotice=columns===40&&rows===18,noticeHint=locale==='ko'?'F5 알림 1개':'F5 Notices: 1';
- const recovery=uiText(locale,'delegated.recoveryKey',{key:'Ctrl+G',confirm:'enter'});
+ const recovery=uiText(locale,'delegated.recoveryKey',{key:'Ctrl+G',confirm:'Enter'});
  const steps=[{wait:candidate,send:openNotice?'\x1b[15~':'\x07q',frame:{contains:['gitjig',candidate,checks,outcome,recovery,'Retained 한글 draft',
   ...(openNotice?[noticeHint]:[]),...(rows>=24?['No candidate was produced.']:[])],draft:'Retained 한글 draft',editorFocused:true}}];
  if(openNotice)steps.push({wait:locale==='ko'?'대화 알림':'Conversation notices',send:'\r'},
@@ -465,7 +465,7 @@ for (const locale of ['en','ko']) test('cold parent restores the selected delega
  const list=uiText(locale,'delegated.resultsTitle');
  const title=uiText(locale,'delegated.resultTitle');
  const workTitle=uiText(locale,'workRecovery.title',{id:other.workId,state:otherState});
- const resultsKey=uiText(locale,'delegated.resultListKey',{key:'Ctrl+G',confirm:'enter'});
+ const resultsKey=uiText(locale,'delegated.resultListKey',{key:'Ctrl+G',confirm:'Enter'});
  const steps=[pick(resultsKey,'\x07'),pick(uiText(locale,'command.title',{key:'Ctrl+G'}),'\r'),
   pick(list,'Owned original failed-WAIT\r'),pick(other.workId,'\r'),
   pick(workTitle,'\x1b'),pick(title,'\x1b'),
@@ -560,7 +560,7 @@ for (const [locale,kind] of [['en','runtime'],['ko','runtime'],['en','cancel'],[
     const file=path.join(root,'delegated-setup.json'), output=file+'.terminal';
     const review=copy('delegated.resultTitle'), actions=copy('delegated.ownerActions');
     const open=copy('delegated.openRuntime');
-    const backKey={key:'Ctrl+G',confirm:'enter'};
+    const backKey={key:'Ctrl+G',confirm:'Enter'};
     const atBlocker=(wait,send,assertDraft='')=>({...pick(wait,send),expectedSelected:blocker,assertDraft});
     const clearedQueries=kind==='account' ? [
         ...stable.filter(query=>!query.sql.includes('conversation_inputs')),
@@ -572,7 +572,7 @@ for (const [locale,kind] of [['en','runtime'],['ko','runtime'],['en','cancel'],[
     const revokePublication = {sql:"UPDATE conversation_notifications SET data='{}' WHERE target=? AND json_extract(data,'$.resultId')=?",
         params:[parent,stop.resultId]};
     const steps=[
-        pick(copy('delegated.recoveryKey',{key:'Ctrl+G',confirm:'enter'}),'\x07\r'),
+        pick(copy('delegated.recoveryKey',{key:'Ctrl+G',confirm:'Enter'}),'\x07\r'),
         ...(kind==='account' ? [
             pick(copy('delegated.accountSetupHeld').split('.')[0],'\r'),
             pick(actions,copy('delegated.openAccountBlocker')+'\r'),

@@ -18,7 +18,8 @@ import { submitKeyLabel } from './native-editor.js';
 import type { ConversationView } from '../controller/interaction-types.js';
 import { readProjectSource } from './project-source.js';
 import { observeRecovery } from './recovery-navigation.js';
-import { preparationLabel } from './conversation-activity.js';
+import { hasCleanCleanup, preparationLabel } from './conversation-activity.js';
+import { isProviderAuthenticationFailure } from './failure-details.js';
 import { inspectQueuedTaskRecovery, recoverQueuedTask, type QueuedTaskRecovery } from './queued-assignment-recovery.js';
 import { interruptedOriginalInput, type RetainedInput, type ReviewRetainedInput } from './input-commands.js';
 import { inspectAccountSetupHold, accountSetupHoldGuidance, type AccountSetupHold } from './account-setup-hold.js';
@@ -115,7 +116,9 @@ export function readinessCommands(host: ReadinessHost): HostCommand[] {
                     const activeRuntime = startupSelection ? startupSelection.activeRuntime : host.controller.options.runtimeProfile;
                     const startupUnavailable = !startupView || !!startupView.diagnostic;
                     const savedRuntimePending = startupView?.activation.runtime === 'apply';
-                    const missingRuntimeAction = {
+                    // A vanished saved Docker path is repaired in the runtime editor rather than by save or clear.
+                    const runtimeRouteVanished = !!startupView?.runtimeRouteVanished;
+                    const missingRuntimeAction = runtimeRouteVanished ? { label: t('ready.runtimeRouteVanishedNext'), command: host.models ? '/setup runtime' : undefined } : {
                         label: t(startupUnavailable ? 'ready.setupNext' : savedRuntimePending ? 'ready.applyRuntime' : 'ready.runtimeNext'),
                         command: host.models ? startupUnavailable ? '/setup' : '/setup runtime' : undefined,
                     };
@@ -124,8 +127,21 @@ export function readinessCommands(host: ReadinessHost): HostCommand[] {
                     const configured = accounts.status === 'fulfilled' ? accounts.value.filter(account => account.stored || account.configured) : undefined;
                     const directAccount = choice.kind === 'managed' && choice.provider !== 'claude-bridge' && host.accounts
                         ? directModelAccount(choice.provider, accounts.status === 'fulfilled' ? accounts.value : undefined, t) : undefined;
+                    // The provider refused the credential on this choice's last request and nothing was saved since that request.
+                    const rejectedCredential = (() => {
+                        if (choice.kind !== 'managed' || choice.provider === 'claude-bridge' || !host.accounts) return false;
+                        const account = accounts.status === 'fulfilled' ? accounts.value.find(entry => entry.provider === choice.provider) : undefined;
+                        if (!account?.stored || !account.methods.length) return false; // Only a stored sign-in can be renewed with /login.
+                        try {
+                            const failure = host.controller.inspectConversationResponseFailure(view.conversationId);
+                            if (!failure || failure.choiceRevision !== choice.revision || failure.requestedAt === undefined ||
+                                !hasCleanCleanup(failure.cleanup) || !isProviderAuthenticationFailure(failure.failure)) return false;
+                            const saved = host.accounts.credentialsModifiedAt();
+                            return saved === undefined || saved < failure.requestedAt;
+                        } catch { return false; } // Readiness keeps its ordinary recommendation when the record is unavailable.
+                    })();
                     const accountLabel = externalRoute || !host.accounts ? t('model.route.external') : choice.kind === 'managed' && choice.provider === 'claude-bridge' ? t('model.route.claudeAccount') :
-                        directAccount?.label ?? (configured ? configured.length ? configured.map(account => `${account.provider}: ${account.stored ?? t('model.route.account.configured')}`).join(', ') + ' · ' + t('value.unchecked') : t('value.noneAccounts') : t('value.statusUnavailable'));
+                        rejectedCredential && choice.kind === 'managed' ? t('ready.accountRejected', { provider: choice.provider }) : directAccount?.label ?? (configured ? configured.length ? configured.map(account => `${account.provider}: ${account.stored ?? t('model.route.account.configured')}`).join(', ') + ' · ' + t('value.unchecked') : t('value.noneAccounts') : t('value.statusUnavailable'));
                     const currentModel = choice.kind === 'unbound' ? host.externalModel ? t('ready.externalInvocation', { model: `${host.externalModel.provider}/${host.externalModel.modelId}` }) : t('value.unselected') + ' · ' + choice.reason : `${choice.provider}/${choice.modelId}`;
                     const future = modelList?.default;
                     const workflow = readinessWorkflow(host.controller, view);
@@ -366,7 +382,7 @@ export function readinessCommands(host: ReadinessHost): HostCommand[] {
                                 (listedDefault.provider === 'claude-bridge' ? bridgeAvailable : configured?.some(account => account.provider === listedDefault.provider)))
                                 return { label: t('ready.defaultNext', { model: listedDefault.provider + '/' + listedDefault.model }),
                                     reviewDefaultModel: listedDefault.provider + '/' + listedDefault.model, setupStatus: t('ready.defaultRouteConfigured') };
-                            if (accounts.status === 'fulfilled' && configured?.length === 0 && !startupUnavailable &&
+                            if (accounts.status === 'fulfilled' && configured?.length === 0 && (!startupUnavailable || runtimeRouteVanished) &&
                                 !startupView?.effective?.bridge && !startupView?.saved?.bridge && accounts.value.some(account => account.methods.length)) {
                                 const savedAccount = accounts.value.find(account => account.provider === listedDefault?.provider && account.methods.length);
                                 return { label: savedAccount ? t('ready.connectAccountFor', { provider: savedAccount.provider }) : t('ready.loginNext'),
@@ -374,6 +390,9 @@ export function readinessCommands(host: ReadinessHost): HostCommand[] {
                             }
                             return { label: t('ready.modelNext'), command: host.models ? '/model' : undefined, setupStatus: t('ready.noCurrentModel') };
                         }
+                        else if (choice.kind === 'managed' && rejectedCredential)
+                            return { label: t('ready.reconnectAccountFor', { provider: choice.provider }), command: providerLoginCommand(choice.provider),
+                                setupStatus: t('ready.accountRejected', { provider: choice.provider }) };
                         else if (choice.kind === 'managed' && directAccount?.needsLogin)
                             return { label: t(/\s/u.test(choice.provider) ? 'ready.chooseAccountFor' : 'ready.connectAccountFor', { provider: choice.provider }),
                                 command: providerLoginCommand(choice.provider), setupStatus: t('ready.accountMissing', { provider: choice.provider }) };
@@ -442,7 +461,7 @@ export function readinessCommands(host: ReadinessHost): HostCommand[] {
                     const unknownActivation = !activation || Object.values(activation).includes('unknown');
                     const startupInspection = host.models ? '/setup inspect' : undefined;
                     const startupRow = item('startup', {
-                        label: t('ready.startup', { status: startupView?.diagnostic ?? t(unknownActivation ? 'value.activationUnknown' : 'value.currentProcess'), action: host.models ? t('value.inspect') : ' · CLI setup inspect' }),
+                        label: t('ready.startup', { status: startupView?.runtimeRouteVanished ? t('value.runtimeRouteVanished') : startupView?.diagnostic ?? t(unknownActivation ? 'value.activationUnknown' : 'value.currentProcess'), action: host.models ? t('value.inspect') : ' · CLI setup inspect' }),
                         command: startupInspection,
                     });
                     const startupActions = unknownActivation ? [startupRow] :
@@ -467,7 +486,7 @@ export function readinessCommands(host: ReadinessHost): HostCommand[] {
                         }),
                         runtimeRow,
                         item('runtime-saved', {
-                            label: t('ready.savedRuntime', { runtime: startupView?.diagnostic ? t('value.savedRepair') : startupView ? runtimeLabel(startupView.saved?.runtime, t) : t('value.statusUnavailable'), action: host.models ? t('value.edit') : ' · CLI setup' }), command: host.models ? startupView?.diagnostic || !startupView ? '/setup inspect' : '/setup runtime' : undefined
+                            label: t('ready.savedRuntime', { runtime: startupView?.diagnostic ? t('value.savedRepair') : startupView ? runtimeLabel(startupView.saved?.runtime, t) : t('value.statusUnavailable'), action: host.models ? t('value.edit') : ' · CLI setup' }), command: host.models ? (startupView?.diagnostic || !startupView) && !runtimeRouteVanished ? '/setup inspect' : '/setup runtime' : undefined
                         }),
                         ...(startupActions.length ? startupActions : [startupRow]),
                         item('bridge-active', {

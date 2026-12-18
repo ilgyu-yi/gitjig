@@ -28,7 +28,7 @@ export async function inspectInstalledManagedResult({root, project, workId, view
         {wait:'Commands · Ctrl+G',...preserved,send:'r'},
         // Consume the complete first inspection frame before scrolling. A match
         // near its top can otherwise leave its tail in the next PTY read.
-        {wait:'up / down scroll · pageUp / pageDown page',...preserved,send:'\x1b[6~'},
+        {wait:'Up / Down scroll · PgUp / PgDn page',...preserved,send:'\x1b[6~'},
         {wait:'Evidence identifiers · details',...preserved,send:'\x1b[5~'},
         {wait:'Saved output · candidate snapshot',...preserved,send:'\r'},
         {wait:'Next step for this result',...preserved,send:'Back to task result\r'},
@@ -58,7 +58,7 @@ export async function inspectInstalledManagedResult({root, project, workId, view
     await terminal(reopen,[
         {wait:'Model: original',...preserved,send:'\x07'},
         {wait:'Commands · Ctrl+G',...preserved,send:'r'},
-        {wait:'up / down scroll · pageUp / pageDown page',...preserved,send:'\x1b[6~'},
+        {wait:'Up / Down scroll · PgUp / PgDn page',...preserved,send:'\x1b[6~'},
         {wait:'Evidence identifiers · details',...preserved,send:'\x1b[5~'},
         {wait:'Saved output · candidate snapshot',...preserved,send:'\r'},
         {wait:'Next step for this result',...preserved,send:'Back to task result\r'},

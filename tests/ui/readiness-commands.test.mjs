@@ -7,7 +7,7 @@ import {createHash} from 'node:crypto';
 import {openController} from '../../dist/controller/index.js';
 import {ApplicationModels} from '../../dist/app/models.js';
 import {ApplicationAccounts} from '../../dist/app/accounts.js';
-import {ApplicationStartup,prepareApplicationStartup} from '../../dist/app/startup.js';
+import {ApplicationStartup,prepareApplicationStartup,savedRuntimeRouteOnlyDefect,savedRuntimeRouteVanished} from '../../dist/app/startup.js';
 import {HostCommands} from '../../dist/ui/host-commands.js';
 import {readinessCommands as createReadinessCommands} from '../../dist/ui/readiness-commands.js';
 import {restartCommand} from '../../dist/ui/startup-guidance.js';
@@ -1351,4 +1351,81 @@ test('readiness keeps positively owned request progress visible when retained in
  }));
  assert.equal(await command.execute('/ready',cid),'cancelled');
  assert.equal(c.store.one('SELECT COUNT(*) n FROM runs').n,0);
+});
+test('a provider refusal on the selected choice recommends reconnecting until credentials are saved again',async t=>{
+ const f=await world(t),provider='openai',builtin=(await f.models.list()).models.find(model=>model.provider===provider);assert.ok(builtin);
+ await fs.mkdir(path.join(f.home,'config'),{recursive:true,mode:0o700});
+ await fs.writeFile(path.join(f.home,'config/auth.json'),JSON.stringify({[provider]:{type:'api_key',key:'DUMMY'}}),{mode:0o600});
+ const chat=f.c.createConversation().conversationId;
+ await f.models.select({conversationId:chat,expectedGeneration:0,expectedRevision:0,provider,modelId:builtin.id});
+ const revision=f.c.getConversationModelChoice(chat).revision,saved=f.accounts.credentialsModifiedAt();assert.ok(saved);
+ const refusal='401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}';
+ let failure;f.c.inspectConversationResponseFailure=()=>failure;
+ const next=async()=>{let rows;await new HostCommands(readinessCommands({controller:f.c,models:f.models,accounts:f.accounts,isCurrent:()=>true,
+    choose:async(title,values)=>{rows??=[title,...values];return undefined;},execute:async()=>assert.fail('Inspection dispatched')})).execute('/ready',chat);return rows;};
+ const later=(saved??0)+60_000;
+ for(const [name,value,reconnect] of [
+  ['refusal after the last save',{workId:'w',runId:'r',cleanup:'removed',failure:refusal,choiceRevision:revision,requestedAt:later},true],
+  ['credentials saved after the refusal',{workId:'w',runId:'r',cleanup:'removed',failure:refusal,choiceRevision:revision,requestedAt:(saved??0)-60_000},false],
+  ['another model choice',{workId:'w',runId:'r',cleanup:'removed',failure:refusal,choiceRevision:revision+1,requestedAt:later},false],
+  ['an unrelated failure',{workId:'w',runId:'r',cleanup:'removed',failure:'Native response unavailable: timeout',choiceRevision:revision,requestedAt:later},false],
+  ['unknown cleanup',{workId:'w',runId:'r',cleanup:'unknown',failure:refusal,choiceRevision:revision,requestedAt:later},false],
+  ['no recorded choice',{workId:'w',runId:'r',cleanup:'removed',failure:refusal},false],
+ ]){
+  failure=value;const rows=await next();
+  if(reconnect){assert.equal(rows[1],uiText('en','ready.reconnectAccountFor',{provider}),name);
+   assert.ok(rows.some(row=>row.includes(uiText('en','ready.accountRejected',{provider}))),name+JSON.stringify(rows[0]));}
+  else assert.ok(!rows.some(row=>row.includes(uiText('en','ready.reconnectAccountFor',{provider}))||row.includes(uiText('en','ready.accountRejected',{provider}))),name+JSON.stringify(rows));
+ }
+ failure={workId:'w',runId:'r',cleanup:'removed',failure:refusal,choiceRevision:revision,requestedAt:later};
+ let command;
+ await new HostCommands(readinessCommands({controller:f.c,models:f.models,accounts:f.accounts,isCurrent:()=>true,
+    choose:async(_title,rows)=>command?rows.at(-1):rows[0],execute:async value=>{command=value;return'cancelled';}})).execute('/ready',chat);
+ assert.equal(command,'/login openai');
+});
+test('a refusal for a provider key kept in model configuration does not offer a sign-in that cannot replace it',async t=>{
+ const f=await world(t);
+ await f.accounts.configure({providers:{'configured-fixture':{api:'openai-completions',apiKey:'DUMMY',baseUrl:'http://127.0.0.1:9/v1',models:[{id:'first'}]}}});
+ const chat=f.c.createConversation().conversationId;
+ await f.models.select({conversationId:chat,expectedGeneration:0,expectedRevision:0,provider:'configured-fixture',modelId:'first'});
+ f.c.inspectConversationResponseFailure=()=>({workId:'w',runId:'r',cleanup:'removed',failure:'401 {"type":"error","error":{"type":"authentication_error"}}',
+  choiceRevision:f.c.getConversationModelChoice(chat).revision,requestedAt:Date.now()+60_000});
+ let rows;await new HostCommands(readinessCommands({controller:f.c,models:f.models,accounts:f.accounts,isCurrent:()=>true,
+  choose:async(title,values)=>{rows??=[title,...values];return undefined;},execute:async()=>assert.fail('Inspection dispatched')})).execute('/ready',chat);
+ assert.ok(!rows.some(row=>row.includes(uiText('en','ready.accountRejected',{provider:'configured-fixture'}))),JSON.stringify(rows));
+});
+test('a vanished saved Docker path leads readiness to runtime repair, while a malformed saved runtime does not qualify',async t=>{
+ const f=await world(t),root=await fs.realpath(f.root),binary=path.join(root,'docker-old'),project=path.join(root,'project'),cid=f.a.conversationId;
+ await fs.writeFile(binary,'#!/bin/sh\n',{mode:0o700});await fs.mkdir(project);
+ const runtime={dockerBinary:binary,dockerContext:'owned',image:'sha256:'+'0'.repeat(64)};
+ await ApplicationStartup.open(f.c).save({version:1,runtime});await fs.rm(binary);
+ await f.c.registerProject({id:'P',sourceRoot:project});f.c.setConversationProject({conversationId:cid,projectId:'P',expectedGeneration:0});
+ await f.accounts.configure({providers:{'vanished-fixture':{api:'openai-completions',apiKey:'DUMMY',baseUrl:'http://127.0.0.1:9/v1',models:[{id:'first'}]}}});
+ const choice=f.c.getConversationModelChoice(cid);await f.models.select({conversationId:cid,expectedGeneration:1,expectedRevision:choice.revision,provider:'vanished-fixture',modelId:'first'});
+ assert.equal(await savedRuntimeRouteVanished(f.home),true);
+ const view=(await ApplicationStartup.open(f.c).captureInspection()).view;assert.equal(view.runtimeRouteVanished,true);assert.match(view.diagnostic,/\/setup runtime/);
+ let command;
+ await new HostCommands(readinessCommands({controller:f.c,models:f.models,accounts:f.accounts,isCurrent:()=>true,
+  choose:async(_title,rows)=>{if(command)return rows.at(-1);assert.equal(rows[0],uiText('en','ready.runtimeRouteVanishedNext'));return rows[0];},
+  execute:async value=>{command=value;return'cancelled';}})).execute('/ready',cid);
+ assert.equal(command,'/setup runtime');assert.equal(await savedRuntimeRouteOnlyDefect(f.home,[project]),true);
+ // The saved runtime row opens the same editor, and the startup row names the cause instead of the English diagnostic.
+ let rows;command=undefined;
+ await new HostCommands(readinessCommands({controller:f.c,models:f.models,accounts:f.accounts,isCurrent:()=>true,
+  choose:async(_title,items)=>{if(command)return items.at(-1);if(!rows){rows=items;return items.find(row=>row===uiText('en','ready.more'));}return items.find(row=>row.startsWith(uiText('en','ready.savedRuntime',{runtime:uiText('en','value.savedRepair'),action:uiText('en','value.edit')}).split(' · ')[0]));},
+  execute:async value=>{command=value;return'cancelled';}})).execute('/ready',cid);
+ assert.equal(command,'/setup runtime');assert.ok(rows.some(row=>row.includes(uiText('en','value.runtimeRouteVanished'))),rows.join('\n'));
+ // A dangling link left by an upgrade counts as vanished, as in the runtime editor.
+ await fs.symlink(path.join(root,'removed-target'),binary);
+ assert.equal(await savedRuntimeRouteVanished(f.home),true);await fs.rm(binary);
+ const file=path.join(f.home,'config/startup.json');
+ // Another unavailable saved setting means a runtime repair alone could not be saved, so readiness keeps setup inspection.
+ const missing=path.join(root,'missing-bridge');
+ await fs.writeFile(file,JSON.stringify({version:1,runtime,bridge:{profile:{kind:'installed-claude-bridge',cwd:missing,agentDir:missing,executable:{file:path.join(missing,'claude'),sha256:'0'.repeat(64)}},nativeAccountDirectory:missing}}),{mode:0o600});
+ assert.equal(await savedRuntimeRouteVanished(f.home),true);
+ assert.equal(await savedRuntimeRouteOnlyDefect(f.home,[project]),false,'Launch and readiness share the only-defect rule');
+ const mixed=(await ApplicationStartup.open(f.c).captureInspection()).view;assert.equal(mixed.runtimeRouteVanished,false);assert.doesNotMatch(mixed.diagnostic,/\/setup runtime/);
+ await fs.writeFile(file,JSON.stringify({version:1,runtime:{...runtime,unexpected:true}}),{mode:0o600});
+ assert.equal(await savedRuntimeRouteVanished(f.home),false,'A malformed saved runtime keeps its refusal');
+ assert.equal((await ApplicationStartup.open(f.c).captureInspection()).view.runtimeRouteVanished,false);
 });

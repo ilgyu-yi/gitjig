@@ -1,5 +1,8 @@
 import { ExtensionInputComponent } from '@earendil-works/pi-coding-agent';
-import { Input, Text, type TUI } from '@earendil-works/pi-tui';
+import { Input, Text, getKeybindings, type TUI } from '@earendil-works/pi-tui';
+import { chrome } from './chrome.js';
+import { displayKeys } from './command-key.js';
+import { uiText, type UiLocale } from './i18n.js';
 export function acceptsSingleLineInput(value: string): boolean {
     return !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/u.test(value);
 }
@@ -23,12 +26,21 @@ export async function readSingleLineInput(
     }
 }
 
+/** The SDK form renders its key hint in English; replace only that public Text child. */
+function localizeInputHint(component: ExtensionInputComponent, locale: UiLocale) {
+    const children = component.children, field = children.findIndex(child => child instanceof Input);
+    const hint = field < 0 ? undefined : children[field + 2];
+    if (!(hint instanceof Text)) return;
+    const keys = getKeybindings();
+    hint.setText(chrome('secondary', `${displayKeys(keys.getKeys('tui.select.confirm'))} ${uiText(locale, 'common.confirm')}  ${displayKeys(keys.getKeys('tui.select.cancel'))} ${uiText(locale, 'common.cancel')}`));
+}
 /** Public paste admission sets the cursor after a literal default, regardless of cursor-key remaps. */
-export function productInput(title: string, value: string, submit: (value: string) => void, cancel: () => void, tui: TUI, description?: string, pasteIssue?: string): ExtensionInputComponent {
+export function productInput(title: string, value: string, submit: (value: string) => void, cancel: () => void, tui: TUI, description?: string, pasteIssue?: string, locale?: UiLocale): ExtensionInputComponent {
     if (!acceptsSingleLineInput(value))
         throw Error('This single-line form cannot edit a default containing control characters or line breaks; use the explicit CLI or advanced configuration path');
     let warning: Text | undefined;
     const component = new ExtensionInputComponent(title, undefined, entered => { if (!warning) submit(entered); }, cancel, { tui, ...(description === undefined ? {} : { description }) });
+    if (locale) localizeInputHint(component, locale);
     if (value)
         component.handleInput(`\x1b[200~${value}\x1b[201~`);
     if (pasteIssue) {
