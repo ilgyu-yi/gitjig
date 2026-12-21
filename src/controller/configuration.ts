@@ -22,7 +22,6 @@ import {
     type RepositoryConfigurationOperation, type RepositoryConfigurationAudit, type RepositoryConfigurationGuidance
 } from './configuration-types.js';
 import { sha256 } from '../shared/digest.js';
-const parse = (s: string) => JSON.parse(s);
 /** Owner-only finite configuration actions on the existing controller ledger. */
 export class Configurations {
     private session: Session | null = null;
@@ -93,7 +92,7 @@ export class Configurations {
         if (!nativeConfigurationTarget(target))
             return;
         for (const row of this.s.all("SELECT id,data FROM effect_operations WHERE json_extract(data,'$.kind')='configuration'")) {
-            const data = parse(row.data), other = data.target;
+            const data = JSON.parse(row.data), other = data.target;
             if (!other || other.provider !== target.provider || other.apiBase !== target.apiBase || other.repositoryId !== target.repositoryId)
                 continue;
             if (data.steps?.some((j: any) => j.intent && ['INVOKING', 'UNKNOWN'].includes(j.state) && j.transportOutcome !== 'not-started'))
@@ -107,20 +106,20 @@ export class Configurations {
     }
     private target(id: string) {
         const row = this.s.one('SELECT * FROM effect_targets WHERE id=?', id);
-        if (!row || !['github-configuration', 'native-repository-configuration'].includes(parse(row.data).kind) || row.project !== null)
+        if (!row || !['github-configuration', 'native-repository-configuration'].includes(JSON.parse(row.data).kind) || row.project !== null)
             throw Error('Configuration target family/identity required');
-        return { ...row, data: parse(row.data) };
+        return { ...row, data: JSON.parse(row.data) };
     }
     private op(id: string) {
         const row = this.s.one('SELECT * FROM effect_operations WHERE id=?', id);
-        if (!row || parse(row.data).kind !== 'configuration')
+        if (!row || JSON.parse(row.data).kind !== 'configuration')
             throw Error('Configuration operation family required');
         this.target(row.target);
-        return { ...row, data: parse(row.data) };
+        return { ...row, data: JSON.parse(row.data) };
     }
     private work(id: string) {
         const w = this.s.one('SELECT * FROM works WHERE id=?', id);
-        if (!w || parse(w.data).kind !== 'repository-configuration' || w.project !== null)
+        if (!w || JSON.parse(w.data).kind !== 'repository-configuration' || w.project !== null)
             throw Error('Owner configuration work required');
         return w;
     }
@@ -138,7 +137,7 @@ export class Configurations {
     register(input: RegisterRepositoryConfigurationTarget) {
         this.assertAdmission();
         const target = validateConfigurationTarget(input.target);
-        const prior = this.s.all("SELECT * FROM effect_targets WHERE json_extract(data,'$.kind') IN ('github-configuration','native-repository-configuration')").find(t => hash(parse(t.data).target) === hash(target));
+        const prior = this.s.all("SELECT * FROM effect_targets WHERE json_extract(data,'$.kind') IN ('github-configuration','native-repository-configuration')").find(t => hash(JSON.parse(t.data).target) === hash(target));
         if (prior)
             return { targetId: prior.id };
         const id = randomUUID();
@@ -172,7 +171,7 @@ export class Configurations {
         }
         const j = candidates[0];
         if (!this.s.all('SELECT data FROM effect_receipts WHERE operation=?', operationId).some(r => {
-            const x = parse(r.data);
+            const x = JSON.parse(r.data);
             return x.stepJournalId === j.journalId && x.result?.outcome === 'confirmed' && x.result?.creationHint?.id === j.creationHint.id &&
                 x.result?.creationHint?.nodeId === j.creationHint.nodeId;
         }))
@@ -348,7 +347,7 @@ export class Configurations {
         const op = this.op(id),
             w = this.work(op.work),
             g = this.s.one('SELECT * FROM effect_delegations WHERE id=?', op.grant_id),
-            gd = g ? parse(g.data) : null;
+            gd = g ? JSON.parse(g.data) : null;
         if (!op.data.plan || hash(op.data.plan) !== op.data.planHash || hash(op.data.descriptor) !== hash(this.descriptor(op.data.profile)) || !gd ||
             gd.kind !== 'configuration' || g.root !== w.id || g.target !== op.target || gd.operationId !== id || gd.revision !== op.data.revision ||
             gd.profileHash !== hash(op.data.profile) || gd.descriptorHash !== hash(op.data.descriptor) || gd.rootEpoch !== w.epoch)
@@ -522,7 +521,7 @@ export class Configurations {
             if (!proof)
                 return;
             const prior = this.s.all("SELECT data FROM effect_receipts WHERE operation=? AND kind='configuration-native-resource-accounted'", id);
-            if (prior.some(row => parse(row.data).journalId === journalId))
+            if (prior.some(row => JSON.parse(row.data).journalId === journalId))
                 return;
             this.receipt(id, 'native-resource-accounted', proof);
         });
@@ -826,7 +825,7 @@ export class Configurations {
         });
     }
     recoverRun(run: any) {
-        const op = this.op(parse(run.data).operationId);
+        const op = this.op(JSON.parse(run.data).operationId);
         if (op.work !== run.work)
             throw Error('Configuration restart work binding differs');
         this.s.tx(() => {

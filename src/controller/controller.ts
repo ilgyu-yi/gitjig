@@ -128,7 +128,6 @@ type ApplicationMutationBlocker =
         kind: 'conversation';
         next: 'wait' | 'dialog' | 'readiness' | 'inputs' | 'reclaim' | 'role-reclaim';
     });
-const parse = (value: string) => JSON.parse(value);
 const id = (value: string) => {
     if (!/^[A-Za-z0-9_-]{1,100}$/.test(value))
         throw new ControllerError('INVALID_ID', 'Invalid explicit ID', 'Use letters, digits, dash and underscore');
@@ -313,7 +312,7 @@ export class Controller {
         if (acknowledgeDraft && options.draftRevision === undefined)
             throw Error('Draft acknowledgement requires the exact editor revision');
         const roleRun = before.role
-            ? JSON.stringify({ runId: parse(this.store.one('SELECT data FROM conversation_state WHERE conversation=?', before.conversationId).data).runId })
+            ? JSON.stringify({ runId: JSON.parse(this.store.one('SELECT data FROM conversation_state WHERE conversation=?', before.conversationId).data).runId })
             : null;
         const combined = signal ? AbortSignal.any([signal, this.contextAbort.signal]) : this.contextAbort.signal;
         if (before.archived || before.deleted || before.generation !== options.expectedGeneration ||
@@ -352,7 +351,7 @@ export class Controller {
                 if (now.projectId !== before.projectId || root !== (project?.root ?? null) || now.generation !== before.generation ||
                     now.role !== before.role || before.role && (now.workId !== before.workId ||
                         JSON.stringify({
-                            runId: parse(this.store.one('SELECT data FROM conversation_state WHERE conversation=?',
+                            runId: JSON.parse(this.store.one('SELECT data FROM conversation_state WHERE conversation=?',
                                 before.conversationId).data).runId
                         }) !== roleRun) ||
                     now.deleted || now.archived ||
@@ -517,7 +516,7 @@ export class Controller {
             OR EXISTS (SELECT 1 FROM capacity_leases WHERE run=runs.id
                 AND state IN ('QUEUED','ADMITTED','SETTLING','QUARANTINED'))`);
         const profiles = [this.options.runtimeProfile, ...retained.map(run => {
-            const data = parse(run.data);
+            const data = JSON.parse(run.data);
             const legacyContainer = ['ordinary-conversation', 'command-observation', 'investigation', 'governed-change', 'governed-role',
                 'governed-check'].includes(data.kind);
             return data.runtimeProfile ?? data.profile ?? (legacyContainer ? this.initialRuntimeProfile : undefined);
@@ -598,7 +597,7 @@ export class Controller {
     }
     private assertWorkLifecycle(work: string) {
         assertWorkConversation(this.store, work);
-        const row = this.store.one('SELECT data FROM works WHERE id=?', work), cid = row ? parse(row.data).conversation : null;
+        const row = this.store.one('SELECT data FROM works WHERE id=?', work), cid = row ? JSON.parse(row.data).conversation : null;
         if (cid) {
             this.assertManagedTarget(cid, work);
             if (this.lifecycleBusy.has(cid))
@@ -814,7 +813,7 @@ export class Controller {
     private continuationWork(workId: string, projectId: string, kind: string) {
         this.assertWorkTarget(workId);
         const work = this.work(workId);
-        if (parse(work.data).kind !== kind)
+        if (JSON.parse(work.data).kind !== kind)
             throw new ControllerError('RESUME_KIND', 'Checkpoint operation kind differs', 'Use the original kind or start independent new work', work.id);
         if (work.project !== projectId)
             throw new ControllerError('CONTINUATION_PROJECT', 'Continuation names another project', 'Use its registered project ID', work.id);
@@ -1032,7 +1031,7 @@ export class Controller {
                 this.store.run('UPDATE conversation_state SET native_id=NULL WHERE conversation=?', input.conversationId);
             }
             const data = {
-                ...parse(row.data),
+                ...JSON.parse(row.data),
                 ...(legacyHistory ? { retiredLegacyHistory: legacyHistory } : {}),
                 ownerRecovery: {
                     action: input.action,
@@ -1399,7 +1398,7 @@ export class Controller {
         try {
             const assignment = this.store.one(`SELECT data FROM conversation_assignments WHERE id=? AND work=? AND target=?
                 AND state='UNAVAILABLE' AND length(CAST(data AS BLOB))<=65536`, entry.assignmentId, entry.workId, entry.conversationId);
-            if (!assignment || currentAssignmentResultId(parse(assignment.data)) !== entry.resultId) return false;
+            if (!assignment || currentAssignmentResultId(JSON.parse(assignment.data)) !== entry.resultId) return false;
             const hold = this.changes.inspectAssignmentOwnerAction(entry.workId, false);
             return !!hold && 'kind' in hold && hold.kind === 'planning-clarification' && hold.outputId === entry.planningQuestion.outputId &&
                 hold.questionCount === entry.planningQuestion.questionCount;
@@ -1411,7 +1410,7 @@ export class Controller {
             FROM conversation_notifications WHERE target=? ${notificationId === undefined ? '' : 'AND id=?'}
             ${unreadOnly ? "AND state<>'ACKNOWLEDGED'" : ''} ORDER BY rowid`,
             conversationId, ...(notificationId === undefined ? [] : [notificationId])).map(row => {
-                const notice = row.data ? parse(row.data) : null;
+                const notice = row.data ? JSON.parse(row.data) : null;
                 const { id, state } = row;
                 if (!notice || !['result-ready', 'parent-changed', 'owner-direction-changed'].includes(notice.kind) || typeof notice.eventKey !== 'string' ||
                     typeof notice.conversationId !== 'string' || !notice.conversationId ||
@@ -1500,11 +1499,11 @@ export class Controller {
             view.conversationId);
         let inputId: string;
         if (pending.length) {
-            const input = pending[0], origin = parse(input.source_origin);
+            const input = pending[0], origin = JSON.parse(input.source_origin);
             // Retry only the same owner request that never obtained a run. In particular,
             // interrupted/admitted operations and unrelated owner inputs remain pending.
             if (pending.length !== 1 || input.state !== 'QUEUED' || input.mode !== 'manual' || input.generation !== view.generation ||
-                input.work !== view.workId || input.text !== raw || JSON.stringify(parse(input.data).manual) !== raw ||
+                input.work !== view.workId || input.text !== raw || JSON.stringify(JSON.parse(input.data).manual) !== raw ||
                 input.source_conversation !== view.conversationId || input.source_raw !== raw || origin.kind !== 'owner-native-history-action' ||
                 origin.action !== manual.kind ||
                 this.store.one("SELECT id FROM runs WHERE json_extract(data,'$.initialInputId')=? LIMIT 1", input.id))
@@ -1534,7 +1533,7 @@ export class Controller {
                 throw Error('Interaction admission quiesced');
             const view = this.interactions.inspect(conversationId),
                 row = this.store.one('SELECT * FROM conversation_state WHERE conversation=?', conversationId),
-                data = parse(row.data),
+                data = JSON.parse(row.data),
                 identity = data.sourceIdentity;
             if (view.state !== 'WAITING' || !data.continuationAuthorized || !identity || identity.conversationId !== conversationId ||
                 identity.workId !== view.workId || identity.runId !== data.runId || identity.generation !== view.generation ||
@@ -1545,7 +1544,7 @@ export class Controller {
                 conversationId))
                 return null;
             const work = this.work(identity.workId), run = this.store.one('SELECT * FROM runs WHERE id=?', identity.runId);
-            if (!run || run.work !== work.id || run.phase !== 'SETTLED' || parse(run.data).outcome !== 'waiting' || run.epoch !== work.epoch ||
+            if (!run || run.work !== work.id || run.phase !== 'SETTLED' || JSON.parse(run.data).outcome !== 'waiting' || run.epoch !== work.epoch ||
                 run.generation !== work.generation ||
                 isWorkSettlementUnconfirmed(work.state) || ['CANCELLED', 'INTERRUPTED'].includes(work.state))
                 return null;
@@ -1565,7 +1564,7 @@ export class Controller {
                         workId: outcome.workId, outcome: outcome.outcome,
                         ...(outcome.historicalDiagnostic ? { historicalDiagnostic: outcome.historicalDiagnostic } : {})
                     });
-                    const task = parse(a.data);
+                    const task = JSON.parse(a.data);
                     if (task.operation === 'effect-merge' && task.result?.sourceAdvanceRequired)
                         mergeDiagnosticAssignments.push(id);
                     if (task.operation === 'investigate') {
@@ -1577,12 +1576,12 @@ export class Controller {
                 const result = this.store.one("SELECT id,conversation,work,CASE WHEN length(CAST(data AS BLOB))<=131072 THEN data ELSE NULL END AS data FROM conversation_results WHERE conversation=? AND json_valid(data) AND json_extract(data,'$.assignmentId')=? ORDER BY rowid DESC LIMIT 1",
                     a.target, a.id);
                 if (!result || result.work !== a.work || result.conversation !== a.target || typeof result.data !== 'string' ||
-                    parse(result.data).assignmentId !== a.id)
+                    JSON.parse(result.data).assignmentId !== a.id)
                     return null;
                 results.push({ assignmentId: a.id, resultId: result.id, conversationId: a.target, workId: a.work, outcome: a.state });
             }
             const ordinaryDiagnosticFence = ordinaryIds.length ? {
-                kind: ordinaryIds.some(id => parse(this.store.one('SELECT data FROM conversation_assignments WHERE id=?', id).data).result?.responseTimeout)
+                kind: ordinaryIds.some(id => JSON.parse(this.store.one('SELECT data FROM conversation_assignments WHERE id=?', id).data).result?.responseTimeout)
                     ? 'ordinary-failed-wait/v3' as const : requestLimitIds.length
                         ? 'ordinary-failed-wait/v2' as const
                         : 'ordinary-missing-report-wait/v1' as const,
@@ -1604,7 +1603,7 @@ export class Controller {
                 if (!current || hash(current) !== hash(before))
                     throw Error('WAIT continuation token/source changed; retain actual owner input');
             }, undefined, undefined, receipt => {
-                const data = parse(this.store.one('SELECT data FROM conversation_state WHERE conversation=?', conversationId).data);
+                const data = JSON.parse(this.store.one('SELECT data FROM conversation_state WHERE conversation=?', conversationId).data);
                 delete data.waitHandles;
                 delete data.sourceIdentity;
                 delete data.continuationError;
@@ -1636,8 +1635,8 @@ export class Controller {
         if (!assignment || assignment.state === 'CANCELLED')
             throw Error('APPLICATION_MODEL_UNAVAILABLE: assigned task unavailable');
         this.assertTarget(assignment.target);
-        const data = parse(assignment.data), sourceRun = data.source?.runId ? this.store.one('SELECT data FROM runs WHERE id=?', data.source.runId) : null;
-        const sourceData = sourceRun ? parse(sourceRun.data) : {};
+        const data = JSON.parse(assignment.data), sourceRun = data.source?.runId ? this.store.one('SELECT data FROM runs WHERE id=?', data.source.runId) : null;
+        const sourceData = sourceRun ? JSON.parse(sourceRun.data) : {};
         const sourceMode = Object.hasOwn(sourceData, 'conversationModelMode') ? captureConversationMode(sourceData.conversationModelMode) : undefined;
         if (!Object.hasOwn(data, 'modelBinding')) {
             if (sourceMode?.kind === 'application' || parentMode.kind === 'application')
@@ -1674,9 +1673,9 @@ export class Controller {
             const view = this.interactions.inspect(cid), choice = this.getConversationModelChoice(cid);
             const work = view.workId
                 ? this.store.one('SELECT data,state,epoch,generation FROM works WHERE id=?', view.workId)
-                : null, data = work ? parse(work.data) : {};
+                : null, data = work ? JSON.parse(work.data) : {};
             const mode = Object.hasOwn(data, 'conversationModelMode') ? captureConversationMode(data.conversationModelMode) : null;
-            const state = parse(this.store.one('SELECT data FROM conversation_state WHERE conversation=?', cid).data);
+            const state = JSON.parse(this.store.one('SELECT data FROM conversation_state WHERE conversation=?', cid).data);
             return {
                 generation: view.generation, direction: view.directionRevision, project: view.projectId, state: view.state, work: view.workId, choice, mode,
                 history: view.historyRef, native: view.nativeSessionId, workVersion: work ? [work.state, work.epoch, work.generation] : null,
@@ -1733,8 +1732,8 @@ export class Controller {
                 const selected = before.inputs.find(input => input.state === 'QUEUED' && (!options.initialInputId || input.id === options.initialInputId));
                 const direction = before.ownerDirection, wait = before.wait;
                 const owner = selected && selected.generation === before.generation && selected.sourceConversation === cid &&
-                    parse(selected.sourceOrigin).kind === 'owner-conversation-input' && direction?.source === selected.source &&
-                    parse(direction.data).inputId === selected.id;
+                    JSON.parse(selected.sourceOrigin).kind === 'owner-conversation-input' && direction?.source === selected.source &&
+                    JSON.parse(direction.data).inputId === selected.id;
                 if (before.state === 'WAITING' && owner) {
                     if (!wait?.authorized || !wait.identity || wait.identity.conversationId !== cid || wait.identity.workId !== before.work ||
                         wait.identity.runId !== wait.runId || wait.identity.generation !== before.generation || !Array.isArray(wait.handles) ||
@@ -1744,7 +1743,7 @@ export class Controller {
                         assertBinding();
                         if (inputId !== selected.id)
                             throw Error('WAIT owner input changed before reservation');
-                        const data = parse(this.store.one('SELECT data FROM conversation_state WHERE conversation=?', cid).data);
+                        const data = JSON.parse(this.store.one('SELECT data FROM conversation_state WHERE conversation=?', cid).data);
                         delete data.waitHandles;
                         delete data.sourceIdentity;
                         delete data.continuationError;
@@ -1784,7 +1783,7 @@ export class Controller {
                     common.initialInputId = expectedInputId;
                     supersedeWait = (inputId, newRunId) => {
                         assertBinding();
-                        const data = parse(this.store.one('SELECT data FROM conversation_state WHERE conversation=?', cid).data);
+                        const data = JSON.parse(this.store.one('SELECT data FROM conversation_state WHERE conversation=?', cid).data);
                         const receipt = data.explicitContinuation;
                         if (inputId !== expectedInputId || receipt?.inputId !== inputId || receipt.sourceId !== sourceId)
                             throw Error('WAIT successor input changed before reservation');
@@ -1917,18 +1916,18 @@ export class Controller {
                     operationId: string;
                 }) => {
                     const row = this.store.one('SELECT data FROM effect_operations WHERE id=?', input.operationId);
-                    if (row && parse(row.data).kind === 'github-merge')
+                    if (row && JSON.parse(row.data).kind === 'github-merge')
                         return this.effects.merges.scopedInspect(input.operationId, identity, () => this.entry(identity.runId));
-                    return row && parse(row.data).kind === 'publication'
+                    return row && JSON.parse(row.data).kind === 'publication'
                         ? this.publicationEngine.scopedInspect(input.operationId, identity, () => this.entry(identity.runId))
                         : this.effects.scopedInspect(input.operationId, identity, () => this.entry(identity.runId));
                 }, effectReconcile: (input: {
                     operationId: string;
                 }, signal?: AbortSignal) => {
                     const row = this.store.one('SELECT data FROM effect_operations WHERE id=?', input.operationId);
-                    if (row && parse(row.data).kind === 'github-merge')
+                    if (row && JSON.parse(row.data).kind === 'github-merge')
                         return this.effects.merges.scopedReconcile(input.operationId, identity, () => this.entry(identity.runId), signal);
-                    if (!row || parse(row.data).kind !== 'publication')
+                    if (!row || JSON.parse(row.data).kind !== 'publication')
                         return this.effects.scopedReconcile(input.operationId, identity, () => this.entry(identity.runId));
                     const parent = this.active.get(identity.workId);
                     if (!parent)
@@ -1941,7 +1940,7 @@ export class Controller {
                 if (!a)
                     throw Error('Retained effect assignment required');
                 this.assertTarget(a.target);
-                const publication = parse(a.data).operation === 'effect-publication', merge = parse(a.data).operation === 'effect-merge';
+                const publication = JSON.parse(a.data).operation === 'effect-publication', merge = JSON.parse(a.data).operation === 'effect-merge';
                 const subject = () => merge
                     ? this.effects.merges.operationWork(assignment)
                     : publication ? this.publicationEngine.operationWork(assignment) : this.effects.operationWork(assignment);
@@ -1972,7 +1971,7 @@ export class Controller {
                 const assignment = this.store.one('SELECT * FROM conversation_assignments WHERE id=?', assignmentId);
                 const inputAdmission = captureGovernedAssignmentInput(this.store, assignmentId);
                 this.assertTarget(assignment.target);
-                const data = parse(assignment.data), source = this.store.one('SELECT raw FROM sources WHERE id=?', data.instructionsSource);
+                const data = JSON.parse(assignment.data), source = this.store.one('SELECT raw FROM sources WHERE id=?', data.instructionsSource);
                 validateContextAssignmentLaunch(this.store, assignmentId);
                 if (['CANCELLED', 'RECOVERY_READY'].includes(assignment.state))
                     throw new Error('Assigned task requires explicit queued reentry before dispatch');
@@ -2204,7 +2203,7 @@ export class Controller {
         const engine = this.effects.configurations;
         if (this.managementOnly && !this.ownerConfigurationRecovered) {
             for (const run of this.store.all("SELECT * FROM runs WHERE phase NOT IN ('SETTLED','INTERRUPTED')"))
-                if (parse(run.data).kind === 'configuration-http')
+                if (JSON.parse(run.data).kind === 'configuration-http')
                     engine.recoverRun(run);
             engine.recover();
             this.ownerConfigurationRecovered = true;
@@ -2475,7 +2474,7 @@ export class Controller {
     }) { return this.effects.registerHosted(options, controls); }
     delegateHostedIntegration(options: import('./hostedintegration.js').DelegateHostedIntegration) {
         const row = this.store.one('SELECT data FROM effect_targets WHERE id=?', options.targetId);
-        if (!row || parse(row.data).kind !== 'github-existing-ref')
+        if (!row || JSON.parse(row.data).kind !== 'github-existing-ref')
             throw Error('Hosted existing-ref target required');
         return this.effects.delegate(options);
     }
@@ -2550,7 +2549,7 @@ export class Controller {
         return this.store.tx(() => {
             const context = check(),
                 previous = this.store.one('SELECT id,root,target,epoch,data FROM effect_delegations WHERE id=?', context.existing!.delegationId),
-                data = parse(previous.data),
+                data = JSON.parse(previous.data),
                 sourceId = randomUUID();
             const origin = {
                 kind: 'owner-effect-grant-renewal', uid: process.getuid?.(), root: previous.root, grantId: previous.id,
@@ -2582,7 +2581,7 @@ export class Controller {
     }
     delegateIntegration(options: DelegateIntegration | import('./hostedintegration.js').DelegateHostedIntegration) {
         const row = this.store.one('SELECT data FROM effect_targets WHERE id=?', options.targetId);
-        if (!row || ![undefined, 'local-git', 'github-existing-ref'].includes(parse(row.data).kind))
+        if (!row || ![undefined, 'local-git', 'github-existing-ref'].includes(JSON.parse(row.data).kind))
             throw Error('Known integration target required');
         return this.effects.delegate(options);
     }
@@ -2675,7 +2674,7 @@ export class Controller {
     }
     private assertOwnerChangeIdle(cid: string) {
         const view = this.interactions.inspect(cid);
-        const state = parse(this.store.one('SELECT data FROM conversation_state WHERE conversation=?', cid).data);
+        const state = JSON.parse(this.store.one('SELECT data FROM conversation_state WHERE conversation=?', cid).data);
         if (this.lifecycleBusy.has(cid) || this.ordinaryCore?.isBusy(cid) || this.interactions.getHandle(cid) ||
             !['IDLE', 'WAITING'].includes(view.state) || state.dialogs?.length || Object.hasOwn(state, 'role'))
             throw Error('Settle the original conversation producer before managed work');
@@ -2723,7 +2722,7 @@ export class Controller {
             limit < 0 || consumed < 0 || reserved < 0 || consumed + reserved > limit))
             throw Error('Original shared allowance is invalid');
         const policyOwner = lineage ? this.store.all('SELECT id,data FROM works WHERE lineage=? ORDER BY rowid LIMIT 129', lineage)
-            .find(row => Object.hasOwn(parse(row.data), 'developmentAllowanceSource')) : undefined;
+            .find(row => Object.hasOwn(JSON.parse(row.data), 'developmentAllowanceSource')) : undefined;
         const allowance = {
             sourceWorkId, lineage, ...balances, developmentPolicy: { ...defaultDevelopmentPolicy },
             developmentPolicyHold: policyOwner ? `Continue original work ${policyOwner.id}; a new managed work cannot reset its development episodes` : null
@@ -2898,7 +2897,7 @@ export class Controller {
             if (expectedResumeDirections !== undefined && this.inspectChangeResumeDirections(work.id).fingerprint !== expectedResumeDirections)
                 throw Error('Retained directions changed before resume; review the original work again');
             const route = view.projectId ? ownerChangeRoute(this.store, view.conversationId, view.projectId) : { workId: null };
-            if (route.workId !== work.id && !(route.workId === null && !view.workId && !parse(work.data).conversation))
+            if (route.workId !== work.id && !(route.workId === null && !view.workId && !JSON.parse(work.data).conversation))
                 throw Error('Use the original source conversation for this retained work');
         };
         const baseline = this.getWorkApplicationModelBaseline(work.id);
@@ -2925,7 +2924,7 @@ export class Controller {
             if (workCleanupUnconfirmed(this.store, original))
                 throw new ControllerError('CLEANUP_UNKNOWN', 'Original work cleanup is unknown',
                     'Reconcile its original runtime/history before resuming', work.id);
-            const activation = parse(original.data).ownerRootActivation;
+            const activation = JSON.parse(original.data).ownerRootActivation;
             const operation = {
                 workId: work.id, signal, ...(baseline
                     ? { applicationModel: { version: 1 as const, baselineRevision: baseline.revision } }
@@ -3030,7 +3029,7 @@ export class Controller {
             ...values, limit + 1);
         return {
             changes: rows.slice(0, limit).map(row => {
-                const baseline = row.baseline === null ? undefined : captureWorkModelBaseline(parse(row.baseline));
+                const baseline = row.baseline === null ? undefined : captureWorkModelBaseline(JSON.parse(row.baseline));
                 return {
                     workId: row.id, projectId: row.project, state: row.state, recordedPhase: row.phase, requestPreview: row.preview,
                     originConversationId: baseline?.source.kind === 'conversation' ? baseline.source.conversationId : null,
@@ -3131,7 +3130,7 @@ export class Controller {
     }
     private startupCleanupContext(workId: string, ownConversation?: string) {
         return inspectStartupCleanupRecovery(this.store, this.options.installationHome, workId, id => {
-            const cid = parse(this.work(id).data).conversation;
+            const cid = JSON.parse(this.work(id).data).conversation;
             return this.active.has(id) || !!this.ordinaryCore?.isBusy(cid) || !!this.interactions.getHandle(cid) ||
                 !!this.managedOperations.get(cid) || this.lifecycleBusy.has(cid) && cid !== ownConversation;
         });
@@ -3196,12 +3195,12 @@ export class Controller {
                         raw);
                     this.patchRun(saved.run.id, 'SETTLED', { cleanup: 'removed', startupCleanupRecovery: sourceId });
                     this.store.run("UPDATE works SET state='ACTIVE' WHERE id=?", saved.work.id);
-                    const viewData = parse(saved.view.data);
+                    const viewData = JSON.parse(saved.view.data);
                     this.store.run("UPDATE conversation_state SET resource='IDLE',data=? WHERE conversation=?",
                         JSON.stringify({ ...viewData, cleanup: { cleanup: 'removed', settled: true } }), cid);
                     const lease = saved.leases[0]!;
                     this.store.run("UPDATE capacity_leases SET state='RELEASED',data=? WHERE id=?",
-                        JSON.stringify({ ...parse(lease.data), receipt: { cleanup: 'removed', settled: true }, startupCleanupRecovery: sourceId }),
+                        JSON.stringify({ ...JSON.parse(lease.data), receipt: { cleanup: 'removed', settled: true }, startupCleanupRecovery: sourceId }),
                         lease.id);
                     return { workId: saved.work.id, runId: saved.run.id, conversationId: cid, sourceId, cleanup: 'removed', execution: 'not dispatched' };
                 });
@@ -3227,7 +3226,7 @@ export class Controller {
             workId, ...(cursor ? [cursor.position] : []));
         return {
             items: rows.slice(0, 25).map(row => {
-                const data = parse(row.data),
+                const data = JSON.parse(row.data),
                     producer = kind === 'findings'
                         ? this.store.one("SELECT l.id AS launchId,l.role,json_extract(l.data,'$.inputVersions.candidate') AS candidate FROM finding_occurrences f JOIN role_outputs o ON o.id=f.output JOIN role_launches l ON l.id=o.launch WHERE f.id=?",
                             row.id)
@@ -3235,7 +3234,7 @@ export class Controller {
                 const disposition = kind === 'findings'
                     ? this.store.one('SELECT status,data FROM finding_dispositions WHERE occurrence=? ORDER BY rowid DESC LIMIT 1', row.id)
                     : null;
-                return { id: row.id, data, producer, disposition: disposition ? { status: disposition.status, data: parse(disposition.data) } : null };
+                return { id: row.id, data, producer, disposition: disposition ? { status: disposition.status, data: JSON.parse(disposition.data) } : null };
             }), nextCursor: rows.length > 25 ? rows[24]!.id : null
         };
     }
@@ -3309,18 +3308,18 @@ export class Controller {
                 const event = {
                     version: 1, workId: captured.workId, conversationId: context.conversationId, identity: saved.identity,
                     fromEpoch: saved.work.epoch, toEpoch: saved.work.epoch + 1, sourceEpoch: saved.root.epoch,
-                    previousSource: parse(saved.work.data).contextAdmissionRecoverySource ?? null, reason: captured.reason, histories,
-                    modelSource: parse(saved.work.data).ordinaryRoleBinding ?? null,
+                    previousSource: JSON.parse(saved.work.data).contextAdmissionRecoverySource ?? null, reason: captured.reason, histories,
+                    modelSource: JSON.parse(saved.work.data).ordinaryRoleBinding ?? null,
                     ...(saved.cancelledWait ? { cancelledWait: saved.cancelledWait.receipt } : {})
                 };
-                const raw = JSON.stringify(event), data = JSON.stringify({ ...parse(saved.work.data), contextAdmissionRecoverySource: sourceId });
+                const raw = JSON.stringify(event), data = JSON.stringify({ ...JSON.parse(saved.work.data), contextAdmissionRecoverySource: sourceId });
                 if (Buffer.byteLength(raw) > 131072 || Buffer.byteLength(data) > 1048576)
                     throw Error('Original context recovery exceeds its bounded profile');
                 this.store.run('INSERT INTO sources VALUES(?,?,?,?)', sourceId, context.conversationId,
                     JSON.stringify({ kind: 'owner-context-admission-recovery', uid: process.getuid?.(), workId: captured.workId }), raw);
                 this.store.run("UPDATE works SET state='ACTIVE',epoch=epoch+1,data=? WHERE id=?", data, captured.workId);
                 if (saved.cancelledWait) {
-                    const scheduler = parse(clone.view.boundedData);
+                    const scheduler = JSON.parse(clone.view.boundedData);
                     delete scheduler.waitHandles;
                     delete scheduler.continuationAuthorized;
                     delete scheduler.sourceIdentity;
@@ -3365,7 +3364,7 @@ export class Controller {
             const context = check(),
                 view = this.store.one('SELECT resource,data FROM conversation_state WHERE conversation=?', context.conversationId),
                 sourceId = randomUUID(),
-                data = parse(view.data);
+                data = JSON.parse(view.data);
             const raw = JSON.stringify({
                 version: 1, workId: context.workId, conversationId: context.conversationId, reason: captured.reason,
                 previous: { state: context.workState, epoch: context.workEpoch, generation: context.workGeneration, conversation: view },
@@ -3552,7 +3551,7 @@ export class Controller {
     private readReviewedFolderCopies(workId: string): FolderCopyReceipt[] {
         const row = this.store.one('SELECT data FROM works WHERE id=?', workId);
         if (!row) throw Error('Original work unavailable');
-        const records = parse(row.data).reviewedFolderCopies ?? [];
+        const records = JSON.parse(row.data).reviewedFolderCopies ?? [];
         return folderCopyReceipts(records, workId);
     }
     prepareReviewedFolderCopy(input: { workId: string; destination: string }, controls?: { signal?: AbortSignal; validate?: () => void }) {
@@ -3579,7 +3578,7 @@ export class Controller {
                 if (previous < 0 && records.length >= 32) throw Error('Folder-copy receipt limit reached; no new copy admitted');
                 if (previous < 0) records.push(receipt); else records[previous] = receipt;
                 folderCopyReceipts(records, workId);
-                const data = parse(this.store.one('SELECT data FROM works WHERE id=?', workId).data);
+                const data = JSON.parse(this.store.one('SELECT data FROM works WHERE id=?', workId).data);
                 this.store.run('UPDATE works SET data=? WHERE id=?', JSON.stringify({ ...data, reviewedFolderCopies: records }), workId);
             }),
         }, destination, signal).then(prepared => ({
@@ -3747,11 +3746,11 @@ export class Controller {
         if (old && old.root !== root)
             throw new ControllerError('PROJECT_REBIND', 'Project ID already names another root', 'Register a different explicit project ID');
         this.store.run('INSERT OR IGNORE INTO projects(id,root,profile) VALUES(?,?,?)', projectId, root, JSON.stringify(profile));
-        return { id: projectId, sourceRoot: root, captureProfile: old ? parse(old.profile) : profile };
+        return { id: projectId, sourceRoot: root, captureProfile: old ? JSON.parse(old.profile) : profile };
     }
     listProjects(): Project[] {
         this.assertOpen();
-        return this.store.all('SELECT * FROM projects ORDER BY id').map(row => ({ id: row.id, sourceRoot: row.root, captureProfile: parse(row.profile) }));
+        return this.store.all('SELECT * FROM projects ORDER BY id').map(row => ({ id: row.id, sourceRoot: row.root, captureProfile: JSON.parse(row.profile) }));
     }
     inspectWork(workId: string): WorkView {
         this.assertOpen();
@@ -3760,16 +3759,16 @@ export class Controller {
             requirement = this.store.one('SELECT * FROM requirements WHERE work=? ORDER BY version DESC LIMIT 1', workId);
         return {
             workId: w.id, projectId: w.project, state: w.state, epoch: w.epoch, lineageRoot: w.lineage,
-            source: { ...source, origin: parse(source.origin) }, interpretation: parse(requirement.interpretation),
+            source: { ...source, origin: JSON.parse(source.origin) }, interpretation: JSON.parse(requirement.interpretation),
             allowance: this.store.one('SELECT lim AS "limit",consumed,reserved FROM budgets WHERE lineage=? AND kind=?', w.lineage, 'execution'),
-            obligations: this.store.all('SELECT data FROM obligations WHERE work=?', workId).map(r => parse(r.data)),
+            obligations: this.store.all('SELECT data FROM obligations WHERE work=?', workId).map(r => JSON.parse(r.data)),
             runs: this.store.all('SELECT * FROM runs WHERE work=?', workId).map(r => {
                 const capacityHold = r.phase === 'CAPACITY_HELD' ? this.store.all(`SELECT id,state,json_extract(data,'$.queueHold') AS reason
                 FROM capacity_leases WHERE run=? AND state IN ('QUEUE_HELD','QUARANTINED')`, r.id) : undefined;
                 let data;
-                try { data = parse(r.data); } catch { data = r.data; }
+                try { data = JSON.parse(r.data); } catch { data = r.data; }
                 return { ...r, data, ...(capacityHold ? { capacityHold } : {}) };
-            }), currentResult: w.current_result ? parse(this.store.one('SELECT data FROM results WHERE id=?', w.current_result).data) : null
+            }), currentResult: w.current_result ? JSON.parse(this.store.one('SELECT data FROM results WHERE id=?', w.current_result).data) : null
         };
     }
     private readLocalCheckEvidence(projectId: string, workId: string, resultId?: string): import('./local-evidence.js').LocalEvidenceSource {
@@ -3780,7 +3779,7 @@ export class Controller {
                 'Select the original check project and work; do not substitute another result', workId);
         const selected = resultId ?? w.current_result;
         const resultRow = selected ? this.store.one('SELECT * FROM results WHERE id=?', selected) : null;
-        const run = resultRow ? this.store.one('SELECT * FROM runs WHERE id=?', resultRow.run) : null, data = run ? parse(run.data) : null;
+        const run = resultRow ? this.store.one('SELECT * FROM runs WHERE id=?', resultRow.run) : null, data = run ? JSON.parse(run.data) : null;
         const capacity = run && data?.capacityId
             ? this.store.one('SELECT * FROM capacity_leases WHERE id=? AND work=? AND run=?', data.capacityId, w.id, run.id)
             : null;
@@ -3788,9 +3787,9 @@ export class Controller {
         return {
             project, work: this.inspectWork(workId), workGeneration: w.generation, pending,
             capacityReleased: !!capacity && capacity.state === 'RELEASED',
-            resultRow: resultRow ? { ...resultRow, data: parse(resultRow.data) } : null, run: run ? { ...run, data } : null,
+            resultRow: resultRow ? { ...resultRow, data: JSON.parse(resultRow.data) } : null, run: run ? { ...run, data } : null,
             observations: run
-                ? this.store.all('SELECT id,data FROM observations WHERE run=? ORDER BY rowid', run.id).map(row => ({ ...row, data: parse(row.data) }))
+                ? this.store.all('SELECT id,data FROM observations WHERE run=? ORDER BY rowid', run.id).map(row => ({ ...row, data: JSON.parse(row.data) }))
                 : []
         };
     }
@@ -3930,7 +3929,7 @@ export class Controller {
         const project = this.store.one('SELECT * FROM projects WHERE id=?', projectId);
         if (!project)
             throw new ControllerError('MISSING_PROJECT', 'Explicit project is not registered', 'Register the project ID first');
-        validateCaptureProfile(parse(project.profile));
+        validateCaptureProfile(JSON.parse(project.profile));
         if (!this.options.runtimeProfile && kind !== 'governed-change')
             throw new ControllerError('MISSING_RUNTIME', 'Execution requires an explicit runtime profile',
                 'Supply absolute Docker client, context and immutable image');
@@ -3956,7 +3955,7 @@ export class Controller {
             if (invocation?.assignmentId) {
                 validateContextAssignmentLaunch(this.store, String(invocation.assignmentId), 'fresh-begin');
                 const assignment = this.store.one('SELECT target,data FROM conversation_assignments WHERE id=?', String(invocation.assignmentId));
-                if (!assignment || invocation.conversationId !== assignment.target || projectId !== parse(assignment.data).projectId)
+                if (!assignment || invocation.conversationId !== assignment.target || projectId !== JSON.parse(assignment.data).projectId)
                     throw new Error('Assigned task invocation differs from retained target or project');
             }
             if (applicationModelBaseline?.source.kind === 'conversation') {
@@ -3978,7 +3977,7 @@ export class Controller {
             if (checkpoint) {
                 w = this.continuationWork(checkpoint, projectId, kind);
                 for (const prior of this.store.all('SELECT data FROM runs WHERE work=? ORDER BY rowid DESC', w.id)) {
-                    const data = parse(prior.data);
+                    const data = JSON.parse(prior.data);
                     if (data.attainedNative) {
                         previousHistory = data.historyRef;
                         previousSessionId = data.nativeSessionId;
@@ -3992,7 +3991,7 @@ export class Controller {
                         'Reconcile its exact retained producer before resume', w.id);
                 this.store.run('UPDATE works SET state=?,epoch=epoch+1,generation=generation+1 WHERE id=?', 'ACTIVE', w.id);
                 w = this.work(w.id);
-                conversation = parse(w.data).conversation ?? null;
+                conversation = JSON.parse(w.data).conversation ?? null;
                 this.store.run('INSERT INTO sources VALUES(?,?,?,?)', sourceId, conversation,
                     JSON.stringify({ kind: 'owner-host-continuation', uid: process.getuid?.(), pid: process.pid, event: randomUUID(), predecessor: w.id }),
                     raw);
@@ -4004,7 +4003,7 @@ export class Controller {
                             ? 'Read-only continuation; consequential implementation remains unavailable.'
                             : null
                     }));
-                this.store.run('UPDATE works SET data=? WHERE id=?', JSON.stringify({ ...parse(w.data), latestRaw: raw, cwd }), w.id);
+                this.store.run('UPDATE works SET data=? WHERE id=?', JSON.stringify({ ...JSON.parse(w.data), latestRaw: raw, cwd }), w.id);
             }
             else {
                 const workId = randomUUID();
@@ -4079,7 +4078,7 @@ export class Controller {
         const producer = this.store.one('SELECT work,data FROM runs WHERE id=?', runId);
         if (producer) {
             this.assertWorkTarget(producer.work);
-            const cid = parse(producer.data).conversation;
+            const cid = JSON.parse(producer.data).conversation;
             if (cid)
                 this.assertTarget(cid, false, producer.work);
             for (const allocation of this.store.all("SELECT conversation FROM conversation_state WHERE json_extract(data,'$.runId')=?", runId))
@@ -4092,7 +4091,7 @@ export class Controller {
     }
     private patchRun(runId: string, phase: string, patch: Record<string, unknown>) {
         const row = this.store.one('SELECT data FROM runs WHERE id=?', runId);
-        this.store.run('UPDATE runs SET phase=?,data=? WHERE id=?', phase, JSON.stringify({ ...parse(row.data), ...patch }), runId);
+        this.store.run('UPDATE runs SET phase=?,data=? WHERE id=?', phase, JSON.stringify({ ...JSON.parse(row.data), ...patch }), runId);
     }
     private settleBudget(runId: string) {
         const run = this.store.one('SELECT * FROM runs WHERE id=?', runId);
@@ -4185,7 +4184,7 @@ export class Controller {
             }
             const historyToken = () => checkpoint ? JSON.stringify([
                 this.store.all('SELECT * FROM runs WHERE work=? ORDER BY rowid', checkpoint),
-                this.store.one('SELECT * FROM conversations WHERE id=?', parse(this.work(checkpoint).data).conversation),
+                this.store.one('SELECT * FROM conversations WHERE id=?', JSON.parse(this.work(checkpoint).data).conversation),
                 this.store.one('SELECT * FROM sources WHERE id=?', this.work(checkpoint).source),
             ]) : undefined;
             const recoveredHistory = historyToken();
@@ -4258,7 +4257,7 @@ export class Controller {
             this.entry(runId);
             await privateDirectory(staging);
             this.patchRun(runId, 'CAPTURING', { workerId: runId });
-            const job = capture(project.root, staging, parse(project.profile), handle.abort.signal);
+            const job = capture(project.root, staging, JSON.parse(project.profile), handle.abort.signal);
             handle.workerStop = job.stop;
             manifest = await job.result;
             delete handle.workerStop;
@@ -4379,7 +4378,7 @@ export class Controller {
         this.store.tx(() => {
             if (dispatched)
                 this.entry(runId);
-            const data = parse(this.store.one('SELECT data FROM runs WHERE id=?', runId).data);
+            const data = JSON.parse(this.store.one('SELECT data FROM runs WHERE id=?', runId).data);
             if (data.kind === 'ordinary-conversation') {
                 if (data.interruptedInputRetry && !dispatched && data.modelDispatchAttempted !== true) return;
                 const adopted = data.allocatedNative === true && data.nativeSessionId === checkpoint.sessionId &&
@@ -4413,7 +4412,7 @@ export class Controller {
         this.assertOpen();
         if (this.managementOnly) {
             const work = this.work(options.workId), source = this.store.one('SELECT origin FROM sources WHERE id=?', work.source);
-            if (parse(work.data).kind !== 'repository-configuration' || !source || parse(source.origin).kind !== 'owner-repository-configuration')
+            if (JSON.parse(work.data).kind !== 'repository-configuration' || !source || JSON.parse(source.origin).kind !== 'owner-repository-configuration')
                 this.assertExecutionAdmission();
             this.assertNoApplicationMutation();
         }
@@ -4490,7 +4489,7 @@ export class Controller {
                     works.add(root.work);
             }
             for (const work of works) {
-                const conversation = parse(this.work(work).data).conversation ?? null;
+                const conversation = JSON.parse(this.work(work).data).conversation ?? null;
                 for (const row of this.store.all(`SELECT id,work,data FROM conversation_assignments
                     WHERE CASE WHEN json_valid(data) THEN json_extract(data,'$.source.workId') END=?
                     UNION ALL
@@ -4500,7 +4499,7 @@ export class Controller {
                         continue;
                     // SQLite's indexed JSON lookup and the application decoder can
                     // disagree on duplicate keys. Require the decoded work binding.
-                    if (parse(row.data)?.source?.workId !== work)
+                    if (JSON.parse(row.data)?.source?.workId !== work)
                         throw Error('Original descendant assignment correspondence is unavailable');
                     assignments.add(row.id);
                     if (row.work)
@@ -4520,7 +4519,7 @@ export class Controller {
             const requested = options.explicitOwnerWork && options.workId ? this.work(options.workId) : null;
             for (const assignmentId of assignments) {
                 const row = this.store.one('SELECT state,target,source_conversation,data FROM conversation_assignments WHERE id=?', assignmentId),
-                    data = parse(row.data);
+                    data = JSON.parse(row.data);
                 if (!data || typeof data !== 'object' || Array.isArray(data))
                     throw Error('Original assignment cancellation correspondence is unavailable');
                 this.store.run('UPDATE conversation_assignments SET state=?,data=? WHERE id=?', 'CANCELLED',
@@ -4612,7 +4611,7 @@ export class Controller {
         sessionPreferences?: import('../pi/session-preferences.js').SessionQueuePreferences;
         signal?: AbortSignal;
     }) {
-        const w = this.work(options.workId), data = parse(w.data);
+        const w = this.work(options.workId), data = JSON.parse(w.data);
         this.assertWorkTarget(w.id);
         if (data.kind === 'command-observation' && ['message', 'model', 'applicationModel', 'sessionPreferences', 'applicationModelBaseline'].some(key => Object.hasOwn(options, key)))
             throw new ControllerError('RESUME_KIND', 'Local command work cannot accept message/model overrides',
@@ -4642,7 +4641,7 @@ export class Controller {
         const recoveries: (() => void)[] = [];
         const interruptedRetries = new Map<string, { run: any; data: any }>();
         for (const previous of this.store.all('SELECT * FROM runs WHERE work=? ORDER BY rowid DESC', workId)) {
-            const data = parse(previous.data);
+            const data = JSON.parse(previous.data);
             if (data.attainedCapture && (!data.manifest || !data.manifest.digest))
                 throw new ControllerError('MISSING_MANIFEST', 'Required capture manifest omitted', 'Restore exact retained capture checkpoint',
                     workId, previous.id);
@@ -4763,7 +4762,7 @@ export class Controller {
     }
     private async reconcileRun(runId: string, workId: string) {
         const { match, hold } = await this.runtimeJournalFor(runId, workId);
-        return match ? this.reconcileRecordedScope(match.file, parse(this.store.one('SELECT data FROM runs WHERE id=?', runId).data)) : hold;
+        return match ? this.reconcileRecordedScope(match.file, JSON.parse(this.store.one('SELECT data FROM runs WHERE id=?', runId).data)) : hold;
     }
     private async recoverRuntime(run: { id: string; work: string; phase: string; epoch: number; generation: number; staging: string },
         data: Record<string, any>): Promise<{ cleanup: string; rejectedCreate?: true }> {
@@ -4807,7 +4806,7 @@ export class Controller {
         for (const run of this.store.all("SELECT * FROM runs WHERE phase NOT IN ('SETTLED','INTERRUPTED','CAPACITY_HELD')")) {
             let data: Record<string, any> | undefined;
             try {
-                const decoded = parse(run.data);
+                const decoded = JSON.parse(run.data);
                 if (decoded && typeof decoded === 'object' && !Array.isArray(decoded)) data = decoded;
             } catch { /* Keep unreadable source bytes for inspection. */ }
             // Native source recovery owns the writer and physical process proofs for its refund.
@@ -4866,7 +4865,7 @@ export class Controller {
                 if (rejectedCreate) {
                     const state = this.store.one('SELECT work,data FROM conversation_state WHERE conversation=?', data.conversation);
                     if (state?.work === run.work) {
-                        const view = parse(state.data);
+                        const view = JSON.parse(state.data);
                         if (view.runId === run.id && !Object.hasOwn(view, 'nativeInputRecovery'))
                             this.store.run("UPDATE conversation_state SET resource='IDLE',data=? WHERE conversation=?",
                                 JSON.stringify({ ...view, cleanup: { cleanup: 'removed', settled: true } }), data.conversation);
@@ -4880,7 +4879,7 @@ export class Controller {
                 CASE WHEN length(CAST(t.data AS BLOB))<=65536 AND json_valid(t.data) THEN
                     r.id=json_extract(t.data,'$.runId') AND json_array_length(t.data,'$.dialogs')>0 END
                 WHERE r.phase='INTERRUPTED' AND length(CAST(r.data AS BLOB))<=65536`)) {
-                const interruptedOwnerDialog = captureInterruptedOrdinaryDialog(this.store, run, parse(run.data));
+                const interruptedOwnerDialog = captureInterruptedOrdinaryDialog(this.store, run, JSON.parse(run.data));
                 if (interruptedOwnerDialog) this.patchRun(run.id, 'INTERRUPTED', { interruptedOwnerDialog });
             }
         });
@@ -5131,7 +5130,7 @@ export async function openController(options: ControllerOptions, opening: import
                 throw Error('Finite distinct startup ordinary merge grants and explicit notification permission required');
             for (const config of configs) {
                 const target = store.one('SELECT project,data FROM effect_targets WHERE id=?', config.targetId);
-                if (!target || target.project !== config.projectId || parse(target.data).kind !== 'github-merge')
+                if (!target || target.project !== config.projectId || JSON.parse(target.data).kind !== 'github-merge')
                     throw Error('Startup merge grant requires original registered matching merge target');
             }
             effective.mergeDelegations = Object.freeze(configs.map(config => Object.freeze(config)));

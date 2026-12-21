@@ -7,7 +7,6 @@ interface Repository {
     repositoryId: number;
     repositoryNodeId: string;
 }
-const json = (value: string) => JSON.parse(value);
 const check = (value: unknown): void => {
     if (!value)
         throw Error('Configuration creation provenance unavailable');
@@ -17,7 +16,7 @@ const hint = (value: any) => value && Number.isSafeInteger(value.id) && value.id
 function runBinding(store: Store, id: string, work: string, operation: string, revision: number, stage: string, fresh: boolean) {
     const run = store.one('SELECT * FROM runs WHERE id=? AND work=?', id, work);
     check(run && run.reservation === 'consumed' && (fresh ? run.phase === 'SETTLED' : ['SETTLED', 'INTERRUPTED'].includes(run.phase)));
-    const data = json(run.data);
+    const data = JSON.parse(run.data);
     check(data.kind === 'configuration-http' && data.operationId === operation && data.revision === revision && data.stage === stage);
     check(fresh
         ? data.cleanup === 'in-process-configuration-http-settled'
@@ -32,13 +31,13 @@ function nativeReceipt(row: any, method: string, route: string, status: number) 
 function creation(store: Store, operationId: string, expected: Repository, journalId?: string) {
     const op = store.one('SELECT * FROM effect_operations WHERE id=?', operationId);
     check(op);
-    const data = json(op.data), targetRow = store.one('SELECT * FROM effect_targets WHERE id=?', op.target);
+    const data = JSON.parse(op.data), targetRow = store.one('SELECT * FROM effect_targets WHERE id=?', op.target);
     check(targetRow && targetRow.project === null);
-    const td = json(targetRow.data), target = td.target;
+    const td = JSON.parse(targetRow.data), target = td.target;
     check(data.kind === 'configuration' && td.kind === 'github-configuration' && target.host === 'github.com' && target.host === expected.host &&
         target.repositoryId === expected.repositoryId && target.repositoryNodeId === expected.repositoryNodeId && same(data.target, target));
     const work = store.one('SELECT * FROM works WHERE id=?', op.work);
-    check(work && work.project === null && json(work.data).kind === 'repository-configuration' && json(work.data).operationId === op.id);
+    check(work && work.project === null && JSON.parse(work.data).kind === 'repository-configuration' && JSON.parse(work.data).operationId === op.id);
     const journals = data.steps.filter((j: any) => j.kind === 'create-ruleset');
     check(journals.length === 1);
     const j = journals[0];
@@ -55,16 +54,16 @@ function creation(store: Store, operationId: string, expected: Repository, journ
     const source = store.one('SELECT * FROM sources WHERE id=?', revision.source),
         requirement = store.one('SELECT * FROM requirements WHERE work=? AND version=?', op.work, j.revision);
     check(source && requirement);
-    const origin = json(source.origin);
+    const origin = JSON.parse(source.origin);
     check(origin.kind === 'owner-repository-configuration' && origin.operationId === op.id && origin.targetId === op.target &&
-        origin.revision === j.revision && origin.uid === td.ownerUid && origin.uid === process.getuid?.() && same(json(source.raw), plan.profile) &&
-        same(json(requirement.raw), plan.profile) && json(requirement.interpretation).sourceId === source.id);
+        origin.revision === j.revision && origin.uid === td.ownerUid && origin.uid === process.getuid?.() && same(JSON.parse(source.raw), plan.profile) &&
+        same(JSON.parse(requirement.raw), plan.profile) && JSON.parse(requirement.interpretation).sourceId === source.id);
     check(j.intent.revision === j.revision && j.intent.payloadHash === step.payloadHash && typeof j.intent.credentialSessionId === 'string' &&
         j.intent.credentialSessionId.length > 0);
     runBinding(store, j.intent.runId, op.work, op.id, j.revision, 'apply-step', false);
     const attempts = store.all("SELECT * FROM effect_receipts WHERE operation=? AND kind='configuration-step-attempt'", op.id).filter(row => j.receiptIds.includes(row.id));
     check(attempts.length === 1);
-    const attempt = attempts[0], saved = json(attempt.data), result = saved.result;
+    const attempt = attempts[0], saved = JSON.parse(attempt.data), result = saved.result;
     check(saved.stepJournalId === j.journalId && saved.revision === j.revision && result.operationId === op.id && result.stepId === step.id &&
         result.handoff === 'request-created' && hint(result.creationHint) && hint(j.creationHint) && same(result.creationHint, j.creationHint));
     check(Array.isArray(result.receipts));
@@ -78,7 +77,7 @@ function candidate(store: Store, operationId: string, expected: Repository, jour
     const receipt = store.one("SELECT * FROM effect_receipts WHERE id=? AND operation=? AND kind='configuration-step-reconciliation'",
         reconciliationReceiptId, c.op.id);
     check(receipt && c.j.receiptIds.includes(receipt.id));
-    const saved = json(receipt.data), r = saved.result, observation = r?.resourceObservation;
+    const saved = JSON.parse(receipt.data), r = saved.result, observation = r?.resourceObservation;
     check(saved.stepJournalId === c.j.journalId && saved.revision === c.j.revision && saved.runId === reconciliationRunId &&
         r.operationId === c.op.id && r.stepId === c.step.id && r.outcome === 'unknown');
     check(observation?.version === 'configuration-resource-observation/v1' && observation.kind === 'ruleset' && observation.supported === true &&
@@ -124,9 +123,9 @@ export function accountedCreatedResource(store: Store, operationId: string, expe
 } | null {
     try {
         const c = creation(store, operationId, expected, journalId);
-        const proofs = store.all("SELECT * FROM effect_receipts WHERE operation=? AND kind='configuration-native-resource-accounted'", operationId).filter(row => json(row.data).journalId === c.j.journalId);
+        const proofs = store.all("SELECT * FROM effect_receipts WHERE operation=? AND kind='configuration-native-resource-accounted'", operationId).filter(row => JSON.parse(row.data).journalId === c.j.journalId);
         check(proofs.length === 1);
-        const proof = json(proofs[0].data);
+        const proof = JSON.parse(proofs[0].data);
         const expectedProof = candidate(store, operationId, expected, c.j.journalId, proof.reconciliationReceiptId, proof.reconciliationRunId);
         check(same(proof, expectedProof));
         return structuredClone(c.identity);

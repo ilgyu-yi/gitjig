@@ -6,7 +6,6 @@ import { maximumGoalEvidenceBytes, operationalDefaults, wholeNumber } from '../a
 import { jsonSha256, sha256 } from '../shared/digest.js';
 import { jsonByteLength, sameJson } from '../shared/values.js';
 
-const parse = (value: string) => JSON.parse(value);
 export type GoalEvidenceVersion = 2 | 3 | 4;
 export type GoalEvidenceAdmission = Readonly<{ version: 1; maximumBytes: number }>;
 export type GoalCompletionReviewInput = Readonly<{ version: 1; admission: GoalEvidenceAdmission; capsuleSha256: string }>;
@@ -103,8 +102,8 @@ export function goalEvidenceProjection(store: Store, source: any, governed: read
             throw Error('Selected goal BASE/candidate directory correspondence unavailable');
         const before = names(value.before),
             after = names(value.after),
-            baseNames = names(parse(base.data).manifest?.directories, true),
-            candidateNames = names(parse(candidate.data).manifest?.directories, true);
+            baseNames = names(JSON.parse(base.data).manifest?.directories, true),
+            candidateNames = names(JSON.parse(candidate.data).manifest?.directories, true);
         if (!sameJson(before, baseNames) || !sameJson(after, candidateNames))
             throw Error('Selected goal directory inventory differs from immutable BASE/candidate');
         const old = new Set(before), next = new Set(after);
@@ -120,14 +119,14 @@ export function goalEvidenceProjection(store: Store, source: any, governed: read
         const row = store.one('SELECT * FROM change_versions WHERE id=? AND work=?', id, work);
         if (!row) throw Error('Selected goal evidence version unavailable');
         retained('version', row);
-        const data = parse(row.data);
+        const data = JSON.parse(row.data);
         let verification: Record<string, unknown> = data.verification ? { verification: data.verification } : {};
         if (presentation === 4 && row.kind === 'verification' && data.verification && selected?.plan && selected.verification === row.id) {
             // The selected plan is already included in this same capsule and in
             // the unchanged private capture order. Share only its exact body.
             const plan = store.one("SELECT * FROM change_versions WHERE id=? AND work=? AND kind='plan'", selected.plan, work);
             if (!plan) throw Error('Selected goal canonical verification correspondence unavailable');
-            const declaration = parse(plan.data).plan, canonical = declaration?.verification,
+            const declaration = JSON.parse(plan.data).plan, canonical = declaration?.verification,
                 encoded = JSON.stringify(data.verification), canonicalEncoded = JSON.stringify(canonical);
             if (!declaration || plan.hash !== jsonSha256(declaration) || row.hash !== sha256(encoded))
                 throw Error('Selected goal canonical verification hash changed');
@@ -158,7 +157,7 @@ export function goalEvidenceProjection(store: Store, source: any, governed: read
         const row = store.one('SELECT * FROM check_runs WHERE id=? AND work=?', id, work);
         if (!row) throw Error('Selected goal check evidence unavailable');
         retained('check', row);
-        const data = parse(row.data), actual = data.actual;
+        const data = JSON.parse(row.data), actual = data.actual;
         return {
             ...row, data: {
                 ...data, ...(actual ? {
@@ -178,9 +177,9 @@ export function goalEvidenceProjection(store: Store, source: any, governed: read
         const row = store.one('SELECT * FROM role_launches WHERE id=? AND work=?', id, work);
         if (!row) throw Error('Selected goal review evidence unavailable');
         retained('review', row);
-        const metadata = parse(row.data);
+        const metadata = JSON.parse(row.data);
         const outputs = retained('review-outputs', store.all('SELECT * FROM role_outputs WHERE launch=? ORDER BY rowid', id)).map(output => {
-            const data = parse(output.data);
+            const data = JSON.parse(output.data);
             return {
                 id: output.id, status: output.status, protocol: data.protocol, issues: data.issues,
                 terminal: data.terminal, rawFinalTruncated: data.rawFinalTruncated, nativeEntryId: data.nativeEntryId
@@ -205,29 +204,29 @@ export function goalEvidenceProjection(store: Store, source: any, governed: read
             }
             : {}),
         links: source.links.map((row: any) => {
-            const { result, ...task } = parse(row.data);
+            const { result, ...task } = JSON.parse(row.data);
             const ordinary = (!task.operation || task.operation === 'investigate') && result && typeof result === 'object' &&
                 !Object.hasOwn(result, 'reviewReady') && typeof result.runId === 'string' && typeof result.status === 'string';
             // A report may legitimately name no explicit result IDs. Its linked ordinary
             // observation must still reach the reviewer, once, under the existing source proof.
             const represented = ordinary && source.results.some((publication: any) => {
-                const data = parse(publication.data);
+                const data = JSON.parse(publication.data);
                 return publication.id === task.resultId && publication.conversation === row.target && publication.work === row.work &&
                     data.assignmentId === row.id && sameJson(data.result, result);
             });
             return { ...row, data: { ...task, ...(ordinary && !represented ? { result } : {}) } };
         }),
         results: source.results.map((row: any) => {
-            const data = parse(row.data);
+            const data = JSON.parse(row.data);
             return {
                 id: row.id, conversationId: row.conversation, workId: row.work, previous: row.previous,
                 assignmentId: data.assignmentId, projectId: data.projectId, publicationHash: data.publicationHash, result: observed(data.result)
             };
         }),
         operations: source.operations.map((row: any) => ({
-            ...row, data: parse(row.data),
+            ...row, data: JSON.parse(row.data),
             receipts: retained('operation-receipts',
-                { operationId: row.id, rows: store.all('SELECT * FROM effect_receipts WHERE operation=? ORDER BY rowid', row.id) }).rows.map(receipt => ({ ...receipt, data: parse(receipt.data) }))
+                { operationId: row.id, rows: store.all('SELECT * FROM effect_receipts WHERE operation=? ORDER BY rowid', row.id) }).rows.map(receipt => ({ ...receipt, data: JSON.parse(receipt.data) }))
         })),
         governed: governed.map(evidence => {
             const selected = verification.get(evidence.workId);
@@ -258,13 +257,13 @@ export function goalEvidenceProjection(store: Store, source: any, governed: read
                 reviews: reviewIds.map(id => review(id, evidence.workId)),
                 ...(selected ? { verificationEvidence: { ...selected, scopeWitnesses } } : {}),
                 findings: retained('findings',
-                    { workId: evidence.workId, rows: store.all('SELECT * FROM finding_occurrences WHERE work=? ORDER BY rowid', evidence.workId) }).rows.map(row => ({ ...row, data: parse(row.data) })),
+                    { workId: evidence.workId, rows: store.all('SELECT * FROM finding_occurrences WHERE work=? ORDER BY rowid', evidence.workId) }).rows.map(row => ({ ...row, data: JSON.parse(row.data) })),
                 dispositions: retained('dispositions',
                     {
                         workId: evidence.workId,
                         rows: store.all('SELECT d.* FROM finding_dispositions d JOIN finding_occurrences f ON f.id=d.occurrence WHERE f.work=? ORDER BY d.rowid',
                             evidence.workId)
-                    }).rows.map(row => ({ ...row, data: parse(row.data) })),
+                    }).rows.map(row => ({ ...row, data: JSON.parse(row.data) })),
             };
         }),
     };

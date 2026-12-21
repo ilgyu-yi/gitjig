@@ -5,7 +5,6 @@ import {
     type ContributionReadOptions
 } from '../platform/github-contributions.js';
 import { jsonSha256 } from '../shared/digest.js';
-const parse = (v: string) => JSON.parse(v);
 /** Compare only native identity/version operands; arrival time is never a version. */
 function selectionConflict(kind: string, old: any, next: any): string | null {
     if (kind === 'intent') {
@@ -72,7 +71,7 @@ export class Contributions {
         const row = this.s.one('SELECT * FROM tracked_resources WHERE id=?', id);
         if (!row)
             throw Error('Unknown tracked resource');
-        return { ...row, data: parse(row.data) };
+        return { ...row, data: JSON.parse(row.data) };
     }
     private read(input: ContributionResource, signal?: AbortSignal) {
         if (!this.reader)
@@ -140,7 +139,7 @@ export class Contributions {
         const oldIntent = row.data.selected.intent ? this.s.one('SELECT data FROM contribution_observations WHERE id=?', row.data.selected.intent) : null;
         const bundleConflict = oldIntent
             ? incomingIntent
-                ? selectionConflict('intent', parse(oldIntent.data).value, incomingIntent.data)
+                ? selectionConflict('intent', JSON.parse(oldIntent.data).value, incomingIntent.data)
                 : 'native intent version unavailable for this bundle'
             : null;
         const selected = { ...row.data.selected },
@@ -155,7 +154,7 @@ export class Contributions {
                     JSON.stringify({ value: facet.data, receipts: bundle.receipts }));
             }
             const previous = selected[facet.kind] ? this.s.one('SELECT data FROM contribution_observations WHERE id=?', selected[facet.kind]) : null;
-            const conflict = bundleConflict ?? (previous ? selectionConflict(facet.kind, parse(previous.data).value, facet.data) : null);
+            const conflict = bundleConflict ?? (previous ? selectionConflict(facet.kind, JSON.parse(previous.data).value, facet.data) : null);
             if (conflict)
                 missing.push(facet.kind + ': ' + conflict);
             else
@@ -244,7 +243,7 @@ export class Contributions {
                     }),
                     JSON.stringify({
                         childId: child.id, oldParentId: old?.parent ?? null, newParentId: parent?.id ?? null, revision: revision + 1,
-                        predecessorSource: old ? parse(old.data).sourceId ?? null : null
+                        predecessorSource: old ? JSON.parse(old.data).sourceId ?? null : null
                     }));
                 this.s.run('INSERT INTO resource_links VALUES(?,?,?,?) ON CONFLICT(child) DO UPDATE SET parent=excluded.parent,revision=excluded.revision,data=excluded.data',
                     child.id, parent?.id ?? null, revision + 1,
@@ -264,7 +263,7 @@ export class Contributions {
                 try {
                     if (typeof row.data !== 'string' || Buffer.byteLength(row.data) > 131072)
                         throw Error('Invalid retained data');
-                    const data = parse(row.data);
+                    const data = JSON.parse(row.data);
                     validateContributionResource(data.input);
                     const input: ContributionResource = {
                         repository: {
@@ -285,8 +284,8 @@ export class Contributions {
                         data.registrationSource);
                     if (!source || typeof source.origin !== 'string' || typeof source.raw !== 'string')
                         throw Error('Unavailable bounded registration provenance');
-                    const registration = parse(source.raw);
-                    if (!source || parse(source.origin).kind !== 'owner-resource-track' || jsonSha256(registration.request) !== jsonSha256(data.input) ||
+                    const registration = JSON.parse(source.raw);
+                    if (!source || JSON.parse(source.origin).kind !== 'owner-resource-track' || jsonSha256(registration.request) !== jsonSha256(data.input) ||
                         registration.repositoryId !== row.repository_id || registration.repositoryNodeId !== row.repository_node ||
                         registration.validatedIdentity.id !== row.resource_id || registration.validatedIdentity.nodeId !== row.resource_node)
                         throw Error('Invalid registration provenance');
@@ -311,7 +310,7 @@ export class Contributions {
         return {
             resourceId: id, kind: r.kind, registrationSourceId: r.data.registrationSource ?? null, nativeId: r.resource_id,
             nodeId: r.resource_node, input: r.data.input, merged: r.data.merged, mergeSha: r.data.mergeSha ?? null, missing: r.data.missing,
-            observations: this.s.all('SELECT * FROM contribution_observations WHERE resource=? ORDER BY rowid', id).map(o => ({ ...o, data: parse(o.data) })),
+            observations: this.s.all('SELECT * FROM contribution_observations WHERE resource=? ORDER BY rowid', id).map(o => ({ ...o, data: JSON.parse(o.data) })),
             parent: this.s.one('SELECT * FROM resource_links WHERE child=?', id) ?? null
         };
     }
@@ -348,7 +347,7 @@ export class Contributions {
                 const o = oid ? this.s.one('SELECT data FROM contribution_observations WHERE id=?', oid) : null;
                 if (!o)
                     missing.push(`${r.id}: ${kind} unavailable`);
-                rows.push(`${kind}: ${o ? JSON.stringify(parse(o.data).value) : 'unavailable'}`);
+                rows.push(`${kind}: ${o ? JSON.stringify(JSON.parse(o.data).value) : 'unavailable'}`);
             }
         }
         selected.sort();
@@ -372,7 +371,7 @@ export class Contributions {
             row = this.s.one('SELECT * FROM summary_revisions WHERE id=? AND target_resource=?', input.revisionId, input.resourceId);
         if (!row)
             throw Error('Retained contribution summary revision missing');
-        const data = parse(row.data),
+        const data = JSON.parse(row.data),
             members = this.s.all('SELECT observation FROM summary_members WHERE revision=? ORDER BY observation', row.id).map(r => r.observation);
         const bodyHash = createHash('sha256').update(data.body, 'utf8').digest('hex');
         if (!data.complete || current.missing.length || !current.rows.length || row.member_fingerprint !== current.memberFingerprint ||
@@ -399,7 +398,7 @@ export class Contributions {
                 throw Error('Summary revision changed');
             const existing = this.s.one('SELECT * FROM summary_revisions WHERE target_resource=? AND member_fingerprint=?', target.id, memberFingerprint);
             if (existing)
-                return { ...parse(existing.data), revisionId: existing.id, revision: existing.revision };
+                return { ...JSON.parse(existing.data), revisionId: existing.id, revision: existing.revision };
             const revision = (latest?.revision ?? 0) + 1,
                 id = randomUUID(),
                 body = rows.length

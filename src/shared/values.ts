@@ -3,6 +3,11 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
     return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
+/** The value itself when it is a plain object record, otherwise undefined. */
+export function asRecord(value: unknown): Record<string, unknown> | undefined {
+    return isRecord(value) ? value : undefined;
+}
+
 /** A lowercase hexadecimal UUID of any version. */
 export function isUuid(value: unknown): value is string {
     return typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(value);

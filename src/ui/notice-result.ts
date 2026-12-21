@@ -6,6 +6,7 @@ import { providerUsageLimitRole, validProviderReset } from '../workflow/provider
 import { uiText, type UiLocale } from './i18n.js';
 import type { ConversationTurnResult } from '../controller/interaction-types.js';
 import { changeBlockerText, changeNextAction } from '../controller/change-next-action.js';
+import { asRecord } from '../shared/values.js';
 
 interface PublishedNoticeResult {
     resultId: string;
@@ -14,8 +15,6 @@ interface PublishedNoticeResult {
     result: unknown;
 }
 
-const record = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value)
-    ? value as Record<string, unknown> : undefined;
 const identity = (value: unknown): value is string =>
     typeof value === 'string' && /^[A-Za-z0-9-]{1,128}$/u.test(value);
 const ordinaryStatuses: ReadonlySet<unknown> = new Set<ConversationTurnResult['status']>(['delivered', 'interrupted', 'cancelled', 'waiting', 'unavailable']);
@@ -36,7 +35,7 @@ export function isGovernedSettlementUnconfirmed(state: unknown): boolean {
 export function recordedGovernedObservation(body: Record<string, unknown>, locale: UiLocale) {
     if (body.kind !== 'governed-work-observation/v1' || !identity(body.workId) ||
         typeof body.phase !== 'string' || typeof body.reviewReady !== 'boolean') return;
-    const summary = record(body.recordedResult);
+    const summary = asRecord(body.recordedResult);
     const matchingSummary = summary?.workId === body.workId && summary.recordedPhase === body.phase ? summary : undefined;
     const settlementUnconfirmed = isGovernedSettlementUnconfirmed(body.state) || isGovernedSettlementUnconfirmed(matchingSummary?.state);
     return {
@@ -52,7 +51,7 @@ export function recordedOrdinaryOutcome(body: Record<string, unknown>, locale: U
     const clean = hasCleanCleanup(body.cleanup);
     const contradictsDelivery = status === 'delivered' && (
         (typeof body.failure === 'string' && !!body.failure.trim()) ||
-        record(body.answer)?.state === 'unavailable' || record(body.coordinatorReport)?.state === 'unavailable');
+        asRecord(body.answer)?.state === 'unavailable' || asRecord(body.coordinatorReport)?.state === 'unavailable');
     if (clean && contradictsDelivery) return uiText(locale, 'notice.outcomeUnavailable');
     return status === 'unavailable' && clean
         ? uiText(locale, 'notice.responseUnavailable') : responseOutcome({ status, cleanup: body.cleanup }, locale);
@@ -60,7 +59,7 @@ export function recordedOrdinaryOutcome(body: Record<string, unknown>, locale: U
 
 /** The summary describes the captured publication and links to existing inspection only. */
 export function noticeResultPresentation(publication: PublishedNoticeResult, locale: UiLocale, continuation?: string) {
-    const body = record(publication.result);
+    const body = asRecord(publication.result);
     const work = identity(publication.workId) ? publication.workId : undefined;
     let outcome = uiText(locale, 'notice.outcomeUnavailable');
     let command = work ? '/work ' + work : undefined;
@@ -85,7 +84,7 @@ export function noticeResultPresentation(publication: PublishedNoticeResult, loc
             const pendingFindings = matchingSummary?.pendingFindings;
             if (typeof pendingFindings === 'number' && Number.isSafeInteger(pendingFindings) && pendingFindings > 0)
                 notes.push(uiText(locale, 'result.pendingFindings', { count: pendingFindings }));
-            const clarification = record(matchingSummary?.planningClarification), count = clarification?.questionCount;
+            const clarification = asRecord(matchingSummary?.planningClarification), count = clarification?.questionCount;
             if (identity(clarification?.outputId) && typeof count === 'number' && Number.isSafeInteger(count) && count > 0) {
                 const key = clarification.stage === 'review'
                     ? 'result.reviewClarification'
@@ -107,9 +106,9 @@ export function noticeResultPresentation(publication: PublishedNoticeResult, loc
             command = `/repo operation ${body.operationId} ${work}`;
             if (body.phase === 'CONFIRMED' && body.observedOutcome !== 'unknown') {
                 outcome = uiText(locale, 'notice.operationConfirmed');
-            } else if (body.phase === 'RESERVED' && body.transportOutcome === null && record(body.ownerHandoff)) {
+            } else if (body.phase === 'RESERVED' && body.transportOutcome === null && asRecord(body.ownerHandoff)) {
                 outcome = uiText(locale, 'merge.record.awaitOwner');
-            } else if (body.phase === 'REFUSED' && body.transportOutcome === null && identity(record(body.sourceAdvanceRequired)?.runId)) {
+            } else if (body.phase === 'REFUSED' && body.transportOutcome === null && identity(asRecord(body.sourceAdvanceRequired)?.runId)) {
                 outcome = uiText(locale, 'merge.record.sourceAdvance');
                 notes.push(uiText(locale, 'merge.record.sourceAdvanceGuide'));
             } else {

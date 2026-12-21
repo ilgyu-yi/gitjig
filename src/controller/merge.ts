@@ -24,7 +24,6 @@ import type { NativeIdentity } from './interaction-types.js';
 import { integrationCatalogueSql } from './integration-registry.js';
 import { receiverTransmissionHolds } from './integration-transmission.js';
 import { boundedSqlText } from './sql-bounds.js';
-const parse = JSON.parse;
 const family = 'github-merge';
 const retainedMergeScope = "family='github-merge' OR targetFamily='github-merge' OR grantFamily='github-merge'";
 const directMergeUnavailable = 'GitHub merge cannot bind the authorized base ref. Review the original PR handoff and merge on GitHub.';
@@ -66,7 +65,7 @@ function recordedCommit(value: unknown) {
     catch { return null; }
 }
 function recordedPublication(row: { id: string; phase: string | null; publicationHeader: string | null }) {
-    const [branchPublication, head, tree] = row.publicationHeader ? parse(row.publicationHeader) : [];
+    const [branchPublication, head, tree] = row.publicationHeader ? JSON.parse(row.publicationHeader) : [];
     const recorded = row.phase === 'CONFIRMED' && branchPublication === 1;
     return {
         operationId: row.id, recordedPhase: row.phase, state: recorded ? 'RECORDED' as const : 'HELD' as const,
@@ -122,7 +121,7 @@ export class Merges {
         const row = this.s.one(`SELECT id,project,${boundedSqlText('data', 131072)} AS data FROM effect_targets WHERE id=?`, id);
         if (!row || typeof row.data !== 'string')
             throw Error('Original bounded merge target unavailable');
-        const data = parse(row.data);
+        const data = JSON.parse(row.data);
         if (data.kind !== family || data.identity?.target?.repositoryId !== data.repository?.repositoryId ||
             data.identity.target.repositoryNodeId !== data.repository.repositoryNodeId || data.identity.target.owner !== data.repository.owner ||
             data.identity.target.repository !== data.repository.repository || data.target?.host !== 'github.com' ||
@@ -136,7 +135,7 @@ export class Merges {
         const row = this.s.one(`SELECT *,${boundedSqlText('data', 1048576)} AS data FROM effect_operations WHERE id=?`, id);
         if (!row || typeof row.data !== 'string')
             throw Error('Original bounded merge operation unavailable');
-        const data = parse(row.data);
+        const data = JSON.parse(row.data);
         if (data.kind !== family)
             throw Error('Distinct merge operation required');
         this.target(row.target);
@@ -191,7 +190,7 @@ export class Merges {
         if (rows.length !== 1 || typeof rows[0]!.data !== 'string')
             return;
         let attempt: NativeMergeAttempt | null;
-        try { attempt = parse(rows[0]!.data); }
+        try { attempt = JSON.parse(rows[0]!.data); }
         catch { return; }
         if (attempt?.result?.kind === 'rejected' && isNativeMergeRejectionStatus(attempt.responseStatus) &&
             exactMergePut(subject, attempt, attempt.responseStatus))
@@ -205,7 +204,7 @@ export class Merges {
                 grant = this.s.one(`SELECT *,${boundedSqlText('data', 65536)} AS data FROM effect_delegations WHERE id=?`, op.grant_id);
             if (!grant || typeof grant.data !== 'string' || grant.target !== target.id)
                 throw Error('Original merge grant unavailable');
-            const data = parse(grant.data);
+            const data = JSON.parse(grant.data);
             if (data.kind !== family || data.mode !== 'ordinary' || data.projectId !== target.project || work.project !== target.project ||
                 !['PREPARED', 'RESERVED', 'INVOKING', 'CONFIRMED', 'REFUSED', 'UNKNOWN'].includes(op.phase) || op.data.evidence?.workId !== work.id)
                 throw Error('Original merge family, evidence or project differs');
@@ -330,21 +329,21 @@ export class Merges {
         const row = this.s.one(`SELECT *,${boundedSqlText('data', 1048576)} AS data FROM effect_operations WHERE id=?`, id);
         if (!row || row.phase !== 'CONFIRMED' || typeof row.data !== 'string')
             throw Error('Confirmed original hosted branch publication required');
-        const data = parse(row.data),
+        const data = JSON.parse(row.data),
             target = this.s.one(`SELECT id,project,${boundedSqlText('data', 131072)} AS data FROM effect_targets WHERE id=?`, row.target);
         if (!target || typeof target.data !== 'string' || data.kind !== 'github-existing-ref')
             throw Error('Actual hosted branch publication family required');
-        const configuration = parse(target.data);
+        const configuration = JSON.parse(target.data);
         if (configuration.kind !== 'github-existing-ref' || configuration.repository?.visibility !== 'public')
             throw Error('Public hosted branch publication required');
         mergeCommitId(data.integrationCommit);
         mergeCommitId(data.tree);
         this.h.changes.assertCurrentEvidence(data.evidence);
         const grant = this.s.one(`SELECT *,${boundedSqlText('data', 65536)} AS data FROM effect_delegations WHERE id=?`, row.grant_id);
-        if (!grant || typeof grant.data !== 'string' || parse(grant.data).kind !== 'github-existing-ref' || grant.target !== row.target ||
+        if (!grant || typeof grant.data !== 'string' || JSON.parse(grant.data).kind !== 'github-existing-ref' || grant.target !== row.target ||
             target.project !== this.work(row.work).project)
             throw Error('Original branch grant correspondence unavailable');
-        historicalGrantRoot(this.s, row.work, grant.root, parse(grant.data).scope);
+        historicalGrantRoot(this.s, row.work, grant.root, JSON.parse(grant.data).scope);
         return { row: { ...row, data }, target: { ...target, data: configuration } };
     }
     /** A new head continues a settled publication of this same work and PR. */
@@ -384,7 +383,7 @@ export class Merges {
         const target = this.s.one(`SELECT id,project,${boundedSqlText('data', 131072)} AS data FROM effect_targets WHERE id=?`, input.sourceBranchTargetId);
         if (!target || typeof target.data !== 'string')
             throw Error('Existing registered source branch target required');
-        const configuration = parse(target.data), repository = configuration.repository;
+        const configuration = JSON.parse(target.data), repository = configuration.repository;
         if (configuration.kind !== 'github-existing-ref' || repository?.visibility !== 'public' || configuration.target?.host !== 'github.com' ||
             configuration.target.repositoryId !== repository.repositoryId || configuration.target.repositoryNodeId !== repository.repositoryNodeId ||
             configuration.target.owner !== repository.owner || configuration.target.repository !== repository.repository)
@@ -396,7 +395,7 @@ export class Merges {
         const resource = this.s.one(`SELECT *,${boundedSqlText('data', 1048576)} AS data FROM tracked_resources WHERE id=?`, input.resourceId);
         if (!resource || typeof resource.data !== 'string' || resource.kind !== 'pull-request')
             throw Error('Actual retained tracked PR required');
-        const tracked = parse(resource.data);
+        const tracked = JSON.parse(resource.data);
         if (tracked.merged !== false || resource.repository_id !== repository.repositoryId ||
             resource.repository_node !== repository.repositoryNodeId || tracked.input?.repository?.owner !== repository.owner ||
             tracked.input.repository.repository !== repository.repository || tracked.input.repository.repositoryId !== repository.repositoryId ||
@@ -406,8 +405,8 @@ export class Merges {
             tracked.registrationSource);
         if (!source || typeof source.origin !== 'string' || typeof source.raw !== 'string')
             throw Error('Actual bounded original tracked PR registration unavailable');
-        const registration = parse(source.raw);
-        if (parse(source.origin).kind !== 'owner-resource-track' || hash(registration.request) !== hash(tracked.input) ||
+        const registration = JSON.parse(source.raw);
+        if (JSON.parse(source.origin).kind !== 'owner-resource-track' || hash(registration.request) !== hash(tracked.input) ||
             registration.repositoryId !== resource.repository_id || registration.repositoryNodeId !== resource.repository_node ||
             registration.validatedIdentity?.id !== resource.resource_id || registration.validatedIdentity.nodeId !== resource.resource_node)
             throw Error('Actual original tracked PR registration unavailable');
@@ -455,7 +454,7 @@ export class Merges {
                 };
                 const matches = this.s.all(`SELECT id,${boundedSqlText('data', 131072)} AS data FROM effect_targets WHERE json_extract(data,'$.kind')=? AND json_extract(data,'$.resourceId')=? LIMIT 2`,
                     family, input.resourceId);
-                if (matches.length && (matches.length !== 1 || typeof matches[0].data !== 'string' || hash(parse(matches[0].data)) !== hash(data)))
+                if (matches.length && (matches.length !== 1 || typeof matches[0].data !== 'string' || hash(JSON.parse(matches[0].data)) !== hash(data)))
                     throw Error('Retained merge target differs; inspect its original instead of replacing it');
                 const id = matches[0]?.id ?? randomUUID();
                 if (!matches.length)
@@ -490,7 +489,7 @@ export class Merges {
         return this.s.tx(() => {
             const context = check(),
                 previous = this.s.one('SELECT id,root,target,epoch,data FROM effect_delegations WHERE id=?', context.existing!.delegationId),
-                data = parse(previous.data),
+                data = JSON.parse(previous.data),
                 sourceId = randomUUID();
             const origin = { kind: 'owner-merge-grant-renewal', uid: process.getuid?.(), root: previous.root, grantId: previous.id, targetId: previous.target },
                 event = {
@@ -542,13 +541,13 @@ export class Merges {
                 : this.inspectDelegation(input.workId, input.targetId),
             work = this.work(request.workId),
             target = this.target(request.targetId),
-            origin = parse(this.s.one('SELECT origin FROM sources WHERE id=?', work.source)?.origin ?? 'null');
+            origin = JSON.parse(this.s.one('SELECT origin FROM sources WHERE id=?', work.source)?.origin ?? 'null');
         if (!origin || !String(origin.kind).startsWith('owner-') || origin.uid !== process.getuid?.() || contextWorkContinuation(this.s, work.id) ||
             work.lineage !== work.id || work.predecessor || ['UNKNOWN', 'INTERRUPTED', 'CANCELLED'].includes(work.state))
             throw Error('Independent original active owner root required for a merge grant');
         if (!insideActivation) {
             assertOwnerRootActivated(this.s, work.id);
-            if (parse(work.data).kind !== 'governed-change')
+            if (JSON.parse(work.data).kind !== 'governed-change')
                 throw Error('Ordinary-root merge grants require captured startup activation; late new authority is unavailable');
         }
         if (!Number.isSafeInteger(request.operationLimit) || request.operationLimit < 1 || request.operationLimit > 100 ||
@@ -571,7 +570,7 @@ export class Merges {
             const old = this.s.one('SELECT * FROM effect_delegations WHERE root=? AND target=?', work.id, target.id);
             if (old) {
                 mergeGrantHistory(this.s, old);
-                if (hash((({ source, renewal, ...rest }) => rest)(parse(old.data))) !== hash(data))
+                if (hash((({ source, renewal, ...rest }) => rest)(JSON.parse(old.data))) !== hash(data))
                     throw Error('Original merge grant cannot be reset or implicitly renewed');
                 return { delegationId: old.id as string };
             }
@@ -600,13 +599,13 @@ export class Merges {
         for (const row of rows) {
             if (typeof row.data !== 'string')
                 throw Error('Original merge grant unavailable');
-            const data = parse(row.data), root = this.work(row.root);
+            const data = JSON.parse(row.data), root = this.work(row.root);
             if (data.kind !== family || !(row.root === workId || data.scope === 'delegation-lineage' && ancestors.includes(row.root)))
                 continue;
             const source = this.s.one(`SELECT ${boundedSqlText('origin', 65536)} AS origin,${boundedSqlText('raw', 65536)} AS raw FROM sources WHERE id=?`,
                 data.source),
-                origin = source ? parse(source.origin) : null,
-                request = source?.raw ? parse(source.raw) : null;
+                origin = source ? JSON.parse(source.origin) : null,
+                request = source?.raw ? JSON.parse(source.raw) : null;
             const count = this.s.one('SELECT COUNT(*) AS n FROM effect_operations WHERE grant_id=?', row.id).n;
             if (data.mode !== 'ordinary' || data.notifications !== 'allow-merge-notifications' ||
                 !['work', 'delegation-lineage'].includes(data.scope) || !Number.isSafeInteger(data.operationLimit) || data.operationLimit < 1 ||
@@ -670,7 +669,7 @@ export class Merges {
                 request.reviewedAssignmentId);
             if (!assignment || assignment.state !== 'COMPLETE' || typeof assignment.data !== 'string')
                 throw Error('Actual completed reviewed governed assignment required');
-            const data = parse(assignment.data), work = this.work(assignment.work), invocation = parse(work.data).invocation;
+            const data = JSON.parse(assignment.data), work = this.work(assignment.work), invocation = JSON.parse(work.data).invocation;
             if (data.operation !== 'change' || invocation?.assignmentId !== assignment.id || invocation.conversationId !== assignment.target ||
                 hash(invocation.actor) !== hash(data.source) || assignment.source_conversation !== data.source?.conversationId)
                 throw Error('Original reviewed merge assignment/invocation correspondence differs');
@@ -730,7 +729,7 @@ export class Merges {
         const assignment = this.s.one(`SELECT *,${boundedSqlText('data', 65536)} AS data FROM conversation_assignments WHERE id=?`, assignmentId);
         if (!assignment || assignment.state === 'CANCELLED' || typeof assignment.data !== 'string')
             throw Error('Original merge assignment unavailable');
-        const data = parse(assignment.data), op = this.op(data.effectOperationId);
+        const data = JSON.parse(assignment.data), op = this.op(data.effectOperationId);
         if (data.operation !== 'effect-merge' || op.work !== assignment.work || op.data.assignmentId !== assignment.id ||
             op.data.conversationId !== assignment.target || data.reviewedAssignmentId !== op.data.reviewedAssignmentId)
             throw Error('Original merge alias correspondence differs');
@@ -739,7 +738,7 @@ export class Merges {
     async runQueued(assignmentId: string) {
         const work = this.operationWork(assignmentId),
             assignment = this.s.one('SELECT data FROM conversation_assignments WHERE id=?', assignmentId),
-            op = this.op(parse(assignment.data).effectOperationId);
+            op = this.op(JSON.parse(assignment.data).effectOperationId);
         if (op.work !== work || op.phase !== 'PREPARED')
             throw Error('Original unstarted merge alias required');
         try {
@@ -764,7 +763,7 @@ export class Merges {
     scopedInspect(id: string, actor: NativeIdentity, entry: () => void) {
         entry();
         const op = this.op(id), grant = this.s.one('SELECT * FROM effect_delegations WHERE id=?', op.grant_id);
-        if (!grant || parse(grant.data).kind !== family || grant.target !== op.target || !this.authority.ancestry(actor.workId).includes(grant.root))
+        if (!grant || JSON.parse(grant.data).kind !== family || grant.target !== op.target || !this.authority.ancestry(actor.workId).includes(grant.root))
             throw Error('Merge original outside captured owner lineage');
         return this.inspect(id);
     }
@@ -779,11 +778,11 @@ export class Merges {
     }
     grantContext(workId: string) {
         const ancestors = this.authority.ancestry(workId);
-        return this.s.all("SELECT * FROM effect_delegations WHERE json_extract(data,'$.kind')=?", family).filter(row => row.root === workId || parse(row.data).scope === 'delegation-lineage' && ancestors.includes(row.root)).map(row => ({
+        return this.s.all("SELECT * FROM effect_delegations WHERE json_extract(data,'$.kind')=?", family).filter(row => row.root === workId || JSON.parse(row.data).scope === 'delegation-lineage' && ancestors.includes(row.root)).map(row => ({
             grantId: row.id,
-            targetId: row.target, action: 'mergeExistingPullRequest', notifications: parse(row.data).notifications,
+            targetId: row.target, action: 'mergeExistingPullRequest', notifications: JSON.parse(row.data).notifications,
             remainingOperations: Math.max(0,
-                parse(row.data).operationLimit - this.s.one('SELECT COUNT(*) AS n FROM effect_operations WHERE grant_id=?', row.id).n)
+                JSON.parse(row.data).operationLimit - this.s.one('SELECT COUNT(*) AS n FROM effect_operations WHERE grant_id=?', row.id).n)
         }));
     }
     listOwnerOriginals(workId: string, targetId: string) {
@@ -861,9 +860,9 @@ export class Merges {
             if (!branch || branch.work !== workId || branch.target !== target.data.sourceBranchTargetId || branch.phase !== 'CONFIRMED' ||
                 typeof branch.data !== 'string')
                 throw Error('Select the same work’s confirmed original source branch publication');
-            const data = parse(branch.data),
-                configuration = sourceTarget?.data ? parse(sourceTarget.data) : null,
-                g = branchGrant?.data ? parse(branchGrant.data) : null;
+            const data = JSON.parse(branch.data),
+                configuration = sourceTarget?.data ? JSON.parse(sourceTarget.data) : null,
+                g = branchGrant?.data ? JSON.parse(branchGrant.data) : null;
             if (data.kind !== 'github-existing-ref' || data.evidence?.workId !== workId || !configuration ||
                 configuration.kind !== 'github-existing-ref' || sourceTarget.project !== work.project ||
                 hash(configuration.repository) !== hash(target.data.repository) || configuration.target?.host !== 'github.com' ||
@@ -1141,7 +1140,7 @@ export class Merges {
         const op = this.op(id), rows = this.mergeSendReceipts(id);
         if (rows.length > 1 || rows.some(row => typeof row.data !== 'string'))
             throw Error('Original single bounded merge-send receipt unavailable');
-        const data = rows[0] ? parse(rows[0].data) : null;
+        const data = rows[0] ? JSON.parse(rows[0].data) : null;
         if (op.data.handoffMode === ownerHandoffMode && rows.length)
             throw Error('Owner PR handoff retains unexpected native send evidence');
         if (data?.result?.kind === 'merged') {
@@ -1192,7 +1191,7 @@ export class Merges {
             if (original.state !== 'RETAINED')
                 throw Error('Original bounded merge descriptor unavailable');
             proof = ownerMergePublicationHistory(this.s, previous, this.target(previous.target), this.h.options.installationHome);
-            const grant = proof.grant, data = parse(grant.data);
+            const grant = proof.grant, data = JSON.parse(grant.data);
             if (!proof.history.events ||
                 !proof.history.epochs.some(epoch => epoch.grantEpoch === previous.data.grantEpoch && epoch.rootEpoch === previous.data.epoch) ||
                 previous.data.grantEpoch >= grant.epoch || previous.data.epoch >= work.epoch || work.generation < previous.data.generation ||
@@ -1209,7 +1208,7 @@ export class Merges {
                 work.source),
             project = this.s.one(`SELECT id,${boundedSqlText('root', 4096)} AS root,${boundedSqlText('profile', 131072)} AS profile FROM projects WHERE id=?`,
                 work.project);
-        if (!source || typeof source.origin !== 'string' || typeof source.raw !== 'string' || parse(work.data).raw !== source.raw)
+        if (!source || typeof source.origin !== 'string' || typeof source.raw !== 'string' || JSON.parse(work.data).raw !== source.raw)
             holds.push('Original immutable owner request/source correspondence unavailable');
         const review = {
             operationId: id, workId: work.id as string, targetId: previous.target as string, sourceId: work.source as string, original,
@@ -1491,7 +1490,7 @@ export class Merges {
         const hold = () => this.s.run("UPDATE runs SET phase='UNKNOWN' WHERE id=?", run.id);
         let attempt: { phase: 'prepare' | 'dispatch' | 'reconcile'; operationId: string }, op: ReturnType<Merges['op']>;
         try {
-            const data = parse(run.data);
+            const data = JSON.parse(run.data);
             if (data?.kind !== 'merge-http' || !['prepare', 'dispatch', 'reconcile'].includes(data.phase) ||
                 typeof data.operationId !== 'string' || !data.operationId || data.operationId.length > 128 ||
                 !['RUNNING', 'UNKNOWN'].includes(run.phase) || !['reserved', 'consumed'].includes(run.reservation))
@@ -1524,7 +1523,7 @@ export class Merges {
                     return;
                 if (attempt.phase === 'prepare' && op.phase === 'RESERVED' && readPendingOwnerHandoff(this.s, op.id, op.data)) {
                     const receipt = mergePreparationReceipt(this.s, op.id);
-                    if (receipt?.data && parse(receipt.data).runId === run.id)
+                    if (receipt?.data && JSON.parse(receipt.data).runId === run.id)
                         return;
                 }
                 if (attempt.phase === 'prepare' && readSourceAdvanceRefusal(this.s, op)?.runId === run.id)

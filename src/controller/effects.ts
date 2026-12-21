@@ -48,7 +48,6 @@ import { sourceAttemptReason } from './source-snapshot-execution.js';
 import { privateDirectory, inside } from './ownership.js';
 import { boundedSqlText } from './sql-bounds.js';
 import { jsonByteLength } from '../shared/values.js';
-const parse = (value: string) => JSON.parse(value);
 export interface EffectHost {
     store: Store;
     options: ControllerOptions;
@@ -182,11 +181,11 @@ export class Effects {
         };
         currentProject();
         const prior = this.s.all('SELECT * FROM effect_targets').find(row => {
-            const d = parse(row.data);
+            const d = JSON.parse(row.data);
             return d.kind === 'github-existing-ref' && d.target.repositoryId === data.target.repositoryId && d.target.ref === data.target.ref;
         });
         if (prior) {
-            if (prior.project !== options.projectId || hash(parse(prior.data)) !== hash(data))
+            if (prior.project !== options.projectId || hash(JSON.parse(prior.data)) !== hash(data))
                 throw Error('Hosted endpoint already bound to another immutable target scope');
             if (capturedSession.normal) {
                 const identity = await capturedSession.observeReadIdentity(data, signal);
@@ -229,11 +228,11 @@ export class Effects {
             await client.fetchHttpsPinnedBasis(data.target, data.basisCommit, signal);
             currentProject();
             const concurrent = this.s.all('SELECT * FROM effect_targets').find(row => {
-                const d = parse(row.data);
+                const d = JSON.parse(row.data);
                 return d.kind === 'github-existing-ref' && d.target.repositoryId === data.target.repositoryId && d.target.ref === data.target.ref;
             });
             if (concurrent) {
-                if (concurrent.project !== options.projectId || hash(parse(concurrent.data)) !== hash(data))
+                if (concurrent.project !== options.projectId || hash(JSON.parse(concurrent.data)) !== hash(data))
                     throw Error('Hosted endpoint concurrently bound to different scope');
                 retainedTargetId = concurrent.id as string;
                 return { targetId: retainedTargetId };
@@ -295,7 +294,7 @@ export class Effects {
             if (event.type !== 'input-queued')
                 return;
             for (const row of this.s.all("SELECT * FROM effect_operations WHERE phase!='CONFIRMED'")) {
-                const op = { ...row, data: parse(row.data) };
+                const op = { ...row, data: JSON.parse(row.data) };
                 if (op.data.kind != null && !['local-git', 'github-existing-ref', 'publication', 'github-merge'].includes(op.data.kind))
                     continue;
                 if (op.data.origin?.identity.conversationId === event.conversationId || op.data.ownerRoot?.conversationId === event.conversationId)
@@ -330,7 +329,7 @@ export class Effects {
         if (op.phase === 'CONFIRMED' || !op.data.origin || !op.data.reviewedAssignmentId)
             return;
         const original = this.s.one('SELECT * FROM conversation_assignments WHERE id=?', op.data.reviewedAssignmentId), subject = this.work(op.work);
-        if (!original || original.work !== op.work || parse(original.data).operation !== 'change' || subject.state === 'CANCELLED' ||
+        if (!original || original.work !== op.work || JSON.parse(original.data).operation !== 'change' || subject.state === 'CANCELLED' ||
             this.work(op.data.origin.identity.workId).epoch !== op.data.origin.workEpoch)
             return;
         const received = this.newerOwnerSources(op);
@@ -346,7 +345,7 @@ export class Effects {
                     source.source, 'DISPATCHED_WORKFLOW', 'inherited-owner-source', source.raw,
                     JSON.stringify({
                         inheritedOwnerSource: source.source, parentConversation: source.conversation, parentRevision: source.revision,
-                        parentInputId: parse(source.data).inputId, effectOperationId: op.id
+                        parentInputId: JSON.parse(source.data).inputId, effectOperationId: op.id
                     }));
                 this.s.run('INSERT INTO conversation_directions VALUES(?,?,?,?)', view.conversationId, revision, source.source,
                     JSON.stringify({
@@ -362,7 +361,7 @@ export class Effects {
                 changed = true;
             }
             if (changed) {
-                const row = this.s.one('SELECT * FROM change_state WHERE work=?', op.work), data = parse(row.data);
+                const row = this.s.one('SELECT * FROM change_state WHERE work=?', op.work), data = JSON.parse(row.data);
                 this.s.run('UPDATE change_state SET phase=?,data=? WHERE work=?', 'BLOCKED',
                     JSON.stringify({
                         ...data, inheritedPriorPhase: row.phase,
@@ -406,7 +405,7 @@ export class Effects {
         const row = this.s.one('SELECT * FROM effect_targets WHERE id=?', id);
         if (!row)
             throw Error('Unknown registered local target');
-        const data = parse(row.data);
+        const data = JSON.parse(row.data);
         if (data.kind != null && !['local-git', 'github-existing-ref'].includes(data.kind))
             throw Error('Branch integration target family required');
         if (data.kind == null && (!data.target || typeof data.target.canonicalPath !== 'string' || typeof data.target.ref !== 'string' ||
@@ -418,7 +417,7 @@ export class Effects {
         const row = this.s.one('SELECT * FROM effect_operations WHERE id=?', id);
         if (!row)
             throw Error('Unknown effect operation');
-        const data = parse(row.data);
+        const data = JSON.parse(row.data);
         if (data.kind != null && !['local-git', 'github-existing-ref'].includes(data.kind))
             throw Error('Branch integration operation family required');
         const target = this.target(row.target);
@@ -442,7 +441,7 @@ export class Effects {
             send = this.s.one("SELECT data FROM effect_receipts WHERE operation=? AND kind='send' ORDER BY rowid DESC LIMIT 1", id),
             observation = this.s.one("SELECT data FROM effect_receipts WHERE operation=? AND kind IN ('readback','reconciliation') ORDER BY rowid DESC LIMIT 1",
                 id),
-            transport = send ? parse(send.data) : null;
+            transport = send ? JSON.parse(send.data) : null;
         const noLaunch = op.phase === 'REFUSED' && !Object.hasOwn(op.data, 'dispatchRun') && !send && !observation &&
             typeof op.data.noLaunchReceipt === 'string' &&
             this.s.one("SELECT id FROM effect_receipts WHERE id=? AND operation=? AND kind='no-launch'", op.data.noLaunchReceipt, id);
@@ -456,7 +455,7 @@ export class Effects {
                 ? (transport.handoff === 'not-started' ? 'not-started' : transport.transport)
                 : op.data.dispatchRun != null || op.phase === 'UNKNOWN' || op.phase === 'INVOKING' ? 'uncertain' : null,
             observedOutcome: observation
-                ? (parse(observation.data).kind === 'contains-integration' ? 'contains-integration' : 'unknown')
+                ? (JSON.parse(observation.data).kind === 'contains-integration' ? 'contains-integration' : 'unknown')
                 : 'not-observed',
             ...(noLaunch ? { lastAttempt: 'no-launch' as const } : {}), blocked: op.data.blocked ?? [],
             nextAction: op.data.nextAction ?? ''
@@ -653,7 +652,7 @@ export class Effects {
         const target = this.target(options.targetId),
             w = this.work(options.workId),
             source = this.s.one('SELECT origin FROM sources WHERE id=?', w.source),
-            origin = parse(source.origin);
+            origin = JSON.parse(source.origin);
         if (!String(origin.kind).startsWith('owner-') || origin.uid !== process.getuid?.())
             throw Error('Grant root must be actual owner-origin work');
         const family = target.data.kind ?? 'local-git';
@@ -668,7 +667,7 @@ export class Effects {
             throw Error('Grant root is unavailable');
         const existing = this.s.one('SELECT * FROM effect_delegations WHERE root=? AND target=?', w.id, target.id);
         if (existing) {
-            const prior = parse(existing.data);
+            const prior = JSON.parse(existing.data);
             if ((prior.kind ?? 'local-git') !== family || prior.mode !== options.mode)
                 throw Error('Existing grant has another action family');
             if (prior.operationLimit !== options.operationLimit || prior.scope !== (options.scope ?? 'work'))
@@ -707,7 +706,7 @@ export class Effects {
         validate?: () => void;
     }, inAdmission = false) {
         this.h.assertOpen();
-        const work = this.work(workId), record = ownerRootActivation(parse(work.data));
+        const work = this.work(workId), record = ownerRootActivation(JSON.parse(work.data));
         if (recovery && recovery.expectedEpoch !== work.epoch)
             throw Error('Work epoch changed; inspect the current original work before activation');
         if (record?.state === 'COMPLETE')
@@ -719,7 +718,7 @@ export class Effects {
         }
         // Older ordinary roots keep their existing authority; current defaults
         // apply only to an original root that captured an activation profile.
-        if (!record && parse(work.data).kind === 'ordinary-conversation') {
+        if (!record && JSON.parse(work.data).kind === 'ordinary-conversation') {
             if (recovery)
                 throw Error('Legacy ordinary work has no captured activation profile');
             return;
@@ -727,9 +726,9 @@ export class Effects {
         if (recovery && !record)
             throw Error('Legacy work has no captured activation profile; keep its explicit existing route');
         if (record && this.s.all('SELECT phase,reservation,data FROM runs WHERE work=?', workId).some(run => !['SETTLED', 'INTERRUPTED'].includes(run.phase) ||
-            run.reservation === 'reserved' || String(parse(run.data).cleanup ?? '').startsWith('quarantined')))
+            run.reservation === 'reserved' || String(JSON.parse(run.data).cleanup ?? '').startsWith('quarantined')))
             throw Error('Original work has unsettled capture or cleanup; close and reopen normally to reconcile its retained run, then inspect its current epoch before activation');
-        const origin = parse(this.s.one('SELECT origin FROM sources WHERE id=?', work.source).origin);
+        const origin = JSON.parse(this.s.one('SELECT origin FROM sources WHERE id=?', work.source).origin);
         if (!String(origin.kind).startsWith('owner-') || origin.uid !== process.getuid?.()) {
             if (recovery)
                 throw Error('Activation requires original work owned by this account');
@@ -758,7 +757,7 @@ export class Effects {
             for (const config of record?.profile.merges ?? this.h.options.mergeDelegations ?? [])
                 this.merges.activateOwnerRoot(workId, config);
             if (record) {
-                const current = parse(this.work(workId).data);
+                const current = JSON.parse(this.work(workId).data);
                 this.s.run('UPDATE works SET data=? WHERE id=?', JSON.stringify({ ...current, ownerRootActivation: { ...record, state: 'COMPLETE' } }), workId);
             }
         };
@@ -770,18 +769,18 @@ export class Effects {
     grantContext(work: string) {
         const ancestors = this.ancestry(work);
         return this.s.all('SELECT * FROM effect_delegations').filter(row => {
-            const d = parse(row.data),
+            const d = JSON.parse(row.data),
                 target = this.s.one('SELECT data FROM effect_targets WHERE id=?', row.target),
-                kind = target ? parse(target.data).kind : undefined;
+                kind = target ? JSON.parse(target.data).kind : undefined;
             if (!target || !['local-git', 'github-existing-ref'].includes(kind ?? 'local-git') ||
                 (d.kind ?? 'local-git') !== (kind ?? 'local-git') || !['ordinary', 'owner-override'].includes(d.mode))
                 return false;
             return row.root === work || d.scope === 'delegation-lineage' && ancestors.includes(row.root);
         }).map(row => ({
-            grantId: row.id, targetId: row.target, projectId: parse(row.data).projectId, action: 'integrateBranch',
-            mode: parse(row.data).mode,
+            grantId: row.id, targetId: row.target, projectId: JSON.parse(row.data).projectId, action: 'integrateBranch',
+            mode: JSON.parse(row.data).mode,
             remainingOperations: Math.max(0,
-                parse(row.data).operationLimit - this.s.one('SELECT COUNT(*) AS n FROM effect_operations WHERE grant_id=?', row.id).n)
+                JSON.parse(row.data).operationLimit - this.s.one('SELECT COUNT(*) AS n FROM effect_operations WHERE grant_id=?', row.id).n)
         }));
     }
     private ancestry(work: string) {
@@ -793,16 +792,16 @@ export class Effects {
             assertOwnerRootActivated(this.s, current.id);
             seen.add(current.id);
             pathRows.push(current.id);
-            const data = parse(current.data), assignmentId = data.invocation?.assignmentId ?? data.assignmentId;
+            const data = JSON.parse(current.data), assignmentId = data.invocation?.assignmentId ?? data.assignmentId;
             let parent: string | undefined;
             if (assignmentId) {
                 const assignment = this.s.one('SELECT * FROM conversation_assignments WHERE id=?', assignmentId);
                 if (!assignment || assignment.work !== current.id || assignment.state === 'CANCELLED')
                     throw Error('Original admitted assignment unavailable');
-                const a = parse(assignment.data);
+                const a = JSON.parse(assignment.data);
                 if (a.operation === 'effect-prepare')
                     throw Error('Effect alias cannot create task descent');
-                const origin = parse(this.s.one('SELECT origin FROM sources WHERE id=?', current.source).origin);
+                const origin = JSON.parse(this.s.one('SELECT origin FROM sources WHERE id=?', current.source).origin);
                 const actor = data.invocation?.actor ?? a.source;
                 if (!actor || a.source.workId !== actor.workId || origin.actor?.workId && origin.actor.workId !== a.source.workId)
                     throw Error('Original source/assignment provenance differs');
@@ -834,7 +833,7 @@ export class Effects {
         if (rows.length > 128 || rows.some(row => typeof row.data !== 'string') || rows.reduce((sum, row) => sum + Buffer.byteLength(row.data), 0) > 1048576)
             throw Error('Original applicable integration grant history exceeds the bounded admission profile');
         for (const row of rows) {
-            const data = parse(row.data), root = this.work(row.root);
+            const data = JSON.parse(row.data), root = this.work(row.root);
             if ((data.kind ?? 'local-git') !== (t.data.kind ?? 'local-git'))
                 continue;
             if ((row.root === work || data.scope === 'delegation-lineage' && ancestors.includes(row.root)) && root.epoch === data.rootEpoch &&
@@ -882,7 +881,7 @@ export class Effects {
         if (owner && hash(this.ownerToken(owner.workId, diagnosticOwner)) !== hash(owner))
             throw Error('Original owner root source/direction changed; child source-fit required');
         const original = this.s.one('SELECT * FROM conversation_assignments WHERE id=?', op.data.reviewedAssignmentId);
-        if (!original || original.work !== op.work || parse(original.data).operation !== 'change' || original.state === 'CANCELLED')
+        if (!original || original.work !== op.work || JSON.parse(original.data).operation !== 'change' || original.state === 'CANCELLED')
             throw Error('Original governed assignment no longer agrees');
     }
     private allocate(work: string, target: string, evidence: CurrentEvidence, extra: Record<string, unknown> = {}, queue?: {
@@ -940,9 +939,9 @@ export class Effects {
                 throw Error('Integration requires exact current native coordinator');
             const original = this.s.one('SELECT id,source_conversation,target,work,state,CASE WHEN length(CAST(data AS BLOB))<=65536 THEN data ELSE NULL END AS data FROM conversation_assignments WHERE id=?',
                 request.reviewedAssignmentId);
-            if (!original?.data || original.state !== 'COMPLETE' || parse(original.data).operation !== 'change' || !original.work)
+            if (!original?.data || original.state !== 'COMPLETE' || JSON.parse(original.data).operation !== 'change' || !original.work)
                 throw Error('Actual bounded completed governed reviewed assignment required');
-            const subject = this.work(original.work), invocation = parse(subject.data).invocation, assignedSource = parse(original.data).source;
+            const subject = this.work(original.work), invocation = JSON.parse(subject.data).invocation, assignedSource = JSON.parse(original.data).source;
             if (invocation?.assignmentId !== original.id || !invocation.actor || !assignedSource ||
                 hash(invocation.actor) !== hash(assignedSource) || original.source_conversation !== assignedSource.conversationId ||
                 invocation.conversationId !== undefined && invocation.conversationId !== original.target)
@@ -998,17 +997,17 @@ export class Effects {
                 state: 'QUEUED' as const
             };
         }
-        if (previous && previous.phase === 'CONFIRMED' && parse(previous.data).evidence.fingerprint === evidence.fingerprint)
+        if (previous && previous.phase === 'CONFIRMED' && JSON.parse(previous.data).evidence.fingerprint === evidence.fingerprint)
             throw Error('Exact current integration already confirmed; inspect retained operation instead of repeating');
         if (previous && previous.phase !== 'CONFIRMED') {
             if (previous.phase !== 'REFUSED')
                 throw Error('Existing integration operation is active or uncertain; inspect/reconcile instead of retry');
-            if (this.s.one('SELECT state FROM conversation_assignments WHERE id=?', parse(previous.data).assignmentId)?.state === 'CANCELLED')
+            if (this.s.one('SELECT state FROM conversation_assignments WHERE id=?', JSON.parse(previous.data).assignmentId)?.state === 'CANCELLED')
                 return this.reauthorizeCancelledAgent(previous.id, { actor, reviewedAssignmentId: original.id, evidence, current });
             return this.s.tx(() => {
                 current();
                 const old = this.op(previous.id);
-                if (old.phase !== 'REFUSED' || hash(old.data) !== hash(parse(previous.data)) || old.data.reviewedAssignmentId !== original.id ||
+                if (old.phase !== 'REFUSED' || hash(old.data) !== hash(JSON.parse(previous.data)) || old.data.reviewedAssignmentId !== original.id ||
                     old.grant_id !== grant.id || old.data.rootEpoch !== grant.data.rootEpoch)
                     throw Error('Original refused integration changed before reentry');
                 if (request.previousOperationId !== undefined && old.data.previousOperationId !== request.previousOperationId)
@@ -1018,7 +1017,7 @@ export class Effects {
                     old.data.assignmentId);
                 if (!alias?.data || !['COMPLETE', 'UNAVAILABLE'].includes(alias.state))
                     throw Error('Retained integration assignment cancelled, unsettled or unavailable');
-                const data = parse(alias.data),
+                const data = JSON.parse(alias.data),
                     dependencies = this.s.all('SELECT id,waiting,target,assignment,state,CASE WHEN length(CAST(data AS BLOB))<=65536 THEN data ELSE NULL END AS data FROM conversation_dependencies WHERE assignment=? LIMIT 2',
                         alias.id),
                     view = this.s.one('SELECT work,resource FROM conversation_state WHERE conversation=?', alias.target);
@@ -1027,7 +1026,7 @@ export class Effects {
                     data.delegationRoot !== grant.root || data.source?.conversationId !== alias.source_conversation || !view ||
                     view.work !== old.work || view.resource !== 'IDLE' || dependencies.length !== 1 || !dependencies[0].data ||
                     dependencies[0].waiting !== alias.source_conversation || dependencies[0].target !== alias.target ||
-                    !['PENDING', 'RESOLVED'].includes(dependencies[0].state) || hash(parse(dependencies[0].data).source) !== hash(data.source))
+                    !['PENDING', 'RESOLVED'].includes(dependencies[0].state) || hash(JSON.parse(dependencies[0].data).source) !== hash(data.source))
                     throw Error('Retained integration alias/dependency correspondence changed');
                 if (!Array.isArray(data.reentries ?? []) || (data.reentries ?? []).length >= 64)
                     throw Error('Original integration reentry history reached its bounded limit');
@@ -1065,20 +1064,20 @@ export class Effects {
                 grant = this.grant(old.work, old.target),
                 subject = this.work(old.work),
                 root = this.work(c.actor.workId),
-                rootData = parse(root.data);
+                rootData = JSON.parse(root.data);
             const reviewed = row(`SELECT id,source_conversation,target,work,state,${boundedSqlText('data', 65536)} AS data FROM conversation_assignments WHERE id=?`,
                 c.reviewedAssignmentId),
                 alias = row(`SELECT id,source_conversation,target,work,state,${boundedSqlText('data', 65536)} AS data FROM conversation_assignments WHERE id=?`,
                     data.assignmentId);
             if (!raw?.data || !reviewed?.data || !alias?.data)
                 throw Error('Original bounded integration, task or alias unavailable');
-            const rdata = parse(reviewed.data),
-                adata = parse(alias.data),
+            const rdata = JSON.parse(reviewed.data),
+                adata = JSON.parse(alias.data),
                 recovery = rdata.authorityRecovery
                     ? row(`SELECT ${boundedSqlText('raw', 131072)} AS raw FROM sources WHERE id=?`, rdata.authorityRecovery.sourceId)
                     : null,
-                event = recovery?.raw ? parse(recovery.raw) : null,
-                prior = typeof event?.previous?.data === 'string' ? parse(event.previous.data) : null;
+                event = recovery?.raw ? JSON.parse(recovery.raw) : null,
+                prior = typeof event?.previous?.data === 'string' ? JSON.parse(event.previous.data) : null;
             const cancellation = typeof adata.cancellationSource === 'string'
                 ? row(`SELECT ${boundedSqlText('origin', 65536)} AS origin FROM sources WHERE id=?`, adata.cancellationSource)
                 : null,
@@ -1097,7 +1096,7 @@ export class Effects {
                 throw Error('Only a definitely-unsent refused original native integration can be reauthorized; inspect or reconcile it');
             if (reviewed.state !== 'COMPLETE' || reviewed.work !== old.work || !event || event.assignmentId !== reviewed.id ||
                 event.previous?.state !== 'CANCELLED' || !prior || prior.cancellationSource !== adata.cancellationSource ||
-                alias.state !== 'CANCELLED' || !cancellation?.origin || parse(cancellation.origin).kind !== 'owner-task-cancel')
+                alias.state !== 'CANCELLED' || !cancellation?.origin || JSON.parse(cancellation.origin).kind !== 'owner-task-cancel')
                 throw Error('Cancelled integration alias was not withdrawn by the owner cancellation that this task recovery restored');
             if (old.grant_id !== grant.id || grant.root !== root.id || grant.data.mode !== 'ordinary' || !Number.isSafeInteger(data.grantEpoch) ||
                 data.grantEpoch >= grant.epoch ||
@@ -1107,7 +1106,7 @@ export class Effects {
             if (rootData.kind !== 'ordinary-conversation' || root.lineage !== root.id || root.predecessor || Object.hasOwn(rootData, 'invocation') ||
                 rdata.source?.workId !== root.id || reviewed.source_conversation !== c.actor.conversationId || authority.workId !== root.id ||
                 authority.conversationId !== c.actor.conversationId || !rootView?.data || rootView.work !== root.id ||
-                rootView.resource !== 'RUNNING' || parse(rootView.data).runId !== c.actor.runId || parse(rootView.data).continuationAuthorized)
+                rootView.resource !== 'RUNNING' || JSON.parse(rootView.data).runId !== c.actor.runId || JSON.parse(rootView.data).continuationAuthorized)
                 throw Error('Native integration reauthorization requires a current coordinator under the same original owner root');
             if (alias.work !== old.work || alias.target !== data.conversationId || alias.source_conversation !== c.actor.conversationId ||
                 adata.operation !== 'effect-prepare' || adata.effectOperationId !== id || adata.reviewedAssignmentId !== reviewed.id ||
@@ -1119,7 +1118,7 @@ export class Effects {
                 !(data.origin.workEpoch < root.epoch) || this.h.interactions.impacts(old.work).some(i => i.data.effectHold))
                 throw Error('Recovered task requires current procedure evidence with every owner input accounted for');
             if (data.origin.identity?.workId !== root.id || adata.reviewedWorkId !== old.work ||
-                hash(parse(dependencies[0].data).source) !== hash(adata.source))
+                hash(JSON.parse(dependencies[0].data).source) !== hash(adata.source))
                 throw Error('Retained integration alias/dependency correspondence changed');
             this.assertTargetTransmissionClear(old.target, id);
             if (receipts.count >= 256)
@@ -1168,7 +1167,7 @@ export class Effects {
         });
     }
     private ownerToken(root: string, diagnostic?: { inputId: string; direction: number }) {
-        const w = this.work(root), cid = parse(w.data).conversation;
+        const w = this.work(root), cid = JSON.parse(w.data).conversation;
         return {
             workId: root, epoch: w.epoch, source: w.source, conversationId: cid ?? null,
             direction: cid ? diagnostic?.direction ?? this.h.interactions.inspect(cid).directionRevision : null,
@@ -1177,9 +1176,9 @@ export class Effects {
     }
     operationWork(assignmentId: string) {
         const assignment = this.s.one('SELECT * FROM conversation_assignments WHERE id=?', assignmentId);
-        if (!assignment || assignment.state === 'CANCELLED' || parse(assignment.data).operation !== 'effect-prepare')
+        if (!assignment || assignment.state === 'CANCELLED' || JSON.parse(assignment.data).operation !== 'effect-prepare')
             throw Error('Retained integration assignment required');
-        const op = this.op(parse(assignment.data).effectOperationId);
+        const op = this.op(JSON.parse(assignment.data).effectOperationId);
         if (assignment.work !== op.work || op.data.assignmentId !== assignment.id || op.data.conversationId !== assignment.target)
             throw Error('Integration subject assignment binding changed');
         return op.work as string;
@@ -1191,7 +1190,7 @@ export class Effects {
         const assignment = this.s.one('SELECT * FROM conversation_assignments WHERE id=?', assignmentId);
         if (!assignment || assignment.state === 'CANCELLED')
             throw Error('Integration task cancelled before admission');
-        const data = parse(assignment.data);
+        const data = JSON.parse(assignment.data);
         if (data.operation !== 'effect-prepare')
             throw Error('Not a retained integration task');
         this.s.run('UPDATE conversation_assignments SET state=? WHERE id=?', 'RUNNING', assignmentId);
@@ -1231,15 +1230,15 @@ export class Effects {
             throw Error('Changed source lacks actual owner direction');
         const impacts = this.h.interactions.impacts(op.work);
         const proofs = sources.map(source => {
-            const inputId = parse(source.data).inputId;
+            const inputId = JSON.parse(source.data).inputId;
             const proof = impacts.find(i => {
                 const origin = this.s.one('SELECT origin FROM sources WHERE id=?', i.source),
-                    actor = parse(origin.origin).actor,
+                    actor = JSON.parse(origin.origin).actor,
                     decision = i.data.decision,
                     producer = decision
                         ? this.s.one('SELECT * FROM role_launches WHERE id=?', decision.launch)
                         : null;
-                const inherited = this.s.one('SELECT data FROM conversation_inputs WHERE id=?', i.input_id), link = inherited ? parse(inherited.data) : {};
+                const inherited = this.s.one('SELECT data FROM conversation_inputs WHERE id=?', i.input_id), link = inherited ? JSON.parse(inherited.data) : {};
                 return ((actor?.workId === old.identity.workId && actor.initialInputId === inputId) || (i.data.inherited &&
                     i.source === source.source && link.inheritedOwnerSource === source.source && link.parentInputId === inputId)) &&
                     !i.data.effectHold && producer?.role === 'adjudicator' && producer.status === 'COMPLETE' &&
@@ -1331,13 +1330,13 @@ export class Effects {
             w.state === 'INTERRUPTED' && kind !== 'reconcile'))
             throw Error('Effect work unavailable');
         const original = isolatedObservation ? this.s.all("SELECT * FROM runs WHERE work=? AND phase='UNKNOWN'", w.id).find(row => {
-            const d = parse(row.data);
+            const d = JSON.parse(row.data);
             return d.kind === 'native-effect' && d.readOnlyObservation !== true && d.retainedIntegrationRead !== true && d.operationId === id &&
                 d.cleanup === 'quarantined' && row.staging === op.data.clientRoot &&
                 this.s.one("SELECT id FROM capacity_leases WHERE run=? AND state='QUARANTINED'", row.id);
         }) : null;
         const originalLeases = original ? this.s.all("SELECT id FROM capacity_leases WHERE run=? AND state='QUARANTINED'", original.id) : [];
-        if (isolatedObservation && (!original || originalLeases.length !== 1 || parse(original.data).capacityId !== originalLeases[0]?.id ||
+        if (isolatedObservation && (!original || originalLeases.length !== 1 || JSON.parse(original.data).capacityId !== originalLeases[0]?.id ||
             op.data.kind !== 'github-existing-ref' || op.phase !== 'UNKNOWN' || w.state !== 'UNKNOWN'))
             throw Error('Exact original hosted quarantine provenance required');
         if (isolatedObservation && !this.h.capacity.observationRoom())
@@ -1470,8 +1469,8 @@ export class Effects {
                         { clientRoot, cleanup: 'not-allocated', reason: 'Fresh absent client; factory constructed no owner or command' });
                     cleanup = 'not-allocated';
                 }
-                else if (!lease && parse(this.s.one('SELECT data FROM runs WHERE id=?', runId).data).admission === 'never-admitted' &&
-                    await this.nativeClientNotAllocated(parse(this.s.one('SELECT data FROM runs WHERE id=?', runId).data), clientRoot)) {
+                else if (!lease && JSON.parse(this.s.one('SELECT data FROM runs WHERE id=?', runId).data).admission === 'never-admitted' &&
+                    await this.nativeClientNotAllocated(JSON.parse(this.s.one('SELECT data FROM runs WHERE id=?', runId).data), clientRoot)) {
                     cleanup = 'not-allocated';
                 }
                 else {
@@ -1537,7 +1536,7 @@ export class Effects {
         const candidate = this.s.one('SELECT hash,data FROM change_versions WHERE id=? AND work=? AND kind=?',
             evidence.versions.candidate, evidence.workId, 'candidate');
         if (!candidate || candidate.hash !== evidence.candidateDigest) return false;
-        return matchesRetained(projection, { hash: candidate.hash, manifest: parse(candidate.data).manifest });
+        return matchesRetained(projection, { hash: candidate.hash, manifest: JSON.parse(candidate.data).manifest });
     }
     private projectionContinuation(id: string, target: ReturnType<Effects['target']>, evidence: CurrentEvidence, previousOperationId?: string) {
         const seen = new Set<string>();
@@ -1549,7 +1548,7 @@ export class Effects {
             const row = this.s.one('SELECT * FROM change_versions WHERE id=? AND work=?', key, evidence.workId);
             if (!row || row.kind !== 'candidate')
                 throw Error('Current candidate predecessor provenance unavailable');
-            const data = parse(row.data);
+            const data = JSON.parse(row.data);
             if (data.derived) {
                 if (previousOperationId && data.producer === previousOperationId)
                     return null;
@@ -1564,7 +1563,7 @@ export class Effects {
                     native.basisCommit !== target.data.basisCommit)
                     throw Error('Derived continuation target/inventory binding changed');
                 const receipt = this.s.one("SELECT data FROM effect_receipts WHERE id=? AND operation=? AND kind='integration'", native.receiptId, id);
-                const integration = receipt ? parse(receipt.data) : null;
+                const integration = receipt ? JSON.parse(receipt.data) : null;
                 if (integration?.kind !== 'candidate' || integration.commit !== native.integrationCommit || integration.head !== native.headCommit ||
                     integration.tree !== native.tree || !Array.isArray(integration.files) || !integration.expectedBase)
                     throw Error('Derived continuation exact native integration receipt unavailable');
@@ -1803,7 +1802,7 @@ export class Effects {
         const preparation = this.preparationContext(id),
             previous = this.s.one('SELECT id,work,target,grant_id,phase,CASE WHEN length(CAST(data AS BLOB))<=1048576 THEN data ELSE NULL END AS data FROM effect_operations WHERE id=?',
                 id),
-            data = parse(previous.data),
+            data = JSON.parse(previous.data),
             delegation = integrationDelegation(this.s, previous.work, previous.target, this.h.busy(previous.work) || this.hasActiveWork(previous.work)),
             holds = [...preparation.context.holds, ...delegation.holds];
         const grant = preparation.reviewed.grant, history = integrationGrantHistory(this.s, { ...grant, data: JSON.stringify(grant.data) });
@@ -2273,7 +2272,7 @@ export class Effects {
             return false;
         if (op.data.dispatchRun != null) {
             const row = this.s.one("SELECT data FROM effect_receipts WHERE operation=? AND kind='send' ORDER BY rowid DESC LIMIT 1", op.id);
-            const send = row ? parse(row.data) : null;
+            const send = row ? JSON.parse(row.data) : null;
             if (!send || !(send.handoff === 'not-started' || send.transport === 'native-rejection'))
                 throw Error('Unresolved possible transmission forbids authority renewal');
         }
@@ -2488,7 +2487,7 @@ export class Effects {
                             command.gitStarted === false && command.gitPid === null && command.cleanup === 'confirmed' && command.settled === true &&
                             run?.work === current.work && run.epoch === intent.work.epoch && run.generation === intent.work.generation &&
                             run.phase === 'RUNNING' && run.reservation === 'reserved' && run.staging === proof.clientRoot &&
-                            parse(run.data).kind === 'native-effect' && parse(run.data).operationId === id &&
+                            JSON.parse(run.data).kind === 'native-effect' && JSON.parse(run.data).operationId === id &&
                             !this.s.one("SELECT id FROM effect_receipts WHERE operation=? AND kind IN ('send','readback','reconciliation') LIMIT 1", id);
                         if (!matches) {
                             this.receipt(id, 'no-launch-unattributed', { runId: _runId, intent: intent.operation, result });
@@ -2679,7 +2678,7 @@ export class Effects {
             }
             for (const row of rows) {
                 try {
-                    const data = parse(row.data);
+                    const data = JSON.parse(row.data);
                     if (!data || typeof data !== 'object' || Array.isArray(data))
                         throw Error('Original effect metadata is unavailable');
                     if (data.kind === 'github-merge')
@@ -2754,7 +2753,7 @@ export class Effects {
                 AND json_extract(data,'$.cleanup')='removed' END LIMIT 1`, work, root, operation);
     }
     async recoverNativeRun(run: any) {
-        const data = parse(run.data), op = this.op(data.operationId);
+        const data = JSON.parse(run.data), op = this.op(data.operationId);
         if (op.work !== run.work || data.clientRoot !== run.staging ||
             !inside(path.join(this.h.options.installationHome, 'effects', op.id), data.clientRoot) ||
             data.clientRoot !== (data.retainedIntegrationRead === true
@@ -2792,7 +2791,7 @@ export class Effects {
         this.publications.recover();
         this.configurations.recover();
         for (const row of this.s.all("SELECT * FROM effect_operations WHERE CASE WHEN json_valid(data) THEN json_type(data)='object' AND (phase!='CONFIRMED' AND (json_extract(data,'$.kind') IS NULL OR json_extract(data,'$.kind') IN ('local-git','github-existing-ref'))) ELSE 0 END"))
-            this.inheritOwnerSources({ ...row, data: parse(row.data) });
+            this.inheritOwnerSources({ ...row, data: JSON.parse(row.data) });
         for (const row of this.s.all("SELECT * FROM effect_operations WHERE CASE WHEN json_valid(data) THEN json_type(data)='object' AND (phase='INVOKING' AND (json_extract(data,'$.kind') IS NULL OR json_extract(data,'$.kind') IN ('local-git','github-existing-ref'))) ELSE 0 END"))
             this.patch(row.id, 'UNKNOWN',
                 { blocked: ['Owner restarted after possible transport handoff'], nextAction: 'Reconcile exact integration without resend' });

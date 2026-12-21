@@ -30,7 +30,6 @@ interface Host {
     reserve(cid: string): void;
     release(cid: string): void;
 }
-const parse = (value: string) => JSON.parse(value);
 const exact = (left: unknown, right: unknown) => {
     if (!sameJson(left, right))
         throw new Error('Fork source changed; inspect and retry the original conversation');
@@ -50,7 +49,7 @@ export async function forkConversation(h: Host, input: ForkConversationInput) {
         h.assertOpen();
         const view = h.interactions.inspect(cid),
             state = h.store.one('SELECT data FROM conversation_state WHERE conversation=?', cid),
-            data = parse(state.data);
+            data = JSON.parse(state.data);
         if (view.deleted || view.archived || !['IDLE', 'WAITING'].includes(view.state) || h.busy(cid) || h.interactions.getHandle(cid) ||
             data.dialogs?.length ||
             ['closing', 'UNKNOWN'].includes(h.completed.inspect(cid).state))
@@ -66,10 +65,10 @@ export async function forkConversation(h: Host, input: ForkConversationInput) {
         const binding = executionContext(h.store, cid), origin = validatedContextOrigin(h.store, cid);
         const work = view.workId ? h.store.one('SELECT * FROM works WHERE id=?', view.workId) : null;
         const effects = captureContextEffects(h.store, cid, view.workId);
-        const workData = work ? parse(work.data) : null;
+        const workData = work ? JSON.parse(work.data) : null;
         const strict = Object.hasOwn(data, 'role');
         const delegatingWork = workData?.invocation?.actor?.workId ? h.store.one('SELECT data FROM works WHERE id=?', workData.invocation.actor.workId) : null;
-        const actual = workData?.delegation ?? (delegatingWork ? parse(delegatingWork.data).delegation : null);
+        const actual = workData?.delegation ?? (delegatingWork ? JSON.parse(delegatingWork.data).delegation : null);
         if (work && !strict && !actual)
             throw new Error('Fork source captured delegation unavailable; recover original work');
         const configured = h.options.interactionDelegation;

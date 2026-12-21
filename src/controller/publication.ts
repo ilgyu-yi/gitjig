@@ -23,7 +23,6 @@ import type { PublicationAction, PublicationInput } from '../platform/github-pub
 import { sealPublicationPayload, validatePublicationTargetPolicy } from '../platform/github-publication.js';
 import { openPublicationSession, createOwnedPublicationSession, createOwnedPublicOwnerPublicationSession, type PublicationSession } from '../platform/github-publication-session.js';
 import { jsonByteLength } from '../shared/values.js';
-const parse = (value: string) => JSON.parse(value);
 const actionClass = (a: PublicationAction): PublicationActionClass => a.kind === 'create-comment' ? `create-comment:${a.purpose}` : a.kind;
 const classes = new Set<PublicationActionClass>(['create-issue', 'create-draft-pr', 'create-comment:bootstrap', 'create-comment:reviewed-summary',
     'create-comment:contribution-summary']);
@@ -64,10 +63,10 @@ export class Publications {
         this.h.assertOpen();
         if (contextWorkContinuation(this.s, workId))
             return;
-        const w = this.work(workId), data = parse(w.data), source = this.s.one('SELECT origin FROM sources WHERE id=?', w.source);
+        const w = this.work(workId), data = JSON.parse(w.data), source = this.s.one('SELECT origin FROM sources WHERE id=?', w.source);
         if (ownerRootActivation(data)?.state === 'PENDING' && !insideAtomicActivation)
             throw Error('Use the atomic original owner activation entry');
-        if (!parse(source.origin).kind.startsWith('owner-') || data.publicationDelegationCaptured)
+        if (!JSON.parse(source.origin).kind.startsWith('owner-') || data.publicationDelegationCaptured)
             return;
         this.rootAdmissionStarted = true;
         for (const config of this.configuredDelegations)
@@ -106,9 +105,9 @@ export class Publications {
     }
     private target(id: string) {
         const row = this.s.one('SELECT * FROM effect_targets WHERE id=?', id);
-        if (!row || parse(row.data).kind !== 'github-publication')
+        if (!row || JSON.parse(row.data).kind !== 'github-publication')
             throw Error('Registered finite publication target required');
-        return { ...row, data: parse(row.data) };
+        return { ...row, data: JSON.parse(row.data) };
     }
     private work(id: string) {
         const row = this.s.one('SELECT * FROM works WHERE id=?', id);
@@ -118,9 +117,9 @@ export class Publications {
     }
     private op(id: string) {
         const row = this.s.one('SELECT * FROM effect_operations WHERE id=?', id);
-        if (!row || parse(row.data).kind !== 'publication')
+        if (!row || JSON.parse(row.data).kind !== 'publication')
             throw Error('Publication operation required');
-        return { ...row, data: parse(row.data) };
+        return { ...row, data: JSON.parse(row.data) };
     }
     private receipt(id: string, kind: string, data: unknown) {
         const rid = randomUUID();
@@ -179,7 +178,7 @@ export class Publications {
             targets: this.s.all(`SELECT id,project,CASE WHEN length(CAST(data AS BLOB))<=131072 THEN data ELSE NULL END AS data FROM effect_targets WHERE ${where} ORDER BY rowid`).map(row => {
                 const unavailable = { state: 'UNAVAILABLE' as const, targetId: row.id as string };
                 try {
-                    const data = parse(row.data);
+                    const data = JSON.parse(row.data);
                     if (data.kind !== 'github-publication' || !['public', 'private'].includes(data.visibility) ||
                         row.project !== null && !this.s.one('SELECT id FROM projects WHERE id=?', row.project))
                         return unavailable;
@@ -207,7 +206,7 @@ export class Publications {
         if (contextWorkContinuation(this.s, input.workId))
             throw Error('Context work cannot create a publication grant; use the retained original owner root/delegate entry');
         const w = this.work(input.workId), t = this.target(input.targetId), source = this.s.one('SELECT origin FROM sources WHERE id=?', w.source);
-        if (!parse(source.origin).kind.startsWith('owner-'))
+        if (!JSON.parse(source.origin).kind.startsWith('owner-'))
             throw Error('Publication grant requires original owner work, not an agent role label');
         if (!Array.isArray(input.actions) || !input.actions.length || new Set(input.actions).size !== input.actions.length ||
             input.actions.some(a => !classes.has(a)) || !Number.isSafeInteger(input.operationLimit) || input.operationLimit < 1 ||
@@ -222,7 +221,7 @@ export class Publications {
         };
         const old = this.s.one("SELECT * FROM effect_delegations WHERE root=? AND target=? AND json_extract(data,'$.kind')='publication'", w.id, t.id);
         if (old) {
-            if (hash(parse(old.data)) !== hash(value))
+            if (hash(JSON.parse(old.data)) !== hash(value))
                 throw Error('Existing publication grant cannot reset counters/scope; explicit revision required');
             return { grantId: old.id, operationLimit: input.operationLimit };
         }
@@ -258,7 +257,7 @@ export class Publications {
     private grant(work: string, target: string, action: PublicationActionClass) {
         const w = this.work(work), ancestors = this.ancestry(work);
         for (const row of this.s.all("SELECT * FROM effect_delegations WHERE target=? AND json_extract(data,'$.kind')='publication'", target)) {
-            const data = parse(row.data), root = this.work(row.root);
+            const data = JSON.parse(row.data), root = this.work(row.root);
             if ((row.root === work || data.scope === 'delegation-lineage' && ancestors.includes(row.root)) && data.rootEpoch === root.epoch &&
                 !['CANCELLED', 'UNKNOWN', 'INTERRUPTED'].includes(root.state) && data.actions.includes(action) && data.projectIds.includes(w.project))
                 return { ...row, data };
@@ -288,12 +287,12 @@ export class Publications {
         for (const row of this.s.all("SELECT * FROM effect_operations WHERE json_extract(data,'$.kind')='publication'")) {
             if (row.id === exceptId)
                 continue;
-            const d = parse(row.data);
+            const d = JSON.parse(row.data);
             if (d.contributionSnapshot?.lineageKey !== proof.lineageKey || !['INVOKING', 'UNKNOWN'].includes(row.phase) || !d.dispatchIntent)
                 continue;
             const send = this.s.one("SELECT data FROM effect_receipts WHERE operation=? AND kind='publication-send' ORDER BY rowid DESC LIMIT 1", row.id);
             if (send) {
-                const actual = parse(send.data), resource = actual.resource;
+                const actual = JSON.parse(send.data), resource = actual.resource;
                 if (actual.handoff === 'not-started')
                     continue;
                 if (actual.handoff === 'request-created' && actual.outcome === 'confirmed' && actual.operationId === row.id &&
@@ -313,7 +312,7 @@ export class Publications {
     }
     private contributionDuplicate(proof: ReturnType<EffectHost['contributionSnapshot']>, exceptId?: string) {
         return this.s.all("SELECT * FROM effect_operations WHERE json_extract(data,'$.kind')='publication'").find(row => {
-            const prior = parse(row.data).contributionSnapshot;
+            const prior = JSON.parse(row.data).contributionSnapshot;
             return row.id !== exceptId && prior?.lineageKey === proof.lineageKey && prior.revisionId === proof.revisionId;
         });
     }
@@ -343,7 +342,7 @@ export class Publications {
         else {
             const duplicate = this.contributionDuplicate(proof);
             if (duplicate) {
-                const d = parse(duplicate.data);
+                const d = JSON.parse(duplicate.data);
                 if (hash(d.target) !== hash(target.data.target) || hash(d.carrierPolicy) !== hash(target.data.carrierPolicy))
                     throw Error('Existing contribution publication uses different target/carrier scope; inspect original operation');
                 return Promise.resolve(this.inspectInternal(duplicate.id));
@@ -480,17 +479,17 @@ export class Publications {
     }
     grantContext(work: string) {
         const ancestors = this.ancestry(work);
-        return this.s.all("SELECT * FROM effect_delegations WHERE json_extract(data,'$.kind')='publication'").filter(g => g.root === work || parse(g.data).scope === 'delegation-lineage' && ancestors.includes(g.root)).map(g => ({ grantId: g.id, targetId: g.target, ...parse(g.data) }));
+        return this.s.all("SELECT * FROM effect_delegations WHERE json_extract(data,'$.kind')='publication'").filter(g => g.root === work || JSON.parse(g.data).scope === 'delegation-lineage' && ancestors.includes(g.root)).map(g => ({ grantId: g.id, targetId: g.target, ...JSON.parse(g.data) }));
     }
     operationWork(assignmentId: string) {
         const a = this.s.one('SELECT * FROM conversation_assignments WHERE id=?', assignmentId);
-        if (!a || parse(a.data).operation !== 'effect-publication')
+        if (!a || JSON.parse(a.data).operation !== 'effect-publication')
             throw Error('Publication assignment required');
-        const op = this.op(parse(a.data).effectOperationId);
+        const op = this.op(JSON.parse(a.data).effectOperationId);
         if (a.state === 'CANCELLED' || a.work !== op.work || op.data.assignmentId !== a.id || op.data.conversationId !== a.target)
             throw Error('Publication subject assignment binding changed');
-        if (parse(this.work(op.work).data).kind === 'ordinary-conversation') {
-            if (hash(parse(a.data).source) !== hash(op.data.origin?.identity))
+        if (JSON.parse(this.work(op.work).data).kind === 'ordinary-conversation') {
+            if (hash(JSON.parse(a.data).source) !== hash(op.data.origin?.identity))
                 throw Error('Publication originating assignment source changed');
             assertOrdinaryEffectSource(this.s, op.work, op.data.origin?.identity);
         }
@@ -507,7 +506,7 @@ export class Publications {
         contextFingerprint?: string;
     } { const snapshot = contextAuthoritySnapshot(this.s, this.ancestry(work)); return snapshot ? { contextFingerprint: hash(snapshot) } : {}; }
     private ownerRoot(root: string) {
-        const w = this.work(root), conversation = parse(w.data).conversation;
+        const w = this.work(root), conversation = JSON.parse(w.data).conversation;
         return {
             workId: root, epoch: w.epoch, source: w.source, sourceFingerprint: this.sourceFingerprint(root),
             conversationId: conversation ?? null, direction: conversation
@@ -527,7 +526,7 @@ export class Publications {
             throw Error('Publication assignment cancelled');
         if (op.data.reviewedAssignmentId) {
             const a = this.s.one('SELECT * FROM conversation_assignments WHERE id=?', op.data.reviewedAssignmentId);
-            if (!a || a.work !== op.work || a.state !== 'COMPLETE' || parse(a.data).operation !== 'change')
+            if (!a || a.work !== op.work || a.state !== 'COMPLETE' || JSON.parse(a.data).operation !== 'change')
                 throw Error('Original reviewed assignment no longer current');
         }
     }
@@ -571,11 +570,11 @@ export class Publications {
         let subject = this.work(identity.workId);
         if (action.kind === 'create-comment' && action.purpose === 'reviewed-summary') {
             const a = this.s.one('SELECT * FROM conversation_assignments WHERE id=?', input.reviewedAssignmentId ?? '');
-            if (!a || a.state !== 'COMPLETE' || parse(a.data).operation !== 'change' || !a.work)
+            if (!a || a.state !== 'COMPLETE' || JSON.parse(a.data).operation !== 'change' || !a.work)
                 throw Error('Actual completed original governed assignment required for reviewed summary');
             subject = this.work(a.work);
-            const invocation = parse(subject.data).invocation;
-            if (invocation?.assignmentId !== a.id || invocation.actor?.workId !== parse(a.data).source.workId)
+            const invocation = JSON.parse(subject.data).invocation;
+            if (invocation?.assignmentId !== a.id || invocation.actor?.workId !== JSON.parse(a.data).source.workId)
                 throw Error('Original reviewed invocation differs before publication alias');
         }
         else if (input.reviewedAssignmentId)
@@ -585,7 +584,7 @@ export class Publications {
         if (!this.ancestry(identity.workId).includes(grant.root))
             throw Error('Coordinator outside original publication grant lineage');
         const retained = this.s.all("SELECT * FROM effect_operations WHERE work=? AND target=? AND json_extract(data,'$.kind')='publication' AND json_extract(data,'$.assignmentId') IS NOT NULL ORDER BY rowid DESC",
-            subject.id, t.id).map(row => ({ ...row, data: parse(row.data) }));
+            subject.id, t.id).map(row => ({ ...row, data: JSON.parse(row.data) }));
         const family = (row: any) => actionClass(row.data.requestedAction) === actionClass(action) &&
             (action.kind !== 'create-comment' || hash(row.data.requestedAction.parent) === hash(action.parent)) &&
             (row.data.reviewedAssignmentId ?? null) === (input.reviewedAssignmentId ?? null);
@@ -633,7 +632,7 @@ export class Publications {
                         blocked: []
                     });
                 this.s.run('UPDATE conversation_assignments SET state=?,data=? WHERE id=?', 'QUEUED',
-                    JSON.stringify({ ...parse(a.data), source: identity }), a.id);
+                    JSON.stringify({ ...JSON.parse(a.data), source: identity }), a.id);
                 this.s.run('UPDATE conversation_dependencies SET state=? WHERE assignment=?', 'PENDING', a.id);
                 this.s.run('UPDATE conversation_state SET resource=? WHERE conversation=?', 'QUEUED', a.target);
             });
@@ -678,13 +677,13 @@ export class Publications {
             throw Error('Publication model operation subject changed');
         this.h.assertInteractionAdmission();
         const assignment = this.s.one('SELECT * FROM conversation_assignments WHERE id=?', assignmentId);
-        if (!assignment || assignment.state === 'CANCELLED' || parse(assignment.data).operation !== 'effect-publication')
+        if (!assignment || assignment.state === 'CANCELLED' || JSON.parse(assignment.data).operation !== 'effect-publication')
             throw Error('Retained active publication assignment required');
-        const op = this.op(parse(assignment.data).effectOperationId), work = this.work(op.work);
+        const op = this.op(JSON.parse(assignment.data).effectOperationId), work = this.work(op.work);
         if (work.state === 'INTERRUPTED') {
             const r = this.s.one("SELECT * FROM runs WHERE work=? AND json_extract(data,'$.kind')='publication-judgment' AND json_extract(data,'$.operationId')=? ORDER BY rowid DESC LIMIT 1",
                 work.id, op.id),
-                proof = r ? parse(r.data) : null;
+                proof = r ? JSON.parse(r.data) : null;
             if (!r || r.phase !== 'INTERRUPTED' ||
                 !['actual-native-entries-collected', 'observed-no-model-dispatch-before-interruption'].includes(proof.publicationHistoryRecovery) ||
                 work.epoch !== op.data.epoch || work.generation !== op.data.generation)
@@ -714,7 +713,7 @@ export class Publications {
             return this.reconcile({ operationId: id, ...signal ? { signal } : {} });
         // Read under the exact live coordinator; never replace its active ownership.
         const originalRun = this.s.one('SELECT data FROM runs WHERE id=?', identity.runId),
-            capacityId = originalRun ? parse(originalRun.data).capacityId : null;
+            capacityId = originalRun ? JSON.parse(originalRun.data).capacityId : null;
         if (typeof capacityId !== 'string')
             throw Error('Actual admitted ordinary caller capacity required');
         const caller: ReconciliationCaller = {
@@ -724,10 +723,10 @@ export class Publications {
                 const live = this.h.interactions.getHandle(identity.conversationId),
                     run = this.s.one('SELECT * FROM runs WHERE id=?', identity.runId),
                     work = this.work(identity.workId),
-                    data = run ? parse(run.data) : null;
+                    data = run ? JSON.parse(run.data) : null;
                 const lease = this.s.one('SELECT * FROM capacity_leases WHERE id=?', capacityId);
                 if (data?.capacityId !== capacityId || !lease || lease.run !== identity.runId || lease.work !== work.id ||
-                    lease.epoch !== work.epoch || !['ADMITTED', 'ACTIVE'].includes(lease.state) || parse(lease.data).admitted !== true ||
+                    lease.epoch !== work.epoch || !['ADMITTED', 'ACTIVE'].includes(lease.state) || JSON.parse(lease.data).admitted !== true ||
                     !live || hash(live.identity) !== hash(identity) ||
                     this.h.interactions.inspect(identity.conversationId).generation !== identity.generation || !this.h.busy(work.id) ||
                     !run || run.work !== work.id || run.phase !== 'RUNNING' || run.reservation !== 'reserved' || run.epoch !== work.epoch ||
@@ -772,7 +771,7 @@ export class Publications {
             const originalSourceChain = sourceWorks.map(id => {
                 const w = this.work(id), s = this.s.one('SELECT * FROM sources WHERE id=?', w.source);
                 return {
-                    workId: id, sourceId: w.source, raw: s.raw, origin: parse(s.origin),
+                    workId: id, sourceId: w.source, raw: s.raw, origin: JSON.parse(s.origin),
                     requirements: this.s.all('SELECT * FROM requirements WHERE work=? ORDER BY version', id),
                     directions: this.h.interactions.impacts(id)
                 };
@@ -781,7 +780,7 @@ export class Publications {
                 target: op.data.target, action, ...(op.data.contributionSnapshot
                     ? { contributionSnapshot: op.data.contributionSnapshot }
                     : {}),
-                payloadJson: payload, ownerSource: { id: work.source, raw: source.raw, origin: parse(source.origin) }, originalSourceChain,
+                payloadJson: payload, ownerSource: { id: work.source, raw: source.raw, origin: JSON.parse(source.origin) }, originalSourceChain,
                 sourceInputChain: chain, origin: op.data.origin, ownerRoot: op.data.ownerRoot
             },
                 null, 2),
@@ -803,7 +802,7 @@ export class Publications {
                 context: {
                     operationId: id, actionFamily: actionClass(action), originalSourceChain, stage: 'publication-payload-fit',
                     payloadHash: sealed.payloadHash, sourceFingerprint: fingerprint, sourceInputChain: chain,
-                    occurrences: occurrences.map(o => ({ id: o.id, ...parse(o.data) })),
+                    occurrences: occurrences.map(o => ({ id: o.id, ...JSON.parse(o.data) })),
                     instructions: 'Return payloadDecision bound to exact payloadHash/sourceFingerprint. Account ALL held inputs using inputDecisions against publication-intent; classify consequential scope changes/ambiguity honestly. Disposition each prior publication occurrence independently; your own new findings remain pending for a later independent judgment. This action judgment does not clear software proof obligations or global source holds.'
                 }
             };
@@ -1012,14 +1011,14 @@ export class Publications {
         const rows = this.s.all("SELECT f.*,l.data AS launch_data,o.data AS output_data FROM finding_occurrences f JOIN role_launches l ON l.id=json_extract(f.data,'$.launchId') JOIN role_outputs o ON o.id=f.output WHERE f.work=? AND json_extract(l.data,'$.stage')='publication-payload-fit' AND json_extract(l.data,'$.operationId')=? ORDER BY f.rowid",
             op.work, op.id);
         const all = rows.map(row => {
-            const d = parse(row.data),
+            const d = JSON.parse(row.data),
                 latest = this.s.one('SELECT status,data FROM finding_dispositions WHERE occurrence=? ORDER BY rowid DESC LIMIT 1', row.id),
                 obligation = this.s.one('SELECT data FROM obligations WHERE id=?', row.id);
             return {
-                occurrenceId: row.id, launchId: d.launchId, nativeEntryId: parse(row.output_data).nativeEntryId ?? null,
+                occurrenceId: row.id, launchId: d.launchId, nativeEntryId: JSON.parse(row.output_data).nativeEntryId ?? null,
                 requirementId: d.finding?.requirementId ?? null, severity: d.finding?.severity ?? null, description: d.finding?.description ?? null,
-                evidence: d.finding?.evidence ?? [], disposition: latest ? { kind: latest.status, ...parse(latest.data) } : null,
-                state: obligation ? parse(obligation.data).state : 'unknown'
+                evidence: d.finding?.evidence ?? [], disposition: latest ? { kind: latest.status, ...JSON.parse(latest.data) } : null,
+                state: obligation ? JSON.parse(obligation.data).state : 'unknown'
             };
         });
         const complete = jsonByteLength(all) <= 256 * 1024;
@@ -1027,7 +1026,7 @@ export class Publications {
             complete, total: all.length, omitted: complete ? 0 : all.length, rows: complete ? all : [], unavailable: complete
                 ? null
                 : 'Exact finding projection exceeds256KiB; use retained validated native history for complete inspection; no strings/observations were silently truncated',
-            retainedLaunchIds: [...new Set(rows.map(r => parse(r.data).launchId))]
+            retainedLaunchIds: [...new Set(rows.map(r => JSON.parse(r.data).launchId))]
         };
     }
     inspect(id: string) { this.h.assertOpen(); return this.inspectInternal(id); }
@@ -1052,7 +1051,7 @@ export class Publications {
                 throw Error('Original bounded owner source unavailable');
             let parsed;
             try {
-                parsed = parse(value);
+                parsed = JSON.parse(value);
             }
             catch {
                 throw Error('Original owner source unavailable; inspect its retained source record');
@@ -1083,8 +1082,8 @@ export class Publications {
             request.bodyOrigin !== 'host-generated-not-owner-authored' || request.request?.resourceId !== op.data.contributionSnapshot.resourceId ||
             request.request?.revisionId !== op.data.contributionSnapshot.revisionId)
             throw Error('Original owner summary source/authorization correspondence unavailable');
-        const grant = this.s.one('SELECT root,data FROM effect_delegations WHERE id=?', op.grant_id), grantData = grant && parse(grant.data);
-        if (!grant || grant.root !== op.work || grantData.scope !== 'work' || grantData.ownerUid !== uid || parse(work.data).kind !== 'publication')
+        const grant = this.s.one('SELECT root,data FROM effect_delegations WHERE id=?', op.grant_id), grantData = grant && JSON.parse(grant.data);
+        if (!grant || grant.root !== op.work || grantData.scope !== 'work' || grantData.ownerUid !== uid || JSON.parse(work.data).kind !== 'publication')
             throw Error('Original owner summary grant correspondence unavailable');
         if (hash(target.data.target) !== hash(op.data.target) || hash(target.data.carrierPolicy) !== hash(op.data.carrierPolicy) ||
             target.data.visibility !== op.data.visibility)
@@ -1150,7 +1149,7 @@ export class Publications {
     private inspectInternal(id: string): PublicationView {
         const op = this.op(id),
             send = this.s.one("SELECT data FROM effect_receipts WHERE operation=? AND kind='publication-send' ORDER BY rowid DESC LIMIT 1", id),
-            transport = send ? parse(send.data) : null;
+            transport = send ? JSON.parse(send.data) : null;
         return {
             operationId: id, workId: op.work, targetId: op.target, action: op.data.action.kind, purpose: op.data.action.kind === 'create-draft-pr'
                 ? 'draft'
@@ -1231,7 +1230,7 @@ export class Publications {
                 { blocked: ['Publication work cancelled'], nextAction: 'Reconcile possible effect; cancellation cannot prove absence' });
     }
     recoverRun(run: any) {
-        const data = parse(run.data), op = this.op(data.operationId);
+        const data = JSON.parse(run.data), op = this.op(data.operationId);
         if (op.work !== run.work)
             throw Error('Original publication run correspondence differs');
         this.s.tx(() => {
@@ -1244,7 +1243,7 @@ export class Publications {
     }
     recover() {
         for (const run of this.s.all("SELECT * FROM runs WHERE phase='INTERRUPTED' AND CASE WHEN json_valid(data) THEN json_extract(data,'$.kind')='publication-judgment' ELSE 0 END")) {
-            const rd = parse(run.data);
+            const rd = JSON.parse(run.data);
             if (rd.operationId) {
                 const op = this.op(rd.operationId);
                 if (!['CONFIRMED', 'INVOKING', 'UNKNOWN'].includes(op.phase))
@@ -1256,7 +1255,7 @@ export class Publications {
             }
         }
         for (const row of this.s.all("SELECT * FROM effect_operations WHERE CASE WHEN json_valid(data) THEN json_type(data)='object' AND (json_extract(data,'$.kind')='publication' AND phase!='CONFIRMED') ELSE 0 END"))
-            this.inheritSources({ ...row, data: parse(row.data) });
+            this.inheritSources({ ...row, data: JSON.parse(row.data) });
         for (const row of this.s.all("SELECT id FROM effect_operations WHERE CASE WHEN json_valid(data) THEN json_type(data)='object' AND (phase='INVOKING' AND json_extract(data,'$.kind')='publication') ELSE 0 END"))
             this.patch(row.id, 'UNKNOWN',
                 { blocked: ['Owner restarted after durable publication intent'], nextAction: 'reconcilePublication READ ONLY; no POST retry' });
@@ -1264,10 +1263,10 @@ export class Publications {
     }
     private recoverAssignmentResults() {
         for (const row of this.s.all("SELECT * FROM effect_operations WHERE CASE WHEN json_valid(data) THEN json_type(data)='object' AND (json_extract(data,'$.kind')='publication' AND json_extract(data,'$.assignmentId') IS NOT NULL) ELSE 0 END")) {
-            const op = { ...row, data: parse(row.data) }, a = this.s.one('SELECT * FROM conversation_assignments WHERE id=?', op.data.assignmentId);
+            const op = { ...row, data: JSON.parse(row.data) }, a = this.s.one('SELECT * FROM conversation_assignments WHERE id=?', op.data.assignmentId);
             if (!a || !['QUEUED', 'RUNNING'].includes(a.state))
                 continue;
-            const assignment = parse(a.data);
+            const assignment = JSON.parse(a.data);
             if (a.work !== op.work || a.target !== op.data.conversationId || assignment.operation !== 'effect-publication' ||
                 assignment.effectOperationId !== op.id ||
                 this.s.one('SELECT work FROM conversation_state WHERE conversation=?', a.target)?.work !== op.work)

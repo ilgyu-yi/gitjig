@@ -230,7 +230,6 @@ export interface ChangeHost {
     recordModelDispatch(run: string, cp: any): void;
     observe(run: string, data: Record<string, unknown>): void;
 }
-const parse = (v: string) => JSON.parse(v);
 const isConfirmedDevelopmentCleanup = (value: unknown): value is 'removed' | 'not-allocated' =>
     value === 'removed' || value === 'not-allocated';
 const selectedRoleMetadataUnavailable = 'Original selected role output metadata is unavailable';
@@ -313,7 +312,7 @@ function capturedMaterialFindings(raw: string, role: Role, metadata: Record<stri
  * lifecycle, proposal selection and current semantic checks with each caller. */
 function originalPlanningProtocol(output: any, metadata: Record<string, unknown>): RoleResult {
     const decoded = typeof output?.raw === 'string' ? parseCapturedRoleOutput(output.raw, 'adjudicator', metadata).value : null;
-    const stored = output && parse(output.data), source = stored?.nativeSource;
+    const stored = output && JSON.parse(output.data), source = stored?.nativeSource;
     if (!decoded || !stored?.protocol || hash(decoded) !== hash(stored.protocol) ||
         Object.hasOwn(metadata, 'nativeRoleIntent') && source == null || source != null &&
         (!['claude-sdk-formatter/v1', 'claude-sdk-assistant-json/v1', 'claude-sdk-tool-submission/v1'].includes(source.kind) ||
@@ -688,10 +687,10 @@ export class ChangeCore {
         [plan.data.challengeLaunch, 'challenger', 'planning-challenge'], [plan.data.decisionLaunch, 'adjudicator', 'planning-adjudication']]) {
             const launch = this.s.one('SELECT * FROM role_launches WHERE id=?', id),
                 run = launch && this.s.one('SELECT * FROM runs WHERE id=?', launch.run),
-                ld = launch && parse(launch.data),
-                rd = run && parse(run.data);
+                ld = launch && JSON.parse(launch.data),
+                rd = run && JSON.parse(run.data);
             const outputs = launch ? this.s.all("SELECT * FROM role_outputs WHERE launch=? AND status='usable'", id) : [];
-            const output = outputs.length === 1 ? outputs[0] : null, metadata = output && parse(output.data),
+            const output = outputs.length === 1 ? outputs[0] : null, metadata = output && JSON.parse(output.data),
                 protocol = output && (role === 'adjudicator'
                     ? originalPlanningProtocol(output, ld)
                     : parseCapturedRoleOutput(output.raw, role as Role, ld).value);
@@ -739,11 +738,11 @@ export class ChangeCore {
                 return false;
             const launch = this.s.one('SELECT * FROM role_launches WHERE id=?', id),
                 run = launch && this.s.one('SELECT * FROM runs WHERE id=?', launch.run),
-                ld = launch && parse(launch.data),
-                rd = run && parse(run.data);
+                ld = launch && JSON.parse(launch.data),
+                rd = run && JSON.parse(run.data);
             const outputs = launch ? this.s.all("SELECT * FROM role_outputs WHERE launch=? AND status='usable'", id) : [];
             const output = outputs.length === 1 ? outputs[0] : null,
-                metadata = output && parse(output.data),
+                metadata = output && JSON.parse(output.data),
                 protocol = output && parseCapturedRoleOutput(output.raw, 'adjudicator', ld).value;
             if (!launch || !run || !output || launch.work !== work || run.work !== work || launch.role !== 'adjudicator' ||
                 ld.stage !== 'source-fit' || rd.kind !== 'governed-role' || rd.launchId !== launch.id || rd.role !== 'adjudicator')
@@ -768,13 +767,13 @@ export class ChangeCore {
             throw new Error('Retained first-author retry checkpoint required');
         const launch = this.s.one("SELECT * FROM role_launches WHERE work=? AND role='implementer' ORDER BY rowid DESC LIMIT 1", work),
             run = launch && this.s.one('SELECT * FROM runs WHERE id=?', launch.run),
-            ld = launch && parse(launch.data),
-            rd = run && parse(run.data);
+            ld = launch && JSON.parse(launch.data),
+            rd = run && JSON.parse(run.data);
         const diagnostic = launch && this.s.one('SELECT data FROM obligations WHERE id=? AND work=?', 'diagnostic-' + launch.id, work),
-            recovered = diagnostic && parse(diagnostic.data);
+            recovered = diagnostic && JSON.parse(diagnostic.data);
         const output = recovered && this.s.one('SELECT * FROM role_outputs WHERE id=?', recovered.output);
         const source = recovered?.recoverySource && this.s.one('SELECT origin FROM sources WHERE id=?', recovered.recoverySource),
-            origin = source && parse(source.origin);
+            origin = source && JSON.parse(source.origin);
         if (!launch || !run || !output || launch.work !== work || run.work !== work || launch.status !== 'UNUSABLE' ||
             launch.epoch !== owner.epoch || run.epoch !== owner.epoch || ld.stage !== 'implementation' || rd.role !== 'implementer' ||
             rd.kind !== 'governed-role' || rd.launchId !== launch.id || run.phase !== 'SETTLED' || run.reservation !== 'consumed' ||
@@ -795,7 +794,7 @@ export class ChangeCore {
         if (!row.plan) return false;
         const plan = this.version(row.plan),
             decision = this.s.one('SELECT rowid AS sequence,* FROM role_launches WHERE id=? AND work=?', plan.data.decisionLaunch, work);
-        if (!decision || decision.role !== 'adjudicator' || decision.status !== 'COMPLETE' || parse(decision.data).stage !== 'planning-adjudication')
+        if (!decision || decision.role !== 'adjudicator' || decision.status !== 'COMPLETE' || JSON.parse(decision.data).stage !== 'planning-adjudication')
             return false;
         return !this.s.one("SELECT id FROM role_launches WHERE work=? AND rowid>? AND role IN ('implementer','repairer') LIMIT 1", work, decision.sequence);
     }
@@ -814,7 +813,7 @@ export class ChangeCore {
             prefixes = Array.from({ length: inputs.length + 1 }, (_, size) => hash(tuples.slice(0, size)));
         const offsets = planningIds.map(id => {
             const run = this.s.one('SELECT r.data FROM role_launches l JOIN runs r ON r.id=l.run WHERE l.id=? AND l.work=?', id, work);
-            return run ? prefixes.indexOf(parse(run.data).sourceInputHash) : -1;
+            return run ? prefixes.indexOf(JSON.parse(run.data).sourceInputHash) : -1;
         });
         if (offsets.some(offset => offset < 0)) throw Error('Retained planning source prefix unavailable');
         const ids = [...new Set([...planningIds,
@@ -908,7 +907,7 @@ export class ChangeCore {
         const row = this.s.one('SELECT * FROM change_state WHERE work=?', work);
         if (!row)
             throw new ControllerError('MISSING_CHANGE', 'No governed change checkpoint', 'Begin a governed change or inspect correct W', work);
-        return { ...row, data: parse(row.data) };
+        return { ...row, data: JSON.parse(row.data) };
     }
     private versionRecord(id: string) {
         const r = this.s.one('SELECT * FROM change_versions WHERE id=?', id);
@@ -918,7 +917,7 @@ export class ChangeCore {
     }
     private version(id: string) {
         const r = this.versionRecord(id);
-        return { ...r, data: parse(r.data) };
+        return { ...r, data: JSON.parse(r.data) };
     }
     private work(id: string) {
         const w = this.s.one('SELECT * FROM works WHERE id=?', id);
@@ -972,20 +971,21 @@ export class ChangeCore {
         return this.s.one('SELECT lim AS "limit",consumed,reserved FROM budgets WHERE lineage=? AND kind=?', this.work(work).lineage, kind);
     }
     private development(work: string): DevelopmentState | undefined {
-        const r = this.row(work), owner = this.work(work), metadata = parse(owner.data);
+        const r = this.row(work), owner = this.work(work), metadata = JSON.parse(owner.data);
         if (!Object.hasOwn(r.data, 'developmentAllowance') && !Object.hasOwn(metadata, 'developmentAllowanceSource')) {
             if (this.s.one(`SELECT id FROM sources WHERE json_valid(origin) AND json_extract(origin,'$.workId')=?
                 AND json_extract(origin,'$.kind') IN ('development-policy-default','owner-development-policy') LIMIT 1`, work))
                 throw Error('Recorded development policy cannot become legacy by deleting its selection');
             const priorIds = [owner.predecessor, metadata.contextOrigin?.sourceWorkId, metadata.contextOrigin?.continuation?.workId].filter((id): id is string => typeof id === 'string' && id !== work);
             for (const id of priorIds) {
-                const prior = this.s.one('SELECT data FROM works WHERE id=?', id); if (prior && Object.hasOwn(parse(prior.data), 'developmentAllowanceSource'))
+                const prior = this.s.one('SELECT data FROM works WHERE id=?', id);
+                if (prior && Object.hasOwn(JSON.parse(prior.data), 'developmentAllowanceSource'))
                     throw Error('Known original development policy requires qualified original-work continuation; counters cannot restart at zero');
             }
             return;
         }
         const state = developmentState(r.data.developmentAllowance), source = this.s.one('SELECT * FROM sources WHERE id=?', state.source);
-        const origin = source && parse(source.origin);
+        const origin = source && JSON.parse(source.origin);
         if (metadata.developmentAllowanceSource !== state.source || !source || !source.raw?.trim() ||
             !['development-policy-default', 'owner-development-policy'].includes(origin.kind) || origin.version !== 1 ||
             origin.uid !== process.getuid?.() || origin.workId !== work || origin.workSourceId !== owner.source ||
@@ -998,7 +998,7 @@ export class ChangeCore {
         const sources = new Map<string, Record<string, any>>(), owner = this.work(work); let id: string | null = state.source;
         while (id !== null) {
             if (sources.size >= 128 || sources.has(id)) throw Error('Original owner policy revision chain unavailable');
-            const row = this.s.one('SELECT id,origin,raw FROM sources WHERE id=?', id), origin = row && parse(row.origin);
+            const row = this.s.one('SELECT id,origin,raw FROM sources WHERE id=?', id), origin = row && JSON.parse(row.origin);
             if (!row || !row.raw?.trim() || !origin || origin.version !== 1 || origin.uid !== process.getuid?.() ||
                 !['development-policy-default', 'owner-development-policy'].includes(origin.kind) || origin.workId !== work ||
                 origin.workSourceId !== owner.source ||
@@ -1024,7 +1024,7 @@ export class ChangeCore {
             version: 1, uid: process.getuid?.(), workId: work, workSourceId: owner.source, policyHash: hash(policy),
             policyOrigin: prior?.origin ?? source, previous: prior?.source ?? null
         }), reason);
-        this.s.run('UPDATE works SET data=? WHERE id=?', JSON.stringify({ ...parse(owner.data), developmentAllowanceSource: source }), work);
+        this.s.run('UPDATE works SET data=? WHERE id=?', JSON.stringify({ ...JSON.parse(owner.data), developmentAllowanceSource: source }), work);
         this.saveDevelopment(work, prior ? { ...prior, source, policy } : initialDevelopmentState(source, policy));
     }
     /** A management read does not reconcile original producers. Lack of local
@@ -1112,7 +1112,7 @@ export class ChangeCore {
         if (!evidence) return null;
         const { runId, launch, check, cleanup, technicalCheckpoint } = evidence;
         if (check?.status === 'fail' && check.candidate === this.row(work).candidate) {
-            const receipt = this.s.one('SELECT * FROM check_runs WHERE id=?', check.id), data = parse(receipt.data);
+            const receipt = this.s.one('SELECT * FROM check_runs WHERE id=?', check.id), data = JSON.parse(receipt.data);
             try {
                 const report = this.completeBoundCheckReport(data.check, this.version(check.candidate), data.boundVersions, receipt),
                     issues = [...report.failedAssertions.map(id => 'Failed assertion: ' + id), ...report.mismatchedCases.map(id => 'Mismatched case: ' + id)];
@@ -1137,16 +1137,16 @@ export class ChangeCore {
                 JOIN role_launches l ON l.id=o.launch JOIN runs r ON r.id=l.run WHERE f.id=? AND f.work=? AND o.status='usable' AND l.role='reviewer' AND l.status='COMPLETE'`,
                 pending.id, work);
             if (!row || !selected.has(row.launch)) continue;
-            const ld = parse(row.launchData);
+            const ld = JSON.parse(row.launchData);
             if (ld.inputVersions?.candidate !== r.candidate || !this.sameNonCandidateBindings(work, ld.inputVersions)) continue;
-            const data = parse(row.data),
+            const data = JSON.parse(row.data),
                 reason = this.s.one('SELECT data FROM finding_dispositions WHERE occurrence=? AND launch=? ORDER BY rowid DESC LIMIT 1', row.id,
                     launch?.id ?? '');
             findings.push({
                 id: row.id, run: row.run, launch: row.launch,
                 cleanup: isConfirmedDevelopmentCleanup(row.runCleanup) && isConfirmedDevelopmentCleanup(ld.cleanup) ? row.runCleanup : null,
                 description: String(data.finding?.description ?? 'Retained pending independent finding').slice(0, 512),
-                reason: reason ? String(parse(reason.data).reason ?? '').slice(0, 512) : ''
+                reason: reason ? String(JSON.parse(reason.data).reason ?? '').slice(0, 512) : ''
             });
         }
         const first = findings[0];
@@ -1164,7 +1164,7 @@ export class ChangeCore {
         const inspect = (id: string) => {
             const row = this.s.one('SELECT * FROM check_runs WHERE id=? AND work=?', id, work);
             if (!row || !['pass', 'fail'].includes(row.status)) throw Error('Progress check unavailable');
-            const data = parse(row.data), check = data.check as CheckSpec, candidate = this.version(row.candidate),
+            const data = JSON.parse(row.data), check = data.check as CheckSpec, candidate = this.version(row.candidate),
                 verification = this.version(row.verification), bound = data.boundVersions;
             if (candidate.work !== work || candidate.kind !== 'candidate' || verification.work !== work || verification.kind !== 'verification' ||
                 hash(verification.data.verification) !== verification.hash || bound?.verification !== row.verification || bound?.candidate !== candidate.id ||
@@ -1182,7 +1182,7 @@ export class ChangeCore {
                 hash(plan.data.plan.verification) !== verification.hash ||
                 !verification.data.verification.checks.some((declared: CheckSpec) => declared.id === check.id && hash(declared) === hash(check)))
                 throw Error('Progress required check or requirement body unavailable');
-            const episode = run?.episode && parse(run.episode);
+            const episode = run?.episode && JSON.parse(run.episode);
             const admittedPolicy = episode && this.developmentPolicySources(work, state).get(episode.policySource);
             if (!episode || !admittedPolicy || episode.policyHash !== admittedPolicy.policyHash || episode.policyOrigin !== state.origin ||
                 !episode.episodeId || requirements.work !== work || requirements.kind !== 'requirements' ||
@@ -1192,7 +1192,7 @@ export class ChangeCore {
             return {
                 row, data, candidate, episode, failed, premises: hash({
                     source: this.work(work).source, base: r.base, contracts: bound.contracts,
-                    requirements: requirements.hash, check, expectations: data.expectations, runtime: parse(report.run.data).runtimeProfile
+                    requirements: requirements.hash, check, expectations: data.expectations, runtime: JSON.parse(report.run.data).runtimeProfile
                 }),
                 fingerprint: hash([row, report.run, requirements, candidate.hash, verification.hash, episode])
             };
@@ -1247,8 +1247,8 @@ export class ChangeCore {
         const row = this.s.one("SELECT CASE WHEN json_valid(data) THEN json_extract(data,'$.developmentEpisode') END AS episode FROM runs WHERE id=? AND work=?",
             runId, work);
         if (!state) { if (row?.episode) throw Error('Original development policy lost'); return; }
-        if (!state.current && (!row?.episode || parse(row.episode).episodeId === null)) return; // Capture/check-only work admits no development episode.
-        const captured = row?.episode && parse(row.episode);
+        if (!state.current && (!row?.episode || JSON.parse(row.episode).episodeId === null)) return; // Capture/check-only work admits no development episode.
+        const captured = row?.episode && JSON.parse(row.episode);
         if (!state.current || !captured || captured.policySource !== state.source || captured.episodeId !== state.current.id ||
             captured.ordinal !== state.current.ordinal || captured.kind !== state.current.kind)
             throw Error('Original development episode changed before dispatch');
@@ -1333,7 +1333,7 @@ export class ChangeCore {
             if (!launch || launch.status !== 'UNUSABLE' || launch.epoch !== owner.epoch || launch.run_work !== work ||
                 launch.run_epoch !== owner.epoch || launch.run_kind !== 'governed-role' || launch.run_launch !== launch.id ||
                 !launch.diagnostic || !launch.output || launch.output_status !== 'unusable') return null;
-            const data = parse(launch.data), diagnostic = parse(launch.diagnostic), output = parse(launch.output);
+            const data = JSON.parse(launch.data), diagnostic = JSON.parse(launch.diagnostic), output = JSON.parse(launch.output);
             const local = roleRequestLimit(output.requestLimit);
             const requestLimit = local && output.terminal === 'error' && launch.run_phase === 'SETTLED' && launch.run_reservation === 'consumed' &&
                 launch.run_cleanup === 'removed' && data.cleanup === 'removed' &&
@@ -1400,7 +1400,7 @@ export class ChangeCore {
             WHERE l.id=? AND l.work=? AND r.phase='SETTLED' AND r.reservation='consumed'
                 AND json_valid(l.data) AND json_valid(r.data) AND json_valid(d.data)`, failure.launchId, work);
         if (!source) return;
-        const launch = parse(source.launch_data), run = parse(source.run_data), duty = parse(source.duty_data);
+        const launch = JSON.parse(source.launch_data), run = JSON.parse(source.run_data), duty = JSON.parse(source.duty_data);
         const receipt = launch.materialAccounting;
         if (duty?.kind !== 'raw-findings-incomplete' || duty.state !== 'resolved' || duty.launchId !== failure.launchId ||
             duty.method !== 'original-native-material-accounting-restored' || !launch.nativeRoleIntent ||
@@ -1427,7 +1427,7 @@ export class ChangeCore {
         try {
             const launch = this.s.one('SELECT * FROM role_launches WHERE work=? ORDER BY rowid DESC LIMIT 1', work);
             if (launch?.id !== reference.launchId || launch.role !== 'adjudicator' || launch.status !== 'COMPLETE' || launch.epoch !== owner.epoch) return;
-            const run = this.s.one('SELECT * FROM runs WHERE id=?', launch.run), ld = parse(launch.data), rd = run && parse(run.data);
+            const run = this.s.one('SELECT * FROM runs WHERE id=?', launch.run), ld = JSON.parse(launch.data), rd = run && JSON.parse(run.data);
             if (!run || run.work !== work || run.epoch !== owner.epoch || run.generation !== owner.generation || run.phase !== 'SETTLED' ||
                 run.reservation !== 'consumed' ||
                 ld.stage !== launchStage || ld.cleanup !== 'removed' || rd.kind !== 'governed-role' || rd.cleanup !== 'removed' || rd.launchId !== launch.id ||
@@ -1435,7 +1435,7 @@ export class ChangeCore {
                 rd.sourceInputHash !== hash(this.h.sourceImpacts(work).map(input => [input.input_id, input.revision, input.source]))) return;
             const output = this.s.one('SELECT * FROM role_outputs WHERE id=? AND launch=? AND status=?', reference.outputId, launch.id, 'usable');
             if (!output || this.planningOutputHash(output) !== reference.outputHash) return;
-            const questions = parse(output.data).protocol?.ownerDecisionRequired;
+            const questions = JSON.parse(output.data).protocol?.ownerDecisionRequired;
             if (!Array.isArray(questions) || !questions.length || questions.some(question => typeof question !== 'string')) return;
             const state = "CASE WHEN json_valid(s.data) THEN s.data ELSE '{}' END";
             const replies = typeof rd.nativeSessionId === 'string' && rd.nativeSessionId
@@ -1506,18 +1506,19 @@ export class ChangeCore {
         if (this.h.busy(workId))
             return { stage: 'busy', roles: [] };
         const rawHolds = pending.filter(item => item.kind === 'raw-findings-incomplete');
-        if (w.state === 'ACTIVE' && ownerRootActivation(parse(w.data))?.state !== 'PENDING' && !this.workflowCriteriaHold(workId) && rawHolds.length === 1 &&
+        if (w.state === 'ACTIVE' && ownerRootActivation(JSON.parse(w.data))?.state !== 'PENDING' && !this.workflowCriteriaHold(workId) &&
+            rawHolds.length === 1 &&
             !pending.some(item => item.kind === 'interrupted-producer')) {
             const producer = this.s.one('SELECT * FROM role_launches WHERE id=? AND work=?', rawHolds[0]!.launchId, workId);
             if ((producer && this.hasMalformedSelectedRoleMetadata(producer.id)) || this.hasUnreadableRoleMaterial(workId)) return { stage: 'held', roles: [] };
             const selected = producer && this.historicalSelectedOutputs(producer.id),
                 run = producer && this.s.one('SELECT * FROM runs WHERE id=?', producer.run);
             if (producer?.status === 'UNUSABLE' && producer.epoch <= w.epoch && run?.generation <= w.generation && run.phase === 'SETTLED' &&
-                parse(producer.data).cleanup === 'removed' && parse(run.data).cleanup === 'removed' && selected?.length === 1 &&
-                parse(selected[0].data).nativeSource?.kind === 'claude-sdk-assistant-json/v1')
+                JSON.parse(producer.data).cleanup === 'removed' && JSON.parse(run.data).cleanup === 'removed' && selected?.length === 1 &&
+                JSON.parse(selected[0].data).nativeSource?.kind === 'claude-sdk-assistant-json/v1')
                 return { stage: 'raw-assessment', roles: changeStageRoles('raw-assessment') };
         }
-        if (workCleanupUnconfirmed(this.s, w) || ownerRootActivation(parse(w.data))?.state === 'PENDING' || this.workflowCriteriaHold(workId) ||
+        if (workCleanupUnconfirmed(this.s, w) || ownerRootActivation(JSON.parse(w.data))?.state === 'PENDING' || this.workflowCriteriaHold(workId) ||
             this.materialAccountingHoldReason(workId) || pending.some(item => ['raw-findings-incomplete', 'interrupted-producer'].includes(item.kind))) {
             return { stage: 'held', roles: [] };
         }
@@ -1673,7 +1674,7 @@ export class ChangeCore {
     }
     private selectedReviewCurrent(work: string, r: ReturnType<ChangeCore['row']>, launchId: unknown) {
         const launch = this.s.one('SELECT * FROM role_launches WHERE id=?', typeof launchId === 'string' ? launchId : '');
-        const input = launch?.role === 'reviewer' && launch.status === 'COMPLETE' ? parse(launch.data).inputVersions : undefined;
+        const input = launch?.role === 'reviewer' && launch.status === 'COMPLETE' ? JSON.parse(launch.data).inputVersions : undefined;
         const carry = r.data.carry;
         return !!input && this.sameNonCandidateBindings(work, input, r) &&
             (input.candidate === r.candidate || carry?.after === r.candidate && carry.before === input.candidate &&
@@ -1695,7 +1696,7 @@ export class ChangeCore {
     }
     private inspectRecovery(workId: string, r: ReturnType<ChangeCore['row']>, w: ReturnType<ChangeCore['work']>, read: VerificationRead,
         evidence = () => this.verificationEvidence(workId, read)) {
-        const activation = ownerRootActivation(parse(w.data)), activationHold = activation?.state === 'PENDING';
+        const activation = ownerRootActivation(JSON.parse(w.data)), activationHold = activation?.state === 'PENDING';
         const workflowCriteria = this.workflowCriteriaHold(workId);
         const criteriaReason = workflowCriteria?.reason ?? null;
         const coverageReason = criteriaReason && activationHold ? null : this.coverageHoldReason(workId, read);
@@ -1986,11 +1987,11 @@ export class ChangeCore {
                 ? { verificationEvidence: this.verificationView(workId, read, evidence) }
                 : {}),
             versions: this.s.all('SELECT id,kind,predecessor,artifact,hash FROM change_versions WHERE work=?', workId),
-            launches: this.s.all('SELECT * FROM role_launches WHERE work=?', workId).map(x => ({ ...x, data: parse(x.data) })),
-            checks: this.s.all('SELECT * FROM check_runs WHERE work=?', workId).map(x => ({ ...x, data: parse(x.data) })),
-            occurrences: this.s.all('SELECT * FROM finding_occurrences WHERE work=?', workId).map(x => ({ ...x, data: parse(x.data) })),
+            launches: this.s.all('SELECT * FROM role_launches WHERE work=?', workId).map(x => ({ ...x, data: JSON.parse(x.data) })),
+            checks: this.s.all('SELECT * FROM check_runs WHERE work=?', workId).map(x => ({ ...x, data: JSON.parse(x.data) })),
+            occurrences: this.s.all('SELECT * FROM finding_occurrences WHERE work=?', workId).map(x => ({ ...x, data: JSON.parse(x.data) })),
             dispositions: this.s.all('SELECT d.* FROM finding_dispositions d JOIN finding_occurrences f ON f.id=d.occurrence WHERE f.work=?', workId)
-                .map(x => ({ ...x, data: parse(x.data) })),
+                .map(x => ({ ...x, data: JSON.parse(x.data) })),
             // inspectRecovery has already checked typed strategy evidence for REVIEW_READY.
             reviewReady: !readinessHeld && this.candidateChecksCurrent(workId, read) && r.phase === 'REVIEW_READY' &&
                 w.state === 'DELIVERED' && r.epoch === w.epoch && !this.h.sourceImpacts(workId).some(input => input.data.effectHold),
@@ -2084,12 +2085,12 @@ export class ChangeCore {
         };
         const selectedVersion = (id: string | null, kind: string) => {
             const row = selectedRecord(id, kind);
-            return { ...row, data: parse(row.data) };
+            return { ...row, data: JSON.parse(row.data) };
         };
         const candidateRecord = readOnce(() => selectedRecord(r.candidate, 'candidate'));
         const selectedCandidate = readOnce(() => {
             const row = candidateRecord();
-            return { ...row, data: parse(row.data) };
+            return { ...row, data: JSON.parse(row.data) };
         });
         if (r.candidate) {
             try {
@@ -2126,7 +2127,7 @@ export class ChangeCore {
                         ? originalBaseline ?? this.selectedBaselineCheck(workId, check)
                         : r.candidate ? this.selectedCheck(workId, r.candidate, r.verification, check) : undefined;
                     const observed = !!originalBaseline;
-                    const data = row ? parse(row.data) : null;
+                    const data = row ? JSON.parse(row.data) : null;
                     const outputFailure = row ? outputFailures.get(row.id) : undefined;
                     const outputIssues = outputFailure?.production.report === 'accepted' ? { ...outputFailure.diagnosis.counts } : undefined;
                     const stderr = options.checkStderr === true && outputFailure?.production.report === 'rejected' &&
@@ -2191,7 +2192,7 @@ export class ChangeCore {
                         const launch = this.s.one('SELECT * FROM role_launches WHERE id=?', id);
                         if (!launch || launch.work !== workId || launch.role !== 'reviewer') return entry;
                         entry.runId = launch.run;
-                        const data = parse(launch.data), input = data.inputVersions;
+                        const data = JSON.parse(launch.data), input = data.inputVersions;
                         const carried = input?.candidate !== r.candidate && r.data.carry?.after === r.candidate && r.data.carry?.before === input?.candidate &&
                             !!this.s.one('SELECT id FROM remedy_confirmations WHERE work=? AND before_version=? AND after_version=? AND launch=?',
                                 workId, r.data.carry.before, r.candidate, r.data.carry.confirmation);
@@ -2202,7 +2203,7 @@ export class ChangeCore {
                         if (launch.status !== 'COMPLETE' || data.stage !== 'fresh-review' || data.reviewKey !== key || data.purpose !== purpose ||
                             hash(data.requiredPaths) !== hash(requiredPaths) || data.cleanup !== 'removed')
                             return entry;
-                        const run = this.s.one('SELECT * FROM runs WHERE id=?', launch.run), rd = run ? parse(run.data) : null;
+                        const run = this.s.one('SELECT * FROM runs WHERE id=?', launch.run), rd = run ? JSON.parse(run.data) : null;
                         // Recovery can advance current authority while retaining the exact selected evidence.
                         // Validate the original producer correspondence, not equality to the revived work.
                         if (!run || run.work !== workId || run.epoch !== launch.epoch || !Number.isSafeInteger(run.epoch) || run.epoch < 1 ||
@@ -2216,7 +2217,7 @@ export class ChangeCore {
                             return entry;
                         const outputs = this.s.all("SELECT * FROM role_outputs WHERE launch=? AND status='usable'", id);
                         if (outputs.length !== 1) return entry;
-                        const output = outputs[0], metadata = parse(output.data);
+                        const output = outputs[0], metadata = JSON.parse(output.data);
                         if (!rd.historyRef || metadata.historyRef !== rd.historyRef || data.historyRef !== rd.historyRef || !rd.nativeSessionId ||
                             data.nativeSessionId !== rd.nativeSessionId || typeof metadata.nativeEntryId !== 'string' || !metadata.nativeEntryId)
                             return entry;
@@ -2281,7 +2282,7 @@ export class ChangeCore {
             else if (options.resolutionLimit !== undefined && options.resolutionLimit !== this.budget(w.id, 'resolution').limit || options.executionLimit !== undefined && options.executionLimit !== this.budget(w.id, 'execution').limit) {
                 throw Error('Shared family allowances cannot be reset by managed entry; use an explicit original-work extension');
             }
-            if (this.s.all('SELECT id,data FROM works WHERE lineage=? AND id!=?', w.lineage, w.id).some(row => Object.hasOwn(parse(row.data), 'developmentAllowanceSource')))
+            if (this.s.all('SELECT id,data FROM works WHERE lineage=? AND id!=?', w.lineage, w.id).some(row => Object.hasOwn(JSON.parse(row.data), 'developmentAllowanceSource')))
                 throw Error('Original family development policy requires qualified original-work continuation; a new work cannot reset its episode counters');
             this.s.run('INSERT INTO change_state VALUES(?,?,NULL,NULL,NULL,NULL,?,?)', w.id, 'BASE_CAPTURING', w.epoch,
                 JSON.stringify({
@@ -2304,7 +2305,7 @@ export class ChangeCore {
         try {
             this.h.entry(a.runId);
             this.h.patchRun(a.runId, 'CAPTURING', {});
-            const receipt = await freeze(a.project.root, a.staging, parse(a.project.profile), handle.abort.signal);
+            const receipt = await freeze(a.project.root, a.staging, JSON.parse(a.project.profile), handle.abort.signal);
             this.h.entry(a.runId);
             // Restart recovery removes an unsettled run's staging, which is the base artifact once committed.
             this.s.tx(() => {
@@ -2347,7 +2348,7 @@ export class ChangeCore {
             const occurrence = this.s.one('SELECT * FROM finding_occurrences WHERE id=?', pending.id);
             if (!occurrence || occurrence.work !== work)
                 hold(pending.id, 'missing or foreign occurrence');
-            const data = parse(occurrence.data);
+            const data = JSON.parse(occurrence.data);
             if (data.finding?.requirementId !== 'producer-integrity')
                 continue;
             const output = this.s.one('SELECT * FROM role_outputs WHERE id=?', occurrence.output);
@@ -2361,7 +2362,7 @@ export class ChangeCore {
                 continue;
             if (occurrences.length >= 64)
                 hold(occurrence.id, 'diagnostic occurrence limit64 exceeded; no evidence omitted');
-            const material = parse(output.data).harvestedFindings ?? capturedRawFindings(output.raw, launch.role, parse(launch.data)).findings;
+            const material = JSON.parse(output.data).harvestedFindings ?? capturedRawFindings(output.raw, launch.role, JSON.parse(launch.data)).findings;
             if (Array.isArray(material) && occurrence.ordinal >= 0 && occurrence.ordinal < material.length &&
                 hash(material[occurrence.ordinal]) === hash(data.finding))
                 continue; // A model's ordinary claim with this label has no synthetic diagnosis privilege.
@@ -2370,7 +2371,7 @@ export class ChangeCore {
             occurrences.push({ occurrenceId: occurrence.id, outputId: output.id, launchId: launch.id });
             if (seen.has(output.id))
                 continue;
-            const metadata = parse(output.data), origin = parse(launch.data);
+            const metadata = JSON.parse(output.data), origin = JSON.parse(launch.data);
             if (!['unusable', 'accounted-intermediate'].includes(output.status) || !Number.isSafeInteger(launch.epoch) ||
                 typeof origin.stage !== 'string' || !origin.inputVersions || typeof origin.inputVersions !== 'object' ||
                 Array.isArray(origin.inputVersions))
@@ -2435,7 +2436,7 @@ export class ChangeCore {
         const rows = this.s.all("SELECT * FROM role_outputs WHERE launch=? AND status='accounted-intermediate' AND json_extract(data,'$.nativeEntryId')=? ORDER BY rowid",
             launch.id, source.sourceEntryId);
         for (const output of rows) {
-            const md = parse(output.data);
+            const md = JSON.parse(output.data);
             if (Object.hasOwn(md, 'materialAssessment')) continue;
             if (md.materialSources?.[0]?.selector !== source.selector) continue;
             const refuse = (): never => { throw Error('Rejected formatter prior literal correspondence unavailable'); };
@@ -2457,8 +2458,8 @@ export class ChangeCore {
                 const key = hash(location), claim = lookup.get(key), occurrence = occurrences[ordinal];
                 const position = claim ? claims.indexOf(claim) : -1;
                 if (!claim || position <= prior || byLocation.has(key) || occurrence.ordinal !== ordinal || occurrence.work !== work ||
-                    parse(occurrence.data).launchId !== launch.id || parse(occurrence.data).role !== launch.role ||
-                    hash(parse(occurrence.data).finding) !== hash(claim.finding) || hash(md.harvestedFindings[ordinal]) !== hash(claim.finding)) refuse();
+                    JSON.parse(occurrence.data).launchId !== launch.id || JSON.parse(occurrence.data).role !== launch.role ||
+                    hash(JSON.parse(occurrence.data).finding) !== hash(claim.finding) || hash(md.harvestedFindings[ordinal]) !== hash(claim.finding)) refuse();
                 prior = position; byLocation.set(key, { claim: claim!, occurrence });
             }
             references.push({ id: output.id, sha256: hash([output, occurrences]) });
@@ -2470,7 +2471,7 @@ export class ChangeCore {
         const occurrence = this.s.one('SELECT * FROM finding_occurrences WHERE id=?', occurrenceId);
         const output = occurrence && this.s.one('SELECT * FROM role_outputs WHERE id=?', occurrence.output);
         const launch = output && this.s.one('SELECT * FROM role_launches WHERE id=?', output.launch);
-        const data = occurrence && parse(occurrence.data), metadata = output && parse(output.data), assessment = metadata?.materialAssessment;
+        const data = occurrence && JSON.parse(occurrence.data), metadata = output && JSON.parse(output.data), assessment = metadata?.materialAssessment;
         if (!occurrence || occurrence.work !== work || !output || !launch || launch.work !== work || data.launchId !== launch.id || data.role !== launch.role ||
             typeof output.raw !== 'string' || !output.raw || metadata.omittedFindingCount !== 0 || metadata.rawFinalTruncated !== false)
             throw new Error('Unsupported collector diagnosis origin');
@@ -2478,7 +2479,7 @@ export class ChangeCore {
         let materialOrder: Array<{ occurrence: any } | { ordinal: number }> | undefined;
         if (assessment) {
             const rejected = assessment.version === 2 || assessment.version === 3;
-            const read = capturedMaterialFindings(output.raw, launch.role, parse(launch.data), rejected, rejected ? 2 : 1), source = assessment.source;
+            const read = capturedMaterialFindings(output.raw, launch.role, JSON.parse(launch.data), rejected, rejected ? 2 : 1), source = assessment.source;
             const coverage = rejected || assessment.version === 4 ? this.literalMaterialCoverage(work, launch, output.raw, source, read.claims) : undefined;
             if (coverage && hash(assessment.coveredOutputs) !== hash(coverage.references)) throw Error('Rejected formatter referenced claims changed');
             const local = read.claims.filter(({ finding, ...location }) => !coverage?.byLocation.has(hash(location)));
@@ -2503,13 +2504,13 @@ export class ChangeCore {
             if (assessment.version === 3) this.selectedSubmissionForAssessment(launch, assessment.selected);
             findings = metadata.harvestedFindings; expectedFinding = materialDiagnosisFinding(output.id, assessment.version);
         } else {
-            const raw = capturedRawFindings(output.raw, launch.role, parse(launch.data));
+            const raw = capturedRawFindings(output.raw, launch.role, JSON.parse(launch.data));
             if (Object.hasOwn(metadata, 'producerDiagnosisFormat') && metadata.producerDiagnosisFormat !== 2)
                 throw Error('Unsupported original collector diagnosis format');
             // Keep the exact legacy collector recipe available for independent
             // diagnosis of retained duties, including an erroneous old suffix.
             const ambiguous = metadata.producerDiagnosisFormat === 2
-                ? ambiguousRoleJson(output.raw, launch.role, parse(launch.data))
+                ? ambiguousRoleJson(output.raw, launch.role, JSON.parse(launch.data))
                 : metadata.issues?.some((issue: unknown) => typeof issue === 'string' && /duplicate|JSON/i.test(issue));
             if (output.status !== 'unusable' || metadata.harvestedFindings !== null ||
                 raw.complete && !ambiguous)
@@ -2520,8 +2521,8 @@ export class ChangeCore {
             throw new Error('Occurrence is not the actual host collector diagnosis suffix');
         const siblings = this.s.all('SELECT * FROM finding_occurrences WHERE output=? ORDER BY ordinal', output.id);
         if (siblings.length !== findings.length + 1 || siblings.some((row: any, i: number) => row.ordinal !== i || row.work !== work ||
-            parse(row.data).launchId !== launch.id || parse(row.data).role !== launch.role ||
-            hash(parse(row.data).finding) !== hash(i === findings.length ? expectedFinding : findings[i])))
+            JSON.parse(row.data).launchId !== launch.id || JSON.parse(row.data).role !== launch.role ||
+            hash(JSON.parse(row.data).finding) !== hash(i === findings.length ? expectedFinding : findings[i])))
             throw new Error('Collector diagnosis material roster changed or incomplete');
         return {
             occurrence, output, launch, metadata, material: materialOrder
@@ -2533,9 +2534,9 @@ export class ChangeCore {
         const output = this.s.one('SELECT * FROM role_outputs WHERE id=?', outputId),
             launch = output && this.s.one('SELECT * FROM role_launches WHERE id=?', output.launch),
             run = launch && this.s.one('SELECT * FROM runs WHERE id=?', launch.run);
-        const historyIdentity = this.materialHistoryIdentity(parse(run?.data).historyRef);
+        const historyIdentity = this.materialHistoryIdentity(JSON.parse(run?.data).historyRef);
         if (!output || !launch || !run || !historyIdentity) throw Error('Public material assessment original source unavailable');
-        const assessment = parse(output.data).materialAssessment;
+        const assessment = JSON.parse(output.data).materialAssessment;
         const covered = assessment?.version === 2 || assessment?.version === 3 || assessment?.version === 4
             ? assessment.coveredOutputs.map((reference: { id: string }) => [
                 this.s.one('SELECT * FROM role_outputs WHERE id=?', reference.id),
@@ -2551,7 +2552,7 @@ export class ChangeCore {
     }
     /** After collector validation and a fenced history read; never a selected output. */
     private materialSourceFromEntries(output: any, launch: any, run: any, entries: any[]) {
-        const metadata = parse(output.data), ld = parse(launch.data), rd = parse(run.data);
+        const metadata = JSON.parse(output.data), ld = JSON.parse(launch.data), rd = JSON.parse(run.data);
         if (rd.kind !== 'governed-role' || rd.launchId !== launch.id || rd.role !== launch.role || ld.nativeRoleIntent?.stage !== ld.stage)
             throw Error('Public material assessment original dispatch unavailable');
         const assessment = metadata.materialAssessment as MaterialAssessment;
@@ -2594,7 +2595,7 @@ export class ChangeCore {
         return proof;
     }
     private selectedSubmissionForAssessment(launch: any, reference: SelectedSubmissionReference) {
-        const selected = this.historicalSelectedOutputs(launch.id), primary = selected[0], md = parse(primary?.data);
+        const selected = this.historicalSelectedOutputs(launch.id), primary = selected[0], md = JSON.parse(primary?.data);
         const refuse = (): never => { throw Error('Original selected submission eligibility changed'); };
         if (selected.length !== 1 || typeof primary.raw !== 'string' || !reference || reference.source?.kind !== 'claude-sdk-tool-submission/v1' ||
             typeof reference.nativeEntryId !== 'string' || md.nativeEntryId !== reference.nativeEntryId ||
@@ -2602,7 +2603,7 @@ export class ChangeCore {
             md.terminal !== 'complete' || md.rawFinalTruncated !== false || md.omittedFindingCount !== 0 ||
             hash(primary.raw) !== reference.rawSha256 || reference.source.rawDigest !== reference.rawSha256)
             refuse();
-        const parsed = parseCapturedRoleOutput(primary.raw, launch.role, parse(launch.data));
+        const parsed = parseCapturedRoleOutput(primary.raw, launch.role, JSON.parse(launch.data));
         if (!parsed.value || hash(parsed.value) !== hash(md.protocol ?? null)) refuse();
         return primary;
     }
@@ -2611,10 +2612,10 @@ export class ChangeCore {
     }
     /** A retained complete attempt is a literal source, never a selected result. */
     private historicalArgumentOrigin(work: string, output: any, launch: any) {
-        const md = parse(output.data),
+        const md = JSON.parse(output.data),
             submission = md.materialSources?.[0]?.selector === 'submission-arguments',
             stopped = submission && md.materialSources?.[0]?.complete === false && md.materialSources?.[0]?.invalid === true,
-            read = capturedMaterialFindings(output.raw, launch.role, parse(launch.data), submission && !stopped, submission && !stopped ? 2 : 1);
+            read = capturedMaterialFindings(output.raw, launch.role, JSON.parse(launch.data), submission && !stopped, submission && !stopped ? 2 : 1);
         const refuse = (): never => {
             throw Error(submission ? 'Historical submission literal source/roster unavailable' : 'Historical formatter literal source/roster unavailable');
         };
@@ -2646,14 +2647,14 @@ export class ChangeCore {
             refuse();
         const rows = this.s.all('SELECT * FROM finding_occurrences WHERE output=? ORDER BY ordinal', output.id);
         if (rows.length !== claims.length || claims.some((claim, index) => rows[index]?.ordinal !== index || rows[index]?.work !== work ||
-            parse(rows[index].data).launchId !== launch.id || parse(rows[index].data).role !== launch.role ||
-            hash(parse(rows[index].data).finding) !== hash(claim.finding)))
+            JSON.parse(rows[index].data).launchId !== launch.id || JSON.parse(rows[index].data).role !== launch.role ||
+            hash(JSON.parse(rows[index].data).finding) !== hash(claim.finding)))
             refuse();
         let assessmentOutputId: string | undefined;
         if (!read.complete || !read.receivedClaimsComplete) {
             const candidates = this.s.all("SELECT * FROM role_outputs WHERE launch=? AND status='accounted-intermediate' AND json_extract(data,'$.materialAssessment.version')=? ORDER BY rowid",
                 launch.id, stopped ? 4 : submission ? 3 : 2)
-                .filter(row => parse(row.data).materialAssessment.coveredOutputs?.some((reference: any) => reference.id === output.id));
+                .filter(row => JSON.parse(row.data).materialAssessment.coveredOutputs?.some((reference: any) => reference.id === output.id));
             if (candidates.length !== 1) refuse();
             const assessment = candidates[0],
                 suffix = this.s.one('SELECT id FROM finding_occurrences WHERE output=? ORDER BY ordinal DESC LIMIT 1', assessment.id);
@@ -2666,17 +2667,17 @@ export class ChangeCore {
     /** Exact complete received material with original selected-source corroboration;
      * this recovers INITIAL exposure, never a new collection or selected result. */
     private corroboratedNativeMaterialOrigin(work: string, output: any, launch: any, allowEmpty = false) {
-        const metadata = parse(output.data);
-        let read = capturedMaterialFindings(output.raw, launch.role, parse(launch.data));
+        const metadata = JSON.parse(output.data);
+        let read = capturedMaterialFindings(output.raw, launch.role, JSON.parse(launch.data));
         const refuse = (): never => { throw Error('Unsupported exact result-text accounting'); };
         const selected = this.historicalSelectedOutputs(launch.id);
         if (selected.length !== 1) refuse();
-        const textCarrier = parse(selected[0]!.data).nativeSource?.kind === 'claude-sdk-assistant-json/v1';
+        const textCarrier = JSON.parse(selected[0]!.data).nativeSource?.kind === 'claude-sdk-assistant-json/v1';
         const projection = Object.hasOwn(metadata, 'nativeTextProjection') ? metadata.nativeTextProjection : undefined;
         if (Object.hasOwn(metadata, 'nativeTextProjection')) {
             const actual = textCarrier ? nativeTextFindingProjection(output.raw, launch.role) : undefined;
             if (!actual?.region?.innerLiteralComplete || hash(projection) !== hash({
-                version: 1, source: parse(selected[0]!.data).nativeSource,
+                version: 1, source: JSON.parse(selected[0]!.data).nativeSource,
                 region: actual.region
             }))
                 refuse();
@@ -2720,20 +2721,20 @@ export class ChangeCore {
             hash(metadata.harvestedFindings) !== hash(claims.map(claim => claim.finding))) refuse();
         const rows = this.s.all('SELECT * FROM finding_occurrences WHERE output=? ORDER BY ordinal', output.id);
         if (rows.length !== claims.length || claims.some((claim, index) => rows[index]?.ordinal !== index || rows[index]?.work !== work ||
-            parse(rows[index].data).launchId !== launch.id || parse(rows[index].data).role !== launch.role ||
-            hash(parse(rows[index].data).finding) !== hash(claim.finding)))
+            JSON.parse(rows[index].data).launchId !== launch.id || JSON.parse(rows[index].data).role !== launch.role ||
+            hash(JSON.parse(rows[index].data).finding) !== hash(claim.finding)))
             refuse();
         return { selected: selected[0]!, source, claims, ...(projection ? { projection } : {}) };
     }
     private corroboratedNativeMaterialFromEntries(output: any, launch: any, run: any,
         origin: ReturnType<ChangeCore['corroboratedNativeMaterialOrigin']>, entries: any[]) {
-        const rd = parse(run.data), ld = parse(launch.data), selected = origin.selected, metadata = parse(selected.data);
+        const rd = JSON.parse(run.data), ld = JSON.parse(launch.data), selected = origin.selected, metadata = JSON.parse(selected.data);
         const entryId = metadata.nativeSource?.kind === 'claude-sdk-assistant-json/v1' && origin.source.selector.startsWith('assistant-text:')
             ? metadata.nativeSource.assistantEntryId : metadata.nativeSource?.resultEntryId;
         if (metadata.terminal !== 'complete' || metadata.rawFinalTruncated !== false || metadata.omittedFindingCount !== 0 ||
             metadata.historyRef !== rd.historyRef || !metadata.nativeEntryId || typeof selected.raw !== 'string' ||
             Buffer.byteLength(selected.raw) > 128 * 1024 ||
-            entryId !== parse(output.data).nativeEntryId ||
+            entryId !== JSON.parse(output.data).nativeEntryId ||
             rd.kind !== 'governed-role' || rd.launchId !== launch.id || rd.role !== launch.role || ld.nativeRoleIntent?.stage !== ld.stage)
             throw Error('Result-text original selected corroboration unavailable');
         if (readSelectedRoleOutput(entries, {
@@ -2752,7 +2753,7 @@ export class ChangeCore {
     private async diagnosisOrigin(work: string, occurrenceId: string) {
         const origin = this.collectorDiagnosis(work, occurrenceId), { output, launch, metadata } = origin;
         const assessment = metadata.materialAssessment;
-        const run = this.s.one('SELECT * FROM runs WHERE id=?', launch.run), ld = parse(launch.data), rd = run && parse(run.data);
+        const run = this.s.one('SELECT * FROM runs WHERE id=?', launch.run), ld = JSON.parse(launch.data), rd = run && JSON.parse(run.data);
         if (!run || run.id !== launch.run || run.work !== work || run.epoch !== launch.epoch || run.phase !== 'SETTLED' || run.reservation !== 'consumed' ||
             !(assessment
                 ? ['COMPLETE', 'UNUSABLE'].includes(launch.status) && metadata.terminal === 'incomplete'
@@ -2787,14 +2788,14 @@ export class ChangeCore {
                 role: launch.role, epoch: launch.epoch, inputVersions: ld.inputVersions, nativeSessionId: rd.nativeSessionId,
                 checkpoint: rd.nativeCheckpoint
             },
-            materialOccurrences: origin.material.map((o: any) => ({ id: o.id, findingHash: hash(parse(o.data).finding) }))
+            materialOccurrences: origin.material.map((o: any) => ({ id: o.id, findingHash: hash(JSON.parse(o.data).finding) }))
         };
         return { ...origin, operand };
     }
     private async captureDiagnosticInput(work: string, launchId: string, bundle: InputBundle) {
         this.guard(work);
         const launch = this.s.one('SELECT * FROM role_launches WHERE id=?', launchId),
-            ld = launch && parse(launch.data),
+            ld = launch && JSON.parse(launch.data),
             projection = bundle.context.producerDiagnostics as any;
         if (!launch || launch.work !== work || launch.role !== 'adjudicator' ||
             !['planning-adjudication', 'review-adjudication', 'raw-assessment'].includes(ld.stage) || !projection)
@@ -2867,7 +2868,7 @@ export class ChangeCore {
             catch {}
             // A damaged old operand must not erase a previously applied diagnosis boundary.
             if (this.s.all('SELECT launch,data FROM finding_dispositions WHERE occurrence=?', occurrence.id).some(row => {
-                const d = parse(row.data), witness = d.diagnosisWitness;
+                const d = JSON.parse(row.data), witness = d.diagnosisWitness;
                 return d.resolution === 'diagnosed' || d.disposition === 'rejected' &&
                     witness?.assessment === 'rejected-raw-assessment/v1' && witness.judgeLaunchId === row.launch &&
                     witness.origin?.occurrenceId === occurrence.id && witness.origin.outputId === occurrence.output;
@@ -2879,7 +2880,7 @@ export class ChangeCore {
     /** New closure requests and full historical/proposed equivalence need separate guards. */
     private diagnosisDecisionSubjects(work: string, launch: string) {
         const synthetic = this.diagnosisSubjectIds(work);
-        const data = parse(this.s.one('SELECT data FROM role_launches WHERE id=? AND work=?', launch, work)?.data ?? '{}');
+        const data = JSON.parse(this.s.one('SELECT data FROM role_launches WHERE id=? AND work=?', launch, work)?.data ?? '{}');
         for (const id of adjudicationDecisionReferences('adjudicator', data)?.diagnosisOccurrenceIds ?? []) synthetic.add(id);
         return synthetic;
     }
@@ -2888,7 +2889,7 @@ export class ChangeCore {
         return {
             rows: hash([subject.occurrence, subject.output, subject.launch, run,
             this.s.all('SELECT * FROM finding_occurrences WHERE output=? ORDER BY ordinal', subject.output.id)]),
-            historyIdentity: this.materialHistoryIdentity(parse(run?.data).historyRef)
+            historyIdentity: this.materialHistoryIdentity(JSON.parse(run?.data).historyRef)
         };
     }
     private diagnosisDecisionGuard(work: string, protocol: RoleResult, synthetic = this.diagnosisSubjectIds(work)) {
@@ -2900,7 +2901,7 @@ export class ChangeCore {
         for (const occurrence of all) {
             const row = this.s.one('SELECT data FROM finding_dispositions WHERE occurrence=? ORDER BY rowid DESC LIMIT 1', occurrence.id);
             if (row)
-                latest.set(occurrence.id, parse(row.data));
+                latest.set(occurrence.id, JSON.parse(row.data));
         }
         for (const d of protocol.decisions ?? [])
             latest.set(d.occurrenceId, d);
@@ -2923,7 +2924,7 @@ export class ChangeCore {
     private diagnosisJudgeFence(work: string, launchId: string, outputId: string, view: ProducerEvidenceView = 'exact') {
         const launch = this.s.one('SELECT * FROM role_launches WHERE id=? AND work=?', launchId, work);
         const run = launch && this.s.one('SELECT * FROM runs WHERE id=?', launch.run), output = this.s.one('SELECT * FROM role_outputs WHERE id=?', outputId);
-        return { rows: hash([producerEvidence(launch, view), run, output]), historyIdentity: this.materialHistoryIdentity(parse(run?.data).historyRef) };
+        return { rows: hash([producerEvidence(launch, view), run, output]), historyIdentity: this.materialHistoryIdentity(JSON.parse(run?.data).historyRef) };
     }
     private assertDiagnosticInputCurrent(work: string, receiverLaunchId: string, receipt: any) {
         const projection = receipt && this.producerDiagnostics(work, receipt.rawAssessment?.subjectIds, receiverLaunchId);
@@ -2951,7 +2952,10 @@ export class ChangeCore {
             run = this.s.one('SELECT * FROM runs WHERE id=?', judgment.runId),
             r = this.row(work),
             owner = this.work(work);
-        const ld = launch && parse(launch.data), metadata = output && parse(output.data), rd = run && parse(run.data), receipt = ld?.producerDiagnosticInput;
+        const ld = launch && JSON.parse(launch.data),
+            metadata = output && JSON.parse(output.data),
+            rd = run && JSON.parse(run.data),
+            receipt = ld?.producerDiagnosticInput;
         const tuple = {
             contracts: r.data.contractsVersion, requirements: r.data.requirementVersion ?? null, base: r.base, candidate: r.candidate,
             plan: r.plan, verification: r.verification
@@ -3019,7 +3023,7 @@ export class ChangeCore {
         return proofs;
     }
     private captureInputScope(work: string, launchId: string, bundle: InputBundle) {
-        const launch = this.s.one('SELECT * FROM role_launches WHERE id=?', launchId), data = launch && parse(launch.data);
+        const launch = this.s.one('SELECT * FROM role_launches WHERE id=?', launchId), data = launch && JSON.parse(launch.data);
         if (!launch || launch.work !== work || bundle.context.stage !== data.stage ||
             !((launch.role === 'planner' && data.stage === 'planning') || (launch.role === 'challenger' && data.stage === 'planning-challenge')))
             throw new Error('Role input scope requires the assigned current planning producer');
@@ -3045,7 +3049,7 @@ export class ChangeCore {
     }
     private inputScopeReceipt(work: string, launchId: string, outputId: string, role: Role, stage: string, selectedEntryId: string | null) {
         const launch = this.s.one('SELECT * FROM role_launches WHERE id=?', launchId), output = this.s.one('SELECT * FROM role_outputs WHERE id=?', outputId);
-        const data = launch && parse(launch.data), snapshot = data?.inputScope, metadata = output && parse(output.data);
+        const data = launch && JSON.parse(launch.data), snapshot = data?.inputScope, metadata = output && JSON.parse(output.data);
         const run = launch && this.s.one('SELECT * FROM runs WHERE id=?', launch.run), current = this.row(work), owner = this.work(work);
         const currentVersions = {
             contracts: current.data.contractsVersion, requirements: current.data.requirementVersion ?? null,
@@ -3065,7 +3069,7 @@ export class ChangeCore {
     }
     /** Resolve full criteria separately from literal initially supplied text. */
     private async historicalCriteria(work: string, launch: any, input: InputBundle) {
-        const ld = parse(launch.data), manifest = workflowCriteriaManifest(input.context);
+        const ld = JSON.parse(launch.data), manifest = workflowCriteriaManifest(input.context);
         if (!manifest) {
             if (Object.hasOwn(ld, 'workflowCriteriaInput') || Object.hasOwn(ld, 'workflowCriteriaHash'))
                 throw Error('HISTORICAL_CRITERIA_DELIVERY_UNAVAILABLE');
@@ -3142,7 +3146,7 @@ export class ChangeCore {
     /** Cold synchronous admission needs the same closed original-rule carrier,
      * bounded bytes and inode/source guards as the asynchronous planning read. */
     private originalCriteriaSnapshot(work: string, launch: any, context: Record<string, unknown>) {
-        const ld = parse(launch.data), input = readHistoricalBaselineInput(launch.role, context), manifest = historicalOriginalCriteriaManifest(context);
+        const ld = JSON.parse(launch.data), input = readHistoricalBaselineInput(launch.role, context), manifest = historicalOriginalCriteriaManifest(context);
         if (!manifest) {
             if (input?.version === 2 || Object.hasOwn(ld, 'historicalOriginalCriteriaInput')) throw Error('Original historical criteria delivery unavailable');
             return null;
@@ -3203,7 +3207,7 @@ export class ChangeCore {
             !['COMPLETE', 'UNUSABLE'].includes(launch.status) || !['usable', 'unusable', 'accounted-intermediate'].includes(output.status) ||
             run.phase !== 'SETTLED' || run.reservation !== 'consumed')
             throw new Error('HISTORICAL_PRODUCER_PROVENANCE_UNAVAILABLE');
-        const ld = parse(launch.data), rd = parse(run.data), metadata = parse(output.data), tuple: Record<string, string | null> = {};
+        const ld = JSON.parse(launch.data), rd = JSON.parse(run.data), metadata = JSON.parse(output.data), tuple: Record<string, string | null> = {};
         assertSupportedRoleProfile(ld);
         const identityCaptureHash = metadataIdentityInput(launch.role, ld) || Object.hasOwn(ld, 'subjectActionsInput') ||
             sourceScopeVersion(ld) === 2 || Object.hasOwn(ld, 'sourceDelivery') || Object.hasOwn(ld, 'historicalBaselineInput') ||
@@ -3552,7 +3556,7 @@ export class ChangeCore {
             this.work(work).epoch, role);
         const launch = latest(), current = this.row(work), owner = this.work(work);
         if (!launch || launch.status !== 'COMPLETE' || current.plan) return null;
-        const ld = parse(launch.data), run = this.s.one('SELECT * FROM runs WHERE id=?', launch.run), rd = run && parse(run.data);
+        const ld = JSON.parse(launch.data), run = this.s.one('SELECT * FROM runs WHERE id=?', launch.run), rd = run && JSON.parse(run.data);
         if (role === 'challenger' && hash(ld.currentProposalDiagnostics ?? null) !== hash(proposalDiagnostics ?? null)) return null;
         // Older profiles without captured premises continue through normal fresh planning.
         if (!ld.inputScope || !ld.modelIdentity || !ld.modelMode || !rd?.runtimeProfile || !rd.projectProtection || !rd.manifest ||
@@ -3567,8 +3571,8 @@ export class ChangeCore {
                 throw Error('Planning prefix selected source versions unavailable');
             return { base, candidate };
         };
-        const selected = sourceVersions(), baseManifest = parse(selected.base.data).manifest,
-            candidateManifest = selected.candidate ? parse(selected.candidate.data).manifest : null;
+        const selected = sourceVersions(), baseManifest = JSON.parse(selected.base.data).manifest,
+            candidateManifest = selected.candidate ? JSON.parse(selected.candidate.data).manifest : null;
         if (!this.sameNonCandidateBindings(work, ld.inputVersions) || ld.inputVersions.candidate !== current.candidate ||
             hash(rd.runtimeProfile) !== hash(this.h.options.runtimeProfile) || hash(rd.projectProtection) !== hash(protection()) ||
             !sameEffectiveCapture(rd.manifest, candidateManifest ?? baseManifest) || rd.sourceInputHash !== sourceHash()) return null;
@@ -3604,7 +3608,7 @@ export class ChangeCore {
         const outputs = this.s.all('SELECT * FROM role_outputs WHERE launch=? AND status=?', launch.id, 'usable');
         if (outputs.length !== 1 || ld.stage !== stage || rd.kind !== 'governed-role' || rd.role !== role || rd.launchId !== launch.id)
             throw Error('Planning prefix original producer correspondence unavailable; restore its retained evidence');
-        const output = outputs[0]!, metadata = parse(output.data);
+        const output = outputs[0]!, metadata = JSON.parse(output.data);
         const records = () => hash([this.s.one('SELECT * FROM role_launches WHERE id=?', launch.id),
         this.s.one('SELECT * FROM runs WHERE id=?', run.id), this.s.all('SELECT * FROM role_outputs WHERE launch=? ORDER BY rowid', launch.id)]);
         const recordHash = records();
@@ -3683,7 +3687,7 @@ export class ChangeCore {
                 !this.s.one('SELECT id FROM remedy_confirmations WHERE work=? LIMIT 1', work);
             for (const launch of this.s.all('SELECT role,data FROM role_launches WHERE work=?', work)) {
                 try {
-                    const data = parse(launch.data), tuple = data.inputVersions;
+                    const data = JSON.parse(launch.data), tuple = data.inputVersions;
                     if (!['planner', 'challenger', 'adjudicator'].includes(launch.role) || !tuple ||
                         ['candidate', 'plan', 'verification', 'requirements'].some(key => !Object.hasOwn(tuple, key) || tuple[key] !== null) ||
                         Object.hasOwn(data, 'acceptedPlan')) eligible = false;
@@ -3751,7 +3755,7 @@ export class ChangeCore {
             }
             let ld: any;
             try {
-                ld = parse(launch.data);
+                ld = JSON.parse(launch.data);
             }
             catch {
                 unavailable.push({
@@ -3763,7 +3767,7 @@ export class ChangeCore {
             if (!((launch.role === 'challenger' && ld.stage === 'planning-challenge') || (launch.role === 'adjudicator' && ld.stage === 'planning-adjudication')) || selectedNow.has(launch.id))
                 continue;
             try {
-                const data = parse(occurrence.data);
+                const data = JSON.parse(occurrence.data);
                 if (launch.work !== work || data.launchId !== launch.id || data.role !== launch.role)
                     throw new Error('HISTORICAL_PRODUCER_PROVENANCE_UNAVAILABLE');
                 const origin = await witness(output.id);
@@ -3797,11 +3801,11 @@ export class ChangeCore {
                         if (!['usable', 'unusable'].includes(candidate.status) || typeof candidate.raw !== 'string' ||
                             Buffer.byteLength(candidate.raw) > 128 * 1024)
                             return false;
-                        const metadata = parse(candidate.data);
+                        const metadata = JSON.parse(candidate.data);
                         if (metadata.terminal !== 'complete' || metadata.rawFinalTruncated !== false)
                             return false;
                         try {
-                            const candidateLaunch = parse(candidate.plannerLaunchData);
+                            const candidateLaunch = JSON.parse(candidate.plannerLaunchData);
                             if (candidateLaunch.stage !== 'planning' || hash(candidateLaunch.inputVersions) !== hash(ld.inputVersions))
                                 return false;
                             const protocol: any = capturedOutputNeedsDecoding('planner', candidateLaunch)
@@ -3926,7 +3930,7 @@ export class ChangeCore {
                     run = launch ? this.s.one('SELECT * FROM runs WHERE id=?', launch.run) : null;
                 if (!launch || !run)
                     reviewEvidenceHold('current selected launch/run missing');
-                const metadata = parse(launch.data), execution = parse(run.data);
+                const metadata = JSON.parse(launch.data), execution = JSON.parse(run.data);
                 if (launch.work !== work || run.work !== work || launch.run !== run.id || run.epoch !== launch.epoch ||
                     !Number.isSafeInteger(run.epoch) || run.epoch < 1 || run.epoch > w.epoch || !Number.isSafeInteger(run.generation) ||
                     run.generation < 1 || run.generation > w.generation ||
@@ -4003,7 +4007,7 @@ export class ChangeCore {
         const read = () => this.s.all('SELECT d.* FROM finding_dispositions d JOIN finding_occurrences f ON f.id=d.occurrence WHERE f.work=? ORDER BY d.rowid',
             work);
         const original = read(), sourceHash = hash(original), epoch = this.work(work).epoch;
-        const records = original.map(row => ({ ...row, data: parse(row.data) }));
+        const records = original.map(row => ({ ...row, data: JSON.parse(row.data) }));
         return {
             ...buildDispositionHistory({
                 id: declaration.id, workId: work, epoch,
@@ -4023,7 +4027,7 @@ export class ChangeCore {
             work))
             latest.set(row.occurrence, row);
         const retentionChoices = [...latest.values()].filter(row => ids.includes(row.occurrence) && !pending.has(row.occurrence) &&
-            parse(this.s.one('SELECT data FROM obligations WHERE id=?', row.occurrence)?.data ?? '{}').state === 'resolved')
+            JSON.parse(this.s.one('SELECT data FROM obligations WHERE id=?', row.occurrence)?.data ?? '{}').state === 'resolved')
             .map(row => ({ dispositionId: row.id, occurrenceId: row.occurrence, sha256: hash(row) }));
         return {
             version: 3, occurrenceIds: ids, diagnosisOccurrenceIds: ids.filter(id => synthetic.has(id)),
@@ -4038,7 +4042,7 @@ export class ChangeCore {
         if (protocol.retainedDispositions === undefined) return;
         const producer = this.s.one('SELECT * FROM role_launches WHERE id=? AND work=?', launch, work);
         if (!producer || producer.role !== 'adjudicator') throw Error('Original retained disposition producer unavailable');
-        const references = adjudicationDecisionReferences('adjudicator', parse(producer.data));
+        const references = adjudicationDecisionReferences('adjudicator', JSON.parse(producer.data));
         const pending = new Set(this.pending(work).map(item => item.id));
         for (const choice of retainedDispositionRequests(protocol, references)) {
             const row = this.s.one('SELECT d.* FROM finding_dispositions d JOIN finding_occurrences f ON f.id=d.occurrence WHERE d.id=? AND f.work=?',
@@ -4046,7 +4050,7 @@ export class ChangeCore {
             const latest = this.s.one('SELECT id FROM finding_dispositions WHERE occurrence=? ORDER BY rowid DESC LIMIT 1', choice.occurrenceId);
             const obligation = this.s.one('SELECT data FROM obligations WHERE id=? AND work=?', choice.occurrenceId, work);
             if (!row || row.occurrence !== choice.occurrenceId || hash(row) !== choice.sha256 || latest?.id !== row.id ||
-                pending.has(row.occurrence) || parse(obligation?.data ?? '{}').state !== 'resolved')
+                pending.has(row.occurrence) || JSON.parse(obligation?.data ?? '{}').state !== 'resolved')
                 throw Error('Retained disposition changed or is no longer a resolved original row');
         }
     }
@@ -4262,7 +4266,7 @@ export class ChangeCore {
             ...(r.data.ownerRequirements as string[]).map((text, i) => ({ id: `owner-constraint-${i}`, text, source: this.work(work).source }))],
             contracts: criteria.data.text, sources: inputSources, sourceCatalogue, requiredScope, context: {
                 requirementSourceIds: this.requirementSources(work), projectProtection: projectProtection(this.s, this.work(work).project),
-                sourceProvenance: parse(this.s.one('SELECT origin FROM sources WHERE id=?', this.work(work).source).origin),
+                sourceProvenance: JSON.parse(this.s.one('SELECT origin FROM sources WHERE id=?', this.work(work).source).origin),
                 delegatingOwnerSource: this.ownerSource(work), derivedCandidateContext: c?.data.derived
                     ? {
                         kind: c.data.derived, native: c.data.native, effectiveDifferences: c.data.effectiveDifferences,
@@ -4344,7 +4348,7 @@ export class ChangeCore {
                 bundle.context = prepareLatestDispositions(bundle.context, role, history);
                 evidence.push({ manifest: history.manifest, contents: history.contents });
                 const referenced = new Set([...occurrences.map((row: any) => row.id), ...history.latest.map(row => row.occurrence)]);
-                bundle.context.obligationStates = relevantObligationStates(this.s.all('SELECT * FROM obligations WHERE work=? ORDER BY rowid', work).map(row => ({ ...row, data: parse(row.data) })),
+                bundle.context.obligationStates = relevantObligationStates(this.s.all('SELECT * FROM obligations WHERE work=? ORDER BY rowid', work).map(row => ({ ...row, data: JSON.parse(row.data) })),
                     referenced, pending);
             }
         }
@@ -4648,11 +4652,11 @@ export class ChangeCore {
             // Assessing retained raw is not a replacement attempt for an earlier
             // task-stage producer, even when both actors are adjudicators.
             for (const row of context.stage === 'raw-assessment' ? [] : this.s.all('SELECT * FROM obligations WHERE work=?', work)) {
-                const o = parse(row.data);
+                const o = JSON.parse(row.data);
                 if (o.kind === 'diagnostic' && o.recoverySource && !o.replacementLaunch && !o.reentryRun) {
                     if (o.launchId) {
                         const old = this.s.one('SELECT role,data FROM role_launches WHERE id=?', o.launchId);
-                        if (old?.role === role && (parse(old.data).stage === 'consumer-control-proposal') === (context.stage === 'consumer-control-proposal'))
+                        if (old?.role === role && (JSON.parse(old.data).stage === 'consumer-control-proposal') === (context.stage === 'consumer-control-proposal'))
                             this.s.run('UPDATE obligations SET data=? WHERE id=?',
                                 JSON.stringify({ ...o, replacementLaunch: launchId, reentryRun: runId }), row.id);
                     }
@@ -4689,7 +4693,7 @@ export class ChangeCore {
             const original = this.s.one('SELECT data FROM finding_occurrences WHERE id=?', occurrence);
             if (original)
                 this.s.run('UPDATE finding_occurrences SET data=? WHERE id=?',
-                    JSON.stringify({ ...parse(original.data), reproductionEvidence: metadata }), occurrence);
+                    JSON.stringify({ ...JSON.parse(original.data), reproductionEvidence: metadata }), occurrence);
             this.h.observe(launch.run, { type: 'unverified-reproduction', launchId, occurrence, ...metadata });
         };
         if (launch.role !== 'reviewer') {
@@ -4702,7 +4706,7 @@ export class ChangeCore {
             unverified('Malformed original finding cannot certify reproduction; retain the raw claim for independent diagnosis');
             return;
         }
-        const input = parse(launch.data).inputVersions, repro = finding.reproduction, plan = input.plan ? this.version(input.plan).data.plan : null;
+        const input = JSON.parse(launch.data).inputVersions, repro = finding.reproduction, plan = input.plan ? this.version(input.plan).data.plan : null;
         const starts = execution.events.filter(e => e.type === 'tool_execution_start' && e.toolCallId === repro.toolCallId),
             ends = execution.events.filter(e => e.type === 'tool_execution_end' && e.toolCallId === repro.toolCallId),
             start = starts[0],
@@ -4739,7 +4743,7 @@ export class ChangeCore {
             status,
             JSON.stringify({
                 producer: 'native-review-reproduction', toolCallId: repro.toolCallId, launchId, actual: structured, parsed, check,
-                expectations, cleanup: parse(launch.data).cleanup ?? 'not-recorded-in-launch; see owned run cleanup receipt'
+                expectations, cleanup: JSON.parse(launch.data).cleanup ?? 'not-recorded-in-launch; see owned run cleanup receipt'
             }));
         if (expectations === null) {
             unverified('The original observation has no bound expectation inputs for a comparable rerun', receipt);
@@ -4770,16 +4774,16 @@ export class ChangeCore {
                     launchId, execution.nativeEntryId);
             if (previous) {
                 if (execution.accountingKey) {
-                    const metadata = parse(previous.data), findings = execution.harvestedFindings ?? [];
+                    const metadata = JSON.parse(previous.data), findings = execution.harvestedFindings ?? [];
                     const occurrences = this.s.all('SELECT * FROM finding_occurrences WHERE output=? ORDER BY ordinal', previous.id);
                     const holdId = `raw-incomplete-${launchId}-${execution.nativeEntryId}`,
                         recovered = execution.omittedFindingCount &&
                             this.s.one(`SELECT data FROM obligations WHERE id IN (?,?) AND work=? AND json_extract(data,'$.output')=?`, holdId,
                                 holdId + '/' + previous.id, work, previous.id);
-                    const restored = recovered && parse(recovered.data);
+                    const restored = recovered && JSON.parse(recovered.data);
                     const restoredCount = restored?.state === 'resolved' && restored.method === 'original-literal-findings-restored' &&
                         restored.output === previous.id && restored.omittedFindingCount === execution.omittedFindingCount &&
-                        restored.rosterHash === hash(occurrences.slice(1).map(row => [row.id, row.ordinal, parse(row.data).finding]))
+                        restored.rosterHash === hash(occurrences.slice(1).map(row => [row.id, row.ordinal, JSON.parse(row.data).finding]))
                         ? execution.omittedFindingCount!
                         : 0;
                     if (previous.status !== 'accounted-intermediate' || previous.raw !== execution.rawFinal ||
@@ -4790,16 +4794,16 @@ export class ChangeCore {
                         hash(metadata.nativeTextProjection ?? null) !== hash(execution.nativeTextProjection ?? null) ||
                         occurrences.length !== findings.length + restoredCount + (execution.omittedFindingCount ? 1 : 0) + (execution.materialAssessment ? 1 : 0) ||
                         findings.some((finding, index) => occurrences[index]?.ordinal !== index || occurrences[index]?.work !== work ||
-                            parse(occurrences[index].data).launchId !== launchId || parse(occurrences[index].data).role !== execution.role ||
-                            hash(parse(occurrences[index].data).finding) !== hash(finding)) ||
-                        execution.materialAssessment && hash(parse(occurrences.at(-1).data).finding) !== hash(materialDiagnosisFinding(previous.id, execution.materialAssessment.version)))
+                            JSON.parse(occurrences[index].data).launchId !== launchId || JSON.parse(occurrences[index].data).role !== execution.role ||
+                            hash(JSON.parse(occurrences[index].data).finding) !== hash(finding)) ||
+                        execution.materialAssessment && hash(JSON.parse(occurrences.at(-1).data).finding) !== hash(materialDiagnosisFinding(previous.id, execution.materialAssessment.version)))
                         throw Error('Original material accounting changed or is incomplete');
                 }
                 return previous.id;
             }
         }
         const output = randomUUID();
-        const launchMetadata = parse(this.s.one('SELECT data FROM role_launches WHERE id=?', launchId)?.data ?? '{}');
+        const launchMetadata = JSON.parse(this.s.one('SELECT data FROM role_launches WHERE id=?', launchId)?.data ?? '{}');
         const raw = capturedRawFindings(execution.rawFinal, execution.role, launchMetadata);
         const producerDiagnosis = !accountingOnly && !usable && !!execution.rawFinal &&
             (!raw.complete || ambiguousRoleJson(execution.rawFinal, execution.role, launchMetadata));
@@ -4862,7 +4866,7 @@ export class ChangeCore {
     }
     private captureNativeRoleIntent(launchId: string, receipt: Readonly<NativeRoleIntentReceipt> | undefined, checkpoint: unknown) {
         if (!receipt) return;
-        const launch = this.s.one('SELECT * FROM role_launches WHERE id=?', launchId), data = launch && parse(launch.data);
+        const launch = this.s.one('SELECT * FROM role_launches WHERE id=?', launchId), data = launch && JSON.parse(launch.data);
         if (!launch || receipt.launchId !== launchId || receipt.role !== launch.role || receipt.stage !== data.stage ||
             data.nativeRoleIntent && hash(data.nativeRoleIntent) !== hash(receipt))
             throw Error('Native role original dispatch intent changed');
@@ -4878,7 +4882,7 @@ export class ChangeCore {
         const extractionIssues: Array<{ entryId: string; reason: string }> = [];
         let extractionIssueCount = 0;
         const launch = this.s.one('SELECT data FROM role_launches WHERE id=?', launchId);
-        const launchData = launch && parse(launch.data);
+        const launchData = launch && JSON.parse(launch.data);
         try { capturedRoleConstraints(role, launchData ?? {}); }
         catch {
             extractionIssueCount++;
@@ -5083,7 +5087,7 @@ export class ChangeCore {
                     launchId, id);
                 let legacyValid = true;
                 for (const row of legacy) {
-                    const metadata = parse(row.data), expectedRaw = materials.length === 1
+                    const metadata = JSON.parse(row.data), expectedRaw = materials.length === 1
                         ? materials[0]!.raw
                         : JSON.stringify({ format: 'native-material/v1', materials });
                     const previousClaims = materials.flatMap(material => capturedRawFindings(material.raw, role, launchData ?? {}).findings);
@@ -5093,8 +5097,8 @@ export class ChangeCore {
                     const occurrences = this.s.all('SELECT * FROM finding_occurrences WHERE output=? ORDER BY ordinal', row.id);
                     if (occurrences.length !== previousClaims.length || previousClaims.some((finding, index) => occurrences[index]?.ordinal !== index ||
                         occurrences[index]?.work !== work ||
-                        parse(occurrences[index].data).launchId !== launchId || parse(occurrences[index].data).role !== role ||
-                        hash(parse(occurrences[index].data).finding) !== hash(finding))) { legacyValid = false; break; }
+                        JSON.parse(occurrences[index].data).launchId !== launchId || JSON.parse(occurrences[index].data).role !== role ||
+                        hash(JSON.parse(occurrences[index].data).finding) !== hash(finding))) { legacyValid = false; break; }
                     for (const value of reads) {
                         const flat = value.read.claims.filter(claim => claim.findingPath === '/findings');
                         const previous = capturedRawFindings(value.material.raw, role, launchData ?? {}),
@@ -5119,7 +5123,7 @@ export class ChangeCore {
                     });
                     const lookups = reads.map(value => new Map(value.read.claims.map(claim => [locationKey(claim), claim])));
                     for (const row of keyed) {
-                        const metadata = parse(row.data);
+                        const metadata = JSON.parse(row.data);
                         if (!Array.isArray(metadata.materialSources)) throw Error('Original material accounting source locations unavailable');
                         const locations = metadata.materialSources.filter((value: any) => value.findingPath !== undefined)
                             .map((value: any) => ({ findingPath: value.findingPath, memberPath: value.memberPath, index: value.index }));
@@ -5261,7 +5265,7 @@ export class ChangeCore {
     }
 
     private async nativeEntries(runId: string) {
-        const run = this.s.one('SELECT data FROM runs WHERE id=?', runId), data = parse(run.data);
+        const run = this.s.one('SELECT data FROM runs WHERE id=?', runId), data = JSON.parse(run.data);
         if (!data.historyRef)
             return [];
         const snapshot = await readNativeHistorySnapshot(data.historyRef, data.nativeCheckpoint);
@@ -5558,7 +5562,7 @@ export class ChangeCore {
             handle = this.operations.get(options.workId)!.handle;
         if (context.stage === 'raw-assessment') this.operations.get(options.workId)!.rawAssessmentActor = a.launchId;
         const assertCapturedInput = () => this.validateHistoricalBaseline(options.workId, () => {
-            const captured = parse(this.s.one('SELECT data FROM role_launches WHERE id=?', a.launchId).data);
+            const captured = JSON.parse(this.s.one('SELECT data FROM role_launches WHERE id=?', a.launchId).data);
             if ([context, inputBundle.context, captured].some(value => readRolePromptAdmission(value)?.maximumBytes !== rolePromptAdmission.maximumBytes))
                 throw Error('Original role prompt resource selection changed after capture');
             if ([inputBundle.context, captured].some(value => sourceInventoryInput(role, value) !== inventoryInput))
@@ -5709,13 +5713,13 @@ export class ChangeCore {
             });
             assertRoleCapture();
             this.h.patchRun(a.runId, 'CAPTURING', { sourceInputHash: hash(this.h.sourceImpacts(options.workId).map(i => [i.input_id, i.revision, i.source])) });
-            const copied = await materialize(input.artifact, staging, parse(project.profile), { hash: input.hash, manifest: input.data.manifest },
+            const copied = await materialize(input.artifact, staging, JSON.parse(project.profile), { hash: input.hash, manifest: input.data.manifest },
                 handle.abort.signal);
             this.h.patchRun(a.runId, 'CAPTURED', { manifest: copied.manifest, attainedCapture: true });
             const protectedPaths = await scopeProtection(this.s, a.runId, staging);
             scope = await createScope({
                 ...a.runtimeProfile!, workRoot: staging, stateRoot: path.join(this.h.state, 'runtime'),
-                workId: options.workId, runId: a.runId, protectedPaths, readOnlyWork: !writable, storageLimits: parse(project.profile),
+                workId: options.workId, runId: a.runId, protectedPaths, readOnlyWork: !writable, storageLimits: JSON.parse(project.profile),
                 signal: handle.abort.signal
             },
                 () => {
@@ -5727,7 +5731,7 @@ export class ChangeCore {
             this.h.patchRun(a.runId, 'RUNNING', { containerId: scope.containerId });
             this.s.run('UPDATE role_launches SET status=? WHERE id=?', 'RUNNING', a.launchId);
             const { runRole } = await import('../workflow/index.js');
-            const sourceHash = parse(this.s.one('SELECT data FROM runs WHERE id=?', a.runId).data).sourceInputHash;
+            const sourceHash = JSON.parse(this.s.one('SELECT data FROM runs WHERE id=?', a.runId).data).sourceInputHash;
             const writeEntry = () => {
                 this.h.entry(a.runId);
                 if (sourceHash !== hash(this.h.sourceImpacts(options.workId).map(i => [i.input_id, i.revision, i.source])))
@@ -5815,7 +5819,7 @@ export class ChangeCore {
             execution!.issues.push('NATIVE_FINDING_HARVEST:' + String(error));
         }
         let usable = execution!.usable && cleanup === 'removed' &&
-            parse(this.s.one('SELECT data FROM runs WHERE id=?', a.runId).data).sourceInputHash === hash(this.h.sourceImpacts(options.workId).map(i => [i.input_id, i.revision, i.source]));
+            JSON.parse(this.s.one('SELECT data FROM runs WHERE id=?', a.runId).data).sourceInputHash === hash(this.h.sourceImpacts(options.workId).map(i => [i.input_id, i.revision, i.source]));
         try {
             assertRoleCapture();
         }
@@ -5836,13 +5840,13 @@ export class ChangeCore {
             usable = complete && usable;
             this.s.run('UPDATE role_launches SET status=?,data=? WHERE id=?', usable ? 'COMPLETE' : 'UNUSABLE',
                 JSON.stringify({
-                    ...parse(this.s.one('SELECT data FROM role_launches WHERE id=?', a.launchId).data), cleanup,
+                    ...JSON.parse(this.s.one('SELECT data FROM role_launches WHERE id=?', a.launchId).data), cleanup,
                     historyRef: execution!.historyRef, nativeSessionId: execution!.nativeSessionId
                 }),
                 a.launchId);
             const output = this.collect(options.workId, a.launchId, { ...execution!, ...(selected ? { nativeEntryId: selected } : {}) }, usable);
             const launch = this.s.one('SELECT * FROM role_launches WHERE id=?', a.launchId);
-            if (complete && cleanup === 'removed' && harvestedIdentity && parse(launch.data).nativeRoleIntent)
+            if (complete && cleanup === 'removed' && harvestedIdentity && JSON.parse(launch.data).nativeRoleIntent)
                 this.recordMaterialAccounting(launch, harvestedIdentity);
             return output;
         }));
@@ -5871,7 +5875,7 @@ export class ChangeCore {
         };
     }
     async recoverPublicationJudgment(run: any) {
-        const launch = this.s.one('SELECT * FROM role_launches WHERE run=?', run.id), data = parse(run.data);
+        const launch = this.s.one('SELECT * FROM role_launches WHERE run=?', run.id), data = JSON.parse(run.data);
         if (!launch)
             throw Error('Retained publication judgment registry missing');
         let entries: any[] = [], error: string | null = null;
@@ -5896,7 +5900,7 @@ export class ChangeCore {
             this.harvestEntries(run.work, launch.id, 'adjudicator', entries,
                 {
                     historyRef: data.historyRef, providerRequests: null,
-                    events: this.s.all('SELECT data FROM observations WHERE run=?', run.id).map(o => parse(o.data))
+                    events: this.s.all('SELECT data FROM observations WHERE run=?', run.id).map(o => JSON.parse(o.data))
                 },
                 null);
             this.s.run('INSERT OR IGNORE INTO obligations VALUES(?,?,?)', `diagnostic-${launch.id}`, run.work,
@@ -5912,39 +5916,39 @@ export class ChangeCore {
         return this.pending(work).filter(o => {
             const occurrence = o.occurrence
                 ? this.s.one('SELECT data FROM finding_occurrences WHERE id=?', o.occurrence)
-                : null, launchId = o.launchId ?? (occurrence ? parse(occurrence.data).launchId : null), launch = launchId
+                : null, launchId = o.launchId ?? (occurrence ? JSON.parse(occurrence.data).launchId : null), launch = launchId
                     ? this.s.one('SELECT data FROM role_launches WHERE id=?', launchId)
                     : null;
             if (!launch)
                 return false;
-            const data = parse(launch.data);
+            const data = JSON.parse(launch.data);
             return data.stage === 'publication-payload-fit' && (!exceptOperation || data.operationId !== exceptOperation);
         });
     }
     publicationDispositions(work: string, launch: string, protocol: RoleResult, payloadHash: string, operationId: string) {
         const actual = this.s.one('SELECT * FROM role_launches WHERE id=?', launch);
         if (!actual || actual.work !== work || actual.role !== 'adjudicator' || actual.status !== 'COMPLETE' ||
-            parse(actual.data).stage !== 'publication-payload-fit' || parse(actual.data).operationId !== operationId)
+            JSON.parse(actual.data).stage !== 'publication-payload-fit' || JSON.parse(actual.data).operationId !== operationId)
             throw Error('Actual completed publication adjudicator required');
         const scope = this.s.all("SELECT id FROM role_launches WHERE work=? AND json_extract(data,'$.stage')='publication-payload-fit' AND json_extract(data,'$.operationId')=?",
             work, operationId).map(l => l.id);
         for (const d of protocol.decisions ?? []) {
             const origin = this.s.one('SELECT data FROM finding_occurrences WHERE id=?', d.occurrenceId);
-            if (origin && parse(origin.data).launchId === launch)
+            if (origin && JSON.parse(origin.data).launchId === launch)
                 throw Error('Adjudicator cannot disposition its own new findings');
         }
         this.s.tx(() => {
             this.dispositions(work, launch, protocol, scope, (occurrence) => {
-                const origin = this.s.one('SELECT * FROM role_launches WHERE id=?', parse(occurrence.data).launchId);
-                const before = parse(origin.data).inputVersions?.payloadHash, after = parse(actual.data).inputVersions?.payloadHash;
+                const origin = this.s.one('SELECT * FROM role_launches WHERE id=?', JSON.parse(occurrence.data).launchId);
+                const before = JSON.parse(origin.data).inputVersions?.payloadHash, after = JSON.parse(actual.data).inputVersions?.payloadHash;
                 if (!before || before === payloadHash || after !== payloadHash || origin.id === launch ||
-                    parse(origin.data).operationId !== operationId || parse(origin.data).actionFamily !== parse(actual.data).actionFamily)
+                    JSON.parse(origin.data).operationId !== operationId || JSON.parse(origin.data).actionFamily !== JSON.parse(actual.data).actionFamily)
                     throw Error('Payload repair needs changed exact sealed bytes and a distinct current completed judgment');
                 return true;
             });
             // An explicit complete independent retry may supersede producer unavailability, never omitted raw findings.
             for (const row of this.s.all('SELECT * FROM obligations WHERE work=?', work)) {
-                const o = parse(row.data), producer = o.launchId ? this.s.one('SELECT * FROM role_launches WHERE id=?', o.launchId) : null;
+                const o = JSON.parse(row.data), producer = o.launchId ? this.s.one('SELECT * FROM role_launches WHERE id=?', o.launchId) : null;
                 if (o.kind === 'diagnostic' && o.state !== 'resolved' && o.launchId !== launch && scope.includes(o.launchId) && producer &&
                     ['UNUSABLE', 'INTERRUPTED'].includes(producer.status))
                     this.s.run('UPDATE obligations SET data=? WHERE id=?',
@@ -5955,9 +5959,9 @@ export class ChangeCore {
                         row.id);
             }
         });
-        return this.s.all('SELECT * FROM obligations WHERE work=?', work).map(o => ({ id: o.id, ...parse(o.data) })).filter(o => o.state !== 'resolved' && (scope.includes(o.launchId) || o.occurrence &&
+        return this.s.all('SELECT * FROM obligations WHERE work=?', work).map(o => ({ id: o.id, ...JSON.parse(o.data) })).filter(o => o.state !== 'resolved' && (scope.includes(o.launchId) || o.occurrence &&
             this.s.one('SELECT data FROM finding_occurrences WHERE id=?', o.occurrence) &&
-            scope.includes(parse(this.s.one('SELECT data FROM finding_occurrences WHERE id=?', o.occurrence).data).launchId)));
+            scope.includes(JSON.parse(this.s.one('SELECT data FROM finding_occurrences WHERE id=?', o.occurrence).data).launchId)));
     }
     /** Action-scoped fresh judgment shares registry/collector; it grants no software completion. */
     async publicationJudgment(options: ChangeOperation & {
@@ -5978,16 +5982,17 @@ export class ChangeCore {
         if (this.pending(work.id).some(o => o.kind === 'raw-findings-incomplete'))
             throw Error('Restore supported raw finding extraction before paid judgment');
         const owned = this.s.one('SELECT * FROM effect_operations WHERE id=?', options.operationId);
-        if (!owned || owned.work !== work.id || parse(owned.data).kind !== 'publication' || options.inputBundle.context.operationId !== options.operationId)
+        if (!owned || owned.work !== work.id || JSON.parse(owned.data).kind !== 'publication' ||
+            options.inputBundle.context.operationId !== options.operationId)
             throw Error('Host-bound exact publication operation required before native judgment');
-        const ownedData = parse(owned.data), hasAssignment = Object.hasOwn(ownedData, 'assignmentId');
+        const ownedData = JSON.parse(owned.data), hasAssignment = Object.hasOwn(ownedData, 'assignmentId');
         if (hasAssignment && (typeof ownedData.assignmentId !== 'string' || !ownedData.assignmentId))
             throw Error('APPLICATION_MODEL_UNAVAILABLE: malformed publication assignment');
         const assignment = hasAssignment ? this.s.one('SELECT * FROM conversation_assignments WHERE id=?', ownedData.assignmentId) : undefined;
         if (hasAssignment && (!assignment || assignment.source_conversation !== ownedData.origin?.identity?.conversationId ||
             assignment.state === 'CANCELLED' || assignment.work !== work.id || assignment.target !== ownedData.conversationId ||
-            parse(assignment.data).effectOperationId !== owned.id || parse(assignment.data).operation !== 'effect-publication' ||
-            hash(parse(assignment.data).source) !== hash(ownedData.origin?.identity)))
+            JSON.parse(assignment.data).effectOperationId !== owned.id || JSON.parse(assignment.data).operation !== 'effect-publication' ||
+            hash(JSON.parse(assignment.data).source) !== hash(ownedData.origin?.identity)))
             throw Error('APPLICATION_MODEL_UNAVAILABLE: publication originating assignment changed');
         const ownedBefore = JSON.stringify([owned, assignment]);
         const assertOwnedCurrent = () => {
@@ -6132,7 +6137,7 @@ export class ChangeCore {
                 usable = this.harvestEntries(work.id, launchId, role, entries, execution!, execution!.selectedFinalEntryId) && usable;
                 this.s.run('UPDATE role_launches SET status=?,data=? WHERE id=?', usable ? 'COMPLETE' : 'UNUSABLE',
                     JSON.stringify({
-                        ...parse(this.s.one('SELECT data FROM role_launches WHERE id=?', launchId).data), cleanup: 'unbound',
+                        ...JSON.parse(this.s.one('SELECT data FROM role_launches WHERE id=?', launchId).data), cleanup: 'unbound',
                         historyRef: execution!.historyRef, nativeSessionId: execution!.nativeSessionId
                     }),
                     launchId);
@@ -6154,7 +6159,7 @@ export class ChangeCore {
     private baseClassificationFence(work: string, proposal: ImplementationCarry, judge: string): string | null {
         try {
             const occurrence = this.s.one('SELECT * FROM finding_occurrences WHERE id=? AND work=?', proposal.occurrenceId, work);
-            const origin = occurrence && this.s.one('SELECT * FROM role_launches WHERE id=? AND work=?', parse(occurrence.data).launchId, work);
+            const origin = occurrence && this.s.one('SELECT * FROM role_launches WHERE id=? AND work=?', JSON.parse(occurrence.data).launchId, work);
             const adjudicator = this.s.one('SELECT * FROM role_launches WHERE id=? AND work=?', judge, work);
             const output = occurrence && this.s.one('SELECT * FROM role_outputs WHERE id=?', occurrence.output);
             const judged = this.s.all("SELECT * FROM role_outputs WHERE launch=? AND status='usable'", judge);
@@ -6164,20 +6169,20 @@ export class ChangeCore {
                 return null;
             const runs = [origin, adjudicator].map(launch => this.s.one('SELECT * FROM runs WHERE id=?', launch.run));
             if (runs.some(run => !run || run.work !== work)) return null;
-            const histories = runs.map(run => this.materialHistoryIdentity(parse(run.data).historyRef));
+            const histories = runs.map(run => this.materialHistoryIdentity(JSON.parse(run.data).historyRef));
             const files = proposal.baseSourceIds.map(id => {
                 const matches = base.data.manifest.files.filter((file: any) => id === `base:${file.path}`);
                 if (matches.length !== 1) return null;
                 return this.materialHistoryIdentity(safePath(base.artifact, matches[0].path));
             });
             if ([...histories, ...files].some(identity => identity === null)) return null;
-            const capture = (launch: any) => { const { materialAccounting, ...data } = parse(launch.data); return { ...launch, data }; };
+            const capture = (launch: any) => { const { materialAccounting, ...data } = JSON.parse(launch.data); return { ...launch, data }; };
             return hash({ occurrence, origin: capture(origin), adjudicator: capture(adjudicator), output, judged, runs, base, histories, files });
         } catch { return null; }
     }
     /** Authenticate raw claim and CURRENT independent judge's BASE input before effects. */
     private async prevalidateBaseClassifications(work: string, judge: string, protocol: RoleResult) {
-        const launch = this.s.one('SELECT * FROM role_launches WHERE id=? AND work=?', judge, work), metadata = launch && parse(launch.data);
+        const launch = this.s.one('SELECT * FROM role_launches WHERE id=? AND work=?', judge, work), metadata = launch && JSON.parse(launch.data);
         const format = metadata && planningDecisionCarry('adjudicator', metadata);
         const proofs = new Map<string, BaseClassificationProof>();
         if (format?.version !== 3) return proofs;
@@ -6223,7 +6228,7 @@ export class ChangeCore {
             if (!occurrence) throw Error('BASE classification original claim missing');
             if (!origins.has(occurrence.output)) origins.set(occurrence.output, await this.historicalPlanningProducer(work, occurrence.output));
             assertCurrent(); j.assertCurrent(); for (const original of origins.values()) original.assertCurrent();
-            const original = origins.get(occurrence.output)!, data = parse(occurrence.data);
+            const original = origins.get(occurrence.output)!, data = JSON.parse(occurrence.data);
             const claims = original.receivedFindings ?? capturedRawFindings(original.output.raw, original.launch.role, original.ld).findings;
             if (original.launch.id === judge || original.launch.id !== data.launchId || original.ld.inputVersions.base !== base.id ||
                 !Number.isSafeInteger(occurrence.ordinal) || claims[occurrence.ordinal] === undefined ||
@@ -6240,7 +6245,7 @@ export class ChangeCore {
         const r = this.row(work), occurrence = this.s.one('SELECT * FROM finding_occurrences WHERE id=? AND work=?', proposal.occurrenceId, work);
         if (!occurrence)
             throw new Error('Implementation carry requires an actual same-work occurrence');
-        const data = parse(occurrence.data);
+        const data = JSON.parse(occurrence.data);
         assertFindingCore(data.finding);
         if (data.finding.severity !== 'blocking')
             throw new Error('Implementation carry requires a blocking core claim');
@@ -6250,7 +6255,7 @@ export class ChangeCore {
         if (!output || !origin || output.launch !== origin.id || !['usable', 'unusable', 'accounted-intermediate'].includes(output.status) ||
             !adjudicator || adjudicator.role !== 'adjudicator' || adjudicator.status !== 'COMPLETE' || origin.id === judge)
             throw new Error('Implementation carry requires distinct actual origin and completed independent judge');
-        const input = parse(origin.data), judgment = parse(adjudicator.data);
+        const input = JSON.parse(origin.data), judgment = JSON.parse(adjudicator.data);
         const format = planningDecisionCarry('adjudicator', judgment), qualified = format?.version === 3;
         if (qualified && (!basis || basis.version !== 1 || !proposal.baseSourceIds?.length ||
             hash(basis.sources.map(source => source.sourceId)) !== hash(proposal.baseSourceIds) ||
@@ -6342,7 +6347,7 @@ export class ChangeCore {
     private acceptedImplementationCarries(work: string, plan: PlanProposal, judge: string, protocol: RoleResult,
         proofs = new Map<string, BaseClassificationProof>()) {
         const proposals = implementationCarryProposals(protocol,
-            planningDecisionCarry('adjudicator', parse(this.s.one('SELECT data FROM role_launches WHERE id=?', judge).data)));
+            planningDecisionCarry('adjudicator', JSON.parse(this.s.one('SELECT data FROM role_launches WHERE id=?', judge).data)));
         if (!proposals.length)
             return [];
         if (!protocol.planAccepted || protocol.ownerDecisionRequired?.length)
@@ -6363,7 +6368,7 @@ export class ChangeCore {
     }
     /** Resolve the literal amendment or its explicitly bound original proposal. */
     private acceptedPlanningProposal(work: string, judgeId: string, protocol: RoleResult, plannerLaunch?: string): PlanProposal | undefined {
-        const judge = this.s.one('SELECT * FROM role_launches WHERE id=? AND work=?', judgeId, work), metadata = judge && parse(judge.data);
+        const judge = this.s.one('SELECT * FROM role_launches WHERE id=? AND work=?', judgeId, work), metadata = judge && JSON.parse(judge.data);
         assertSupportedRoleProfile(metadata ?? {});
         if (Object.hasOwn(protocol, 'assessment') || Object.hasOwn(protocol, 'integration'))
             throw Error('Unsupported retired planning output; original records retained');
@@ -6374,10 +6379,10 @@ export class ChangeCore {
         const original = this.s.one('SELECT * FROM role_outputs WHERE id=?', approval.plannerOutputId);
         const producer = original && this.s.one('SELECT * FROM role_launches WHERE id=? AND work=?', original.launch, work);
         const run = producer && this.s.one('SELECT * FROM runs WHERE id=?', producer.run);
-        const origin = producer && parse(producer.data),
+        const origin = producer && JSON.parse(producer.data),
             scope = metadata.plannerInputScope,
-            originalMetadata = original && parse(original.data),
-            runData = run && parse(run.data);
+            originalMetadata = original && JSON.parse(original.data),
+            runData = run && JSON.parse(run.data);
         const parsed = original?.status === 'usable' && typeof original.raw === 'string'
             ? parseCapturedRoleOutput(original.raw, 'planner', origin).value
             : null;
@@ -6414,7 +6419,7 @@ export class ChangeCore {
         const outputs = this.s.all('SELECT * FROM role_outputs WHERE launch=? AND status=?', judge, 'usable');
         if (version.work !== work || version.kind !== 'plan' || version.hash !== hash(plan) || outputs.length !== 1)
             throw new Error('Implementation carry lacks its actual current plan and independent output');
-        const judgment = parse(this.s.one('SELECT data FROM role_launches WHERE id=?', judge).data);
+        const judgment = JSON.parse(this.s.one('SELECT data FROM role_launches WHERE id=?', judge).data);
         if (judgment.decisionCarry?.version === 3 && (!currentProof || hash(currentProof) !== hash(record.baselineBasis)))
             throw Error('Source-qualified BASE repair needs freshly reauthenticated original classification');
         const protocol = originalPlanningProtocol(outputs[0], judgment);
@@ -6442,7 +6447,7 @@ export class ChangeCore {
         const r = this.row(work), plan = r.plan ? this.version(r.plan) : null;
         if (!plan) return null;
         const stored = plan.data.implementationCarries ?? [], judge = plan.data.decisionLaunch;
-        const launch = this.s.one('SELECT * FROM role_launches WHERE id=? AND work=?', judge, work), metadata = launch && parse(launch.data);
+        const launch = this.s.one('SELECT * FROM role_launches WHERE id=? AND work=?', judge, work), metadata = launch && JSON.parse(launch.data);
         const outputs = this.s.all("SELECT * FROM role_outputs WHERE launch=? AND status='usable'", judge);
         if (!launch || outputs.length !== 1) throw Error('Accepted planning original judgment unavailable');
         const protocol = originalPlanningProtocol(outputs[0], metadata);
@@ -6497,7 +6502,7 @@ export class ChangeCore {
         if (!plan) return [];
         const judgeId = plan.data.decisionLaunch;
         const judge = typeof judgeId === 'string' ? this.s.one('SELECT * FROM role_launches WHERE id=? AND work=?', judgeId, work) : null;
-        const metadata = judge && parse(judge.data), profile = metadata ? planningRepairProfile('adjudicator', metadata) : undefined;
+        const metadata = judge && JSON.parse(judge.data), profile = metadata ? planningRepairProfile('adjudicator', metadata) : undefined;
         const stored = plan.data.planningRepairs;
         if (!profile && stored === undefined) return [];
         const outputs = judge ? this.s.all("SELECT * FROM role_outputs WHERE launch=? AND status='usable'", judge.id) : [];
@@ -6525,9 +6530,9 @@ export class ChangeCore {
                 throw Error('Plan repair original subject or accepted-plan binding changed');
             const witness = { ...record, planVersion: plan.id };
             const effective = this.s.all('SELECT * FROM finding_dispositions WHERE occurrence=? AND launch=?', occurrence.id, judge.id)
-                .filter(row => hash(parse(row.data).repairWitness ?? null) === hash(witness));
+                .filter(row => hash(JSON.parse(row.data).repairWitness ?? null) === hash(witness));
             if (effective.length !== 1 || effective[0].status !== 'upheld' ||
-                hash(parse(effective[0].data)) !== hash({ ...decision, repairWitness: witness }))
+                hash(JSON.parse(effective[0].data)) !== hash({ ...decision, repairWitness: witness }))
                 throw Error('Plan repair lacks its unique original effective adoption witness');
         }
         return records as PlanningRepairEvidence[];
@@ -6556,7 +6561,7 @@ export class ChangeCore {
             const claims = origin.receivedFindings ?? capturedRawFindings(origin.output.raw, origin.launch.role, origin.ld).findings;
             if (!occurrence || occurrence.output !== origin.output.id || hash(origin.context.planProposal) !== record.proposalHash ||
                 !Number.isSafeInteger(occurrence.ordinal) || occurrence.ordinal < 0 || occurrence.ordinal >= claims.length ||
-                hash(claims[occurrence.ordinal]) !== hash(parse(occurrence.data).finding))
+                hash(claims[occurrence.ordinal]) !== hash(JSON.parse(occurrence.data).finding))
                 throw Error('Plan repair lost its original authenticated proposal or claim');
             occurrences.set(occurrence.id, hash(occurrence));
             assertCurrent();
@@ -6573,7 +6578,7 @@ export class ChangeCore {
         const launchId = plan.data.decisionLaunch;
         const judge = typeof launchId === 'string' ?
             this.s.one("SELECT data FROM role_launches WHERE id=? AND work=? AND role='adjudicator'", launchId, work) : null;
-        const profile = judge && planningRepairProfile('adjudicator', parse(judge.data));
+        const profile = judge && planningRepairProfile('adjudicator', JSON.parse(judge.data));
         if (!repair && profile?.version !== 2) return;
         if (!repair || profile?.version !== 2 || hash(repair.subject) !== hash(profile.verification))
             throw Error('Verification correction lost its independently adopted subject');
@@ -6603,7 +6608,7 @@ export class ChangeCore {
             return { occurrence, output, launch, run };
         };
         const oldSource = source(), sourceHash = hash(oldSource);
-        const { occurrence, output, launch, run } = oldSource, od = parse(output.data), ld = parse(launch.data), rd = parse(run.data);
+        const { occurrence, output, launch, run } = oldSource, od = JSON.parse(output.data), ld = JSON.parse(launch.data), rd = JSON.parse(run.data);
         const historyIdentity = this.materialHistoryIdentity(rd.historyRef);
         if (!historyIdentity) throw Error('Original verification reviewer history unavailable');
         const planInputs = hash([old, oldVerification, this.version(repair.candidate)]);
@@ -6636,7 +6641,7 @@ export class ChangeCore {
         const repair = plan ? this.version(plan).data.coverageRepair as VerificationPlanRepair | undefined : undefined;
         if (!repair) return;
         const obligation = this.s.one('SELECT data FROM obligations WHERE id=? AND work=?', repair.subject.occurrenceId, work);
-        if (!obligation || parse(obligation.data).state !== 'resolved') return repair.subject.occurrenceId;
+        if (!obligation || JSON.parse(obligation.data).state !== 'resolved') return repair.subject.occurrenceId;
     }
     private async prevalidateRetainedBaseClassifications(work: string) {
         const assertCurrent = await this.prevalidatePlanningRepairs(work);
@@ -6666,8 +6671,8 @@ export class ChangeCore {
         return finish(proofs);
     }
     private repairedProof(work: string, occurrence: any, witnesses: string[], currentProof?: BaseClassificationProof) {
-        const r = this.row(work), origin = this.s.one('SELECT * FROM role_launches WHERE id=?', parse(occurrence.data).launchId);
-        let old = parse(origin.data).inputVersions.candidate;
+        const r = this.row(work), origin = this.s.one('SELECT * FROM role_launches WHERE id=?', JSON.parse(occurrence.data).launchId);
+        let old = JSON.parse(origin.data).inputVersions.candidate;
         const qualified = this.sourceQualifiedPlan(work);
         if (qualified?.proposals.some(proposal => proposal.occurrenceId === occurrence.id)) old = this.carriedBaseline(work, occurrence, currentProof);
         else if (origin.role === 'implementer' || origin.role === 'repairer') {
@@ -6684,7 +6689,7 @@ export class ChangeCore {
         const ids = Object.values(r.data.selection ?? {}) as string[];
         if (!ids.length || ids.some(id => {
             const l = this.s.one('SELECT * FROM role_launches WHERE id=?', id);
-            return !l || l.status !== 'COMPLETE' || parse(l.data).inputVersions.candidate !== r.candidate;
+            return !l || l.status !== 'COMPLETE' || JSON.parse(l.data).inputVersions.candidate !== r.candidate;
         }))
             throw new Error('Repair closure needs fresh independent current review');
         const checks = this.s.all('SELECT id FROM check_runs WHERE work=? AND candidate=? AND verification=? AND status=?', work, r.candidate,
@@ -6701,13 +6706,13 @@ export class ChangeCore {
         const pendingUnjudged = scope && 'occurrenceIds' in scope && scope.pendingUnjudged === 'planning-accounting';
         if (pendingUnjudged) {
             const producer = this.s.one('SELECT * FROM role_launches WHERE id=? AND work=?', launch, work);
-            const data = producer && parse(producer.data), references = data && adjudicationDecisionReferences('adjudicator', data);
+            const data = producer && JSON.parse(producer.data), references = data && adjudicationDecisionReferences('adjudicator', data);
             if (!producer || producer.role !== 'adjudicator' || producer.status !== 'COMPLETE' || data.stage !== 'planning-adjudication' ||
                 !references || hash(references.occurrenceIds) !== hash(scope.occurrenceIds))
                 throw Error('Planning accounting requires the complete original subject domain');
         }
         const all = this.s.all('SELECT * FROM finding_occurrences WHERE work=?', work).filter(o => !scope ||
-            ('occurrenceIds' in scope ? scope.occurrenceIds.includes(o.id) : scope.includes(parse(o.data).launchId)));
+            ('occurrenceIds' in scope ? scope.occurrenceIds.includes(o.id) : scope.includes(JSON.parse(o.data).launchId)));
         if (scope && 'occurrenceIds' in scope && (new Set(scope.occurrenceIds).size !== scope.occurrenceIds.length ||
             scope.occurrenceIds.some(id => !all.some(row => row.id === id)))) throw Error('Exact disposition subject scope is unavailable');
         this.assertRetainedDispositions(work, launch, protocol);
@@ -6730,7 +6735,7 @@ export class ChangeCore {
                 hash(proof.judgeFence) !== hash(this.diagnosisJudgeFence(work, launch, proof.judgeOutputId)))
                 throw new Error('Diagnosis assessment proof must be prevalidated and current before disposition mutation');
         }
-        const launchData = parse(this.s.one('SELECT data FROM role_launches WHERE id=?', launch)?.data ?? '{}');
+        const launchData = JSON.parse(this.s.one('SELECT data FROM role_launches WHERE id=?', launch)?.data ?? '{}');
         const optionalObservation = reviewResolutionInput('adjudicator', launchData)?.version === 4;
         if (usedDiagnosisProofs.size)
             this.assertDiagnosticInputCurrent(work, launch, launchData.producerDiagnosticInput);
@@ -6739,7 +6744,7 @@ export class ChangeCore {
             if (ids.has(d.occurrenceId) || !all.some(o => o.id === d.occurrenceId))
                 throw new Error('Disposition duplicate/unknown occurrence');
             ids.add(d.occurrenceId);
-            const finding = parse(all.find(o => o.id === d.occurrenceId)!.data).finding;
+            const finding = JSON.parse(all.find(o => o.id === d.occurrenceId)!.data).finding;
             if (optionalObservation && d.disposition === 'upheld' && d.resolution === undefined) {
                 assertFindingCore(finding);
                 if (finding.severity !== 'optional' || synthetic.has(d.occurrenceId))
@@ -6782,15 +6787,15 @@ export class ChangeCore {
             const latest = this.s.one('SELECT * FROM finding_dispositions WHERE occurrence=? ORDER BY rowid DESC LIMIT 1', occurrence.id);
             if (!latest && !pendingUnjudged)
                 throw new Error(`Raw occurrence unaccounted: ${occurrence.id}`);
-            if (!latest && parse(this.s.one('SELECT data FROM obligations WHERE id=? AND work=?', occurrence.id, work)?.data ?? '{}').state !== 'pending')
+            if (!latest && JSON.parse(this.s.one('SELECT data FROM obligations WHERE id=? AND work=?', occurrence.id, work)?.data ?? '{}').state !== 'pending')
                 throw Error('Unjudged planning subject must remain pending');
         }
         const latest = new Map(all.map(o => {
             const row = this.s.one('SELECT data FROM finding_dispositions WHERE occurrence=? ORDER BY rowid DESC LIMIT 1', o.id);
-            return [o.id, row ? parse(row.data) : undefined];
+            return [o.id, row ? JSON.parse(row.data) : undefined];
         }));
         const accounting = equivalenceAccounting(latest, (id, head) => !head ? 'pending' :
-            parse(this.s.one('SELECT data FROM obligations WHERE id=?', id).data).state === 'resolved' ? 'resolved' : 'pending');
+            JSON.parse(this.s.one('SELECT data FROM obligations WHERE id=?', id).data).state === 'resolved' ? 'resolved' : 'pending');
         // Retained pending edges may inherit their target's proven closure;
         // only this producer's new resolving judgments acquire a witness duty.
         assertResolvedEquivalenceEvidence(protocol.decisions ?? [], accounting);
@@ -6814,7 +6819,7 @@ export class ChangeCore {
         const producer = this.s.one('SELECT * FROM role_launches WHERE id=?', launch);
         if (!producer || producer.work !== work || producer.role !== 'adjudicator' || producer.status !== 'COMPLETE')
             throw new Error('Source-fit requires actual completed non-author adjudicator producer');
-        const stage = parse(producer.data).stage;
+        const stage = JSON.parse(producer.data).stage;
         const heldInputs = () => this.h.sourceImpacts(work, true).filter(input => input.data.effectHold);
         const pending = heldInputs(), pendingDigest = hash(pending);
         if ((protocol.inputDecisions ?? []).length !== pending.length || (protocol.inputDecisions ?? []).some(decision =>
@@ -6844,15 +6849,15 @@ export class ChangeCore {
             // Validate the whole domain first: a changed first row cannot hide
             // a later missing, ambiguous or unauthorized direction.
             const selected = this.historicalSelectedOutputs(launch), output = selected.length === 1 ? selected[0] : undefined;
-            const run = this.s.one('SELECT * FROM runs WHERE id=?', producer.run), rd = run && parse(run.data), md = output && parse(output.data);
-            const current = this.row(work), owner = this.work(work), input = parse(producer.data).inputVersions;
+            const run = this.s.one('SELECT * FROM runs WHERE id=?', producer.run), rd = run && JSON.parse(run.data), md = output && JSON.parse(output.data);
+            const current = this.row(work), owner = this.work(work), input = JSON.parse(producer.data).inputVersions;
             const historyIdentity = nativeHistoryIdentity(rd?.historyRef);
             if (stage !== 'review-adjudication' || !assertJudgeCurrent || !current.candidate ||
                 producer.epoch !== owner.epoch || run?.work !== work || run.epoch !== owner.epoch || run.generation !== owner.generation ||
                 run.phase !== 'SETTLED' || run.reservation !== 'consumed' || rd.cleanup !== 'removed' ||
-                parse(producer.data).cleanup !== 'removed' || !historyIdentity || !output || output.status !== 'usable' ||
+                JSON.parse(producer.data).cleanup !== 'removed' || !historyIdentity || !output || output.status !== 'usable' ||
                 md.terminal !== 'complete' || md.rawFinalTruncated !== false || hash(md.protocol) !== hash(protocol) ||
-                md.historyRef !== rd.historyRef || parse(producer.data).historyRef !== rd.historyRef ||
+                md.historyRef !== rd.historyRef || JSON.parse(producer.data).historyRef !== rd.historyRef ||
                 input?.candidate !== current.candidate || !this.sameNonCandidateBindings(work, input, current))
                 throw new Error('Current completed final adjudication required for changed-scope planning checkpoint');
             const bindings = () => {
@@ -6899,11 +6904,11 @@ export class ChangeCore {
         };
     }
     private ownerSource(work: string) {
-        const origin = parse(this.s.one('SELECT origin FROM sources WHERE id=?', this.work(work).source).origin), root = origin.delegationRoot;
+        const origin = JSON.parse(this.s.one('SELECT origin FROM sources WHERE id=?', this.work(work).source).origin), root = origin.delegationRoot;
         if (!root)
             return null;
         const row = this.s.one('SELECT s.id,s.raw,s.origin FROM works w JOIN sources s ON s.id=w.source WHERE w.id=?', root);
-        return row ? { ...row, origin: parse(row.origin) } : null;
+        return row ? { ...row, origin: JSON.parse(row.origin) } : null;
     }
     private requirementSources(work: string): string[] {
         return [...new Set([this.work(work).source, ...(this.ownerSource(work) ? [this.ownerSource(work).id] : []),
@@ -6991,7 +6996,7 @@ export class ChangeCore {
         const output = judge ? this.s.one("SELECT * FROM role_outputs WHERE launch=? AND status='usable'", judge.id) : null;
         const declared = Object.hasOwn(verification, 'strategies'),
             marked = Object.hasOwn(selected.data, 'verificationProfile') || !!savedVerification && Object.hasOwn(savedVerification.data, 'verificationProfile');
-        const metadata = judge ? parse(judge.data) : null;
+        const metadata = judge ? JSON.parse(judge.data) : null;
         const capability = judge && Object.hasOwn(metadata, 'planningVerificationProfile')
             ? readPlanningVerificationProfile('adjudicator',
                 { stage: 'planning-adjudication', planningVerificationProfile: metadata.planningVerificationProfile })
@@ -7021,7 +7026,7 @@ export class ChangeCore {
             hash(savedVerification.data.verificationProfile) !== hash(marker) || hash(verification) !== savedVerification.hash ||
             hash(savedVerification.data.verification) !== savedVerification.hash || hash(plan) !== selected.hash)
             throw new Error('Typed verification profile or selected plan/verification binding is unavailable');
-        const run = this.s.one('SELECT * FROM runs WHERE id=?', judge.run), runData = run ? parse(run.data) : null;
+        const run = this.s.one('SELECT * FROM runs WHERE id=?', judge.run), runData = run ? JSON.parse(run.data) : null;
         if (judge.role !== 'adjudicator' || judge.status !== 'COMPLETE' || metadata.stage !== 'planning-adjudication' ||
             !isPlanningGrammar(metadata.planningVerificationProfile?.version) || metadata.planningVerificationProfile.supported !== true ||
             metadata.cleanup !== 'removed' ||
@@ -7029,7 +7034,7 @@ export class ChangeCore {
             runData.launchId !== judge.id || metadata.inputVersions?.base !== r.base ||
             metadata.inputVersions?.contracts !== r.data.contractsVersion ||
             run.phase !== 'SETTLED' || run.reservation !== 'consumed' || !runData || runData.cleanup !== 'removed' || !parsed?.planAccepted || !effectivePlan ||
-            hash(effectivePlan) !== selected.hash || hash(parse(output.data).protocol) !== hash(parsed))
+            hash(effectivePlan) !== selected.hash || hash(JSON.parse(output.data).protocol) !== hash(parsed))
             throw new Error('Typed verification lacks its actual independent planning producer');
         if (verification.strategies.flatMap(verificationStrategyLeaves).some(strategy => strategy.kind === 'base-execution-duty') && !mode.baselinePlanId)
             throw new Error('Owned before-edit baseline duty binding was lost');
@@ -7066,7 +7071,9 @@ export class ChangeCore {
         const marker = plan.data.verificationProfile, judge = typeof plan.data.decisionLaunch === 'string'
             ? this.s.one('SELECT * FROM role_launches WHERE id=? AND work=?', plan.data.decisionLaunch, work) : null;
         const outputs = judge ? this.s.all("SELECT * FROM role_outputs WHERE launch=? AND status='usable'", judge.id) : [];
-        const metadata = judge && parse(judge.data), run = judge && this.s.one('SELECT * FROM runs WHERE id=?', judge.run), rd = run && parse(run.data);
+        const metadata = judge && JSON.parse(judge.data),
+            run = judge && this.s.one('SELECT * FROM runs WHERE id=?', judge.run),
+            rd = run && JSON.parse(run.data);
         if (rules.work !== work || rules.kind !== 'contracts' || plan.work !== work || plan.kind !== 'plan' || plan.hash !== hash(plan.data.plan) ||
             verification.work !== work || verification.kind !== 'verification' ||
             verification.hash !== hash(plan.data.plan.verification) || verification.hash !== hash(verification.data.verification) ||
@@ -7093,16 +7100,17 @@ export class ChangeCore {
     private retainedBaselineSource(work: string, contracts = this.row(work).data.contractsVersion) {
         try {
             const owner = this.work(work), r = this.row(work), mode = this.verificationMode(work);
-            if (!mode?.baselinePlanId || parse(owner.data).kind !== 'governed-change' || !finiteVerificationSupport(owner, true, true).originalIndependent)
+            if (!mode?.baselinePlanId || JSON.parse(owner.data).kind !== 'governed-change' || !finiteVerificationSupport(owner, true, true).originalIndependent)
                 return;
             const base = this.version(r.base), project = this.s.one('SELECT profile FROM projects WHERE id=?', owner.project);
             if (base.work !== work || base.kind !== 'base' || !project) return;
-            validateScopeManifest(base, parse(project.profile));
+            validateScopeManifest(base, JSON.parse(project.profile));
             const history = this.s.all("SELECT * FROM change_versions WHERE work=? AND kind='plan' ORDER BY rowid LIMIT 1025", work);
             if (history.length > 1024) return;
             let first: string | undefined;
             for (const row of history) {
-                const data = parse(row.data), typed = Object.hasOwn(data, 'verificationProfile') || Object.hasOwn(data.plan?.verification ?? {}, 'strategies');
+                const data = JSON.parse(row.data),
+                    typed = Object.hasOwn(data, 'verificationProfile') || Object.hasOwn(data.plan?.verification ?? {}, 'strategies');
                 if (!typed) continue;
                 if (hash(data.plan) !== row.hash || !data.verificationProfile || !Array.isArray(data.plan?.verification?.strategies)) return;
                 const marker = data.verificationProfile, judge = typeof data.decisionLaunch === 'string'
@@ -7113,7 +7121,7 @@ export class ChangeCore {
                     marker.version !== 1 || marker.kind !== 'finite-mixed' || marker.decisionLaunch !== judge?.id ||
                     marker.strategyDigest !== hash(data.plan.verification.strategies) ||
                     !judge || judge.role !== 'adjudicator' || judge.status !== 'COMPLETE' || outputs.length !== 1) return;
-                const protocol = originalPlanningProtocol(outputs[0], parse(judge.data));
+                const protocol = originalPlanningProtocol(outputs[0], JSON.parse(judge.data));
                 if (!protocol.planAccepted || protocol.ownerDecisionRequired?.length ||
                     hash(this.acceptedPlanningProposal(work, judge.id, protocol, data.authorLaunch) ?? null) !== row.hash)
                     return;
@@ -7131,10 +7139,10 @@ export class ChangeCore {
                     r.base, check.id);
                 if (rows.length > 1024) return;
                 const row = rows.find(row => {
-                    const data = parse(row.data);
+                    const data = JSON.parse(row.data);
                     return data.purpose === 'baseline' && data.boundVersions?.plan === first && hash(data.check) === hash(check);
                 });
-                const binding = row && parse(row.data).boundVersions;
+                const binding = row && JSON.parse(row.data).boundVersions;
                 if (!binding || typeof binding.verification !== 'string' || typeof binding.requirements !== 'string') return;
                 const selected = { plan: first, verification: binding.verification, requirements: binding.requirements };
                 if (tuple && hash(tuple) !== hash(selected)) return; tuple = selected;
@@ -7158,7 +7166,7 @@ export class ChangeCore {
             if (candidate.work !== work || candidate.kind !== 'candidate' || !candidate.artifact || !project ||
                 !inside(path.join(this.h.options.installationHome, 'inputs'), candidate.artifact))
                 throw Error('Retained source-fit candidate unavailable');
-            validateScopeManifest(candidate, parse(project.profile));
+            validateScopeManifest(candidate, JSON.parse(project.profile));
             const artifact = lstatSync(candidate.artifact);
             if (!artifact.isDirectory() || artifact.isSymbolicLink() || artifact.uid !== process.getuid?.() || (artifact.mode & 0o077) !== 0 ||
                 realpathSync(candidate.artifact) !== candidate.artifact)
@@ -7171,11 +7179,11 @@ export class ChangeCore {
         if (typeof id !== 'string' || !id) throw Error('Retained scope-change producer unavailable');
         const launch = this.s.one('SELECT * FROM role_launches WHERE id=? AND work=?', id, work),
             run = launch && this.s.one('SELECT * FROM runs WHERE id=?', launch.run);
-        const ld = launch && parse(launch.data), rd = run && parse(run.data), outputs = launch
+        const ld = launch && JSON.parse(launch.data), rd = run && JSON.parse(run.data), outputs = launch
             ? this.s.all("SELECT * FROM role_outputs WHERE launch=? AND status='usable'", id)
             : [];
         const output = outputs.length === 1 ? outputs[0] : null,
-            metadata = output && parse(output.data),
+            metadata = output && JSON.parse(output.data),
             protocol = output && parseCapturedRoleOutput(output.raw, 'adjudicator', ld).value;
         const versions = ld?.inputVersions, tuple = { plan: versions?.plan, verification: versions?.verification, requirements: versions?.requirements };
         if (Object.values(tuple).some(value => typeof value !== 'string' || !value) || r.data.requirementVersion !== tuple.requirements ||
@@ -7218,10 +7226,10 @@ export class ChangeCore {
      * cannot supply this proof. */
     private historicalBaselineTuple(reference: ReturnType<ChangeCore['retainedBaselinePlan']>): HistoricalBaselinePlanningTuple {
         const { plan, verification, requirements, judge, output } = reference,
-            ld = parse(judge.data),
+            ld = JSON.parse(judge.data),
             run = this.s.one('SELECT * FROM runs WHERE id=?', judge.run),
-            rd = run && parse(run.data),
-            md = parse(output.data);
+            rd = run && JSON.parse(run.data),
+            md = JSON.parse(output.data);
         if (!rd?.historyRef || !rd.nativeCheckpoint || !rd.nativeSessionId || ld.historyRef !== rd.historyRef ||
             ld.nativeSessionId !== rd.nativeSessionId || md.historyRef !== rd.historyRef || md.terminal !== 'complete' ||
             md.rawFinalTruncated !== false || md.omittedFindingCount !== 0)
@@ -7270,11 +7278,11 @@ export class ChangeCore {
             carry.decisionLaunchId !== latest.judge.id || carry.decisionOutputId !== latest.output.id)
             throw Error('Latest historical BASE native adoption differs');
         this.historicalBaselineTuple(latest);
-        const ld = parse(latest.judge.data),
+        const ld = JSON.parse(latest.judge.data),
             protocol = originalPlanningProtocol(latest.output, ld),
             rules = this.version(ld.inputVersions.contracts),
             source = this.s.one('SELECT * FROM sources WHERE id=?', input.refresh.sourceId),
-            origin = source && parse(source.origin),
+            origin = source && JSON.parse(source.origin),
             selection = origin?.historicalBaselineSelection;
         if (!selection || source.conversation !== null || origin.kind !== 'owner-criteria-refresh' || origin.uid !== process.getuid?.() ||
             origin.work !== work || origin.fromContractsVersion !== input.refresh.fromContractsVersion || origin.toHash !== rules.hash ||
@@ -7301,7 +7309,7 @@ export class ChangeCore {
         const owner = this.work(work), r = this.row(work), first = this.verificationMode(work)?.baselinePlanId;
         if (version === 2 && !first) throw Error('Original BASE plan unavailable');
         const originalContracts = version === 2
-            ? parse(this.s.one('SELECT data FROM role_launches WHERE id=? AND work=?', this.version(first!).data.decisionLaunch, work)?.data ?? '{}').inputVersions?.contracts
+            ? JSON.parse(this.s.one('SELECT data FROM role_launches WHERE id=? AND work=?', this.version(first!).data.decisionLaunch, work)?.data ?? '{}').inputVersions?.contracts
             : contracts;
         if (typeof originalContracts !== 'string') throw Error('Original BASE criteria unavailable');
         const original = this.retainedBaselineSource(work, originalContracts);
@@ -7315,7 +7323,7 @@ export class ChangeCore {
             return { requirementId: leaf.requirementId, checkId: leaf.checkId, caseIds: [...leaf.caseIds], reviewKey: leaf.reviewKey, receiptId: receipt.id };
         });
         const witnesses = original.receipts.map(receipt => {
-            const data = parse(receipt.data), run = this.s.one('SELECT * FROM runs WHERE id=?', receipt.run);
+            const data = JSON.parse(receipt.data), run = this.s.one('SELECT * FROM runs WHERE id=?', receipt.run);
             return {
                 checkId: receipt.check_id, receiptId: receipt.id, receiptHash: hash(receipt), runId: run.id, runHash: hash(run),
                 observation: data.parsed.value, stdoutSha256: hash(data.actual.stdout), stdoutBytes: Buffer.byteLength(data.actual.stdout)
@@ -7340,7 +7348,7 @@ export class ChangeCore {
         const displaced = this.version(displacedVersionId);
         const sourceId = displaced.data.refreshSource;
         const source = this.s.one('SELECT * FROM sources WHERE id=?', sourceId);
-        const origin = source && parse(source.origin), selected = origin?.historicalBaselineSelection;
+        const origin = source && JSON.parse(source.origin), selected = origin?.historicalBaselineSelection;
         if (displaced.work !== work || displaced.kind !== 'contracts' || !source || source.conversation !== null ||
             origin?.kind !== 'owner-criteria-refresh' || origin.uid !== process.getuid?.() || origin.work !== work ||
             origin.toHash !== displaced.hash || origin.fromContractsVersion !== displaced.predecessor ||
@@ -7410,7 +7418,7 @@ export class ChangeCore {
         const sourceId = refresh?.sourceId ?? current.data.refreshSource;
         if (!sourceId) return;
         const source = this.s.one('SELECT * FROM sources WHERE id=?', sourceId),
-            origin = source && parse(source.origin),
+            origin = source && JSON.parse(source.origin),
             selection = origin?.historicalBaselineSelection;
         if (!selection) return;
         if (source.conversation !== null || origin.kind !== 'owner-criteria-refresh' || origin.uid !== process.getuid?.() || origin.work !== work ||
@@ -7443,7 +7451,7 @@ export class ChangeCore {
         });
     }
     private historicalBaselineAdoption(work: string, adopted: ReturnType<ChangeCore['retainedBaselinePlan']>, input: HistoricalBaselineInput) {
-        const plan = adopted.plan, ld = parse(adopted.judge.data);
+        const plan = adopted.plan, ld = JSON.parse(adopted.judge.data);
         const record = plan.data.historicalBaselineCarry;
         if (!record || Object.keys(record).sort().join(',') !== 'decision,decisionLaunchId,decisionOutputId,input,version' || record.version !== input.version)
             throw Error('Qualified historical BASE carry unavailable');
@@ -7484,7 +7492,7 @@ export class ChangeCore {
         const plan = this.version(latest.id), judge = typeof plan.data.decisionLaunch === 'string'
             ? this.s.one('SELECT data FROM role_launches WHERE id=? AND work=?', plan.data.decisionLaunch, work)
             : null,
-            contracts = judge && parse(judge.data).inputVersions?.contracts;
+            contracts = judge && JSON.parse(judge.data).inputVersions?.contracts;
         if (contracts !== r.data.contractsVersion) throw Error('Latest accepted BASE plan uses an unaccounted criteria tuple');
         const verification = this.s.all("SELECT id FROM change_versions WHERE work=? AND kind='verification' AND json_extract(data,'$.verificationProfile.decisionLaunch')=? AND hash=?",
             work, plan.data.decisionLaunch, hash(plan.data.plan.verification)),
@@ -7509,7 +7517,7 @@ export class ChangeCore {
         const adopted = this.retainedBaselinePlan(work,
             { plan: plan.id, verification: this.row(work).verification, requirements: this.row(work).data.requirementVersion });
         this.historicalBaselineAdoption(work, adopted, input);
-        const previous = this.latestCurrentBaselinePlan(work, input, plan.id), binding = parse(adopted.judge.data).inputVersions;
+        const previous = this.latestCurrentBaselinePlan(work, input, plan.id), binding = JSON.parse(adopted.judge.data).inputVersions;
         if (previous) {
             if (binding.requirements !== previous.requirements.id ||
                 binding.plan !== null && (binding.plan !== previous.plan.id || binding.verification !== previous.verification.id) ||
@@ -7524,7 +7532,7 @@ export class ChangeCore {
         const r = this.row(work);
         return this.s.all('SELECT * FROM check_runs WHERE work=? AND candidate=? AND verification=? AND check_id=? ORDER BY rowid DESC', work,
             r.base, verification, check.id)
-            .find(row => { const data = parse(row.data); return data.purpose === 'baseline' && hash(data.check) === hash(check); });
+            .find(row => { const data = JSON.parse(row.data); return data.purpose === 'baseline' && hash(data.check) === hash(check); });
     }
     private baselineReceipt(work: string, check: any, original?: { plan: string; verification: string; requirements: string },
         requireExactOracle = original !== undefined, contracts = this.row(work).data.contractsVersion): ReturnType<Store['one']> | undefined {
@@ -7537,7 +7545,7 @@ export class ChangeCore {
             if (!mode?.baselinePlanId || current.plan === mode.baselinePlanId) return;
             if (mode.baselinePlanId && current.plan !== mode.baselinePlanId) {
                 const currentPlan = this.version(current.plan),
-                    profile = parse(this.s.one('SELECT data FROM role_launches WHERE id=?', currentPlan.data.decisionLaunch)?.data).planningVerificationProfile;
+                    profile = JSON.parse(this.s.one('SELECT data FROM role_launches WHERE id=?', currentPlan.data.decisionLaunch)?.data).planningVerificationProfile;
                 const historical = [14, 15].includes(profile?.version ?? 0) ? this.assertHistoricalBaselineCarry(work, currentPlan) : undefined;
                 const source = this.retainedBaselineSource(work, historical?.original.contractsVersion);
                 if (!source) return;
@@ -7567,7 +7575,7 @@ export class ChangeCore {
         const row = this.selectedBaselineCheck(work, check, r.verification);
         if (!row) return undefined;
         try {
-            const data = parse(row.data), run = this.s.one('SELECT * FROM runs WHERE id=?', row.run);
+            const data = JSON.parse(row.data), run = this.s.one('SELECT * FROM runs WHERE id=?', row.run);
             if (row.status !== 'baseline-observed' || data.purpose !== 'baseline' || data.target?.kind !== 'base' ||
                 data.target.versionId !== r.base || data.target.digest !== base.hash ||
                 !Object.hasOwn(data.target, 'candidateAtDispatch') ||
@@ -7579,8 +7587,8 @@ export class ChangeCore {
                 hash(data.verificationPremises) !== hash(premises) || hash(data.check) !== hash(check) || data.cleanup !== 'removed' || !run ||
                 run.work !== work || !Number.isSafeInteger(run.epoch) || run.epoch < 1 || run.epoch > this.work(work).epoch ||
                 !Number.isSafeInteger(run.generation) || run.generation < 1 || run.generation > this.work(work).generation ||
-                run.phase !== 'SETTLED' || run.reservation !== 'consumed' || parse(run.data).kind !== 'governed-check' ||
-                parse(run.data).cleanup !== 'removed' ||
+                run.phase !== 'SETTLED' || run.reservation !== 'consumed' || JSON.parse(run.data).kind !== 'governed-check' ||
+                JSON.parse(run.data).cleanup !== 'removed' ||
                 hash(data.argv) !== hash(['/bin/bash', '-lc', check.command]) || data.cwd !== '/work' ||
                 data.actual?.exitCode !== 0 || data.actual.termination || data.parsed?.issues?.length || !data.parsed?.value) return undefined;
             const actualParsed = parseCheckOutput(data.actual.stdout);
@@ -7594,7 +7602,7 @@ export class ChangeCore {
                 const atDispatch = this.version(data.target.candidateAtDispatch);
                 if (atDispatch.work !== work || atDispatch.kind !== 'candidate') return undefined;
             }
-            const runData = parse(run.data);
+            const runData = JSON.parse(run.data);
             if (hash(data.dispatchAuthority) !== hash({
                 workId: work, sourceId: this.work(work).source, runId: run.id, epoch: run.epoch,
                 generation: run.generation
@@ -7641,7 +7649,7 @@ export class ChangeCore {
         return assertRepairCurrent;
     }
     private scopeEvidence(work: string, strategy: ScopeStrategy) {
-        const r = this.row(work), profile = parse(this.s.one('SELECT profile FROM projects WHERE id=?', this.work(work).project).profile);
+        const r = this.row(work), profile = JSON.parse(this.s.one('SELECT profile FROM projects WHERE id=?', this.work(work).project).profile);
         const version = (id: string) => {
             const value = this.version(id);
             validateScopeManifest(value, profile);
@@ -7659,7 +7667,7 @@ export class ChangeCore {
         const { evidence, violationSample } = comparison ?? this.scopeEvidence(work, strategy);
         const expectedDigest = hash(evidence);
         const record = this.s.all("SELECT * FROM change_versions WHERE work=? AND kind='scope-evidence' ORDER BY rowid DESC", work).find(row => {
-            try { return row.hash === expectedDigest && hash(parse(row.data).evidence) === expectedDigest; }
+            try { return row.hash === expectedDigest && hash(JSON.parse(row.data).evidence) === expectedDigest; }
             catch { return false; }
         });
         return record && { record, violationSample };
@@ -7671,11 +7679,11 @@ export class ChangeCore {
         for (const strategy of (this.strategies(work) ?? []).flatMap(verificationStrategyLeaves)) {
             if (strategy.kind !== 'manifest-scope-duty') continue;
             const row = this.s.one('SELECT * FROM obligations WHERE id=? AND work=?', `scope-${work}-${hash(strategy)}`, work);
-            const data = row && parse(row.data);
+            const data = row && JSON.parse(row.data);
             if (!data || data.kind !== 'verification-scope' || data.state !== 'pending' || data.strategyDigest !== hash(strategy) ||
                 hash(data.strategy) !== hash(strategy) || hash(data.premises) !== hash(this.verificationPremises(work, false))) continue;
             const current = this.scopeRecord(work, strategy);
-            if (current && data.evidenceId === current.record.id && parse(current.record.data).evidence.actual.satisfied === false)
+            if (current && data.evidenceId === current.record.id && JSON.parse(current.record.data).evidence.actual.satisfied === false)
                 yield {
                     fingerprint: hash([row, current.record]), row, data, strategy, diagnostic: {
                         evidenceId: current.record.id,
@@ -7763,13 +7771,13 @@ export class ChangeCore {
     }
     private scopeReceipt(work: string, strategy: ScopeStrategy) {
         const row = this.scopeRecord(work, strategy)?.record;
-        return row && parse(row.data).evidence.actual.satisfied ? row : undefined;
+        return row && JSON.parse(row.data).evidence.actual.satisfied ? row : undefined;
     }
     private pendingScopePremise(work: string, strategy: ScopeStrategy) {
         const id = `scope-${work}-${hash(strategy)}`;
         const old = this.s.one('SELECT data FROM obligations WHERE id=?', id);
         if (!old) return;
-        const data = parse(old.data);
+        const data = JSON.parse(old.data);
         if (data.state === 'resolved') return;
         if (hash(data.premises) !== hash(this.verificationPremises(work, false)))
             throw new Error('Scope predicate premise changed; original failed obligation requires independent resolution');
@@ -7784,7 +7792,7 @@ export class ChangeCore {
             const id = this.newVersion(work, 'scope-evidence', null, { evidence }, hash(evidence));
             const obligation = `scope-${work}-${hash(strategy)}`;
             if (!evidence.actual.satisfied) {
-                const old = this.s.one('SELECT data FROM obligations WHERE id=?', obligation), previous = old && parse(old.data);
+                const old = this.s.one('SELECT data FROM obligations WHERE id=?', obligation), previous = old && JSON.parse(old.data);
                 const prior = previous?.evidenceId && this.version(previous.evidenceId).data.evidence;
                 const repeated = previous?.state === 'pending' && hash(previous.premises) === hash(this.verificationPremises(work, false)) &&
                     prior?.candidate.digest === evidence.candidate.digest && hash(prior.actual) === hash(evidence.actual);
@@ -7871,7 +7879,7 @@ export class ChangeCore {
         return (read.strategies() ?? []).map(strategy => this.strategyWitness(work, strategy));
     }
     private scopeWitnessView(work: string, strategy: ScopeStrategy) {
-        const row = this.scopeRecord(work, strategy)?.record, evidence = row ? parse(row.data).evidence : null;
+        const row = this.scopeRecord(work, strategy)?.record, evidence = row ? JSON.parse(row.data).evidence : null;
         return row && evidence ? {
             witnessId: row.id, predicate: evidence.predicate,
             actual: { satisfied: evidence.actual.satisfied, changedCount: evidence.actual.changedCount, violationCount: evidence.actual.violationCount },
@@ -7946,7 +7954,7 @@ export class ChangeCore {
     private verificationRecord(work: string, id: string, forReview = false) {
         const check = this.s.one('SELECT * FROM check_runs WHERE id=? AND work=?', id, work);
         if (check) {
-            const data = parse(check.data);
+            const data = JSON.parse(check.data);
             const target = data.purpose === 'consumer-control' ? this.version(check.candidate) : undefined;
             const proposal = target?.data.controlProposal;
             const output = proposal && this.s.one("SELECT raw FROM role_outputs WHERE id=? AND launch=? AND status='usable'", proposal.output,
@@ -7975,7 +7983,7 @@ export class ChangeCore {
             };
         }
         const version = this.s.one("SELECT * FROM change_versions WHERE id=? AND work=? AND kind='scope-evidence'", id, work);
-        if (version) return { kind: 'scope-evidence', ...version, data: parse(version.data) };
+        if (version) return { kind: 'scope-evidence', ...version, data: JSON.parse(version.data) };
         const launch = this.s.one("SELECT * FROM role_launches WHERE id=? AND work=? AND role='reviewer'", id, work);
         if (launch)
             return {
@@ -8038,7 +8046,7 @@ export class ChangeCore {
         const current = this.work(work);
         if (run.epoch > current.epoch || !Number.isSafeInteger(run.generation) || run.generation < 1 || run.generation > current.generation)
             return false;
-        const data = parse(run.data);
+        const data = JSON.parse(run.data);
         return data.kind === 'governed-role' && data.launchId === launch.id && data.role === role &&
             run.phase === 'SETTLED' && run.reservation === 'consumed' && data.cleanup === 'removed';
     }
@@ -8047,14 +8055,14 @@ export class ChangeCore {
         purpose: 'acceptance' | 'accounting' = 'acceptance', premises?: ReturnType<ChangeCore['verificationPremises']>) {
         const currentWitnesses = witnesses === undefined ? this.strategyWitnesses(work, read) : witnesses;
         const r = this.row(work), launch = id ? this.s.one('SELECT * FROM role_launches WHERE id=? AND work=?', id, work) : null;
-        const metadata = launch?.role === 'reviewer' && launch.status === 'COMPLETE' ? parse(launch.data) : undefined;
+        const metadata = launch?.role === 'reviewer' && launch.status === 'COMPLETE' ? JSON.parse(launch.data) : undefined;
         if (metadata === undefined || !this.sameNonCandidateBindings(work, metadata.inputVersions, r) || metadata.inputVersions.candidate !== r.candidate)
             throw new Error('Required strategy reviewer unavailable or stale');
         const outputs = this.s.all("SELECT * FROM role_outputs WHERE launch=? AND status='usable' LIMIT 2", launch.id),
             expected = currentWitnesses.filter(item => this.strategyReviewApplies(item, position.key));
         if (outputs.length !== 1) throw new Error('Required strategy reviewer output missing or ambiguous');
         const output = outputs[0]!;
-        const collected = parse(output.data);
+        const collected = JSON.parse(output.data);
         if (metadata.stage !== 'fresh-review' || metadata.reviewKey !== position.key || metadata.purpose !== position.purpose ||
             hash(metadata.requiredPaths) !== hash(position.requiredPaths) ||
             metadata.cleanup !== 'removed' || !this.settledStrategyRun(work, launch, 'reviewer') ||
@@ -8096,12 +8104,12 @@ export class ChangeCore {
         const premises = this.verificationPremises(work);
         const r = this.row(work), reviews = this.strategyReviewEvidence(work, 'acceptance', read, premises), judgeId = r.data.verificationJudge;
         const judge = judgeId ? this.s.one('SELECT * FROM role_launches WHERE id=? AND work=?', judgeId, work) : null;
-        const metadata = judge?.role === 'adjudicator' && judge.status === 'COMPLETE' ? parse(judge.data) : undefined;
+        const metadata = judge?.role === 'adjudicator' && judge.status === 'COMPLETE' ? JSON.parse(judge.data) : undefined;
         if (metadata === undefined || !this.sameNonCandidateBindings(work, metadata.inputVersions, r) || metadata.inputVersions.candidate !== r.candidate)
             throw new Error('Current independent verification adjudication missing');
         // Intermediate accounting rows of the same launch carry no protocol; read the usable output, as the raw re-parse below does.
         const output = this.s.one("SELECT data FROM role_outputs WHERE launch=? AND status='usable'", judge.id);
-        const protocol = output ? parse(output.data).protocol as RoleResult : null;
+        const protocol = output ? JSON.parse(output.data).protocol as RoleResult : null;
         if (!protocol) throw new Error('Current verification adjudication unavailable');
         const expected = reviews.map(item => ({ ...item, witnessIds: [...item.witnessIds, ...item.reviews.map(review => review.launchId)] }));
         if (metadata.stage !== 'review-adjudication' || metadata.cleanup !== 'removed' || !this.settledStrategyRun(work, judge, 'adjudicator') ||
@@ -8129,14 +8137,14 @@ export class ChangeCore {
     private materialBaselineFailures(work: string) {
         const failures: { requirement: PlanProposal['requirements'][number]; check: any; base: string }[] = [];
         for (const row of this.s.all("SELECT * FROM check_runs WHERE work=? AND status='fail' ORDER BY rowid", work)) {
-            const data = parse(row.data);
+            const data = JSON.parse(row.data);
             if (data.purpose !== 'baseline' || data.cleanup !== 'removed' || !data.actual || data.actual.termination) continue;
             const parsed = parseCheckOutput(data.actual.stdout), run = this.s.one('SELECT * FROM runs WHERE id=?', row.run);
             if (!parsed.value || parsed.issues.length || !run || run.work !== work || run.phase !== 'SETTLED' || run.reservation !== 'consumed' ||
                 !Number.isSafeInteger(run.epoch) || run.epoch < 1 || run.epoch > this.work(work).epoch || !Number.isSafeInteger(run.generation) ||
                 run.generation < 1 || run.generation > this.work(work).generation)
                 continue;
-            const metadata = parse(run.data), binding = data.boundVersions;
+            const metadata = JSON.parse(run.data), binding = data.boundVersions;
             if (!binding || metadata.kind !== 'governed-check' || metadata.cleanup !== 'removed' || metadata.purpose !== 'baseline' ||
                 hash(data.dispatchAuthority) !== hash({
                     workId: work, sourceId: this.work(work).source, runId: run.id, epoch: run.epoch,
@@ -8184,7 +8192,7 @@ export class ChangeCore {
     private validateConsumerControls(work: string, plan: PlanProposal) {
         const checks = plan.verification.checks.filter(check => check.consumerControl);
         const lastPlan = this.s.one("SELECT data FROM change_versions WHERE work=? AND kind='plan' ORDER BY rowid DESC LIMIT 1", work);
-        const prior = lastPlan && (parse(lastPlan.data).plan as PlanProposal).verification.checks.find(check => check.consumerControl);
+        const prior = lastPlan && (JSON.parse(lastPlan.data).plan as PlanProposal).verification.checks.find(check => check.consumerControl);
         const original = prior?.consumerControl;
         if (original && !checks.some(check => check.id === prior.id &&
             check.consumerControl?.path === original.path &&
@@ -8308,7 +8316,7 @@ export class ChangeCore {
                 const baselineIds = new Set(leaves.flatMap(strategy => strategy.kind === 'base-execution-duty' ? [strategy.checkId] : []));
                 const base = this.version(this.row(work).base);
                 if (base.work !== work || base.kind !== 'base') throw new Error('Original BASE version does not belong to this work');
-                const profile = parse(this.s.one('SELECT profile FROM projects WHERE id=?', this.work(work).project).profile);
+                const profile = JSON.parse(this.s.one('SELECT profile FROM projects WHERE id=?', this.work(work).project).profile);
                 const manifest = validateScopeManifest(base, profile);
                 assertVerificationScopeFeasible(manifest, plan.verification, baselineIds, scopes);
             }
@@ -8320,7 +8328,7 @@ export class ChangeCore {
             throw new Error('Check amendment requires known expectation operands or actual failed case observations');
         const receipts = this.s.all('SELECT * FROM check_runs WHERE work=? AND candidate=? AND verification=? AND status=?', work,
             obligation.candidate, obligation.verification, 'fail')
-            .map(row => ({ ...row, data: parse(row.data) }))
+            .map(row => ({ ...row, data: JSON.parse(row.data) }))
             .filter(row => hash(row.data.check) === obligation.checkBinding && hash(row.data.expectations) === hash(obligation.expectations));
         if (!receipts.length)
             throw new Error('Actual failed predicate receipt unavailable');
@@ -8332,18 +8340,18 @@ export class ChangeCore {
                 return receipt.data.boundVersions;
             // Legacy rows are recovered through their unique accepted verification/plan/J chain.
             const verification = this.version(obligation.verification);
-            const plans = this.s.all('SELECT * FROM change_versions WHERE work=? AND kind=?', work, 'plan').map(row => ({ ...row, data: parse(row.data) }))
+            const plans = this.s.all('SELECT * FROM change_versions WHERE work=? AND kind=?', work, 'plan').map(row => ({ ...row, data: JSON.parse(row.data) }))
                 .filter(row => hash(row.data.plan.verification) === hash(verification.data.verification));
             if (plans.length !== 1)
                 throw new Error('Legacy failed check has ambiguous accepted plan; re-establish exact baseline');
             const plan = plans[0], launch = this.s.one('SELECT * FROM role_launches WHERE id=? AND work=?', plan.data.decisionLaunch, work);
-            if (!launch || launch.role !== 'adjudicator' || launch.status !== 'COMPLETE' || parse(launch.data).stage !== 'planning-adjudication')
+            if (!launch || launch.role !== 'adjudicator' || launch.status !== 'COMPLETE' || JSON.parse(launch.data).stage !== 'planning-adjudication')
                 throw new Error('Legacy failed check lacks accepted planning producer');
-            const requirements = this.s.all('SELECT * FROM change_versions WHERE work=? AND kind=?', work, 'requirements').filter(row => parse(row.data).decisionLaunch === launch.id);
+            const requirements = this.s.all('SELECT * FROM change_versions WHERE work=? AND kind=?', work, 'requirements').filter(row => JSON.parse(row.data).decisionLaunch === launch.id);
             if (requirements.length !== 1)
                 throw new Error('Legacy failed check requirements are ambiguous');
             return {
-                ...parse(launch.data).inputVersions, candidate: obligation.candidate, plan: plan.id, verification: verification.id,
+                ...JSON.parse(launch.data).inputVersions, candidate: obligation.candidate, plan: plan.id, verification: verification.id,
                 requirements: requirements[0].id
             };
         };
@@ -8398,7 +8406,7 @@ export class ChangeCore {
             else {
                 const input = this.h.sourceImpacts(work).find(input => input.input_id === proposal.ownerInputId);
                 const source = input && this.s.one('SELECT * FROM sources WHERE id=?', input.source);
-                const origin = source && parse(source.origin);
+                const origin = source && JSON.parse(source.origin);
                 if (!input || origin?.kind !== 'owner-conversation-input' || input.data.effectHold ||
                     input.data.decision?.impact !== 'scope-change' || !plan.requirements.some(requirement => requirement.source === input.source))
                     throw new Error('Requirement amendment needs actual independently accounted owner scope-change input');
@@ -8494,7 +8502,7 @@ export class ChangeCore {
     }) {
         const r = this.row(work),
             current = this.version(r.candidate),
-            profile = parse(this.s.one('SELECT profile FROM projects WHERE id=?', this.work(work).project).profile);
+            profile = JSON.parse(this.s.one('SELECT profile FROM projects WHERE id=?', this.work(work).project).profile);
         const proofs: any[] = [];
         const witnesses: Array<{ amendment: ReturnType<ChangeCore['acceptedAmendments']>[number]; probe: ReturnType<ChangeCore['version']>; healthySource: string; adverseSource: string }> = [];
         for (const { amendment, pendingResolution } of this.amendmentCheckTargets(work)) {
@@ -8602,8 +8610,8 @@ export class ChangeCore {
             if (!this.checksCurrent(work) || requiredReviews.some((position: any) => {
                 const review = this.s.one('SELECT * FROM role_launches WHERE id=?', r.data.selection?.[position.key]);
                 return !review || review.status !== 'COMPLETE' || review.role !== 'reviewer' ||
-                    !this.sameNonCandidateBindings(work, parse(review.data).inputVersions) ||
-                    parse(review.data).inputVersions.candidate !== r.candidate;
+                    !this.sameNonCandidateBindings(work, JSON.parse(review.data).inputVersions) ||
+                    JSON.parse(review.data).inputVersions.candidate !== r.candidate;
             }))
                 throw new Error('Amendment resolution requires all fresh non-author review and current checks');
             updates.push({
@@ -8627,7 +8635,7 @@ export class ChangeCore {
                 const refresh = row.data.criteriaRefresh;
                 if (!refresh || refresh.toContractsVersion !== row.data.contractsVersion) return;
                 const current = this.version(refresh.toContractsVersion), previous = this.version(refresh.fromContractsVersion);
-                const source = this.s.one('SELECT * FROM sources WHERE id=?', refresh.sourceId), origin = source && parse(source.origin);
+                const source = this.s.one('SELECT * FROM sources WHERE id=?', refresh.sourceId), origin = source && JSON.parse(source.origin);
                 const recorded = origin?.priorPlanningFailure, owner = this.work(work);
                 if (current.work !== work || previous.work !== work || current.kind !== 'contracts' || previous.kind !== 'contracts' ||
                     current.predecessor !== previous.id || current.data.refreshSource !== source?.id ||
@@ -8667,10 +8675,12 @@ export class ChangeCore {
         const launch = newest(), owner = this.work(work);
         if (!launch || launch.role !== 'planner' || launch.status !== 'UNUSABLE' || launch.epoch !== failure.epoch || owner.generation !== failure.generation)
             return;
-        const run = this.s.one('SELECT * FROM runs WHERE id=?', launch.run), ld = parse(launch.data), rd = run && parse(run.data);
-        const selected = this.historicalSelectedOutputs(launch.id), output = selected.length === 1 ? selected[0] : undefined, md = output && parse(output.data);
+        const run = this.s.one('SELECT * FROM runs WHERE id=?', launch.run), ld = JSON.parse(launch.data), rd = run && JSON.parse(run.data);
+        const selected = this.historicalSelectedOutputs(launch.id),
+            output = selected.length === 1 ? selected[0] : undefined,
+            md = output && JSON.parse(output.data);
         const diagnostic = this.s.one('SELECT * FROM obligations WHERE work=? AND id=?', work, `diagnostic-${launch.id}`),
-            duty = diagnostic && parse(diagnostic.data);
+            duty = diagnostic && JSON.parse(diagnostic.data);
         if (!run || run.work !== work || run.epoch !== launch.epoch || run.generation !== failure.generation || run.phase !== 'SETTLED' ||
             run.reservation !== 'consumed' ||
             ld.stage !== 'planning' || rd.kind !== 'governed-role' || rd.role !== 'planner' || rd.launchId !== launch.id ||
@@ -8801,16 +8811,17 @@ export class ChangeCore {
             if (planningProfile.supported && a.inputScope?.version === 1 && a.inputScope.workId === work &&
                 a.inputScope.outputId === a.output && a.inputScope.launchId === a.launchId && a.inputScope.role === 'planner' &&
                 a.inputScope.stage === 'planning') {
-                const output = this.s.one('SELECT * FROM role_outputs WHERE id=?', a.output), metadata = output && parse(output.data);
+                const output = this.s.one('SELECT * FROM role_outputs WHERE id=?', a.output), metadata = output && JSON.parse(output.data);
                 const selectedEntryId = 'execution' in a ? (a.execution as RoleExecution).selectedFinalEntryId : metadata?.nativeEntryId;
                 if (!output || output.launch !== a.launchId || output.status !== 'usable' || typeof output.raw !== 'string' ||
                     hash(parseCapturedRoleOutput(output.raw, 'planner',
-                        parse(this.s.one('SELECT data FROM role_launches WHERE id=?', a.launchId).data)).value) !== hash(a.protocol) ||
+                        JSON.parse(this.s.one('SELECT data FROM role_launches WHERE id=?', a.launchId).data)).value) !== hash(a.protocol) ||
                     !metadata?.protocol || hash(metadata.protocol) !== hash(a.protocol) ||
                     hash(this.inputScopeReceipt(work, a.launchId, a.output, 'planner', 'planning', selectedEntryId)) !== hash(a.inputScope))
                     throw Error('Selected planner record changed before independent challenge');
                 const outputHash = this.planningOutputHash(output), scopeHash = hash(a.inputScope);
-                const originalRun = this.s.one('SELECT * FROM runs WHERE id=?', a.runId), sourceHash = originalRun && parse(originalRun.data).sourceInputHash;
+                const originalRun = this.s.one('SELECT * FROM runs WHERE id=?', a.runId),
+                    sourceHash = originalRun && JSON.parse(originalRun.data).sourceInputHash;
                 const pendingChecks = () => this.pending(work).filter(item => item.kind === 'check');
                 const premises = () => hash({
                     launch: this.s.one('SELECT * FROM role_launches WHERE id=?', a.launchId),
@@ -8823,7 +8834,7 @@ export class ChangeCore {
                 assertPlanner = () => {
                     const current = this.s.one('SELECT * FROM role_outputs WHERE id=?', a.output),
                         run = this.s.one('SELECT * FROM runs WHERE id=?', a.runId),
-                        data = run && parse(run.data);
+                        data = run && JSON.parse(run.data);
                     if (premises() !== premisesHash || !current || this.planningOutputHash(current) !== outputHash || !run || !data ||
                         data.kind !== 'governed-role' || data.role !== 'planner' ||
                         data.launchId !== a.launchId || data.sourceInputHash !== sourceHash ||
@@ -8897,7 +8908,7 @@ export class ChangeCore {
                 hash(originalJudge.context.occurrences.map((o: any) => o.id)) !== hash(references.occurrenceIds) ||
                 references.occurrenceIds.some(id => {
                     const occurrence = this.s.one('SELECT * FROM finding_occurrences WHERE id=? AND work=?', id, work);
-                    return !occurrence || parse(occurrence.data).launchId === j.launchId;
+                    return !occurrence || JSON.parse(occurrence.data).launchId === j.launchId;
                 })) throw Error('Independent planning accounting lost its original supplied subjects');
             const assertAccountingCurrent = () => {
                 assertPrefix(); j.assertInputCurrent(); originalJudge.assertCurrent();
@@ -9039,7 +9050,7 @@ export class ChangeCore {
                 const verificationProfile = Object.hasOwn(accepted.verification, 'strategies')
                     ? { version: 1, kind: 'finite-mixed', strategyDigest: hash(accepted.verification.strategies), decisionLaunch: j.launchId }
                     : undefined;
-                const carryProfile = planningDecisionCarry('adjudicator', parse(this.s.one('SELECT data FROM role_launches WHERE id=?', j.launchId).data));
+                const carryProfile = planningDecisionCarry('adjudicator', JSON.parse(this.s.one('SELECT data FROM role_launches WHERE id=?', j.launchId).data));
                 const scopeTransition = scopeReplan && scopeAmendments ? {
                     profile: scopeReplan.profile, originalPlan: scopeReplan.priorPlan,
                     adjudicatorOutput: j.output, amendments: scopeAmendments.map(({ decision, failure }) => ({ decision, originalDuty: failure.row }))
@@ -9106,7 +9117,7 @@ export class ChangeCore {
     private matchesVerificationGapFinding(protocol: RoleResult, occurrence: { ordinal: number; data: string }, launchId: string, requirementId: string) {
         const finding = protocol.findings?.[occurrence.ordinal];
         if (finding?.requirementId !== requirementId || finding.severity !== 'blocking' || finding.repair !== 'substantive') return false;
-        const origin = parse(occurrence.data);
+        const origin = JSON.parse(occurrence.data);
         return origin.launchId === launchId && origin.role === 'reviewer' && hash(origin.finding) === hash(finding);
     }
     private selectedVerificationGap(work: string) {
@@ -9162,7 +9173,7 @@ export class ChangeCore {
             if (hash(context.originalPlan) !== plan.hash || jsonByteLength(context) > 128 * 1024) return;
             const original = this.s.one('SELECT t.data FROM role_outputs o JOIN role_launches l ON l.id=o.launch JOIN runs t ON t.id=l.run WHERE o.id=?',
                 selected.outputId);
-            const history = original && parse(original.data).historyRef;
+            const history = original && JSON.parse(original.data).historyRef;
             const historyIdentity = this.materialHistoryIdentity(history);
             if (!historyIdentity) return;
             const operands = (gap: ReturnType<ChangeCore['selectedVerificationGap']>, identity: string | null) =>
@@ -9216,7 +9227,7 @@ export class ChangeCore {
             const id = randomUUID(),
                 target = path.join(this.h.options.installationHome, 'inputs', id),
                 project = this.s.one('SELECT profile FROM projects WHERE id=?', this.work(work).project);
-            const receipt = await freeze(author.staging, target, parse(project.profile), this.operations.get(work)!.handle.abort.signal);
+            const receipt = await freeze(author.staging, target, JSON.parse(project.profile), this.operations.get(work)!.handle.abort.signal);
             this.guard(work);
             const before = r.candidate ? this.version(r.candidate) : this.version(r.base);
             // Mounts are not the only protection: compare the version the author
@@ -9263,7 +9274,7 @@ export class ChangeCore {
         }
     }
     private pending(work: string) {
-        return this.s.all('SELECT * FROM obligations WHERE work=?', work).filter(o => parse(o.data).state !== 'resolved').map(o => ({ id: o.id, ...parse(o.data) }));
+        return this.s.all('SELECT * FROM obligations WHERE work=?', work).filter(o => JSON.parse(o.data).state !== 'resolved').map(o => ({ id: o.id, ...JSON.parse(o.data) }));
     }
     private checkBoundVersions(row: ReturnType<ChangeCore['row']>, candidate: string) {
         return {
@@ -9277,7 +9288,7 @@ export class ChangeCore {
         if (r.plan) {
             const plan = this.version(r.plan),
                 judge = plan.data.decisionLaunch && this.s.one('SELECT data FROM role_launches WHERE id=? AND work=?', plan.data.decisionLaunch, r.work);
-            const profile = judge && readPlanningVerificationProfile('adjudicator', parse(judge.data));
+            const profile = judge && readPlanningVerificationProfile('adjudicator', JSON.parse(judge.data));
             if (profile && profile.version >= 4 && this.expectations(candidateId, check) === null)
                 throw new CheckExpectationInputError(purpose === 'baseline' ? 'base' : 'candidate');
         }
@@ -9316,7 +9327,7 @@ export class ChangeCore {
             lease = await this.h.acquireCapacity({ workId: work, runId: a.runId, epoch: this.work(work).epoch, kind: 'check', signal: handle.abort.signal });
             this.h.entry(a.runId);
             const project = this.s.one('SELECT profile FROM projects WHERE id=?', this.work(work).project);
-            await materialize(candidate.artifact, staging, parse(project.profile), { hash: candidate.hash, manifest: candidate.data.manifest },
+            await materialize(candidate.artifact, staging, JSON.parse(project.profile), { hash: candidate.hash, manifest: candidate.data.manifest },
                 handle.abort.signal);
             const descriptor = caseDescriptor(check, candidate, boundVersions, a.runId);
             const assertionRoster = JSON.stringify(buildAssertionRoster(check, descriptor)) + '\n';
@@ -9461,7 +9472,7 @@ export class ChangeCore {
         const launch = this.s.one('SELECT * FROM role_launches WHERE id=? AND work=?', locator.launchId, work);
         const output = launch && this.s.one("SELECT * FROM role_outputs WHERE id=? AND launch=? AND status='usable'", locator.output, launch.id);
         const run = launch && this.s.one('SELECT * FROM runs WHERE id=? AND work=?', launch.run, work);
-        const metadata = launch && parse(launch.data), producer = run && parse(run.data);
+        const metadata = launch && JSON.parse(launch.data), producer = run && JSON.parse(run.data);
         const binding = hash({ versions: this.checkBoundVersions(r, r.candidate), check, healthy });
         if (launch?.role !== 'reviewer' || launch.status !== 'COMPLETE' ||
             metadata.stage !== 'consumer-control-proposal' || metadata.consumerControlProposal?.binding !== binding ||
@@ -9473,7 +9484,7 @@ export class ChangeCore {
             producer?.kind !== 'governed-role' || producer.role !== 'reviewer' || producer.launchId !== launch.id || producer.cleanup !== 'removed' ||
             !output || hash(output.raw) !== locator.rawHash)
             throw new Error('Independent consumer replacement no longer matches its original inputs and output');
-        const collected = parse(output.data);
+        const collected = JSON.parse(output.data);
         if (collected.terminal !== 'complete' || collected.rawFinalTruncated !== false || collected.omittedFindingCount !== 0 ||
             !collected.nativeEntryId || !producer.nativeSessionId || !producer.nativeCheckpoint ||
             metadata.nativeSessionId !== producer.nativeSessionId || !producer.historyRef ||
@@ -9576,7 +9587,7 @@ export class ChangeCore {
             difference.dependencyLinks || hash(difference.directories.before) !== hash(difference.directories.after))
             throw new Error('Required consumer control changed outside the accepted replacement');
         const report = this.completeBoundCheckReport(check, version, this.checkBoundVersions(r, version.id), adverse, 'consumer-control');
-        if (hash(parse(original.run.data).runtimeProfile) !== hash(parse(report.run.data).runtimeProfile))
+        if (hash(JSON.parse(original.run.data).runtimeProfile) !== hash(JSON.parse(report.run.data).runtimeProfile))
             throw new Error('Required consumer control used a different runtime');
         if (adverse.status !== (report.failedAssertions.length || report.mismatchedCases.length ? 'fail' : 'pass'))
             throw new Error('Required consumer control verdict differs from its report');
@@ -9602,7 +9613,7 @@ export class ChangeCore {
         proposal?: { locator: { launchId: string; output: string; rawHash: string; healthyReceipt: string }; replacement: string; assertCurrent: () => void }) {
         const r = this.row(work), candidate = this.version(r.candidate), base = this.version(r.base);
         const control = check.consumerControl!, staging = path.join(this.h.options.installationHome, 'inputs', randomUUID());
-        const profile = parse(this.s.one('SELECT profile FROM projects WHERE id=?', this.work(work).project).profile);
+        const profile = JSON.parse(this.s.one('SELECT profile FROM projects WHERE id=?', this.work(work).project).profile);
         const signal = this.operations.get(work)!.handle.abort.signal;
         const original = candidate.data.manifest.files.find((file: { path: string }) => file.path === control.path);
         let bytes: Buffer;
@@ -9837,14 +9848,14 @@ export class ChangeCore {
     private selectedCheck(work: string, candidate: string, verification: string, check: any) {
         return this.s.all('SELECT * FROM check_runs WHERE work=? AND candidate=? AND verification=? AND check_id=? ORDER BY rowid DESC', work,
             candidate, verification, check.id)
-            .find(row => hash(parse(row.data).check) === hash(check));
+            .find(row => hash(JSON.parse(row.data).check) === hash(check));
     }
     private settledCheckSource(check: CheckSpec, candidate: { id: string; hash: string }, bound: { verification: string }, row: { data: string },
         run: { phase: string; reservation: string; data: string } | undefined,
         purpose: 'required' | 'fixture-amendment-negative' | 'consumer-control' = 'required') {
         if (!run || run.phase !== 'SETTLED' || run.reservation !== 'consumed')
             throw Error('Original check execution is not settled');
-        const data = parse(row.data), producer = parse(run.data);
+        const data = JSON.parse(row.data), producer = JSON.parse(run.data);
         if (data.purpose !== purpose || data.cleanup !== 'removed' || producer.cleanup !== 'removed' ||
             producer.kind !== 'governed-check' || producer.role !== null || !producer.runtimeProfile ||
             data.inputHash !== hash({ candidate: candidate.hash, verification: bound.verification, check, runtime: producer.runtimeProfile }) ||
@@ -9893,7 +9904,7 @@ export class ChangeCore {
             if (row.status !== (failedAssertions.length || mismatchedCases.length ? 'fail' : 'pass')) return;
             return {
                 id: row.id, run: row.run, status: row.status, source: hash([row, run]),
-                runtime: hash(parse(run.data).runtimeProfile), failedAssertions: failedAssertions.sort(), mismatchedCases: mismatchedCases.sort()
+                runtime: hash(JSON.parse(run.data).runtimeProfile), failedAssertions: failedAssertions.sort(), mismatchedCases: mismatchedCases.sort()
             };
         } catch {
             return undefined;
@@ -9965,7 +9976,7 @@ export class ChangeCore {
             if (row.phase === 'BASE_CAPTURED' && (row.plan !== null || row.verification !== null)) return;
             if ((row.plan === null) !== (row.verification === null)) return;
             if (row.plan && row.verification) this.strategies(work);
-            if (this.workflowCriteriaHold(work) || ownerRootActivation(parse(this.work(work).data))?.state === 'PENDING') return;
+            if (this.workflowCriteriaHold(work) || ownerRootActivation(JSON.parse(this.work(work).data))?.state === 'PENDING') return;
             if (this.inspectContinuationAllowance(work, { stage: 'plan', roles: changeStageRoles('plan') })) return;
             const value = evidence();
             return value && {
@@ -10001,7 +10012,7 @@ export class ChangeCore {
         let unavailable = 0;
         for (const item of pending) {
             try {
-                entries.push(this.readFailedCheck(work, this.failedPredicate(work, { ...parse(item.data), id: item.id }), includeCaseValues));
+                entries.push(this.readFailedCheck(work, this.failedPredicate(work, { ...JSON.parse(item.data), id: item.id }), includeCaseValues));
             } catch { unavailable++; }
         }
         const bounded = resultEntries(entries, 16, 8192);
@@ -10053,11 +10064,12 @@ export class ChangeCore {
             const previous = read(before), current = read(selected);
             if (!previous || !current || previous.inputHash !== current.inputHash) return false;
             if (status === 'unavailable') {
-                const repair = parse(launch.data);
+                const repair = JSON.parse(launch.data);
                 const run = this.s.one('SELECT * FROM runs WHERE id=? AND work=?', launch.run, work);
                 const recovery = repair.checkOutputRecovery;
                 if (repair.cleanup !== 'removed' || run?.phase !== 'SETTLED' || run.reservation !== 'consumed' ||
-                    parse(run.data).cleanup !== 'removed' || Object.entries(previous.bindings).some(([key, value]) => repair.inputVersions?.[key] !== value) ||
+                    JSON.parse(run.data).cleanup !== 'removed' ||
+                    Object.entries(previous.bindings).some(([key, value]) => repair.inputVersions?.[key] !== value) ||
                     recovery?.kind !== 'check-output-contract' || !recovery.failures?.some((failure: any) =>
                         failure.receiptId === previous.receipt.id && failure.runId === previous.receipt.run &&
                         failure.checkBinding === hash(check) && failure.candidateVersion === before.id &&
@@ -10135,7 +10147,7 @@ export class ChangeCore {
     }
     private checkReceiptPassed(row: any, check: any, candidate: () => ReturnType<ChangeCore['version']>): boolean {
         if (!row || row.status !== 'pass') return false;
-        const data = parse(row.data);
+        const data = JSON.parse(row.data);
         try {
             const descriptor = caseDescriptor(check, candidate(), data.boundVersions, row.run);
             const comparison = compareCases(check, descriptor, data.parsed?.value ?? null);
@@ -10169,7 +10181,7 @@ export class ChangeCore {
             occurrences = pending.map(o => this.s.one('SELECT * FROM finding_occurrences WHERE id=?', o.id));
         if (!occurrences.length)
             return null;
-        const rawPatches = occurrences.map(o => parse(o.data).finding?.mechanicalPatch);
+        const rawPatches = occurrences.map(o => JSON.parse(o.data).finding?.mechanicalPatch);
         if (rawPatches.some(p => !p))
             return null;
         const patches = [...new Map(rawPatches.map(p => [hash(p), p])).values()];
@@ -10183,7 +10195,7 @@ export class ChangeCore {
             target = path.join(this.h.options.installationHome, 'inputs', randomUUID());
         let frozen: string | undefined, proposal: Awaited<ReturnType<ChangeCore['nitProposal']>> = null;
         try {
-            await materialize(before.artifact, target, parse(project.profile), { hash: before.hash, manifest: before.data.manifest });
+            await materialize(before.artifact, target, JSON.parse(project.profile), { hash: before.hash, manifest: before.data.manifest });
             for (const patch of patches) {
                 if (!/\.(md|txt|json)$/.test(patch.path))
                     return null;
@@ -10199,7 +10211,7 @@ export class ChangeCore {
                 await fs.writeFile(file, text.replace(patch.oldText, () => patch.newText));
             }
             frozen = path.join(this.h.options.installationHome, 'inputs', randomUUID());
-            proposal = await this.nitProposal(r, before, target, frozen, parse(project.profile), pending.map(o => o.id), patches);
+            proposal = await this.nitProposal(r, before, target, frozen, JSON.parse(project.profile), pending.map(o => o.id), patches);
             return proposal;
         }
         finally {
@@ -10386,7 +10398,7 @@ export class ChangeCore {
             const row = this.s.one('SELECT data FROM finding_occurrences WHERE id=?', obligation.occurrence);
             if (!row)
                 return false;
-            const actual = parse(row.data);
+            const actual = JSON.parse(row.data);
             if (actual.finding?.requirementId !== 'publication-intent')
                 return false;
             launchId = actual.launchId;
@@ -10394,23 +10406,23 @@ export class ChangeCore {
         else if (obligation.kind !== 'diagnostic')
             return false;
         const l = launchId ? this.s.one('SELECT * FROM role_launches WHERE id=?', launchId) : null;
-        if (!l || parse(l.data).stage !== 'publication-payload-fit' || parse(l.data).operationId !== operationId)
+        if (!l || JSON.parse(l.data).stage !== 'publication-payload-fit' || JSON.parse(l.data).operationId !== operationId)
             return false;
         const run = this.s.one('SELECT * FROM runs WHERE id=?', l.run);
-        const data = parse(run.data);
+        const data = JSON.parse(run.data);
         return ['SETTLED', 'INTERRUPTED'].includes(run.phase) && (!data.modelDispatchAttempted || !!data.historyRef) &&
             (!data.publicationHistoryRecovery || ['actual-native-entries-collected', 'observed-no-model-dispatch-before-interruption'].includes(data.publicationHistoryRecovery));
     }
     /** Private action-bound tentative construction, never dispatch evidence or a caller ignore list. */
     async tentativePublicationEvidence(operationId: string): Promise<CurrentEvidence> {
-        const op = this.s.one('SELECT * FROM effect_operations WHERE id=?', operationId), data = op ? parse(op.data) : null;
+        const op = this.s.one('SELECT * FROM effect_operations WHERE id=?', operationId), data = op ? JSON.parse(op.data) : null;
         if (!op || data.kind !== 'publication' || data.action.kind !== 'create-comment' || data.action.purpose !== 'reviewed-summary' ||
             !data.procedureBaseline)
             throw Error('Retained normal reviewed-summary baseline required for tentative payload recovery');
         const baseline = data.procedureBaseline;
         for (const l of this.s.all("SELECT * FROM role_launches WHERE work=? AND json_extract(data,'$.stage')='publication-payload-fit' AND json_extract(data,'$.operationId')=?",
             op.work, operationId)) {
-            const r = this.s.one('SELECT data FROM runs WHERE id=?', l.run), rd = parse(r.data);
+            const r = this.s.one('SELECT data FROM runs WHERE id=?', l.run), rd = JSON.parse(r.data);
             if (rd.modelDispatchAttempted && !rd.historyRef)
                 throw Error('Required publication judgment history missing');
             if (rd.historyRef && rd.publicationHistoryRecovery !== 'observed-no-model-dispatch-before-interruption')
@@ -10518,7 +10530,7 @@ export class ChangeCore {
             throw new Error('Derived candidate lacks actual owned effect operation');
         const project = this.s.one('SELECT profile FROM projects WHERE id=?', this.work(input.workId).project),
             target = path.join(this.h.options.installationHome, 'inputs', randomUUID());
-        const receipt = await freeze(input.artifact, target, parse(project.profile), controls?.signal);
+        const receipt = await freeze(input.artifact, target, JSON.parse(project.profile), controls?.signal);
         if (!matchesRetained(receipt, { hash: input.digest, manifest: input.manifest }) || !sameEffectiveCapture(receipt.manifest, input.manifest))
             throw new Error('Derived materialization bytes/manifest differ');
         try {
@@ -10577,7 +10589,7 @@ export class ChangeCore {
                 return this.blocked(work, 'Independent concrete nit authorization required', 'Inspect the retained nit history before continuing',
                     this.voidNitContinuation(work, r) ?? null);
             const authorization = this.s.one('SELECT * FROM role_launches WHERE id=?', nit.authorization),
-                authorizedInput = authorization ? parse(authorization.data).inputVersions : null;
+                authorizedInput = authorization ? JSON.parse(authorization.data).inputVersions : null;
             if (!authorization || authorization.role !== 'adjudicator' || authorization.status !== 'COMPLETE' ||
                 !this.sameNonCandidateBindings(work, authorizedInput) || authorizedInput.candidate !== nit.beforeCandidate)
                 return voidNit('Nit authorization is stale for selected requirements/plan/verification/source');
@@ -10589,7 +10601,8 @@ export class ChangeCore {
                 return voidNit('Nit authorization before-candidate no longer current');
             const before = this.version(nit.beforeCandidate);
             verified = path.join(this.h.options.installationHome, 'inputs', randomUUID());
-            const actual = await freeze(nit.artifact, verified, parse(this.s.one('SELECT profile FROM projects WHERE id=?', this.work(work).project).profile));
+            const actual = await freeze(nit.artifact, verified,
+                JSON.parse(this.s.one('SELECT profile FROM projects WHERE id=?', this.work(work).project).profile));
             // A legacy authorization binds directory order in its own delta.
             // Validate those original operands, then compare the fresh capture.
             if (hash(effective(nit.manifest)) !== nit.afterDigest || hash(delta(before.data.manifest, nit.manifest)) !== nit.deltaHash ||
@@ -10845,8 +10858,8 @@ export class ChangeCore {
         return nativeHistoryIdentity(history);
     }
     private materialAccountingSnapshot(launch: any) {
-        const { materialAccounting, ...data } = parse(launch.data), run = this.s.one('SELECT * FROM runs WHERE id=?', launch.run);
-        const historyIdentity = this.materialHistoryIdentity(parse(run?.data).historyRef);
+        const { materialAccounting, ...data } = JSON.parse(launch.data), run = this.s.one('SELECT * FROM runs WHERE id=?', launch.run);
+        const historyIdentity = this.materialHistoryIdentity(JSON.parse(run?.data).historyRef);
         return {
             historyIdentity,
             producerDigest: hash([{ ...launch, data }, run, ...(data.rawAssessmentReceipt ? [this.rawAssessmentReceiptCurrent(launch)] : [])]),
@@ -10856,8 +10869,8 @@ export class ChangeCore {
     }
     private materialAccountingVersion(launch: any) {
         const selected = this.historicalSelectedOutputs(launch.id);
-        if (selected.some(output => parse(output.data).nativeSource?.kind === 'claude-sdk-tool-submission/v1')) return 11;
-        return selected.some(output => parse(output.data).nativeSource?.kind === 'claude-sdk-assistant-json/v1') ? 6 : 10;
+        if (selected.some(output => JSON.parse(output.data).nativeSource?.kind === 'claude-sdk-tool-submission/v1')) return 11;
+        return selected.some(output => JSON.parse(output.data).nativeSource?.kind === 'claude-sdk-assistant-json/v1') ? 6 : 10;
     }
     private hasMalformedSelectedRoleMetadata(launchId: string): boolean {
         return Boolean(this.s.one(`SELECT 1 FROM role_outputs WHERE launch=? AND status IN ('usable','unusable')
@@ -10878,7 +10891,7 @@ export class ChangeCore {
     private materialAccountingCandidates(work: string) {
         return this.materialAccountingProducers(work).filter(launch => {
             if (this.hasMalformedSelectedRoleMetadata(launch.id)) return true;
-            const receipt = parse(launch.data).materialAccounting, current = this.materialAccountingSnapshot(launch);
+            const receipt = JSON.parse(launch.data).materialAccounting, current = this.materialAccountingSnapshot(launch);
             return receipt?.version !== this.materialAccountingVersion(launch) || current.historyIdentity === null ||
                 receipt.historyIdentity !== current.historyIdentity ||
                 receipt.producerDigest !== current.producerDigest || receipt.claimsDigest !== current.claimsDigest;
@@ -10892,9 +10905,9 @@ export class ChangeCore {
      * Availability is not paid admission, parser completeness or a verdict. */
     async rawAssessmentMaterial(work: string, holdId: string) {
         const refuse = (): never => { throw Error('RAW_ASSESSMENT_SOURCE_UNAVAILABLE: restore the exact bounded original source and claim records'); };
-        const hold = this.s.one('SELECT * FROM obligations WHERE id=? AND work=?', holdId, work), duty = parse(hold?.data);
+        const hold = this.s.one('SELECT * FROM obligations WHERE id=? AND work=?', holdId, work), duty = JSON.parse(hold?.data);
         const launch = this.s.one('SELECT * FROM role_launches WHERE id=? AND work=?', duty.launchId ?? '', work);
-        const run = launch && this.s.one('SELECT * FROM runs WHERE id=?', launch.run), ld = parse(launch?.data), rd = parse(run?.data);
+        const run = launch && this.s.one('SELECT * FROM runs WHERE id=?', launch.run), ld = JSON.parse(launch?.data), rd = JSON.parse(run?.data);
         if (!hold || duty.kind !== 'raw-findings-incomplete' || !launch || holdId !== `raw-incomplete-${launch.id}-native-material` ||
             duty.extractionIssueCount !== 1 || !Array.isArray(duty.extractionIssues) || duty.extractionIssues.length !== 1 ||
             !run || run.work !== work || run.epoch !== launch.epoch || run.phase !== 'SETTLED' || run.reservation !== 'consumed' ||
@@ -10903,15 +10916,15 @@ export class ChangeCore {
             !rd.historyRef || ld.historyRef !== rd.historyRef || !rd.nativeSessionId || ld.nativeSessionId !== rd.nativeSessionId) refuse();
         const outputs = () => this.s.all('SELECT * FROM role_outputs WHERE launch=? ORDER BY rowid', launch.id);
         const original = outputs(), selected = original.filter(row => ['usable', 'unusable'].includes(row.status));
-        const primary = selected[0], metadata = parse(primary?.data);
-        const projected = original.filter(row => row.status === 'accounted-intermediate' && parse(row.data).nativeTextProjection);
+        const primary = selected[0], metadata = JSON.parse(primary?.data);
+        const projected = original.filter(row => row.status === 'accounted-intermediate' && JSON.parse(row.data).nativeTextProjection);
         if (selected.length !== 1 || primary.status !== 'unusable' || metadata.nativeSource?.kind !== 'claude-sdk-assistant-json/v1' ||
             metadata.protocol !== null || metadata.terminal !== 'complete' || metadata.rawFinalTruncated !== false || metadata.omittedFindingCount !== 0 ||
             typeof primary.raw !== 'string' || !primary.raw || Buffer.byteLength(primary.raw) > 128 * 1024 ||
             Buffer.from(primary.raw).toString('utf8') !== primary.raw ||
             projected.length !== 1 || original.length !== 2 || metadata.historyRef !== rd.historyRef) refuse();
         const projection = projected[0]!, origin = this.corroboratedNativeMaterialOrigin(work, projection, launch, true);
-        if (!origin.projection || duty.extractionIssues[0]?.entryId !== parse(projection.data).nativeEntryId) refuse();
+        if (!origin.projection || duty.extractionIssues[0]?.entryId !== JSON.parse(projection.data).nativeEntryId) refuse();
         const literalRead = nativeTextFindingProjection(primary.raw, launch.role);
         if (!literalRead?.region?.innerLiteralComplete || hash(origin.claims) !== hash(literalRead.read.claims)) refuse();
         const occurrences = () => this.s.all('SELECT f.* FROM finding_occurrences f JOIN role_outputs o ON o.id=f.output WHERE o.launch=? ORDER BY o.rowid,f.ordinal',
@@ -10920,7 +10933,8 @@ export class ChangeCore {
         const synthetic = primaryClaims.filter(row => {
             try { return this.collectorDiagnosis(work, row.id).output.id === primary.id; } catch { return false; }
         });
-        if (synthetic.length !== 1 || known.some(row => row.work !== work || parse(row.data).launchId !== launch.id || parse(row.data).role !== launch.role))
+        if (synthetic.length !== 1 || known.some(row => row.work !== work || JSON.parse(row.data).launchId !== launch.id ||
+            JSON.parse(row.data).role !== launch.role))
             refuse();
         const diagnosis = this.collectorDiagnosis(work, synthetic[0]!.id);
         const literal = known.filter(row => row.output === projection.id);
@@ -10946,16 +10960,16 @@ export class ChangeCore {
             version: 1 as const, workId: work, holdId, launchId: launch.id, primaryOutputId: primary.id, projectionOutputId: projection.id,
             diagnosisOccurrenceId: synthetic[0]!.id, originalMaterialOccurrenceIds: diagnosis.material.map(row => row.id),
             projectedOccurrenceIds: literal.map(row => row.id), originOccurrenceIds: known.map(row => row.id),
-            occurrences: known.map(row => ({ ...row, data: parse(row.data) })), raw: primary.raw, rawSha256: hash(primary.raw),
+            occurrences: known.map(row => ({ ...row, data: JSON.parse(row.data) })), raw: primary.raw, rawSha256: hash(primary.raw),
             source: metadata.nativeSource, partialTextProjection: origin.projection, sourceFence: before, assertCurrent
         };
     }
     /** Stable source projection: only these derived fields may change on assessment. */
     private rawAssessmentEvidence(launch: any) {
-        const { materialAccounting, rawAssessmentReceipt, ...data } = parse(launch.data);
-        const run = this.s.one('SELECT * FROM runs WHERE id=?', launch.run), rd = parse(run?.data);
+        const { materialAccounting, rawAssessmentReceipt, ...data } = JSON.parse(launch.data);
+        const run = this.s.one('SELECT * FROM runs WHERE id=?', launch.run), rd = JSON.parse(run?.data);
         const hold = this.s.one('SELECT * FROM obligations WHERE id=? AND work=?', `raw-incomplete-${launch.id}-native-material`, launch.work);
-        const { state, method, semanticAssessment, ...duty } = parse(hold?.data);
+        const { state, method, semanticAssessment, ...duty } = JSON.parse(hold?.data);
         return {
             version: 1, rows: hash([{ ...launch, data }, run, hold && { ...hold, data: duty },
             this.s.all('SELECT * FROM role_outputs WHERE launch=? ORDER BY rowid', launch.id),
@@ -10968,16 +10982,16 @@ export class ChangeCore {
         const assessors = this.s.all("SELECT * FROM role_launches WHERE work=? AND (json_extract(data,'$.stage')='raw-assessment' OR json_extract(data,'$.nativeRoleIntent.stage')='raw-assessment' OR json_extract(data,'$.producerDiagnosticInput.stage')='raw-assessment') ORDER BY rowid",
             work).filter(row => row.id !== except);
         for (const row of assessors) {
-            const data = parse(row.data), capture = data.producerDiagnosticInput?.rawAssessment;
+            const data = JSON.parse(row.data), capture = data.producerDiagnosticInput?.rawAssessment;
             if (data.stage !== 'raw-assessment' || !data.rawAssessment || data.rawAssessment.version !== 1 || !capture ||
                 capture.targetOutputId !== data.rawAssessment.targetOutputId || capture.targetHash !== hash(data.rawAssessment))
                 throw Error('Prior raw assessor target correspondence is unavailable');
         }
-        const prior = assessors.filter(row => parse(row.data).rawAssessment.targetOutputId === primary?.id);
+        const prior = assessors.filter(row => JSON.parse(row.data).rawAssessment.targetOutputId === primary?.id);
         for (const row of prior) {
-            const data = parse(row.data),
+            const data = JSON.parse(row.data),
                 run = this.s.one('SELECT * FROM runs WHERE id=?', row.run),
-                rd = parse(run?.data),
+                rd = JSON.parse(run?.data),
                 receipt = data.producerDiagnosticInput;
             if (!['COMPLETE', 'UNUSABLE'].includes(row.status) || !run || run.work !== work || run.phase !== 'SETTLED' || run.reservation !== 'consumed' ||
                 data.cleanup !== 'removed' || rd.cleanup !== 'removed' || this.materialHistoryIdentity(data.historyRef) === null ||
@@ -10985,31 +10999,33 @@ export class ChangeCore {
                 throw Error('Prior raw assessor source is unsettled or unavailable');
         }
         for (const row of prior) {
-            const outputs = this.s.all('SELECT * FROM role_outputs WHERE launch=? ORDER BY rowid', row.id), output = outputs[0], metadata = parse(output?.data);
+            const outputs = this.s.all('SELECT * FROM role_outputs WHERE launch=? ORDER BY rowid', row.id),
+                output = outputs[0],
+                metadata = JSON.parse(output?.data);
             const raw = rawFindings(output?.raw),
                 retained = output && this.s.all('SELECT * FROM finding_occurrences WHERE output=? ORDER BY ordinal', output.id);
             if (outputs.length !== 1 || output.status !== 'usable' || !raw.complete || metadata.rawFinalTruncated !== false ||
                 metadata.omittedFindingCount !== 0 ||
                 hash(metadata.protocol?.findings) !== hash(raw.findings) || retained.length !== raw.findings.length ||
                 raw.findings.some((finding, index) => retained[index]?.ordinal !== index || retained[index]?.work !== work ||
-                    parse(retained[index].data).launchId !== row.id || parse(retained[index].data).role !== 'adjudicator' ||
-                    hash(parse(retained[index].data).finding) !== hash(finding)))
+                    JSON.parse(retained[index].data).launchId !== row.id || JSON.parse(retained[index].data).role !== 'adjudicator' ||
+                    hash(JSON.parse(retained[index].data).finding) !== hash(finding)))
                 throw Error('Prior raw assessor received claims are incomplete or unsupported');
         }
         const launches = [origin.id, ...prior.map(row => row.id)];
         const owned = new Map(this.s.all('SELECT id,launch FROM role_outputs WHERE launch IN (' + launches.map(() => '?').join(',') + ')',
             ...launches).map(row => [row.id, row.launch]));
         const claims = this.s.all('SELECT * FROM finding_occurrences WHERE work=? ORDER BY rowid', work).filter(row => owned.has(row.output));
-        if (claims.some(row => parse(row.data).launchId !== owned.get(row.output))) throw Error('Raw assessor occurrence ownership changed');
+        if (claims.some(row => JSON.parse(row.data).launchId !== owned.get(row.output))) throw Error('Raw assessor occurrence ownership changed');
         const previous = prior.map(row => ({
             row, run: this.s.one('SELECT * FROM runs WHERE id=?', row.run),
             outputs: this.s.all('SELECT * FROM role_outputs WHERE launch=? ORDER BY rowid', row.id),
-            historyIdentity: this.materialHistoryIdentity(parse(row.data).historyRef)
+            historyIdentity: this.materialHistoryIdentity(JSON.parse(row.data).historyRef)
         }));
         return { claims, previous };
     }
     private rawAssessmentCacheSnapshot(origin: any, receipt: any, view: ProducerEvidenceView = 'exact') {
-        const judge = this.s.one('SELECT * FROM role_launches WHERE id=? AND work=?', receipt.judgeLaunchId, origin.work), jd = parse(judge?.data);
+        const judge = this.s.one('SELECT * FROM role_launches WHERE id=? AND work=?', receipt.judgeLaunchId, origin.work), jd = JSON.parse(judge?.data);
         const run = judge && this.s.one('SELECT * FROM runs WHERE id=?', judge.run),
             output = this.s.one('SELECT * FROM role_outputs WHERE id=?', receipt.judgeOutputId);
         const cohort = this.rawAssessmentCohort(origin.work, origin, judge?.id);
@@ -11028,15 +11044,15 @@ export class ChangeCore {
     }
     private rawAssessmentReceiptCurrent(origin: any): boolean {
         try {
-            const receipt = parse(origin.data).rawAssessmentReceipt;
+            const receipt = JSON.parse(origin.data).rawAssessmentReceipt;
             if (!receipt || ![1, 2].includes(receipt.version) || typeof receipt.id !== 'string' ||
                 Object.keys(receipt).sort().join(',') !== 'id,judgeLaunchId,judgeOutputId,judgeSourceFence,snapshot,target,version') return false;
-            const judge = this.s.one('SELECT * FROM role_launches WHERE id=? AND work=?', receipt.judgeLaunchId, origin.work), jd = parse(judge?.data);
+            const judge = this.s.one('SELECT * FROM role_launches WHERE id=? AND work=?', receipt.judgeLaunchId, origin.work), jd = JSON.parse(judge?.data);
             const run = judge && this.s.one('SELECT * FROM runs WHERE id=?', judge.run),
-                rd = parse(run?.data),
+                rd = JSON.parse(run?.data),
                 output = this.s.one('SELECT * FROM role_outputs WHERE id=?', receipt.judgeOutputId),
-                md = parse(output?.data);
-            const duty = parse(this.s.one('SELECT data FROM obligations WHERE id=? AND work=?', receipt.target?.holdId, origin.work)?.data);
+                md = JSON.parse(output?.data);
+            const duty = JSON.parse(this.s.one('SELECT data FROM obligations WHERE id=? AND work=?', receipt.target?.holdId, origin.work)?.data);
             if (!judge || judge.id === origin.id || judge.role !== 'adjudicator' || judge.status !== 'COMPLETE' || jd.stage !== 'raw-assessment' ||
                 !run || run.work !== origin.work || run.phase !== 'SETTLED' || run.reservation !== 'consumed' || jd.cleanup !== 'removed' ||
                 rd.cleanup !== 'removed' ||
@@ -11071,7 +11087,7 @@ export class ChangeCore {
         const cohort = this.rawAssessmentCohort(work, origin);
         const priorFence = hash(cohort);
         for (const previous of cohort.previous) {
-            const data = parse(previous.row.data), rd = parse(previous.run.data), entries = await this.nativeEntries(previous.row.run);
+            const data = JSON.parse(previous.row.data), rd = JSON.parse(previous.run.data), entries = await this.nativeEntries(previous.row.run);
             const users = entries.flatMap(entry => entry.type === 'message' && entry.message.role === 'user' ? [entry.message] : []);
             if (users.length !== 1) throw Error('Prior raw assessor captured input is unavailable or changed');
             const { input } = readSelectedRoleInitialInput(entries, 'adjudicator', data);
@@ -11080,7 +11096,7 @@ export class ChangeCore {
             if (sourceScopeVersion(data) !== sourceScopeVersion(input.context))
                 throw Error('Prior raw assessor source scope capture changed');
             const selected = previous.outputs.filter(row => ['usable', 'unusable'].includes(row.status));
-            const meta = parse(selected[0]?.data);
+            const meta = JSON.parse(selected[0]?.data);
             if (selected.length !== 1 || readSelectedRoleOutput(entries, {
                 entryId: meta.nativeEntryId, sessionId: rd.nativeSessionId,
                 launchId: previous.row.id, role: 'adjudicator', checkpointLeafId: rd.nativeCheckpoint?.leafId, nativeIntent: data.nativeRoleIntent,
@@ -11121,7 +11137,7 @@ export class ChangeCore {
             judgment.assertInputCurrent(); assertCurrent(); this.h.assertApplicationAdmission?.(work); this.applicationBinding(options);
             if (this.workflowCriteriaHold(work)) throw Error('Current criteria changed during raw assessment');
             const judge = this.s.one('SELECT * FROM role_launches WHERE id=?', judgment.launchId),
-                judgeHistory = this.materialHistoryIdentity(parse(judge.data).historyRef);
+                judgeHistory = this.materialHistoryIdentity(JSON.parse(judge.data).historyRef);
             if (!judgeHistory) throw Error('Actual raw assessor history is unavailable');
             this.s.tx(() => {
                 judgment.assertInputCurrent(); assertCurrent(); this.guard(work);
@@ -11136,14 +11152,14 @@ export class ChangeCore {
                     judgeSourceFence: this.diagnosisJudgeFence(work, judge.id, judgment.output, 'semantic-v2')
                 };
                 const hold = this.s.one('SELECT * FROM obligations WHERE id=? AND work=?', target.holdId, work);
-                if (!hold || parse(hold.data).state !== 'pending') throw Error('Original raw duty changed before assessment commit');
+                if (!hold || JSON.parse(hold.data).state !== 'pending') throw Error('Original raw duty changed before assessment commit');
                 this.s.run('UPDATE obligations SET data=? WHERE id=?',
-                    JSON.stringify({ ...parse(hold.data), state: 'resolved', method: 'independent-raw-assessment/v1', semanticAssessment: receipt.id }),
+                    JSON.stringify({ ...JSON.parse(hold.data), state: 'resolved', method: 'independent-raw-assessment/v1', semanticAssessment: receipt.id }),
                     target.holdId);
                 receipt.snapshot = this.rawAssessmentCacheSnapshot(origin, receipt, 'semantic-v2');
                 if (receipt.snapshot.judgeHistoryIdentity !== judgeHistory) throw Error('Raw assessor history changed before semantic receipt');
                 this.s.run('UPDATE role_launches SET data=? WHERE id=?',
-                    JSON.stringify({ ...parse(this.s.one('SELECT data FROM role_launches WHERE id=?', origin.id).data), rawAssessmentReceipt: receipt }),
+                    JSON.stringify({ ...JSON.parse(this.s.one('SELECT data FROM role_launches WHERE id=?', origin.id).data), rawAssessmentReceipt: receipt }),
                     origin.id);
                 const updated = this.s.one('SELECT * FROM role_launches WHERE id=?', origin.id);
                 if (!this.rawAssessmentReceiptCurrent(updated)) throw Error('Raw assessment receipt is not current');
@@ -11158,9 +11174,9 @@ export class ChangeCore {
     }
     private recordMaterialAccounting(launch: any, identity: string) {
         const receipt = this.materialAccountingSnapshot(launch),
-            ld = parse(launch.data),
+            ld = JSON.parse(launch.data),
             run = this.s.one('SELECT data FROM runs WHERE id=?', launch.run),
-            rd = parse(run.data);
+            rd = JSON.parse(run.data);
         if (receipt.historyIdentity !== identity) throw Error('Original settled producer history changed during accounting commit');
         this.s.run('UPDATE role_launches SET data=? WHERE id=?',
             JSON.stringify({
@@ -11184,7 +11200,7 @@ export class ChangeCore {
         const launch = this.s.one('SELECT * FROM role_launches WHERE id=? AND work=?', duty.launchId, work);
         const run = launch && this.s.one('SELECT * FROM runs WHERE id=? AND work=?', launch.run, work);
         if (!run || run.epoch !== launch.epoch || run.reservation !== 'consumed') return;
-        const ld = parse(launch.data), rd = parse(run.data), publication = duty.id === 'diagnostic-' + launch.id;
+        const ld = JSON.parse(launch.data), rd = JSON.parse(run.data), publication = duty.id === 'diagnostic-' + launch.id;
         const publicationSource = rd.kind === 'publication-judgment' && launch.role === 'adjudicator' && ld.stage === 'publication-payload-fit' &&
             rd.unbound === true && rd.cleanup === 'unbound' && rd.modelDispatchAttempted === true && typeof rd.operationId === 'string' &&
             rd.operationId === ld.operationId;
@@ -11220,7 +11236,7 @@ export class ChangeCore {
                 const complete = this.harvestEntries(work, launch.id, 'adjudicator', entries, {
                     historyRef: rd.historyRef, nativeSessionId: rd.nativeSessionId,
                     nativeCheckpoint: rd.nativeCheckpoint, providerRequests: null,
-                    events: this.s.all('SELECT data FROM observations WHERE run=? ORDER BY rowid', run.id).map(o => parse(o.data))
+                    events: this.s.all('SELECT data FROM observations WHERE run=? ORDER BY rowid', run.id).map(o => JSON.parse(o.data))
                 }, null);
                 if (!complete || this.pending(work).some(other => other.id !== duty.id && other.kind === 'raw-findings-incomplete' &&
                     other.launchId === launch.id))
@@ -11228,7 +11244,7 @@ export class ChangeCore {
             } else if (!this.restoreOmittedEntry(work, launch, rd, duty, entries, intent?.id)) return;
             const roster = publication ? {} : {
                 rosterHash: hash(this.s.all('SELECT id,ordinal,data FROM finding_occurrences WHERE output=? AND ordinal>0 ORDER BY ordinal', duty.output)
-                    .map(row => [row.id, row.ordinal, parse(row.data).finding]))
+                    .map(row => [row.id, row.ordinal, JSON.parse(row.data).finding]))
             };
             this.s.run('UPDATE obligations SET data=? WHERE id=? AND work=?', JSON.stringify({
                 ...duty, ...roster, state: 'resolved',
@@ -11240,7 +11256,7 @@ export class ChangeCore {
     private restoreOmittedEntry(work: string, launch: any, rd: any, duty: any, entries: any[], intentId?: string) {
         const output = this.s.one("SELECT * FROM role_outputs WHERE id=? AND launch=? AND status='accounted-intermediate'", duty.output, launch.id);
         if (!output || duty.historyRef !== rd.historyRef) return false;
-        const md = parse(output.data), count = duty.omittedFindingCount;
+        const md = JSON.parse(output.data), count = duty.omittedFindingCount;
         const siblings = this.s.all(`SELECT id FROM role_outputs WHERE launch=? AND id<>? AND status='accounted-intermediate'
             AND json_extract(data,'$.nativeEntryId')=? AND json_extract(data,'$.omittedFindingCount')>0`, launch.id, output.id, duty.nativeEntryId);
         if (siblings.some(row => !this.s.one(`SELECT id FROM obligations WHERE work=? AND json_extract(data,'$.kind')='raw-findings-incomplete'
@@ -11270,21 +11286,21 @@ export class ChangeCore {
         }
         const truncated = Buffer.byteLength(raw) > 128 * 1024;
         if (md.rawFinalTruncated !== truncated || (truncated ? Buffer.from(raw).subarray(0, 128 * 1024).toString('utf8') : raw) !== output.raw) return false;
-        const decoded = parseUniqueJson(capturedRoleBody(raw, launch.role, parse(launch.data))) as { findings?: unknown[] };
+        const decoded = parseUniqueJson(capturedRoleBody(raw, launch.role, JSON.parse(launch.data))) as { findings?: unknown[] };
         if (!Array.isArray(decoded?.findings) || decoded.findings.length !== count) return false;
         for (const finding of decoded.findings) {
             assertFinding(finding);
             if (jsonByteLength(finding) > 128 * 1024) return false;
         }
         const actual = this.s.all('SELECT * FROM finding_occurrences WHERE output=? ORDER BY ordinal', output.id);
-        const original = actual[0], surrogate = original && parse(original.data);
+        const original = actual[0], surrogate = original && JSON.parse(original.data);
         if (actual.length !== 1 || original.work !== work || original.ordinal !== 0 || surrogate.launchId !== launch.id || surrogate.role !== launch.role ||
             surrogate.finding?.requirementId !== 'producer-integrity' ||
             surrogate.finding.description !== `Intermediate native entry contains ${count} findings exceeding the bounded extraction profile; required diagnosis must inspect the retained full native entry before claiming those observations resolved` ||
             hash(surrogate.finding.evidence) !== hash([output.id, rd.historyRef, duty.nativeEntryId])) return false;
-        const pending = this.s.one('SELECT data FROM obligations WHERE id=? AND work=?', original.id, work), diagnostic = pending && parse(pending.data);
+        const pending = this.s.one('SELECT data FROM obligations WHERE id=? AND work=?', original.id, work), diagnostic = pending && JSON.parse(pending.data);
         if (diagnostic?.state !== 'pending' || diagnostic.kind !== 'finding' || diagnostic.occurrence !== original.id) return false;
-        const events = this.s.all('SELECT data FROM observations WHERE run=? ORDER BY rowid', launch.run).map(row => parse(row.data));
+        const events = this.s.all('SELECT data FROM observations WHERE run=? ORDER BY rowid', launch.run).map(row => JSON.parse(row.data));
         for (const [index, finding] of decoded.findings.entries()) {
             const occurrence = randomUUID();
             this.s.run('INSERT INTO finding_occurrences VALUES(?,?,?,?,?)', occurrence, output.id, index + 1, work,
@@ -11329,8 +11345,8 @@ export class ChangeCore {
                     'Restore the exact native history and use /change resume, or withdraw this work with /change cancel. For a new request, use /change start and cite the original work ID and source.');
             for (const launch of candidates()) {
                 const run = this.s.one('SELECT * FROM runs WHERE id=?', launch.run),
-                    ld = parse(launch.data),
-                    rd = run && parse(run.data),
+                    ld = JSON.parse(launch.data),
+                    rd = run && JSON.parse(run.data),
                     owner = this.work(work);
                 const governed = rd?.kind === 'governed-role' && rd.launchId === launch.id && rd.role === launch.role &&
                     run.phase === 'SETTLED' && rd.cleanup === 'removed' && ld.cleanup === 'removed' &&
@@ -11355,9 +11371,9 @@ export class ChangeCore {
                 };
                 const semanticHoldId = `raw-incomplete-${launch.id}-native-material`,
                     semanticHold = this.s.one('SELECT data FROM obligations WHERE id=? AND work=?', semanticHoldId, work);
-                if ((ld.rawAssessmentReceipt || parse(semanticHold?.data ?? '{}').method === 'independent-raw-assessment/v1') && !this.rawAssessmentReceiptCurrent(launch)) {
+                if ((ld.rawAssessmentReceipt || JSON.parse(semanticHold?.data ?? '{}').method === 'independent-raw-assessment/v1') && !this.rawAssessmentReceiptCurrent(launch)) {
                     if (semanticHold)
-                        this.s.run('UPDATE obligations SET data=? WHERE id=?', JSON.stringify({ ...parse(semanticHold.data), state: 'pending' }),
+                        this.s.run('UPDATE obligations SET data=? WHERE id=?', JSON.stringify({ ...JSON.parse(semanticHold.data), state: 'pending' }),
                             semanticHoldId);
                 }
                 const before = rows(), identity = history(), entries = await this.nativeEntries(run.id);
@@ -11372,7 +11388,7 @@ export class ChangeCore {
                 const finals = this.s.all("SELECT * FROM role_outputs WHERE launch=? AND status IN ('usable','unusable') AND json_extract(data,'$.nativeSource') IS NOT NULL",
                     launch.id);
                 if (finals.length > 1) throw Error('Original selected final role material is ambiguous');
-                const final = finals[0], metadata = final && parse(final.data);
+                const final = finals[0], metadata = final && JSON.parse(final.data);
                 if (final && (metadata.rawFinalTruncated !== false || !metadata.nativeEntryId ||
                     readSelectedRoleOutput(entries, {
                         entryId: metadata.nativeEntryId, sessionId: rd.nativeSessionId, launchId: launch.id, role: launch.role,
@@ -11381,7 +11397,7 @@ export class ChangeCore {
                     throw Error('Original selected final role material is unavailable');
                 const selectedOutputs = this.historicalSelectedOutputs(launch.id),
                     primary = selectedOutputs.length === 1 ? selectedOutputs[0] : undefined,
-                    primaryData = primary && parse(primary.data);
+                    primaryData = primary && JSON.parse(primary.data);
                 const settledPrefixCheckpoint = launch.status === 'UNUSABLE' && dispatch.request.version === 1 && rd.allocatedNative === true &&
                     rd.attainedNative === true &&
                     primary?.status === 'unusable' && primary.raw === null && primaryData.protocol === null && primaryData.nativeSource === null &&
@@ -11402,7 +11418,7 @@ export class ChangeCore {
                     const holdId = `raw-incomplete-${launch.id}-native-material`,
                         hold = this.s.one('SELECT data FROM obligations WHERE id=? AND work=?', holdId, work);
                     if (hold && complete) {
-                        const data = parse(hold.data);
+                        const data = JSON.parse(hold.data);
                         if (data.kind !== 'raw-findings-incomplete' || data.launchId !== launch.id) throw Error('Original material completeness duty changed');
                         this.s.run('UPDATE obligations SET data=? WHERE id=?',
                             JSON.stringify({
@@ -11431,10 +11447,10 @@ export class ChangeCore {
                     WHERE f.id=? AND f.work=? AND l.work=f.work AND l.role='reviewer'`, duty.occurrence, work);
                 const account = this.s.one('SELECT data FROM obligations WHERE id=? AND work=?', duty.occurrence, work);
                 if (!origin || !account) continue;
-                const obligation = parse(account.data), occurrence = parse(origin.data), finding = occurrence.finding, repro = finding?.reproduction;
+                const obligation = JSON.parse(account.data), occurrence = JSON.parse(origin.data), finding = occurrence.finding, repro = finding?.reproduction;
                 if (obligation.kind !== 'finding' || obligation.occurrence !== duty.occurrence || occurrence.launchId !== origin.launch ||
                     obligation.state !== 'pending' && !this.s.one('SELECT id FROM finding_dispositions WHERE occurrence=?', duty.occurrence)) continue;
-                const input = parse(origin.launchData).inputVersions;
+                const input = JSON.parse(origin.launchData).inputVersions;
                 if (!repro || !Array.isArray(repro.assertions) || typeof repro.command !== 'string' || !input) continue;
                 if (missingReceipt) {
                     const candidateHash = input.candidate
@@ -11452,7 +11468,7 @@ export class ChangeCore {
                     const check = this.s.one(`SELECT data FROM check_runs WHERE id=? AND work=? AND run=? AND candidate=?
                         AND verification=? AND check_id=? AND status='fail'`, duty.receipt, work, origin.run, input.candidate, input.verification,
                         duty.checkId);
-                    const proof = check && parse(check.data);
+                    const proof = check && JSON.parse(check.data);
                     if (!proof?.check || !Array.isArray(duty.check.assertions) || proof.producer !== 'native-review-reproduction' ||
                         proof.launchId !== origin.launch || proof.toolCallId !== repro.toolCallId ||
                         proof.expectations !== null || hash(proof.check) !== duty.checkBinding || hash(proof.check) !== hash(duty.check) ||
@@ -11504,7 +11520,7 @@ export class ChangeCore {
                 a = this.reserve(work, null, { stage: 'base-recapture' }, staging, true);
             try {
                 this.h.patchRun(a.runId, 'CAPTURING', {});
-                const receipt = await freeze(project.root, staging, parse(project.profile), this.operations.get(work)!.handle.abort.signal);
+                const receipt = await freeze(project.root, staging, JSON.parse(project.profile), this.operations.get(work)!.handle.abort.signal);
                 this.h.entry(a.runId);
                 this.guard(work);
                 const base = this.newVersion(work, 'base', staging, { manifest: receipt.manifest, producer: a.runId }, receipt.digest);
@@ -11532,7 +11548,7 @@ export class ChangeCore {
                 if (!launch || !run || launch.work !== work || run.work !== work || obligation.runId !== run.id || run.epoch !== launch.epoch ||
                     launch.status !== 'INTERRUPTED' || run.reservation !== 'consumed' || run.phase !== 'INTERRUPTED')
                     throw Error('Original interrupted producer/run correspondence unavailable');
-                const data = parse(run.data), metadata = parse(launch.data), selected = this.row(work);
+                const data = JSON.parse(run.data), metadata = JSON.parse(launch.data), selected = this.row(work);
                 const originalRows = hash([launch, run, this.s.one('SELECT * FROM obligations WHERE id=?', obligation.id)]);
                 const assertOriginal = () => {
                     this.h.assertOpen();
@@ -11613,7 +11629,7 @@ export class ChangeCore {
                         {
                             role: launch.role, providerRequests: null, historyRef: data.historyRef, nativeSessionId: data.nativeSessionId,
                             nativeCheckpoint: checkpoint,
-                            events: this.s.all('SELECT data FROM observations WHERE run=?', run.id).map(row => parse(row.data))
+                            events: this.s.all('SELECT data FROM observations WHERE run=?', run.id).map(row => JSON.parse(row.data))
                         },
                         null);
                     this.s.run('UPDATE obligations SET data=? WHERE id=?', JSON.stringify({
@@ -11806,7 +11822,7 @@ export class ChangeCore {
                     JSON.stringify({ kind: 'interrupted-producer', launchId: l.id, runId: l.run, state: 'pending' }));
                 this.settleRole(l.id);
                 this.s.run('UPDATE role_launches SET status=? WHERE id=?', 'INTERRUPTED', l.id);
-                const stage = parse(l.data).stage;
+                const stage = JSON.parse(l.data).stage;
                 // drive recovers the interrupted-producer obligation first; an
                 // auxiliary adjudication keeps the row's own phase and continuation.
                 const resumeStage = interruptedProducerContinuation(l.role, stage);
