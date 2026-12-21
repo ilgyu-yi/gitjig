@@ -1,4 +1,4 @@
-import {maximumAllowance, operationalDefaults, operationalLimitSettings} from '../app/operational-limits.js';
+import { maximumAllowance, operationalDefaults, operationalLimitSettings } from '../app/operational-limits.js';
 /** Owner development episodes are separate from legacy run reservations. The
  * only writer is the host admission transaction; original runs keep history. */
 export interface DevelopmentPolicy {
@@ -17,7 +17,7 @@ export const defaultDevelopmentPolicy: Readonly<DevelopmentPolicy> = Object.free
 });
 /** Fresh admission validates relevant explicit settings; display/old reads stay available. */
 export function configuredDevelopmentPolicy(): DevelopmentPolicy {
-    return {...defaultDevelopmentPolicy,baseRepairs:operationalDefaults.baseRepairs,technicalReentries:operationalDefaults.technicalReentries};
+    return { ...defaultDevelopmentPolicy, baseRepairs: operationalDefaults.baseRepairs, technicalReentries: operationalDefaults.technicalReentries };
 }
 interface DevelopmentEpisode {
     id: string;
@@ -43,16 +43,16 @@ export interface DevelopmentState {
     developmentConsumed: 0 | 1;
     repairsConsumed: number;
     lastRun: string | null;
-    reentries: {checkpoint: string; run: string}[];
+    reentries: { checkpoint: string; run: string }[];
     current: DevelopmentEpisode | null;
     conditional: DevelopmentProgressProof | null;
 }
 export interface DevelopmentAllowanceView {
     format: 'development-episodes-v1' | 'legacy-role-allowance';
     status: 'not-started' | 'open' | 'held' | 'needs-repair' | 'ready' | 'stopped' | 'unavailable';
-    development: {used: number; limit: 1} | null;
-    repairs: {used: number; baseLimit: number; conditionalLimit: number; hardLimit: number; conditionalUsed: boolean} | null;
-    technicalReentries: {used: number; limit: number} | null;
+    development: { used: number; limit: 1 } | null;
+    repairs: { used: number; baseLimit: number; conditionalLimit: number; hardLimit: number; conditionalUsed: boolean } | null;
+    technicalReentries: { used: number; limit: number } | null;
     current: Pick<DevelopmentEpisode, 'id' | 'kind' | 'ordinal' | 'startingCandidate' | 'producedCandidate'> | null;
     candidateVersion: string | null;
     activity: 'owned-operation' | 'idle' | 'unconfirmed';
@@ -61,13 +61,14 @@ export interface DevelopmentAllowanceView {
     cost: 'unavailable';
     modelDiagnosis: 'disabled';
     hold: string | null;
-    diagnosis: {kind: 'retained-host-evidence'; failureKind: 'producer' | 'candidate-check' | 'review-findings'; runId: string; launchId: string | null; checkId: string | null; state: string; cleanup: string | null; issues: string[]; receiptId: string | null; findingIds: string[]; omitted: number} | null;
+    diagnosis: { kind: 'retained-host-evidence'; failureKind: 'producer' | 'candidate-check' | 'review-findings'; runId: string; launchId: string | null; checkId: string | null; state: string; cleanup: string | null; issues: string[]; receiptId: string | null; findingIds: string[]; omitted: number } | null;
     nextAction: string;
 }
 function object(value: unknown): Record<string, unknown> {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('Development allowance object unavailable');
-    if(![Object.prototype,null].includes(Object.getPrototypeOf(value))||Object.getOwnPropertySymbols(value).length||
-        Object.getOwnPropertyNames(value).length!==Object.keys(value).length||Object.values(Object.getOwnPropertyDescriptors(value)).some(field=>!Object.hasOwn(field,'value')))
+    if (![Object.prototype, null].includes(Object.getPrototypeOf(value)) || Object.getOwnPropertySymbols(value).length ||
+        Object.getOwnPropertyNames(value).length !== Object.keys(value).length ||
+        Object.values(Object.getOwnPropertyDescriptors(value)).some(field => !Object.hasOwn(field, 'value')))
         throw Error('Plain retained development allowance data required');
     return value as Record<string, unknown>;
 }
@@ -75,7 +76,9 @@ function keys(value: Record<string, unknown>, expected: string[]) {
     if (Object.keys(value).length !== expected.length || expected.some(key => !Object.hasOwn(value, key)))
         throw Error('Development allowance metadata unsupported');
 }
-function integer(value: unknown, maximum: number): value is number { return Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= maximum; }
+function integer(value: unknown, maximum: number): value is number {
+    return Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= maximum;
+}
 function id(value: unknown): value is string { return typeof value === 'string' && value.length > 0 && value.length <= 512; }
 export function developmentPolicy(value: unknown): DevelopmentPolicy {
     const v = object(value);
@@ -89,33 +92,43 @@ export function developmentState(value: unknown): DevelopmentState {
     keys(v, ['version', 'source', 'origin', 'policy', 'developmentConsumed', 'repairsConsumed', 'lastRun', 'reentries', 'current', 'conditional']);
     const policy = developmentPolicy(v.policy);
     if (v.version !== 1 || !id(v.source) || !id(v.origin) || !integer(v.developmentConsumed, 1) || !integer(v.repairsConsumed, repairLimit(policy)) ||
-        v.lastRun!==null&&!id(v.lastRun) || !Array.isArray(v.reentries) || v.reentries.length > policy.technicalReentries) throw Error('Original development allowance unavailable');
+        v.lastRun !== null && !id(v.lastRun) || !Array.isArray(v.reentries) || v.reentries.length > policy.technicalReentries)
+        throw Error('Original development allowance unavailable');
     const seen = new Set<string>();
-    if(Object.getPrototypeOf(v.reentries)!==Array.prototype||Object.getOwnPropertyNames(v.reentries).length!==v.reentries.length+1||
-        Object.getOwnPropertySymbols(v.reentries).length||Object.values(Object.getOwnPropertyDescriptors(v.reentries)).some(field=>!Object.hasOwn(field,'value')))
+    if (Object.getPrototypeOf(v.reentries) !== Array.prototype || Object.getOwnPropertyNames(v.reentries).length !== v.reentries.length + 1 ||
+        Object.getOwnPropertySymbols(v.reentries).length ||
+        Object.values(Object.getOwnPropertyDescriptors(v.reentries)).some(field => !Object.hasOwn(field, 'value')))
         throw Error('Dense retained technical reentry data required');
     for (const entry of v.reentries) {
         const e = object(entry); keys(e, ['checkpoint', 'run']);
-        if (typeof e.checkpoint !== 'string' || !/^[a-f0-9]{64}$/u.test(e.checkpoint) || !id(e.run) || seen.has(e.checkpoint)) throw Error('Original technical reentry accounting unavailable');
+        if (typeof e.checkpoint !== 'string' || !/^[a-f0-9]{64}$/u.test(e.checkpoint) || !id(e.run) || seen.has(e.checkpoint))
+            throw Error('Original technical reentry accounting unavailable');
         seen.add(e.checkpoint);
     }
     if (v.current !== null) {
         const e = object(v.current); keys(e, ['id', 'kind', 'ordinal', 'firstRun', 'lastRun', 'startingCandidate', 'producedCandidate', 'needsRepair']);
-        if (!id(e.id) || !['development', 'repair'].includes(e.kind as string) || !integer(e.ordinal, Number.MAX_SAFE_INTEGER) || e.ordinal < 1 || !id(e.firstRun) || !id(e.lastRun) ||
-            e.startingCandidate !== null && !id(e.startingCandidate) || e.producedCandidate !== null && !id(e.producedCandidate) || typeof e.needsRepair !== 'boolean' ||
+        if (!id(e.id) || !['development', 'repair'].includes(e.kind as string) || !integer(e.ordinal, Number.MAX_SAFE_INTEGER) || e.ordinal < 1 ||
+            !id(e.firstRun) || !id(e.lastRun) ||
+            e.startingCandidate !== null && !id(e.startingCandidate) || e.producedCandidate !== null && !id(e.producedCandidate) ||
+            typeof e.needsRepair !== 'boolean' ||
             e.ordinal !== 1 + (v.repairsConsumed as number) || (e.kind === 'development') !== (e.ordinal === 1) || v.developmentConsumed !== 1)
             throw Error('Original development episode unavailable');
-        if(e.lastRun!==v.lastRun||e.needsRepair&&e.producedCandidate===null)throw Error('Original produced candidate or technical run correspondence lost');
+        if (e.lastRun !== v.lastRun || e.needsRepair && e.producedCandidate === null)
+            throw Error('Original produced candidate or technical run correspondence lost');
     } else if (v.developmentConsumed !== 0 || v.repairsConsumed !== 0) throw Error('Charged development episode lost');
     if (v.conditional !== null) {
         const p = object(v.conditional); keys(p, ['kind', 'before', 'after', 'fingerprint']);
-        if (p.kind !== 'check-improvement' || !id(p.before) || !id(p.after) || p.before === p.after || typeof p.fingerprint !== 'string' || !/^[a-f0-9]{64}$/u.test(p.fingerprint) || policy.conditionalRepairs !== 1 || (v.repairsConsumed as number) < 1)
+        if (p.kind !== 'check-improvement' || !id(p.before) || !id(p.after) || p.before === p.after || typeof p.fingerprint !== 'string' ||
+            !/^[a-f0-9]{64}$/u.test(p.fingerprint) || policy.conditionalRepairs !== 1 || (v.repairsConsumed as number) < 1)
             throw Error('Conditional development progress unavailable');
     } else if ((v.repairsConsumed as number) > policy.baseRepairs) throw Error('Conditional repair lacks original progress');
     return structuredClone(v) as unknown as DevelopmentState;
 }
 export function initialDevelopmentState(source: string, policy: DevelopmentPolicy): DevelopmentState {
-    return {version: 1, source, origin: source, policy: developmentPolicy(policy), developmentConsumed: 0, repairsConsumed: 0, lastRun:null, reentries: [], current: null, conditional: null};
+    return {
+        version: 1, source, origin: source, policy: developmentPolicy(policy), developmentConsumed: 0, repairsConsumed: 0, lastRun: null,
+        reentries: [], current: null, conditional: null
+    };
 }
 
 function repairLimit(policy: DevelopmentPolicy): number {
@@ -196,7 +209,7 @@ export function reserveDevelopmentEpisode(state: DevelopmentState, input: {
     });
     if (admission.hold !== null) throw Error(admission.hold);
     if (input.technicalCheckpoint)
-        next.reentries.push({checkpoint: input.technicalCheckpoint, run: input.runId});
+        next.reentries.push({ checkpoint: input.technicalCheckpoint, run: input.runId });
     next.lastRun = input.runId;
     if (input.admitEpisode !== false && (!next.current || next.current.needsRepair)) {
         const repair = !!next.current;
@@ -204,8 +217,10 @@ export function reserveDevelopmentEpisode(state: DevelopmentState, input: {
             if (admission.progress) next.conditional = structuredClone(admission.progress);
             next.repairsConsumed++;
         } else next.developmentConsumed = 1;
-        next.current = {id: input.episodeId, kind: repair ? 'repair' : 'development', ordinal: 1 + next.repairsConsumed,
-            firstRun: input.runId, lastRun: input.runId, startingCandidate: input.candidate, producedCandidate: null, needsRepair: false};
+        next.current = {
+            id: input.episodeId, kind: repair ? 'repair' : 'development', ordinal: 1 + next.repairsConsumed,
+            firstRun: input.runId, lastRun: input.runId, startingCandidate: input.candidate, producedCandidate: null, needsRepair: false
+        };
     } else if (next.current) next.current.lastRun = input.runId;
     return developmentState(next);
 }

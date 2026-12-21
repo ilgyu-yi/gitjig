@@ -57,7 +57,8 @@ function startupArgument(argument: string) {
 export function configurationCommands(host: ConfigurationCommands): HostCommand[] {
     const { controller, settings, accounts, models } = host;
     const modelDefault: HostCommand = {
-        name: 'model-default', descriptionId: 'command.description.model-default', argumentHint: '[provider/model]', acceptsArgument: argument => !!parseModelReference(argument), run: async (argument, target) => {
+        name: 'model-default', descriptionId: 'command.description.model-default', argumentHint: '[provider/model]',
+        acceptsArgument: argument => !!parseModelReference(argument), run: async (argument, target) => {
             const edit = preferenceEdit(target);
             let reference = argument;
             if (!reference) {
@@ -75,7 +76,9 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
             if (!selected)
                 throw new Error('Use /model-default provider/model');
             await accounts.setDefault(selected.provider, selected.modelId, edit.assertCurrent);
-            host.notice('Default model saved for new conversations; current choices kept' + (['defaultProvider', 'defaultModel'].some(key => edit.view.sources[key] === 'project') ? ' · approved project override remains effective' : ''));
+            host.notice('Default model saved for new conversations; current choices kept' + (['defaultProvider', 'defaultModel'].some(key => edit.view.sources[key] === 'project')
+                ? ' · approved project override remains effective'
+                : ''));
         }
     };
     const sourceGuard = (target: string, changed = 'Startup form source changed; reopen /setup') => {
@@ -83,16 +86,22 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
         const source = controller.inspectConversation(target), choice = controller.getConversationModelChoice(target);
         return () => {
             const now = controller.inspectConversation(target);
-            if (!host.isCurrent(target) || now.generation !== source.generation || now.projectId !== source.projectId || controller.getConversationLanguage(target).revision !== language.revision || now.archived || now.deleted || controller.getConversationModelChoice(target).revision !== choice.revision)
+            if (!host.isCurrent(target) || now.generation !== source.generation || now.projectId !== source.projectId ||
+                controller.getConversationLanguage(target).revision !== language.revision || now.archived || now.deleted ||
+                controller.getConversationModelChoice(target).revision !== choice.revision)
                 throw Error(changed);
         };
     };
     const preferenceEdit = (target: string) => {
-        const source = controller.inspectConversation(target), choice = controller.getConversationModelChoice(target), edit = settings.prepareEdit(source.projectId ?? undefined);
+        const source = controller.inspectConversation(target),
+            choice = controller.getConversationModelChoice(target),
+            edit = settings.prepareEdit(source.projectId ?? undefined);
         const language = controller.getConversationLanguage(target);
         const assertCurrent = () => {
             const now = controller.inspectConversation(target);
-            if (!host.isCurrent(target) || now.generation !== source.generation || now.projectId !== source.projectId || now.archived || now.deleted || controller.getConversationModelChoice(target).revision !== choice.revision || controller.getConversationLanguage(target).revision !== language.revision)
+            if (!host.isCurrent(target) || now.generation !== source.generation || now.projectId !== source.projectId || now.archived ||
+                now.deleted || controller.getConversationModelChoice(target).revision !== choice.revision ||
+                controller.getConversationLanguage(target).revision !== language.revision)
                 throw Error('Preference target changed; reopen the setting');
             edit.assertCurrent();
         };
@@ -106,7 +115,8 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
         else {
             const catalogue = (await accounts.models()).models.map(model => `${model.provider}/${model.id}`);
             edit.assertCurrent();
-            patterns = await editModelScope({ ...host, assertCurrent: edit.assertCurrent }, (edit.view.global.enabledModels ?? []) as string[], catalogue, edit.view.sources.enabledModels === 'project');
+            patterns = await editModelScope({ ...host, assertCurrent: edit.assertCurrent }, (edit.view.global.enabledModels ?? []) as string[],
+                catalogue, edit.view.sources.enabledModels === 'project');
         }
         if (patterns === undefined)
             return 'cancelled' as const;
@@ -118,7 +128,9 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
         };
         guard();
         await accounts.setScope(patterns, guard);
-        host.notice('Model scope saved; current conversation choices kept' + (edit.view.sources.enabledModels === 'project' ? ' · approved project override remains effective' : ''));
+        host.notice('Model scope saved; current conversation choices kept' + (edit.view.sources.enabledModels === 'project'
+            ? ' · approved project override remains effective'
+            : ''));
         return 'completed' as const;
     };
     const startup = ApplicationStartup.open(controller);
@@ -126,8 +138,12 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
         guard();
         const edit = await startup.prepareBridgeConnection(host.operatorClaude ?? {});
         guard();
-        return connectBridge({ choose: host.choose, ...(host.chooseItems ? { chooseItems: host.chooseItems } : {}), show: host.show.bind(host), notice: host.notice, ...(host.runPreparation ? { runPreparation: host.runPreparation } : {}), locale: host.uiLocale?.(target) ?? 'en', guard,
-            inspect: () => startup.inspect(), restartCommand: restartCommand(controller.applicationHome(), target, undefined, undefined, startup.continuationArguments(host.restartArguments ?? [])),
+        return connectBridge({
+            choose: host.choose, ...(host.chooseItems ? { chooseItems: host.chooseItems } : {}), show: host.show.bind(host), notice: host.notice,
+            ...(host.runPreparation ? { runPreparation: host.runPreparation } : {}), locale: host.uiLocale?.(target) ?? 'en', guard,
+            inspect: () => startup.inspect(),
+            restartCommand: restartCommand(controller.applicationHome(), target, undefined, undefined,
+                startup.continuationArguments(host.restartArguments ?? [])),
             ...(host.execute ? { execute: (command: string) => host.execute!(command, target, context) } : {}),
         }, edit);
     };
@@ -141,7 +157,8 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
             },
         },
         {
-            name: 'setup', descriptionId: 'command.description.setup', argumentHint: '[inspect|runtime [current]|bridge|combined|save [JSON]|clear]', acceptsArgument: argument => startupArgument(argument) !== undefined, run: async (argument, target, context) => {
+            name: 'setup', descriptionId: 'command.description.setup', argumentHint: '[inspect|runtime [current]|bridge|combined|save [JSON]|clear]',
+            acceptsArgument: argument => startupArgument(argument) !== undefined, run: async (argument, target, context) => {
                 const assertSource = sourceGuard(target);
                 const startupGuard = () => { assertSource(); context?.delegatedSetupGuard?.(); };
                 startupGuard();
@@ -159,7 +176,8 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
                 if (action === 'connect')
                     return connectClaude(target, context, startupGuard);
                 if (action === 'combined') {
-                    return editCombinedStartupFields({ locale, guard: startupGuard,
+                    return editCombinedStartupFields({
+                        locale, guard: startupGuard,
                         choose: (title, rows) => host.choose(title, rows), input: (title, value, description) => host.input(title, value, description),
                         show: host.show.bind(host), notice: text => {
                             try { startupGuard(); } catch { return; }
@@ -200,7 +218,8 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
                     const title = t('startup.inspectTitle');
                     const status = view.activation.runtime === 'unknown' ? [view.diagnostic ?? t('value.activationUnknown')] :
                         (['runtime', 'bridge'] as const).map(component => startupComponentLabel(component, view.activation[component], t));
-                    await host.show(title, `${status.join('\n')}\n\n${t('startup.sources')} · ${JSON.stringify(view.sources)}\n\n${t('startup.saved')}\n${JSON.stringify(view.saved, null, 2)}\n\n${t('startup.effective')}\n${JSON.stringify(view.effective, null, 2)}`);
+                    await host.show(title,
+                        `${status.join('\n')}\n\n${t('startup.sources')} · ${JSON.stringify(view.sources)}\n\n${t('startup.saved')}\n${JSON.stringify(view.saved, null, 2)}\n\n${t('startup.effective')}\n${JSON.stringify(view.effective, null, 2)}`);
                     startupGuard();
                 }
                 else {
@@ -217,7 +236,8 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
                     else {
                         const view = await startup.inspect();
                         guard();
-                        const value = match?.[2] ?? await host.input('Future startup · version1 JSON · runtime and bridge are optional', JSON.stringify(view.saved ?? { version: 1 }));
+                        const value = match?.[2] ?? await host.input('Future startup · version1 JSON · runtime and bridge are optional',
+                            JSON.stringify(view.saved ?? { version: 1 }));
                         guard();
                         if (value === undefined)
                             return 'cancelled';
@@ -253,11 +273,15 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
                 if (!role)
                     return 'cancelled';
                 const name = t(`model.roleName.${role}`), current = edit.preferences[role];
-                const title = t('model.roleSelection', {role: name, current: current ? current.provider + '/' + current.modelId + ' · ' + current.thinkingLevel : t('model.roleInherited')});
+                const title = t('model.roleSelection', {
+                    role: name, current: current
+                        ? current.provider + '/' + current.modelId + ' · ' + current.thinkingLevel
+                        : t('model.roleInherited')
+                });
                 if (current) {
                     const action = await chooseUiItem(host, title, [
-                        {value: 'replace', label: t('model.roleReplace')},
-                        {value: 'inherit', label: t('model.roleInherit')},
+                        { value: 'replace', label: t('model.roleReplace') },
+                        { value: 'inherit', label: t('model.roleInherit') },
                     ]);
                     guard();
                     if (!action)
@@ -265,7 +289,7 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
                     if (action === 'inherit') {
                         await models.setRole(role, null, guard);
                         if (host.isCurrent(target))
-                            host.notice(t('model.roleInheritanceSet', {role: name}));
+                            host.notice(t('model.roleInheritanceSet', { role: name }));
                         return;
                     }
                 }
@@ -281,7 +305,8 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
                     const reference = `${model.provider}/${model.id}`;
                     const display = referenceCounts.get(reference) === 1 ? reference : tuple;
                     const label = [model.contextWindow, model.maxTokens].every(value => Number.isSafeInteger(value) && value > 0)
-                        ? t('model.roleCapacity', { model: display, context: model.contextWindow.toLocaleString(locale), output: model.maxTokens.toLocaleString(locale) })
+                        ? t('model.roleCapacity',
+                            { model: display, context: model.contextWindow.toLocaleString(locale), output: model.maxTokens.toLocaleString(locale) })
                         : display;
                     return { value: `model:${tuple}`, label, model };
                 });
@@ -295,17 +320,19 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
                 const desired = await models.choice(entry.model.provider, entry.model.id);
                 guard();
                 const levels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
-                const thinking = await chooseUiItem<(typeof levels)[number]>(host, t('model.roleThinking', {role: name}), levels.map(value => ({value, label: value})));
+                const thinking = await chooseUiItem<(typeof levels)[number]>(host, t('model.roleThinking', { role: name }),
+                    levels.map(value => ({ value, label: value })));
                 guard();
                 if (!thinking)
                     return 'cancelled';
                 await models.setRole(role, { ...desired, thinkingLevel: thinking }, guard);
                 if (host.isCurrent(target))
-                    host.notice(t('model.roleSaved', {role: name}));
+                    host.notice(t('model.roleSaved', { role: name }));
             }
         },
         {
-            name: 'scoped-models', descriptionId: 'command.description.scoped-models', argumentHint: '[JSON array]', run: (argument, target) => scopeEdit(target, argument)
+            name: 'scoped-models', descriptionId: 'command.description.scoped-models', argumentHint: '[JSON array]',
+            run: (argument, target) => scopeEdit(target, argument)
         },
         {
             name: 'model-next', descriptionId: 'command.description.model-next', run: async (_argument, target) => {
@@ -321,7 +348,8 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
                 const inspect = 'Inspect effective values and sources';
                 const reset = uiText(host.uiLocale?.(target) ?? 'en', 'reset.settingsEntry');
                 const match = /^(\S+)(?:\s+([\s\S]+))?$/u.exec(argument);
-                const key = match?.[1] || await host.choose('Application preferences · values may be overridden by approved project preferences', [inspect, ...inspected.supportedPreferences, ...(host.reset ? [reset] : [])]);
+                const key = match?.[1] || await host.choose('Application preferences · values may be overridden by approved project preferences',
+                    [inspect, ...inspected.supportedPreferences, ...(host.reset ? [reset] : [])]);
                 edit.assertCurrent();
                 if (!key)
                     return 'cancelled';
@@ -331,7 +359,8 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
                     if (match?.[2])
                         throw Error('Use /settings inspect');
                     await host.show('Preferences · effective values and sources', JSON.stringify({
-                        projectApproved: inspected.projectApproved, application: inspected.global, project: inspected.project, effective: inspected.effective, sources: inspected.sources, diagnostics: inspected.diagnostics
+                        projectApproved: inspected.projectApproved, application: inspected.global, project: inspected.project,
+                        effective: inspected.effective, sources: inspected.sources, diagnostics: inspected.diagnostics
                     }, null, 2) + '\n\nOmitted preferences use product defaults. Editing changes application preferences; approved project values can remain effective.');
                     edit.assertCurrent();
                     return 'completed';
@@ -347,8 +376,10 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
                     return scopeEdit(target, match?.[2]);
                 const manager = settings.manager();
                 const defaults: Record<string, unknown> = {
-                    defaultThinkingLevel: manager.getDefaultThinkingLevel() ?? 'off', modelThinkingLevels: manager.getAllModelThinkingLevels(), enabledModels: manager.getEnabledModels() ?? [],
-                    theme: manager.getTheme() ?? 'dark', hideThinkingBlock: manager.getSettings().hideThinkingBlock ?? true, editorPaddingX: manager.getEditorPaddingX(),
+                    defaultThinkingLevel: manager.getDefaultThinkingLevel() ?? 'off', modelThinkingLevels: manager.getAllModelThinkingLevels(),
+                    enabledModels: manager.getEnabledModels() ?? [],
+                    theme: manager.getTheme() ?? 'dark', hideThinkingBlock: manager.getSettings().hideThinkingBlock ?? true,
+                    editorPaddingX: manager.getEditorPaddingX(),
                     autocompleteMaxVisible: manager.getAutocompleteMaxVisible(), fullscreenCopyOnSelect: manager.getFullscreenCopyOnSelect(),
                     fullscreenScrollbar: manager.getFullscreenScrollbar(), fullscreenWheelScrollLines: manager.getFullscreenWheelScrollLines(),
                     steeringMode: manager.getSteeringMode(), followUpMode: manager.getFollowUpMode(),
@@ -368,10 +399,12 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
                 else if (key === 'modelThinkingLevels') {
                     const catalogue = (await accounts.models()).models.map(model => `${model.provider}/${model.id}`);
                     edit.assertCurrent();
-                    value = await editModelThinking({ ...host, assertCurrent: edit.assertCurrent }, (inspected.global[key] ?? {}) as Record<string, string>, catalogue, inspected.sources[key] === 'project');
+                    value = await editModelThinking({ ...host, assertCurrent: edit.assertCurrent },
+                        (inspected.global[key] ?? {}) as Record<string, string>, catalogue, inspected.sources[key] === 'project');
                 }
                 else if (choices[key]) {
-                    const selected = await host.choose(`${key} · application ${String(current)} · effective source ${inspected.sources[key] ?? 'product default'}`, choices[key]!.map(String));
+                    const selected = await host.choose(`${key} · application ${String(current)} · effective source ${inspected.sources[key] ?? 'product default'}`,
+                        choices[key]!.map(String));
                     edit.assertCurrent();
                     if (selected === undefined)
                         return 'cancelled';
@@ -380,7 +413,10 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
                     value = choices[key]!.find(v => String(v) === selected);
                 }
                 else {
-                    const raw = await host.input(`${key} · application value · ${key === 'fullscreenWheelScrollLines' ? '1..100 or auto' : key === 'editorPaddingX' ? 'whole number 0..3' : 'whole number 3..20'} · effective source ${inspected.sources[key] ?? 'product default'}`, String(current));
+                    const raw = await host.input(`${key} · application value · ${key === 'fullscreenWheelScrollLines'
+                        ? '1..100 or auto'
+                        : key === 'editorPaddingX' ? 'whole number 0..3' : 'whole number 3..20'} · effective source ${inspected.sources[key] ?? 'product default'}`,
+                        String(current));
                     edit.assertCurrent();
                     if (raw === undefined)
                         return 'cancelled';
@@ -403,7 +439,9 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
                     release();
                 }
                 host.apply();
-                host.notice(`Saved application preference: ${key}${inspected.sources[key] === 'project' ? ' · approved project override remains effective' : ''}`);
+                host.notice(`Saved application preference: ${key}${inspected.sources[key] === 'project'
+                    ? ' · approved project override remains effective'
+                    : ''}`);
             }
         },
         {
@@ -414,14 +452,17 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
         },
         {
             name: 'hotkeys', descriptionId: 'command.description.hotkeys', run: async () => {
-                const bindings = getKeybindings(), rows = Object.entries(bindings.getResolvedBindings()).filter(([, value]) => Array.isArray(value) ? value.length : !!value).map(([key, value]) => {
-                    const definition = bindings.getDefinition(key as Parameters<typeof bindings.getDefinition>[0]);
-                    return `${definition?.description ?? key} · ${Array.isArray(value) ? value.join(', ') || 'unassigned' : value ?? 'unassigned'}`;
-                });
-                const selected = await host.choose(`Gitjig keybindings · edit ${host.keybindingsFile ?? 'application config/keybindings.json'} then /reload · app/transcript controls fixed`, [
-                    `${host.commandKey} · commands`, 'Shift+Up · parent', 'Shift+Down · child', 'Alt+Enter · follow-up / explicit submit',
-                    'F2 · conversations', 'F3 · new conversation', 'F4 · split', 'F5 · notifications', 'F6 · history', 'F7 · summarize', 'F8 · lifecycle', ...rows
-                ]);
+                const bindings = getKeybindings(),
+                    rows = Object.entries(bindings.getResolvedBindings()).filter(([, value]) => Array.isArray(value) ? value.length : !!value).map(([key, value]) => {
+                        const definition = bindings.getDefinition(key as Parameters<typeof bindings.getDefinition>[0]);
+                        return `${definition?.description ?? key} · ${Array.isArray(value) ? value.join(', ') || 'unassigned' : value ?? 'unassigned'}`;
+                    });
+                const selected = await host.choose(`Gitjig keybindings · edit ${host.keybindingsFile ?? 'application config/keybindings.json'} then /reload · app/transcript controls fixed`,
+                    [
+                        `${host.commandKey} · commands`, 'Shift+Up · parent', 'Shift+Down · child', 'Alt+Enter · follow-up / explicit submit',
+                        'F2 · conversations', 'F3 · new conversation', 'F4 · split', 'F5 · notifications', 'F6 · history', 'F7 · summarize',
+                        'F8 · lifecycle', ...rows
+                    ]);
                 if (!selected)
                     return 'cancelled';
                 host.notice('Keybindings closed');

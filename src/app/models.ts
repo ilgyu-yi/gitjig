@@ -20,7 +20,8 @@ type ManagedChoice = Extract<ModelChoiceInput, {
     kind: 'managed';
 }>;
 const levels = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
-const desiredRoleChoice = (baseline: WorkModelBaseline, role: ApplicationModelRole, preferences: Partial<Record<ApplicationModelRole, ManagedChoice>>) => preferences[role] ?? baseline.choice;
+const desiredRoleChoice = (baseline: WorkModelBaseline, role: ApplicationModelRole,
+    preferences: Partial<Record<ApplicationModelRole, ManagedChoice>>) => preferences[role] ?? baseline.choice;
 /** One app-owned resolver for desired choices; credentials are resolved only at execution admission. */
 export class ApplicationModels {
     private readonly settings: ApplicationSettings;
@@ -35,10 +36,15 @@ export class ApplicationModels {
                 const baseline = captureWorkModelBaseline(request.baseline);
                 const project = request.kind === 'new' ? request.projectId : this.controller.inspectWork(request.workId).projectId;
                 const preferences = this.settings.manager(project ?? undefined);
-                return this.resolveDesiredChoice(baseline.choice, request.sessionPreferences ?? captureSessionPreferences({ steeringMode: preferences.getSteeringMode(), followUpMode: preferences.getFollowUpMode() }));
+                return this.resolveDesiredChoice(baseline.choice,
+                    request.sessionPreferences ?? captureSessionPreferences({
+                        steeringMode: preferences.getSteeringMode(),
+                        followUpMode: preferences.getFollowUpMode()
+                    }));
             },
             resolveConversation: async (request) => {
-                const view = this.controller.inspectConversation(request.conversationId), choice = this.controller.getConversationModelChoice(request.conversationId);
+                const view = this.controller.inspectConversation(request.conversationId),
+                    choice = this.controller.getConversationModelChoice(request.conversationId);
                 if (view.generation !== request.generation || choice.revision !== request.choiceRevision)
                     throw Error('Application conversation choice changed');
                 return this.resolve(request.conversationId);
@@ -46,7 +52,9 @@ export class ApplicationModels {
         }, options);
     }
     async baseline(projectId?: string, explicit?: ManagedChoice): Promise<WorkModelBaseline> {
-        const preferences = this.settings.manager(projectId), provider = explicit?.provider ?? preferences.getDefaultProvider(), modelId = explicit?.modelId ?? preferences.getDefaultModel();
+        const preferences = this.settings.manager(projectId),
+            provider = explicit?.provider ?? preferences.getDefaultProvider(),
+            modelId = explicit?.modelId ?? preferences.getDefaultModel();
         if (!provider || !modelId)
             throw Error('Save an application default model or select an explicit application choice before starting governed work');
         const choice = await this.choice(provider, modelId, explicit?.thinkingLevel, projectId);
@@ -82,9 +90,11 @@ export class ApplicationModels {
             this.controller.assertApplicationModelSource(captured, choice);
             return captured;
         }
-        return captureNativeModelSelection({ provider: choice.provider, modelId: choice.modelId,
+        return captureNativeModelSelection({
+            provider: choice.provider, modelId: choice.modelId,
             ...(preferences ? { sessionPreferences: preferences } : {}),
-            managed: await resolveManagedModel(this.controller.applicationHome(), choice.provider, choice.modelId, choice.thinkingLevel) });
+            managed: await resolveManagedModel(this.controller.applicationHome(), choice.provider, choice.modelId, choice.thinkingLevel)
+        });
     }
     private async resolveWorkRole(request: ApplicationRoleModelRequest): Promise<PiModelSelection> {
         request = structuredClone(request);
@@ -92,7 +102,10 @@ export class ApplicationModels {
             throw Error('Unknown application model role');
         const baseline = captureWorkModelBaseline(request.baseline), selected = desiredRoleChoice(baseline, request.role, this.rolePreferences());
         const project = this.controller.inspectWork(request.workId).projectId, preferences = this.settings.manager(project ?? undefined);
-        const queue = request.sessionPreferences ?? captureSessionPreferences({ steeringMode: preferences.getSteeringMode(), followUpMode: preferences.getFollowUpMode() });
+        const queue = request.sessionPreferences ?? captureSessionPreferences({
+            steeringMode: preferences.getSteeringMode(),
+            followUpMode: preferences.getFollowUpMode()
+        });
         return this.resolveDesiredChoice(selected, queue);
     }
     private async catalogue() {
@@ -100,9 +113,11 @@ export class ApplicationModels {
         existingDirectory(this.settings.directory, true);
         admitModelConfiguration(readObject(join(this.settings.directory, 'models.json'), true));
         const credentials = await metadataCredentials(readObject(join(this.settings.directory, 'auth.json'), true));
-        const runtime = await ModelRuntime.create({ credentials,
+        const runtime = await ModelRuntime.create({
+            credentials,
             modelsPath: join(this.settings.directory, 'models.json'), modelsStore: new InMemoryModelsStore(),
-            refreshOnCreate: false, allowModelNetwork: false });
+            refreshOnCreate: false, allowModelNetwork: false
+        });
         this.controller.applicationHome();
         if (runtime.getError())
             throw new Error('Application model configuration is invalid; repair config/models.json');
@@ -140,20 +155,31 @@ export class ApplicationModels {
     async list(search = '') {
         const { runtime, models, bridgeCatalogue } = await this.catalogue(), preferences = this.settings.manager();
         const scope = await resolveModelScopeWithDiagnostics(preferences.getEnabledModels() ?? [], runtime), filter = search.toLowerCase();
-        return { models: models.filter(model => `${model.provider}/${model.id} ${model.name}`.toLowerCase().includes(filter)).map(model => ({
+        return {
+            models: models.filter(model => `${model.provider}/${model.id} ${model.name}`.toLowerCase().includes(filter)).map(model => ({
                 provider: model.provider, id: model.id, name: model.name, api: model.api, reasoning: model.reasoning,
                 contextWindow: model.contextWindow, maxTokens: model.maxTokens,
-            })), default: { provider: preferences.getDefaultProvider() ?? null, model: preferences.getDefaultModel() ?? null, thinking: preferences.getDefaultThinkingLevel() },
-            scope: { patterns: preferences.getEnabledModels() ?? [], models: scope.scopedModels.map(entry => `${entry.model.provider}/${entry.model.id}`), diagnostics: scope.diagnostics },
-            bridgeCatalogue, verification: 'catalogue-only' as const };
+            })),
+            default: {
+                provider: preferences.getDefaultProvider() ?? null, model: preferences.getDefaultModel() ?? null,
+                thinking: preferences.getDefaultThinkingLevel()
+            },
+            scope: {
+                patterns: preferences.getEnabledModels() ?? [],
+                models: scope.scopedModels.map(entry => `${entry.model.provider}/${entry.model.id}`), diagnostics: scope.diagnostics
+            },
+            bridgeCatalogue, verification: 'catalogue-only' as const
+        };
     }
     async scope(patterns: string[]) {
         const { runtime } = await this.catalogue(), result = await resolveModelScopeWithDiagnostics(patterns, runtime);
         if (result.diagnostics.length)
             throw new Error('One or more model scope patterns cannot be resolved; list models and repair the scope or restart bridge setup');
         const bridge = result.scopedModels.find(entry => entry.model.provider === 'claude-bridge');
-        const assertCurrent = bridge ? await this.prepareChoiceGuard({ kind: 'managed', provider: bridge.model.provider, modelId: bridge.model.id,
-            thinkingLevel: bridge.thinkingLevel ?? clampThinkingLevel(bridge.model, 'off') }) : () => { this.controller.applicationHome(); };
+        const assertCurrent = bridge ? await this.prepareChoiceGuard({
+            kind: 'managed', provider: bridge.model.provider, modelId: bridge.model.id,
+            thinkingLevel: bridge.thinkingLevel ?? clampThinkingLevel(bridge.model, 'off')
+        }) : () => { this.controller.applicationHome(); };
         return { models: result.scopedModels.map(entry => `${entry.model.provider}/${entry.model.id}`), assertCurrent };
     }
     /** Finite metadata/source receipt, rechecked by the original save boundary. */
@@ -198,15 +224,21 @@ export class ApplicationModels {
         else if (provider && model) {
             try {
                 const catalogue = await this.catalogue();
-                choice = catalogue.models.some(entry => entry.provider === provider && entry.id === model) ? await this.choice(provider, model, undefined, options.projectId ?? undefined) :
+                choice = catalogue.models.some(entry => entry.provider === provider && entry.id === model)
+                    ? await this.choice(provider, model, undefined, options.projectId ?? undefined)
+                    :
                     { kind: 'unbound', reason: 'Saved default model is unavailable; select an application catalogue model' };
             }
             catch {
-                choice = { kind: 'unbound', reason: 'Saved default model configuration is unavailable; open /model-repair, then select a model. No fallback model was selected.' };
+                choice = {
+                    kind: 'unbound',
+                    reason: 'Saved default model configuration is unavailable; open /model-repair, then select a model. No fallback model was selected.'
+                };
             }
         }
         validate?.();
-        return this.controller.createApplicationConversation({ ...(options.projectId === undefined ? {} : { projectId: options.projectId }), choice }, validate);
+        return this.controller.createApplicationConversation({ ...(options.projectId === undefined ? {} : { projectId: options.projectId }), choice },
+            validate);
     }
     async select(input: {
         conversationId: string;
@@ -250,10 +282,14 @@ export class ApplicationModels {
         const scope = await resolveModelScopeWithDiagnostics(settings.getEnabledModels() ?? [], runtime);
         if (scope.diagnostics.length || !scope.scopedModels.length)
             throw new Error('Configure a valid cycling pool with /scoped-models first');
-        const index = current.kind === 'unbound' ? -1 : scope.scopedModels.findIndex(entry => entry.model.provider === current.provider && entry.model.id === current.modelId);
+        const index = current.kind === 'unbound'
+            ? -1
+            : scope.scopedModels.findIndex(entry => entry.model.provider === current.provider && entry.model.id === current.modelId);
         const entry = scope.scopedModels[(index + 1) % scope.scopedModels.length]!;
-        return this.select({ ...input, provider: entry.model.provider, modelId: entry.model.id,
-            ...(entry.thinkingLevel ? { thinkingLevel: entry.thinkingLevel } : {}) }, assertCurrent);
+        return this.select({
+            ...input, provider: entry.model.provider, modelId: entry.model.id,
+            ...(entry.thinkingLevel ? { thinkingLevel: entry.thinkingLevel } : {})
+        }, assertCurrent);
     }
     /** Same desired source as role execution, without SDK or credential resolution. */
     workRoleChoices(workId: string, requested: readonly ApplicationModelRole[]) {
@@ -271,7 +307,8 @@ export class ApplicationModels {
         for (const [role, entry] of Object.entries(raw)) {
             const value = entry as ManagedChoice;
             if (!roles.includes(role as ApplicationModelRole) || !value || value.kind !== 'managed' ||
-                typeof value.provider !== 'string' || !value.provider || typeof value.modelId !== 'string' || !value.modelId || !levels.has(value.thinkingLevel))
+                typeof value.provider !== 'string' || !value.provider || typeof value.modelId !== 'string' || !value.modelId ||
+                !levels.has(value.thinkingLevel))
                 throw new Error('Invalid role model preferences; repair config/role-models.json');
             selected[role as ApplicationModelRole] = { kind: 'managed', provider: value.provider, modelId: value.modelId, thinkingLevel: value.thinkingLevel };
         }

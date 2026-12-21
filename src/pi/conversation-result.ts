@@ -11,12 +11,16 @@ export interface ResultRead {
     cursor?: number;
     fingerprint?: string;
 }
-const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
 
 export function nativeConversationResult(value: unknown, request: ResultRead): string {
     if (request.detail) {
         const page = record(value), encoded = JSON.stringify(value);
-        if (page.kind !== (request.detail === 'governed-work-detail/v2' ? 'governed-work-detail-page/v2' : 'governed-work-detail-page/v1') || page.resultId !== request.resultId || Buffer.byteLength(encoded) > nativeResultBytes)
+        if (page.kind !== (request.detail === 'governed-work-detail/v2'
+            ? 'governed-work-detail-page/v2'
+            : 'governed-work-detail-page/v1') || page.resultId !== request.resultId || Buffer.byteLength(encoded) > nativeResultBytes)
             throw Error('Governed detail page unavailable');
         return encoded;
     }
@@ -36,9 +40,12 @@ export function nativeConversationResult(value: unknown, request: ResultRead): s
             throw new Error('Result page unavailable: fingerprint or UTF-8 cursor mismatch');
         let end = Math.min(source.length, offset! + nativeResultBytes);
         while (end < source.length && (source[end]! & 0xc0) === 0x80) end--;
-        for (;;) {
-            const page = { kind: 'conversation-result-page/v1', resultId: request.resultId, fingerprint, bytes: source.length,
-                cursor: offset, nextCursor: end === source.length ? null : end, encoding: 'utf8', hashAlgorithm: 'sha256', text: source.subarray(offset!, end).toString('utf8') };
+        for (; ;) {
+            const page = {
+                kind: 'conversation-result-page/v1', resultId: request.resultId, fingerprint, bytes: source.length,
+                cursor: offset, nextCursor: end === source.length ? null : end, encoding: 'utf8', hashAlgorithm: 'sha256',
+                text: source.subarray(offset!, end).toString('utf8')
+            };
             const encoded = JSON.stringify(page);
             if (Buffer.byteLength(encoded) <= nativeResultBytes) return encoded;
             end = offset! + Math.floor((end - offset!) * 0.75);
@@ -49,7 +56,9 @@ export function nativeConversationResult(value: unknown, request: ResultRead): s
     const publication = record(JSON.parse(body)), result = record(publication.result);
     const compact = result.kind === 'governed-work-observation/v1', recordedOmissions = record(result.omitted);
     const readingPresent = compact && Object.hasOwn(result, 'recordedResult');
-    const omitted = (key: string) => compact && Number.isSafeInteger(recordedOmissions[key]) && Number(recordedOmissions[key]) >= 0 ? Number(recordedOmissions[key]) : 0;
+    const omitted = (key: string) => compact && Number.isSafeInteger(recordedOmissions[key]) && Number(recordedOmissions[key]) >= 0
+        ? Number(recordedOmissions[key])
+        : 0;
     const blockerCount = (Array.isArray(result.blocked) ? result.blocked.length : 0) + omitted('blocked');
     const detail = result.detailRef;
     const summary = {
@@ -57,17 +66,34 @@ export function nativeConversationResult(value: unknown, request: ResultRead): s
         conversationId: publication.conversationId ?? null, workId: publication.workId ?? null,
         assignmentId: publication.assignmentId ?? null, previous: publication.previous ?? null,
         publicationHash: publication.publicationHash ?? null,
-        result: { phase: result.phase ?? null, epoch: result.epoch ?? null, reviewReady: result.reviewReady ?? null,
-            ...(readingPresent ? {recordedResult: null as unknown} : {}),
+        result: {
+            phase: result.phase ?? null, epoch: result.epoch ?? null, reviewReady: result.reviewReady ?? null,
+            ...(readingPresent ? { recordedResult: null as unknown } : {}),
             ...(compact && isGovernedDetailReference(detail) && jsonByteLength(detail) < 512
-                ? {detailRef: detail, detailRead: {detail: detail.kind, fingerprint: detail.sha256, cursor: 0}} : {}),
-            outcome: {} as Record<string, unknown>, blockerCount, blocked: [] as unknown[], nextAction: null as unknown },
-        omitted: { outcomeFields: ['status', 'failure', 'cleanup', 'coordinatorReport'].filter(key => Object.hasOwn(result, key)), blocked: blockerCount, nextAction: result.nextAction === undefined && !omitted('nextAction') ? 0 : 1,
-            ...(readingPresent ? {recordedResult: 1} : {}),
-            ...(compact ? {observationFields: {blocked: omitted('blocked'), nextAction: omitted('nextAction'), checkIds: omitted('checkIds'), reviewLaunchIds: omitted('reviewLaunchIds')}} : {}),
-            publicationFields: Object.keys(publication).filter(key => !['resultId', 'conversationId', 'workId', 'assignmentId', 'previous', 'publicationHash', 'result'].includes(key)).length,
-            resultFields: Object.keys(result).filter(key => !['phase', 'epoch', 'reviewReady', 'blocked', 'nextAction', 'status', 'failure', 'cleanup', 'coordinatorReport'].includes(key) && !(readingPresent && key === 'recordedResult')).length },
-        fullJSON: { fingerprint, hashAlgorithm: 'sha256', bytes: size, cursor: 0, encoding: 'utf8', instruction: 'Call conversation_result with the same resultId, fingerprint and cursor. Concatenate page text in cursor order for the exact full JSON; omissions are not successful evidence.' },
+                ? { detailRef: detail, detailRead: { detail: detail.kind, fingerprint: detail.sha256, cursor: 0 } } : {}),
+            outcome: {} as Record<string, unknown>, blockerCount, blocked: [] as unknown[], nextAction: null as unknown
+        },
+        omitted: {
+            outcomeFields: ['status', 'failure', 'cleanup', 'coordinatorReport'].filter(key => Object.hasOwn(result, key)), blocked: blockerCount,
+            nextAction: result.nextAction === undefined && !omitted('nextAction') ? 0 : 1,
+            ...(readingPresent ? { recordedResult: 1 } : {}),
+            ...(compact
+                ? {
+                    observationFields: {
+                        blocked: omitted('blocked'), nextAction: omitted('nextAction'), checkIds: omitted('checkIds'),
+                        reviewLaunchIds: omitted('reviewLaunchIds')
+                    }
+                }
+                : {}),
+            publicationFields: Object.keys(publication).filter(key => !['resultId', 'conversationId', 'workId', 'assignmentId', 'previous',
+                'publicationHash', 'result'].includes(key)).length,
+            resultFields: Object.keys(result).filter(key => !['phase', 'epoch', 'reviewReady', 'blocked', 'nextAction', 'status', 'failure',
+                'cleanup', 'coordinatorReport'].includes(key) && !(readingPresent && key === 'recordedResult')).length
+        },
+        fullJSON: {
+            fingerprint, hashAlgorithm: 'sha256', bytes: size, cursor: 0, encoding: 'utf8',
+            instruction: 'Call conversation_result with the same resultId, fingerprint and cursor. Concatenate page text in cursor order for the exact full JSON; omissions are not successful evidence.'
+        },
     };
     if (jsonByteLength(summary) > nativeResultBytes) throw new Error('Result summary unavailable: identity envelope exceeds native bound');
     // Carry the already bounded immutable reading before optional histories.
@@ -75,7 +101,7 @@ export function nativeConversationResult(value: unknown, request: ResultRead): s
     if (readingPresent && jsonByteLength(result.recordedResult) <= 4096) {
         summary.result.recordedResult = result.recordedResult;
         summary.omitted.recordedResult = 0;
-        if (jsonByteLength(summary) > nativeResultBytes) {summary.result.recordedResult = null; summary.omitted.recordedResult = 1;}
+        if (jsonByteLength(summary) > nativeResultBytes) { summary.result.recordedResult = null; summary.omitted.recordedResult = 1; }
     }
     if (result.nextAction !== undefined && !omitted('nextAction')) {
         summary.result.nextAction = result.nextAction;
@@ -89,8 +115,10 @@ export function nativeConversationResult(value: unknown, request: ResultRead): s
     for (const key of [...summary.omitted.outcomeFields]) {
         const report = record(result.coordinatorReport);
         summary.result.outcome[key] = key === 'coordinatorReport'
-            ? { state: report.state ?? null, code: report.code ?? null,
-                omittedFields: Object.keys(report).filter(field => !['state', 'code'].includes(field)).length }
+            ? {
+                state: report.state ?? null, code: report.code ?? null,
+                omittedFields: Object.keys(report).filter(field => !['state', 'code'].includes(field)).length
+            }
             : result[key];
         summary.omitted.outcomeFields = summary.omitted.outcomeFields.filter(field => field !== key);
         if (jsonByteLength(summary) > nativeResultBytes) {

@@ -67,8 +67,10 @@ export function sharePreviousCriteriaText(previous: string, current: string): st
             next = index + 1;
         }
     }
-    const shared: SharedCriteriaText = { format, source, meaning, currentSha256: sha256(current), previousSha256: sha256(previous),
-        previousUtf8Bytes: Buffer.byteLength(previous), parts };
+    const shared: SharedCriteriaText = {
+        format, source, meaning, currentSha256: sha256(current), previousSha256: sha256(previous),
+        previousUtf8Bytes: Buffer.byteLength(previous), parts
+    };
     if (restorePreviousCriteriaText(shared, current) !== previous) return invalid();
     return jsonByteLength(shared) < jsonByteLength(previous) ? shared : previous;
 }

@@ -43,7 +43,8 @@ function firstRetainedInput(store: Store, id: string) {
         return;
     const source = store.one('SELECT * FROM sources WHERE id=?', input.source);
     const { origin, value } = inspectCapturedInputSource(store, input.id);
-    if (source?.conversation !== id || (!value && source.raw !== input.text) || origin.kind !== 'owner-conversation-input' || origin.uid !== process.getuid?.()) return;
+    if (source?.conversation !== id || (!value && source.raw !== input.text) || origin.kind !== 'owner-conversation-input' || origin.uid !== process.getuid?.())
+        return;
     const lease = store.all('SELECT * FROM capacity_leases WHERE run=? LIMIT 2', run.id);
     const observed = store.all(`SELECT data FROM observations WHERE run=? AND
         json_extract(data,'$.type') IN ('native-user-boundary','resolved-model') LIMIT 2`, run.id);
@@ -54,8 +55,10 @@ function firstRetainedInput(store: Store, id: string) {
         run.id, work.id, id, data.historyRef ?? null) || store.one('SELECT id FROM goals WHERE conversation=? LIMIT 1', id) ||
         store.one('SELECT id FROM conversation_assignments WHERE source_conversation=? OR target=? LIMIT 1', id, id))
         return;
-    return { run, data, input, work, source, generation: conversation.generation,
-        fingerprint: JSON.stringify([conversation, state, run, work, input, source, lease, observed]) };
+    return {
+        run, data, input, work, source, generation: conversation.generation,
+        fingerprint: JSON.stringify([conversation, state, run, work, input, source, lease, observed])
+    };
 }
 
 /** Evidence of the original first input. This does not grant admission or publish history. */
@@ -127,9 +130,11 @@ export async function inspectInterruptedInputRetry(store: Store, stateRoot: stri
             nativeHistoryIdentity(file) !== historyIdentity)
             throw Error('Original native input evidence changed before model dispatch');
     };
-    return { ...identity, state: 'ready' as const, fingerprint, captureDigest, modelIdentity: data.modelIdentity as string,
+    return {
+        ...identity, state: 'ready' as const, fingerprint, captureDigest, modelIdentity: data.modelIdentity as string,
         runtimeProfile: data.runtimeProfile, projectProtection: data.projectProtection,
-        receipt: { runId: run.id as string, sourceId: input.source as string, checkpoint, historyIdentity, fingerprint }, assertCurrent, assertOriginal };
+        receipt: { runId: run.id as string, sourceId: input.source as string, checkpoint, historyIdentity, fingerprint }, assertCurrent, assertOriginal
+    };
 }
 
 export type InterruptedInputRetry = Extract<Awaited<ReturnType<typeof inspectInterruptedInputRetry>>, { state: 'ready' }>;

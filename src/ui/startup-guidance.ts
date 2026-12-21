@@ -28,7 +28,7 @@ export function ownerActivationGuidance(home: string, work: { workId: string; ep
         : `${command.map(quoteShellOperand).join(' ')} change activate --home ${quoteShellOperand(home)} --work ${quoteShellOperand(work.workId)} --epoch ${work.epoch}`;
     const recover = ['CANCELLED', 'INTERRUPTED'].includes(work.state);
     return [t('workRecovery.activationInstructions'), base, ...(recover ? [t('workRecovery.activationStopped')] : []),
-        t('workRecovery.activationFollowUp')].join('\n\n');
+    t('workRecovery.activationFollowUp')].join('\n\n');
 }
 
 type ActivationMessage = 'value.activationUnknown' | 'value.restart' | 'value.runtimePending' | 'value.currentProcess';

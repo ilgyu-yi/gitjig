@@ -1,5 +1,8 @@
 import { getSelectListTheme } from '@earendil-works/pi-coding-agent';
-import { Container, Input, SelectList, Text, getKeybindings, matchesKey, sliceByColumn, visibleWidth, truncateToWidth, stripTerminalSequences, type SelectItem } from '@earendil-works/pi-tui';
+import {
+    Container, Input, SelectList, Text, getKeybindings, matchesKey, sliceByColumn, visibleWidth, truncateToWidth, stripTerminalSequences,
+    type SelectItem
+} from '@earendil-works/pi-tui';
 import type { ConversationView } from '../controller/interaction-types.js';
 import { uiText, type UiLocale } from './i18n.js';
 import { displayKeys } from './command-key.js';
@@ -56,9 +59,9 @@ export function conversationRelations(roster: readonly (Conversation & {
     archived?: boolean;
     deleted?: boolean;
 })[], id: string, width: number, statusFor?: (id: string) => string, locale: UiLocale = 'en'): [
-    string,
-    string
-] {
+        string,
+        string
+    ] {
     const size = Math.max(1, width), clean = (value: string) => stripTerminalSequences(value).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ');
     const fit = (value: string, columns = size) => stripTerminalSequences(truncateToWidth(clean(value), Math.max(1, columns), '…'));
     const current = roster.find(view => view.conversationId === id);
@@ -101,7 +104,7 @@ export class ConversationNavigator extends Container {
     private readonly hint = new Text('', 0, 0);
     private readonly path = new Text('', 0, 0);
     private selectedSummary = '';
-    private readonly detail = { invalidate() { }, render: (width: number) => [truncateToWidth(this.selectedSummary, Math.max(1, width), '…')] };
+    private readonly detail = { invalidate() {}, render: (width: number) => [truncateToWidth(this.selectedSummary, Math.max(1, width), '…')] };
     private list!: SelectList;
     private readonly collapsed = new Set<string>();
     private roster: readonly Conversation[];
@@ -111,7 +114,8 @@ export class ConversationNavigator extends Container {
     private selectionChanged = false;
     get focused(): boolean { return this.input.focused; }
     set focused(value: boolean) { this.input.focused = value; }
-    constructor(roster: readonly NavigationConversation[], private readonly currentId: string, private readonly maxVisible: number, private readonly choose: (id: string) => void, private readonly cancel: () => void,
+    constructor(roster: readonly NavigationConversation[], private readonly currentId: string, private readonly maxVisible: number,
+        private readonly choose: (id: string) => void, private readonly cancel: () => void,
         private readonly options: { mode?: ConversationNavigationMode; locale?: UiLocale; initialFocusId?: string } = {}) {
         super();
         this.locale = options.locale ?? 'en';
@@ -192,8 +196,10 @@ export class ConversationNavigator extends Container {
                 const identity = (relation ? uiText(this.locale, relation) + ' ' : '') + view.label;
                 const status = this.summaries.get(view.conversationId) ?? uiText(this.locale, `task.resource.${view.state}`) +
                     (view.inputNeeded ? ' · ' + uiText(this.locale, 'pane.inputNeeded') : '');
-                rows.push({ value: view.conversationId, label: `${'  '.repeat(Math.min(depth, 12))}${marker} ${identity} #${view.conversationId.slice(0, 8)}`,
-                    description: `${status} · ${view.projectId ?? uiText(this.locale, 'pane.noProject')}` });
+                rows.push({
+                    value: view.conversationId, label: `${'  '.repeat(Math.min(depth, 12))}${marker} ${identity} #${view.conversationId.slice(0, 8)}`,
+                    description: `${status} · ${view.projectId ?? uiText(this.locale, 'pane.noProject')}`
+                });
                 if (query || !this.collapsed.has(view.conversationId)) {
                     // Reverse the stack insertion to retain the original sibling order.
                     for (let index = descendants.length - 1; index >= 0; index--)

@@ -30,7 +30,19 @@ export async function browseFirstIntegration(host: Host, c: Controller, targetId
     const newer: (string | undefined)[] = [];
     while (true) {
         host.guard();
-        const page = workId ? { works: [c.inspectIntegrationDelegation(workId, targetId)], nextCursor: null } : c.listIntegrationDelegationWorks(targetId, { limit: 25, ...before ? { before } : {} }), labels = page.works.map(work => `${work.recordedPhase} · ${work.workId}`), pick = workId ? labels[0] : await host.choose(page.works.length ? 'First integration · select original owner work' : 'First integration · no retained work; use /change start', [...labels, ...(!page.works.length && !before && host.navigate ? ['Review a new managed change · /change start'] : []), ...page.nextCursor ? ['Older work'] : [], ...newer.length ? ['Newer work'] : [], 'Refresh work list', 'Back']);
+        const page = workId
+            ? { works: [c.inspectIntegrationDelegation(workId, targetId)], nextCursor: null }
+            : c.listIntegrationDelegationWorks(targetId, { limit: 25, ...before ? { before } : {} }),
+            labels = page.works.map(work => `${work.recordedPhase} · ${work.workId}`),
+            pick = workId
+                ? labels[0]
+                : await host.choose(page.works.length
+                    ? 'First integration · select original owner work'
+                    : 'First integration · no retained work; use /change start',
+                    [...labels, ...(!page.works.length && !before && host.navigate
+                        ? ['Review a new managed change · /change start']
+                        : []),
+                    ...page.nextCursor ? ['Older work'] : [], ...newer.length ? ['Newer work'] : [], 'Refresh work list', 'Back']);
         host.guard();
         if (!pick || pick === 'Back')
             return completed;
@@ -62,13 +74,21 @@ export async function browseFirstIntegration(host: Host, c: Controller, targetId
         };
         if (context.originals.length) {
             const last = context.originals.at(-1), receiver = context.delegation.target;
-            const previous = !context.originalOverflow && last?.phase === 'CONFIRMED' && receiver.state === 'RETAINED' && receiver.family === 'github-existing-ref' ? last.id : undefined;
+            const previous = !context.originalOverflow && last?.phase === 'CONFIRMED' && receiver.state === 'RETAINED' &&
+                receiver.family === 'github-existing-ref'
+                ? last.id
+                : undefined;
             const continued = previous && c.inspectFirstIntegrationPreparation(selected.workId, targetId, previous);
             const offer = !!continued && !!continued.predecessor;
             const direct = !offer && expectedContextFingerprint !== undefined && context.originals.length === 1 && !context.originalOverflow;
             const rows = context.originals.map(row => `${row.phase ?? 'Unavailable'} · ${row.id}`);
             const advance = t('integration.continueSource');
-            const action = direct ? rows[0] : await host.choose(offer ? t('integration.continueMenu') : 'Existing original integration · no new allocation', [...rows, ...offer ? [advance] : [], 'Back']);
+            const action = direct
+                ? rows[0]
+                : await host.choose(offer
+                    ? t('integration.continueMenu')
+                    : 'Existing original integration · no new allocation',
+                    [...rows, ...offer ? [advance] : [], 'Back']);
             fresh();
             if (!action || action === 'Back') {
                 if (workId) return completed;
@@ -93,8 +113,14 @@ export async function browseFirstIntegration(host: Host, c: Controller, targetId
         }
         const baseline = c.getWorkApplicationModelBaseline(selected.workId);
         const subjectModel = baseline
-            ? { binding: 'captured application baseline', provider: baseline.choice.provider, modelId: baseline.choice.modelId, thinkingLevel: baseline.choice.thinkingLevel }
-            : host.preparationModel ? { binding: 'Explicit legacy invocation recipe; historical identity not verified for unbound work', ...host.preparationModel }
+            ? {
+                binding: 'captured application baseline', provider: baseline.choice.provider, modelId: baseline.choice.modelId,
+                thinkingLevel: baseline.choice.thinkingLevel
+            }
+            : host.preparationModel ? {
+                binding: 'Explicit legacy invocation recipe; historical identity not verified for unbound work',
+                ...host.preparationModel
+            }
                 : 'Explicit legacy model profile required';
         const { holds, ...record } = context;
         const blocking = context.targetHolds[0];
@@ -108,7 +134,10 @@ export async function browseFirstIntegration(host: Host, c: Controller, targetId
             t(context.previousOperationId ? 'integration.continueSourceEffect' : 'integration.firstReviewEffect'),
             escapeJsonControls(JSON.stringify({ subjectModel, ...record }, null, 2)),
         ].join('\n\n');
-        const reviewed = await showReviewText(host, t(context.previousOperationId ? 'integration.continueSource' : 'integration.firstReviewTitle'), detail, fresh, t('integration.reviewSuffix'), locale, {
+        const reviewed = await showReviewText(host, t(context.previousOperationId
+            ? 'integration.continueSource'
+            : 'integration.firstReviewTitle'),
+            detail, fresh, t('integration.reviewSuffix'), locale, {
             next: t('integration.reviewNext'),
             finish: t(holds.length ? 'integration.reviewRecovery' : 'integration.firstReviewProceed'),
         });
@@ -147,7 +176,9 @@ export async function browseFirstIntegration(host: Host, c: Controller, targetId
                 return completed;
             continue;
         }
-        const back = t('integration.firstConfirmBack'), prepare = t(context.previousOperationId ? 'integration.continueSourceProceed' : 'integration.firstConfirmProceed');
+        const back = t('integration.firstConfirmBack'), prepare = t(context.previousOperationId
+            ? 'integration.continueSourceProceed'
+            : 'integration.firstConfirmProceed');
         const decision = await host.choose(t(context.previousOperationId ? 'integration.continueSource' : 'integration.firstConfirmTitle'), [back, prepare]);
         fresh();
         if (!decision || decision === back) {

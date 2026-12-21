@@ -19,25 +19,36 @@ interface ConversationCommands extends SessionInspectionHost {
 export function conversationCommands(host: ConversationCommands): HostCommand[] {
     const { controller } = host;
     return [
-        { name: 'resume', descriptionId: 'command.description.resume', argumentHint: '[conversation-id]', run: async (argument) => host.resume(argument || undefined) },
+        {
+            name: 'resume', descriptionId: 'command.description.resume', argumentHint: '[conversation-id]',
+            run: async (argument) => host.resume(argument || undefined)
+        },
         { name: 'fork', descriptionId: 'command.description.fork', run: async (_argument, target) => host.fork('fork', target) },
         { name: 'clone', descriptionId: 'command.description.clone', run: async (_argument, target) => host.fork('clone', target) },
-        { name: 'name', descriptionId: 'command.description.name', argumentHint: '[name | --reset]', run: async (argument, target) => {
+        {
+            name: 'name', descriptionId: 'command.description.name', argumentHint: '[name | --reset]', run: async (argument, target) => {
                 const view = controller.inspectConversation(target);
-                const value = argument === '--reset' ? null : argument || await host.input('Conversation display name · 1..120 UTF-16 code units', view.userLabel ?? '');
+                const value = argument === '--reset'
+                    ? null
+                    : argument || await host.input('Conversation display name · 1..120 UTF-16 code units', view.userLabel ?? '');
                 if (value === undefined)
                     return 'cancelled';
                 controller.setConversationName({ conversationId: target, expectedGeneration: view.generation, name: value });
                 host.notice(value === null ? 'Conversation name reset; role and history kept' : 'Conversation name saved; role and history kept');
-            } },
-        { name: 'session', descriptionId: 'command.description.session', opensInspection: () => true, run: async (_argument, target) => {
+            }
+        },
+        {
+            name: 'session', descriptionId: 'command.description.session', opensInspection: () => true, run: async (_argument, target) => {
                 await showSessionInspection(host, target);
                 return 'completed';
-            } },
-        { name: 'copy', descriptionId: 'command.description.copy', run: async (_argument, target) => {
+            }
+        },
+        {
+            name: 'copy', descriptionId: 'command.description.copy', run: async (_argument, target) => {
                 const before = controller.inspectConversation(target), history = await controller.getConversationHistory(target);
                 const current = controller.inspectConversation(target);
-                if (current.generation !== before.generation || current.historyRef !== before.historyRef || current.nativeSessionId !== before.nativeSessionId || current.deleted || current.archived)
+                if (current.generation !== before.generation || current.historyRef !== before.historyRef ||
+                    current.nativeSessionId !== before.nativeSessionId || current.deleted || current.archived)
                     throw new Error('Conversation history changed during copy; retry for the intended target');
                 if (!history)
                     throw new Error('No assistant text to copy; this conversation has no native history');
@@ -48,6 +59,7 @@ export function conversationCommands(host: ConversationCommands): HostCommand[] 
                     throw new Error('Assistant text exceeds the 1MiB clipboard limit');
                 await host.copy(text);
                 host.notice('Last assistant text copied');
-            } },
+            }
+        },
     ];
 }

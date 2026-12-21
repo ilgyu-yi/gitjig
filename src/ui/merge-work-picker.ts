@@ -26,7 +26,7 @@ export function mergeWorkPicker(host: Host, controller: Controller, targetId: st
             const items: UiChoice[] = page.works.map(work => ({
                 value: 'work:' + work.workId,
                 label: [preview(work.request ?? '', 56), t(work.eligible ? 'merge.work.owner' : 'merge.work.held'),
-                    preview(work.recordedPhase, 32), work.workId].filter(Boolean).join(' · '),
+                preview(work.recordedPhase, 32), work.workId].filter(Boolean).join(' · '),
             }));
             if (!page.works.length && !before && host.navigate)
                 items.push({ value: 'start', label: t('merge.work.start') });

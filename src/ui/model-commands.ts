@@ -55,17 +55,20 @@ export function modelCommands(h: Host) {
         }
         catch {
             guard();
-            await h.show('Model/account recovery unavailable', `Inspect these files outside the application:\n${h.controller.applicationHome()}/config/models.json\n${h.controller.applicationHome()}/config/auth.json\n\nRecovery refuses symlinks, shared ownership/permissions and oversized files. Restore an owner-private regular file (at most 128 KiB), then reopen /model-repair. No file was reset.`);
+            await h.show('Model/account recovery unavailable',
+                `Inspect these files outside the application:\n${h.controller.applicationHome()}/config/models.json\n${h.controller.applicationHome()}/config/auth.json\n\nRecovery refuses symlinks, shared ownership/permissions and oversized files. Restore an owner-private regular file (at most 128 KiB), then reopen /model-repair. No file was reset.`);
             guard();
             return 'cancelled';
         }
         guard();
-        await h.show('Model/account recovery · exact files', edit.files.map(file => `${file.file}\n${file.reason ?? 'Configuration shape is valid'}`).join('\n\n') + '\n\nA reset keeps an exact private backup before replacing only the selected file with its built-in defaults. Model-file reset removes custom endpoints, model definitions and any embedded API keys. Account-file reset removes stored credentials and requires login again. Original work, model choices and other settings are kept.');
+        await h.show('Model/account recovery · exact files',
+            edit.files.map(file => `${file.file}\n${file.reason ?? 'Configuration shape is valid'}`).join('\n\n') + '\n\nA reset keeps an exact private backup before replacing only the selected file with its built-in defaults. Model-file reset removes custom endpoints, model definitions and any embedded API keys. Account-file reset removes stored credentials and requires login again. Original work, model choices and other settings are kept.');
         guard();
         const failed = edit.files.filter(file => file.reason);
         if (!failed.length)
             return 'completed';
-        const selected = await h.choose('Select the unavailable file to repair', ['Back without changes', ...failed.map(file => 'Review reset · ' + file.file)]);
+        const selected = await h.choose('Select the unavailable file to repair',
+            ['Back without changes', ...failed.map(file => 'Review reset · ' + file.file)]);
         guard();
         const file = failed.find(file => selected === 'Review reset · ' + file.file);
         if (!file)
@@ -82,7 +85,8 @@ export function modelCommands(h: Host) {
         catch {
             return 'completed';
         }
-        await h.show('Configuration repair saved', `${result.file}\n\nPrivate original backup: ${result.backup}\n\n${result.scope}\n\nReturn to /ready to select an available model or reconnect an account. No model request was sent.`);
+        await h.show('Configuration repair saved',
+            `${result.file}\n\nPrivate original backup: ${result.backup}\n\n${result.scope}\n\nReturn to /ready to select an available model or reconnect an account. No model request was sent.`);
         return 'completed';
     };
     const commands: HostCommand[] = [
@@ -93,7 +97,9 @@ export function modelCommands(h: Host) {
                 if (closing || !h.accounts)
                     return [];
                 const catalogue = await h.accounts.models(prefix);
-                return closing ? [] : catalogue.models.slice(0, 200).map(model => ({ value: model.provider + '/' + model.id, label: model.provider + '/' + model.id }));
+                return closing
+                    ? []
+                    : catalogue.models.slice(0, 200).map(model => ({ value: model.provider + '/' + model.id, label: model.provider + '/' + model.id }));
             })()),
             run: async (argument, target, context) => {
                 if (!h.models || !h.accounts)
@@ -105,7 +111,8 @@ export function modelCommands(h: Host) {
                 if (!reference) {
                     const catalogue = await h.accounts.models(), accounts = await h.accounts.status(), customized = await h.accounts.customizedProviders();
                     guard();
-                    reference = await pickApplicationModel({ ...h, locale }, catalogue, { guard, title: translator(locale)('model.title'), choice, accounts, customized }) ?? '';
+                    reference = await pickApplicationModel({ ...h, locale }, catalogue,
+                        { guard, title: translator(locale)('model.title'), choice, accounts, customized }) ?? '';
                 }
                 guard();
                 if (!reference)
@@ -136,7 +143,8 @@ export function modelCommands(h: Host) {
                 if (!level)
                     return 'cancelled';
                 const next = await h.models.select({
-                    conversationId: target, expectedGeneration: view.generation, expectedRevision: choice.revision, provider: choice.provider, modelId: choice.modelId, thinkingLevel: level as ModelThinkingLevel
+                    conversationId: target, expectedGeneration: view.generation, expectedRevision: choice.revision, provider: choice.provider,
+                    modelId: choice.modelId, thinkingLevel: level as ModelThinkingLevel
                 }, guard);
                 if (!closing && h.isCurrent(target))
                     h.notice('Thinking: ' + (next.kind === 'managed' ? next.thinkingLevel : 'unavailable'));
@@ -145,7 +153,8 @@ export function modelCommands(h: Host) {
         }
     ];
     return {
-        commands: commands.map(command => ({ ...command, run: (...args: Parameters<HostCommand['run']>) => track(Promise.resolve(command.run(...args))) })), track, async close() {
+        commands: commands.map(command => ({ ...command, run: (...args: Parameters<HostCommand['run']>) => track(Promise.resolve(command.run(...args))) })),
+        track, async close() {
             closing = true;
             while (owned.size)
                 await Promise.allSettled([...owned]);

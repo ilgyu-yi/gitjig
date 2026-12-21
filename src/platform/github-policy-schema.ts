@@ -15,7 +15,9 @@ export function policyId(value: unknown): number {
     return value as number;
 }
 export function policyCanonical(value: unknown): string {
-    const sorted = (v: unknown): unknown => Array.isArray(v) ? v.map(sorted) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b)).map(([k, x]) => [k, sorted(x)])) : v;
+    const sorted = (v: unknown): unknown => Array.isArray(v)
+        ? v.map(sorted)
+        : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b)).map(([k, x]) => [k, sorted(x)])) : v;
     return JSON.stringify(sorted(value));
 }
 export const policyHash = (value: unknown) => sha256(policyCanonical(value));
@@ -63,13 +65,16 @@ export function normalizePolicyRule(value: unknown, effective = false): NativePo
         }
         const required = ['dismiss_stale_reviews_on_push', 'require_code_owner_review', 'require_last_push_approval', 'required_review_thread_resolution'];
         const optional = ['allowed_merge_methods', 'dismissal_restriction', 'required_reviewers', 'require_extra_approval_for_unattributed_changes'];
-        if (!exactKeys(p, [...required, 'required_approving_review_count', ...optional]) || required.some(key => !bool(p[key])) || !Number.isInteger(p.required_approving_review_count) || (p.required_approving_review_count as number) < 0 || (p.required_approving_review_count as number) > 10)
+        if (!exactKeys(p, [...required, 'required_approving_review_count', ...optional]) || required.some(key => !bool(p[key])) ||
+            !Number.isInteger(p.required_approving_review_count) || (p.required_approving_review_count as number) < 0 ||
+            (p.required_approving_review_count as number) > 10)
             unsupported.push('Missing/unsupported PR obligation fields');
         if ('require_extra_approval_for_unattributed_changes' in p && !bool(p.require_extra_approval_for_unattributed_changes))
             unsupported.push('Unsupported additional unattributed approval operand');
         if ('allowed_merge_methods' in p) {
             const methods = p.allowed_merge_methods;
-            if (!Array.isArray(methods) || !methods.length || new Set(methods).size !== methods.length || methods.some(m => !['merge', 'squash', 'rebase'].includes(m)))
+            if (!Array.isArray(methods) || !methods.length || new Set(methods).size !== methods.length ||
+                methods.some(m => !['merge', 'squash', 'rebase'].includes(m)))
                 unsupported.push('Unsupported allowed merge methods');
             else
                 (meaning.parameters as Record<string, unknown>).allowed_merge_methods = [...methods].sort();
@@ -79,7 +84,8 @@ export function normalizePolicyRule(value: unknown, effective = false): NativePo
         if ('dismissal_restriction' in p) {
             try {
                 const restriction = policyObject(p.dismissal_restriction);
-                if (!exactKeys(restriction, ['enabled', 'allowed_actors']) || restriction.enabled !== false || ('allowed_actors' in restriction && (!Array.isArray(restriction.allowed_actors) || restriction.allowed_actors.length)))
+                if (!exactKeys(restriction, ['enabled', 'allowed_actors']) || restriction.enabled !== false ||
+                    ('allowed_actors' in restriction && (!Array.isArray(restriction.allowed_actors) || restriction.allowed_actors.length)))
                     unsupported.push('Review-dismissal actor semantics outside this finite profile');
             }
             catch {
@@ -95,7 +101,9 @@ export function normalizePolicyRule(value: unknown, effective = false): NativePo
         catch {
             return { type, supported: false, meaning, unsupported: ['Missing status parameters'] };
         }
-        if (!exactKeys(p, ['required_status_checks', 'strict_required_status_checks_policy', 'do_not_enforce_on_create']) || !bool(p.strict_required_status_checks_policy) || ('do_not_enforce_on_create' in p && !bool(p.do_not_enforce_on_create)) || !Array.isArray(p.required_status_checks))
+        if (!exactKeys(p, ['required_status_checks', 'strict_required_status_checks_policy', 'do_not_enforce_on_create']) ||
+            !bool(p.strict_required_status_checks_policy) || ('do_not_enforce_on_create' in p && !bool(p.do_not_enforce_on_create)) ||
+            !Array.isArray(p.required_status_checks))
             unsupported.push('Missing/unsupported status obligation fields');
         else {
             const seen = new Set<string>();
@@ -123,10 +131,14 @@ export function normalizePolicyRule(value: unknown, effective = false): NativePo
         unsupported.push('Unimplemented native rule type');
     return { type, supported: !unsupported.length, meaning, unsupported };
 }
-export function policySetKey(set: Pick<NativePolicySet, 'sourceType' | 'source' | 'id'>): string { return policyCanonical([set.sourceType, set.source, set.id]); }
+export function policySetKey(set: Pick<NativePolicySet, 'sourceType' | 'source' | 'id'>): string {
+    return policyCanonical([set.sourceType, set.source, set.id]);
+}
 export function normalizePolicySet(value: unknown): NativePolicySet {
     const r = policyObject(value), id = policyId(r.id), nodeId = policyText(r.node_id), source = policyText(r.source);
-    if ((typeof r.source_type !== 'string' || !['Repository', 'Organization', 'Enterprise'].includes(r.source_type)) || (typeof r.target !== 'string' || !['branch', 'tag', 'push', 'repository'].includes(r.target)) || (typeof r.enforcement !== 'string' || !['active', 'evaluate', 'disabled'].includes(r.enforcement)) || !Array.isArray(r.rules))
+    if ((typeof r.source_type !== 'string' || !['Repository', 'Organization', 'Enterprise'].includes(r.source_type)) ||
+        (typeof r.target !== 'string' || !['branch', 'tag', 'push', 'repository'].includes(r.target)) ||
+        (typeof r.enforcement !== 'string' || !['active', 'evaluate', 'disabled'].includes(r.enforcement)) || !Array.isArray(r.rules))
         throw Error('Policy source/target/enforcement/rules schema unsupported');
     let currentBypass: NativePolicySet['currentBypass'] = null;
     if ('current_user_can_bypass' in r) {
@@ -142,7 +154,9 @@ export function normalizePolicySet(value: unknown): NativePolicySet {
             const actor = policyObject(raw), type = policyText(actor.actor_type), mode = policyText(actor.bypass_mode);
             if (!['User', 'Team', 'RepositoryRole', 'OrganizationAdmin', 'Integration', 'DeployKey'].includes(type) || !['always', 'pull_request', 'exempt'].includes(mode))
                 throw Error('Native bypass actor type/mode unsupported');
-            const actorId = ['User', 'Team', 'RepositoryRole', 'Integration'].includes(type) ? policyId(actor.actor_id) : actor.actor_id === null || actor.actor_id === undefined ? null : policyId(actor.actor_id);
+            const actorId = ['User', 'Team', 'RepositoryRole', 'Integration'].includes(type)
+                ? policyId(actor.actor_id)
+                : actor.actor_id === null || actor.actor_id === undefined ? null : policyId(actor.actor_id);
             return { type, id: actorId, mode };
         });
         const identities = actors.map(actor => policyCanonical(actor));
@@ -153,5 +167,10 @@ export function normalizePolicySet(value: unknown): NativePolicySet {
     const rules = r.rules.map(rule => normalizePolicyRule(rule));
     if (new Set(rules.map(rule => rule.type)).size !== rules.length)
         throw Error('Native ruleset has ambiguous repeated rule types');
-    return { id, nodeId, sourceType: r.source_type as NativePolicySet['sourceType'], source, target: r.target as NativePolicySet['target'], enforcement: r.enforcement as NativePolicySet['enforcement'], currentBypass, actors, rules: [...rules].sort((a, b) => policyCanonical(a.meaning).localeCompare(policyCanonical(b.meaning))), conditions: structuredClone(r.conditions ?? null) };
+    return {
+        id, nodeId, sourceType: r.source_type as NativePolicySet['sourceType'], source, target: r.target as NativePolicySet['target'],
+        enforcement: r.enforcement as NativePolicySet['enforcement'], currentBypass, actors,
+        rules: [...rules].sort((a, b) => policyCanonical(a.meaning).localeCompare(policyCanonical(b.meaning))),
+        conditions: structuredClone(r.conditions ?? null)
+    };
 }

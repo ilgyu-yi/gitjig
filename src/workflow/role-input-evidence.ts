@@ -12,7 +12,9 @@ export function roleInputEvidenceManifests(context: Record<string, unknown>): Ro
     if (Object.hasOwn(context, 'dispositionHistory')) {
         const manifest = captureDispositionHistoryManifest(context.dispositionHistory);
         const declaration = context.dispositionHistoryInput as { version?: unknown; id?: unknown } | undefined;
-        if (!declaration || declaration.version !== manifest.version || declaration.id !== manifest.id || manifest.version === 2 && Object.keys(declaration).sort().join(',') !== 'id,version') throw Error('Original disposition history receiver changed');
+        if (!declaration || declaration.version !== manifest.version || declaration.id !== manifest.id ||
+            manifest.version === 2 && Object.keys(declaration).sort().join(',') !== 'id,version')
+            throw Error('Original disposition history receiver changed');
         manifests.push(manifest);
     }
     const plans = historicalPlanManifest(context);
@@ -21,11 +23,12 @@ export function roleInputEvidenceManifests(context: Record<string, unknown>): Ro
     if (provenance) manifests.push(provenance);
     const criteria = workflowCriteriaManifest(context);
     if (criteria) manifests.push(criteria);
-    const originalCriteria=historicalOriginalCriteriaManifest(context);
-    if(originalCriteria)manifests.push(originalCriteria);
+    const originalCriteria = historicalOriginalCriteriaManifest(context);
+    if (originalCriteria) manifests.push(originalCriteria);
     manifests.push(...sourceDeliveryManifests(context));
     const first = manifests[0];
-    if (first && manifests.some(manifest => manifest.stage !== context.stage || manifest.role !== first.role || manifest.workId !== first.workId || manifest.epoch !== first.epoch))
+    if (first && manifests.some(manifest => manifest.stage !== context.stage || manifest.role !== first.role || manifest.workId !== first.workId ||
+        manifest.epoch !== first.epoch))
         throw Error('Original role evidence scope changed');
     return manifests;
 }

@@ -19,7 +19,9 @@ function criteriaFrom(texts: Record<string, string>) {
         const text = texts[name]!;
         if (!text?.trim())
             throw new Error(`Required owned workflow criteria empty: ${name}`);
-        const selected = name === 'DESIGN.md' ? select(text, 'D', ['2', '4', '5', '6', '7', '10']) : name === 'CONTRACTS.md' ? select(text, 'C', ['0', '1', '2', '3', '4', '8', '9', '10']) : text;
+        const selected = name === 'DESIGN.md'
+            ? select(text, 'D', ['2', '4', '5', '6', '7', '10'])
+            : name === 'CONTRACTS.md' ? select(text, 'C', ['0', '1', '2', '3', '4', '8', '9', '10']) : text;
         if (!selected)
             throw new Error(`Required owned workflow criteria missing: ${name}`);
         assets[name] = { sha256: sha256(text), selected };

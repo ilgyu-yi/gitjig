@@ -39,11 +39,18 @@ export async function diagnose(context?: string): Promise<{
     const applicationReady = nodeCompatible && sqliteAvailable && piSdkFactoryAvailable;
     const projectExecutionReady = applicationReady && engineVersion !== undefined;
     const prerequisitesReady = applicationReady && (!context || projectExecutionReady);
-    return { exitCode: prerequisitesReady ? 0 : 2, report: {
+    return {
+        exitCode: prerequisitesReady ? 0 : 2, report: {
             schemaVersion: 1, scope: 'Read-only prerequisites; not runtime restriction or product maturity acceptance',
             node: { expected: expectedNode, observed: process.version, compatible: nodeCompatible }, sqliteApiAvailable: sqliteAvailable, piSdkFactoryAvailable,
-            engine: { context: context ?? null, version: engineVersion ?? null, available: engineVersion !== undefined,
-                probe: context ? { client: 'docker', resolution: 'PATH', configuration: 'ambient Docker configuration and environment', selectedRuntimeProfileChecked: false } : null,
+            engine: {
+                context: context ?? null, version: engineVersion ?? null, available: engineVersion !== undefined,
+                probe: context
+                    ? {
+                        client: 'docker', resolution: 'PATH', configuration: 'ambient Docker configuration and environment',
+                        selectedRuntimeProfileChecked: false
+                    }
+                    : null,
             }, applicationReady, projectExecutionReady, prerequisitesReady,
             agentExecution: 'Requires a restricted scope and applicable endpoint prerequisites; diagnosis grants no execution',
             nextAction: !nodeCompatible ? `Use Node ${expectedNode}, then rerun this prerequisite diagnosis.`
@@ -51,5 +58,6 @@ export async function diagnose(context?: string): Promise<{
                     : !context ? 'Application prerequisites are ready. For project execution, select an explicit Docker context and runtime image.'
                         : engineVersion === undefined ? 'Select a Docker-compatible engine and supply its explicit context.'
                             : 'Use an explicit project and runtime profile; this diagnosis does not certify workflow eligibility.',
-        } };
+        }
+    };
 }

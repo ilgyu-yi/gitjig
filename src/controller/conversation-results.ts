@@ -34,13 +34,13 @@ export function nativeBridgeProfileMismatch(message: unknown) {
 const parse = (s: string) => JSON.parse(s);
 /** Exact host deadline evidence, shared by diagnostic continuation and read-only presentation. */
 export function ordinaryResponseTimeoutEvidence(s: Store, runId: string, rd: Record<string, any>, inputId: string, value: unknown) {
-    const timeout = value as {limitMs?: unknown} | undefined;
+    const timeout = value as { limitMs?: unknown } | undefined;
     if (!validResponseTimeoutMs(timeout?.limitMs) || rd.outcome !== 'unavailable' ||
-        rd.ordinaryResponsePolicy?.timeoutMs !== timeout.limitMs || jsonSha256(rd.ordinaryResponseTimeout) !== jsonSha256({limitMs:timeout.limitMs})) return;
+        rd.ordinaryResponsePolicy?.timeoutMs !== timeout.limitMs || jsonSha256(rd.ordinaryResponseTimeout) !== jsonSha256({ limitMs: timeout.limitMs })) return;
     const markers = s.all(`SELECT id,run,CASE WHEN length(CAST(data AS BLOB))<=65536 THEN data END AS data FROM observations
-        WHERE run=? AND CASE WHEN json_valid(data) THEN json_extract(data,'$.kind')='ordinary-response-timeout' ELSE 0 END LIMIT 2`,runId);
+        WHERE run=? AND CASE WHEN json_valid(data) THEN json_extract(data,'$.kind')='ordinary-response-timeout' ELSE 0 END LIMIT 2`, runId);
     if (markers.length !== 1 || !markers[0].data || jsonSha256(parseUniqueJson(markers[0].data)) !==
-        jsonSha256({kind:'ordinary-response-timeout',inputId,limitMs:timeout.limitMs})) return;
+        jsonSha256({ kind: 'ordinary-response-timeout', inputId, limitMs: timeout.limitMs })) return;
     return markers;
 }
 type ConversationNotice = {
@@ -131,17 +131,23 @@ export function writeNotice(s: Store, target: string, notice: ConversationNotice
     return id;
 }
 export function relevantCoordinators(s: Store, cid: string, assignmentId?: string | null) {
-    const assignments = assignmentId ? s.all('SELECT * FROM conversation_assignments WHERE id=? AND target=?', assignmentId, cid) : s.all("SELECT * FROM conversation_assignments WHERE target=? AND state IN ('QUEUED','RUNNING','WAITING')", cid);
+    const assignments = assignmentId
+        ? s.all('SELECT * FROM conversation_assignments WHERE id=? AND target=?', assignmentId, cid)
+        : s.all("SELECT * FROM conversation_assignments WHERE target=? AND state IN ('QUEUED','RUNNING','WAITING')", cid);
     return [...new Set<string>([
-            s.one('SELECT parent FROM conversation_relations WHERE child=?', cid)?.parent, ...assignments.map(a => a.source_conversation), ...assignments.flatMap(a => s.all('SELECT waiting FROM conversation_dependencies WHERE assignment=?', a.id).map(d => d.waiting))
-        ].filter(Boolean))];
+        s.one('SELECT parent FROM conversation_relations WHERE child=?', cid)?.parent, ...assignments.map(a => a.source_conversation),
+        ...assignments.flatMap(a => s.all('SELECT waiting FROM conversation_dependencies WHERE assignment=?', a.id).map(d => d.waiting))
+    ].filter(Boolean))];
 }
 function captureAudience(s: Store, cid: string, project: string | null): Audience | null {
-    const state = s.one('SELECT work FROM conversation_state WHERE conversation=?', cid), work = state?.work ? s.one('SELECT * FROM works WHERE id=?', state.work) : null;
+    const state = s.one('SELECT work FROM conversation_state WHERE conversation=?', cid),
+        work = state?.work ? s.one('SELECT * FROM works WHERE id=?', state.work) : null;
     if (!work || ['CANCELLED', 'UNKNOWN'].includes(work.state))
         return null;
     const delegation = parse(work.data).delegation as Delegation | undefined;
-    if (!delegation || !delegation.rootWorkId || !s.one("SELECT id FROM works WHERE id=? AND state NOT IN ('CANCELLED','UNKNOWN')", delegation.rootWorkId) || project !== null && !delegation.projectIds.includes(project))
+    if (!delegation || !delegation.rootWorkId ||
+        !s.one("SELECT id FROM works WHERE id=? AND state NOT IN ('CANCELLED','UNKNOWN')", delegation.rootWorkId) ||
+        project !== null && !delegation.projectIds.includes(project))
         return null;
     return { conversationId: cid, rootWorkId: delegation.rootWorkId, projectId: project };
 }
@@ -158,12 +164,17 @@ export function publishConversationResult(s: Store, cid: string, assignmentId: s
     const project = work?.project ?? null;
     const run = s.one('SELECT * FROM runs WHERE id=?', outcome.runId ?? ''), rd = run ? parse(run.data) : null;
     if (outcome.answer?.state === 'delivered') {
-        if (!run || run.work !== workId || run.phase !== 'SETTLED' || !['removed', 'not-allocated', 'unbound'].includes(rd.cleanup) || rd.nativeSessionId !== outcome.answer.producer.sessionId || rd.ordinaryAnswerEntryId !== outcome.answer.producer.nativeEntryId || rd.ordinaryAnswerHash !== jsonSha256(outcome.answer) || outcome.answer.producer.runId !== run.id)
+        if (!run || run.work !== workId || run.phase !== 'SETTLED' || !['removed', 'not-allocated', 'unbound'].includes(rd.cleanup) ||
+            rd.nativeSessionId !== outcome.answer.producer.sessionId || rd.ordinaryAnswerEntryId !== outcome.answer.producer.nativeEntryId ||
+            rd.ordinaryAnswerHash !== jsonSha256(outcome.answer) || outcome.answer.producer.runId !== run.id)
             throw Error('Delivered answer lacks exact settled producer');
     }
     if (outcome.coordinatorReport?.state === 'delivered') {
         const report = outcome.coordinatorReport;
-        if (!run || run.work !== workId || run.phase !== 'SETTLED' || rd.outcome !== 'delivered' || outcome.status !== 'delivered' || !['removed', 'not-allocated', 'unbound'].includes(rd.cleanup) || rd.nativeSessionId !== report.producer.sessionId || rd.ordinaryReportEntryId !== report.producer.nativeEntryId || rd.ordinaryReportHash !== jsonSha256(report) || rd.ordinaryReportToolResultEntryId !== report.producer.toolResultEntryId || report.producer.runId !== run.id)
+        if (!run || run.work !== workId || run.phase !== 'SETTLED' || rd.outcome !== 'delivered' || outcome.status !== 'delivered' ||
+            !['removed', 'not-allocated', 'unbound'].includes(rd.cleanup) || rd.nativeSessionId !== report.producer.sessionId ||
+            rd.ordinaryReportEntryId !== report.producer.nativeEntryId || rd.ordinaryReportHash !== jsonSha256(report) ||
+            rd.ordinaryReportToolResultEntryId !== report.producer.toolResultEntryId || report.producer.runId !== run.id)
             throw Error('Coordinator report lacks exact settled producer');
     }
     const reportRequired = !!assignmentId && rd?.ordinaryCoordinatorReportRequired === true;
@@ -171,7 +182,9 @@ export function publishConversationResult(s: Store, cid: string, assignmentId: s
     if (reportRequired) {
         // Human prose remains in its original native history/run result, never in this coordinator projection.
         const { answer: _human, coordinatorReport: captured, ...metadata } = result as import('./interaction-types.js').ConversationTurnResult;
-        const report = captured?.state === 'delivered' && !coordinatorReportCurrent(s, cid, captured) ? { kind: captured.kind, state: 'unavailable' as const, code: 'COORDINATOR_REPORT_STALE', producer: captured.producer } : captured;
+        const report = captured?.state === 'delivered' && !coordinatorReportCurrent(s, cid, captured)
+            ? { kind: captured.kind, state: 'unavailable' as const, code: 'COORDINATOR_REPORT_STALE', producer: captured.producer }
+            : captured;
         let failure = metadata.failure;
         if (metadata.status === 'delivered') {
             if (!report) failure = coordinatorReportRequiredFailure;
@@ -196,11 +209,19 @@ export function publishConversationResult(s: Store, cid: string, assignmentId: s
     if (assignmentId && (!source || !audience.some(a => a.conversationId === source.source_conversation))) {
         if (reportRequired)
             data.result = {
-                ...(publication as object), status: 'unavailable', ...(outcome.coordinatorReport ? { coordinatorReport: { ...outcome.coordinatorReport, state: 'unavailable', code: 'RESULT_AUDIENCE_UNAVAILABLE', text: undefined, textSha256: undefined } } : {})
+                ...(publication as object), status: 'unavailable', ...(outcome.coordinatorReport
+                    ? {
+                        coordinatorReport: {
+                            ...outcome.coordinatorReport, state: 'unavailable', code: 'RESULT_AUDIENCE_UNAVAILABLE',
+                            text: undefined, textSha256: undefined
+                        }
+                    }
+                    : {})
             };
         else if (outcome.answer)
             data.result = {
-                ...outcome, status: 'unavailable', answer: { kind: 'ordinary-answer/v1', state: 'unavailable', code: 'RESULT_AUDIENCE_UNAVAILABLE', producer: outcome.answer.producer }
+                ...outcome, status: 'unavailable',
+                answer: { kind: 'ordinary-answer/v1', state: 'unavailable', code: 'RESULT_AUDIENCE_UNAVAILABLE', producer: outcome.answer.producer }
             };
     }
     const prior = s.one('SELECT * FROM conversation_results WHERE id=?', id);
@@ -223,7 +244,8 @@ export function publishConversationResult(s: Store, cid: string, assignmentId: s
             if (!outcome.answer)
                 throw Error('Structured result exceeds bounded coordination output');
             data.result = {
-                ...outcome, status: 'unavailable', answer: { kind: 'ordinary-answer/v1', state: 'unavailable', code: 'ANSWER_TOTAL_BOUND', producer: outcome.answer.producer }
+                ...outcome, status: 'unavailable',
+                answer: { kind: 'ordinary-answer/v1', state: 'unavailable', code: 'ANSWER_TOTAL_BOUND', producer: outcome.answer.producer }
             };
         }
     }
@@ -233,7 +255,8 @@ export function publishConversationResult(s: Store, cid: string, assignmentId: s
     const currentParent = s.one('SELECT parent FROM conversation_relations WHERE child=?', cid)?.parent;
     // Result-ID metadata is not a content grant. A same-project owner-bound idle
     // coordinator is informed, while the immutable reader still requires audience.
-    const metadataRecipients = recipients.filter(target => audience.some(a => a.conversationId === target) || target === currentParent && project !== null && s.one('SELECT project FROM conversations WHERE id=?', target)?.project === project);
+    const metadataRecipients = recipients.filter(target => audience.some(a => a.conversationId === target) || target === currentParent &&
+        project !== null && s.one('SELECT project FROM conversations WHERE id=?', target)?.project === project);
     for (const target of metadataRecipients)
         writeNotice(s, target, { kind: 'result-ready', eventKey: id, conversationId: cid, resultId: id, assignmentId });
     return id;
@@ -246,7 +269,8 @@ type PublicationReader = {
 function publicationView(s: Store, row: PublicationRow, data: ReturnType<typeof parse>, reader?: PublicationReader) {
     if (reader) {
         const { identity, delegation } = reader;
-        if (!Array.isArray(data.audience) || !data.audience.some((a: Audience) => a.conversationId === identity.conversationId && a.rootWorkId === delegation.rootWorkId && a.projectId === data.projectId))
+        if (!Array.isArray(data.audience) || !data.audience.some((a: Audience) => a.conversationId === identity.conversationId &&
+            a.rootWorkId === delegation.rootWorkId && a.projectId === data.projectId))
             throw Error('Result unavailable or outside captured scope');
         if (!s.one("SELECT id FROM works WHERE id=? AND state NOT IN ('CANCELLED','UNKNOWN')", delegation.rootWorkId) || data.projectId !== null && !delegation.projectIds.includes(data.projectId))
             throw Error('Result unavailable or outside captured scope');
@@ -290,8 +314,10 @@ function recordedAssignmentResult(publication: ReturnType<typeof publicationView
 /** Optional recorded facts for one named status read, never current standing. */
 export function inspectAssignmentResultMetadata(s: Store, assignment: { id: string; target: string; work: string | null }, resultId: unknown,
     reader: PublicationReader) {
-    const unavailable = { state: 'unavailable' as const, assignmentId: assignment.id,
-        resultId: typeof resultId === 'string' && resultId.length <= 512 ? resultId : null };
+    const unavailable = {
+        state: 'unavailable' as const, assignmentId: assignment.id,
+        resultId: typeof resultId === 'string' && resultId.length <= 512 ? resultId : null
+    };
     try {
         if (!assignment.work || typeof resultId !== 'string' || !resultId || resultId.length > 512) return unavailable;
         const row = boundedPublication(s, assignment, resultId);
@@ -324,7 +350,7 @@ export type DescendantGovernedStop = {
     stop: 'blocked' | 'provider-limit' | 'unconfirmed';
     providerUsageLimitReset?: number | null;
     providerUsageLimitRole?: Role;
-    planningQuestion?: {outputId: string; questionCount: number};
+    planningQuestion?: { outputId: string; questionCount: number };
 };
 type DescendantContinuationFailure = {
     assignmentId: string;
@@ -348,21 +374,23 @@ function delegatedFailureLabel(s: Store, conversationId: string) {
     return typeof row?.label === 'string' && row.label.trim() ? { label: row.label } : {};
 }
 export interface RecordedDelegatedResults {
-    entries: {assignmentId: string; conversationId: string; workId: string; resultId: string;
+    entries: {
+        assignmentId: string; conversationId: string; workId: string; resultId: string;
         assignmentProof: string; instructionPreview: string;
         publicationHash: string; candidateVersion: string | null; phase: string; reviewReady: boolean; uncertain: boolean; formalChecks: number;
         /** Current original assignment outcome, separate from the recorded procedure phase. */
         assignmentState?: 'UNAVAILABLE' | 'CANCELLED' | 'RECOVERY_READY';
         roleRequestLimit?: RoleRequestLimitView; providerUsageLimitReset?: number | null; providerUsageLimitRole?: Role;
-        planningQuestion?: DescendantGovernedStop['planningQuestion']}[];
+        planningQuestion?: DescendantGovernedStop['planningQuestion']
+    }[];
     omitted: boolean;
     unavailable: boolean;
     requestFailures?: DelegatedRequestFailure[];
     ordinaryFailures?: OrdinaryDelegatedFailure[];
     descendantStops?: DescendantGovernedStop[];
-    descendantCoordinatorRoutes?: Readonly<Record<string, {conversationId: string; proof: string}>>;
+    descendantCoordinatorRoutes?: Readonly<Record<string, { conversationId: string; proof: string }>>;
     descendantWaitStops?: AcceptedWait['targets'];
-    directAssignmentStops?: (AcceptedWait['targets'][number] & {direct: true; candidate: 'present' | 'absent' | 'unknown'})[];
+    directAssignmentStops?: (AcceptedWait['targets'][number] & { direct: true; candidate: 'present' | 'absent' | 'unknown' })[];
     descendantAssignmentStops?: DescendantAssignmentStop[];
     descendantContinuationFailures?: DescendantContinuationFailure[];
     waitReviewUnavailable?: true;
@@ -406,7 +434,7 @@ const dialogRequestId = (value: unknown): value is string => typeof value === 's
 
 /** Called in startup recovery's transaction. Retain only a dialog queue identity. */
 export function captureInterruptedOrdinaryDialog(s: Store,
-    run: {id: string; work: string; epoch: number; generation: number; phase: string; reservation: string},
+    run: { id: string; work: string; epoch: number; generation: number; phase: string; reservation: string },
     data: Record<string, any>) {
     const live = run.phase === 'RUNNING' && run.reservation === 'reserved';
     const recovered = ['UNKNOWN', 'INTERRUPTED'].includes(run.phase) && run.reservation === 'consumed' &&
@@ -430,10 +458,12 @@ export function captureInterruptedOrdinaryDialog(s: Store,
     try { value = parseUniqueJson(state.data); }
     catch { return; }
     if (value?.runId !== run.id || value.lifecycle?.deleted || !Array.isArray(value.dialogs) || !dialogRequestId(value.dialogs[0])) return;
-    const identity: NativeIdentity = {conversationId:data.conversation, workId:run.work, runId:run.id, launchId:null,
-        generation:state.generation, directionRevision:state.direction, initialInputId:data.initialInputId};
-    s.run('UPDATE conversation_state SET data=? WHERE conversation=?', JSON.stringify({...value, dialogs:[]}), data.conversation);
-    return {identity, requestId:value.dialogs[0] as string};
+    const identity: NativeIdentity = {
+        conversationId: data.conversation, workId: run.work, runId: run.id, launchId: null,
+        generation: state.generation, directionRevision: state.direction, initialInputId: data.initialInputId
+    };
+    s.run('UPDATE conversation_state SET data=? WHERE conversation=?', JSON.stringify({ ...value, dialogs: [] }), data.conversation);
+    return { identity, requestId: value.dialogs[0] as string };
 }
 
 function inspectInterruptedDialog(s: Store, conversationId: string, workId: string): InterruptedDialog | undefined {
@@ -447,7 +477,7 @@ function inspectInterruptedDialog(s: Store, conversationId: string, workId: stri
         const run = parseUniqueJson(row.data) as any, marker = run?.interruptedOwnerDialog;
         if (!marker?.identity || marker.identity.runId !== row.id || !dialogRequestId(marker.requestId) || !Number.isSafeInteger(run.recoveredAt)) return;
         if (row.phase === 'INTERRUPTED' && !['removed', 'not-allocated', 'unbound'].includes(run.cleanup)) return;
-        return {identity:marker.identity, requestId:marker.requestId, settlement:row.phase === 'UNKNOWN' ? 'unconfirmed' : 'interrupted'};
+        return { identity: marker.identity, requestId: marker.requestId, settlement: row.phase === 'UNKNOWN' ? 'unconfirmed' : 'interrupted' };
     } catch { return; }
 }
 
@@ -483,7 +513,8 @@ function originalOrdinaryWaitHop(s: Store, wait: AcceptedWait, actor: NativeIden
             !Array.isArray(work.delegation.projectIds) || !work.delegation.projectIds.includes(row.project) ||
             work?.kind !== 'ordinary-conversation' || work.conversation !== target.conversationId || work.assignmentId !== assignmentId ||
             source?.kind !== 'agent-assignment' || source.event !== assignmentId || !sameNativeIdentity(source.actor, data.source) ||
-            data.instructionsSource !== row.sourceId || data.inputId !== target.initialInputId || targetState.lifecycle?.deleted || targetState.runId !== target.runId ||
+            data.instructionsSource !== row.sourceId || data.inputId !== target.initialInputId || targetState.lifecycle?.deleted ||
+            targetState.runId !== target.runId ||
             !Number.isSafeInteger(data.targetGeneration) || data.targetGeneration + 1 !== target.generation) return;
         const input = s.one(`SELECT i.data AS receipt,r.data AS run FROM conversation_inputs i JOIN runs r ON r.id=? AND r.work=i.work
             WHERE i.id=? AND i.conversation=? AND i.work=? AND i.generation=? AND i.source=?
@@ -513,7 +544,7 @@ function scopedWaitTarget(s: Store, origin: string, wait: AcceptedWait, target: 
         const row = s.one(`SELECT w.project,a.data FROM conversation_assignments a JOIN works w ON w.id=a.work
             WHERE a.id=? AND a.source_conversation=? AND a.target=? AND a.work=? AND a.state=?
             AND length(CAST(a.data AS BLOB))<=65536`,
-        target.assignmentId, wait.conversationId, target.conversationId, target.workId, target.state);
+            target.assignmentId, wait.conversationId, target.conversationId, target.workId, target.state);
         const data = row?.data ? parseUniqueJson(row.data) as any : undefined;
         const root = data?.delegationRoot, project = row?.project;
         return data?.operation === operation && !data.contextAssignment && !data.contextReentry &&
@@ -531,16 +562,16 @@ function settledWaitWithoutActor(s: Store, wait: AcceptedWait) {
 }
 
 /** Follow only the current consumed ordinary assignment at each accepted WAIT. */
-function *acceptedOrdinaryWaitTargets(s: Store, conversationId: string, unavailable?: () => void) {
+function* acceptedOrdinaryWaitTargets(s: Store, conversationId: string, unavailable?: () => void) {
     const first = inspectConversationWait(s, conversationId);
     if (!first) {
         if (unavailable && s.one("SELECT 1 FROM conversation_state WHERE conversation=? AND resource='WAITING' AND archived=0", conversationId))
             unavailable();
         return;
     }
-    const queue: {wait: AcceptedWait; path: readonly WaitHop[]}[] = [{wait:first,path:[]}];
+    const queue: { wait: AcceptedWait; path: readonly WaitHop[] }[] = [{ wait: first, path: [] }];
     let remaining = 24;
-    for (const {wait,path} of queue) {
+    for (const { wait, path } of queue) {
         if (wait.omitted || wait.settlementUnconfirmed) continue;
         const actor = settledConversationWaitActor(s, wait);
         if (!actor) {
@@ -551,14 +582,14 @@ function *acceptedOrdinaryWaitTargets(s: Store, conversationId: string, unavaila
             if (remaining-- <= 0) return;
             if (!target.workId || target.conversationId === conversationId ||
                 path.some(hop => hop.target.conversationId === target.conversationId)) continue;
-            yield {wait,actor,target,path};
+            yield { wait, actor, target, path };
             if (target.state !== 'WAITING' || target.cleanupUnconfirmed || path.length >= 2) continue;
             const next = inspectConversationWait(s, target.conversationId);
             const matchingWait = next?.workId === target.workId ? next : undefined;
             const identity = matchingWait && settledConversationWaitActor(s, matchingWait);
             const hop = identity && originalOrdinaryWaitHop(s, wait, actor, target.assignmentId, identity, true);
             if (matchingWait && hop && (!path.length || path[0]?.root === hop.root && captureAudience(s, conversationId, hop.project)?.rootWorkId === hop.root))
-                queue.push({wait:matchingWait,path:[...path,hop]});
+                queue.push({ wait: matchingWait, path: [...path, hop] });
             else if (unavailable && (!matchingWait || identity || settledWaitWithoutActor(s, matchingWait)) &&
                 scopedWaitTarget(s, conversationId, wait, target, actor, path, 'investigate')) unavailable();
         }
@@ -568,7 +599,7 @@ function *acceptedOrdinaryWaitTargets(s: Store, conversationId: string, unavaila
 /** Review through settled accepted waits without answer or replay authority. */
 export function inspectDelegatedWaitDialogs(s: Store, conversationId: string, live: (id: string) => NativeIdentity | undefined) {
     const dialogs: { assignmentId: string; conversationId: string; requestId: string; path: readonly WaitHop[]; interrupted?: InterruptedDialog }[] = [];
-    for (const {wait,actor,target,path} of acceptedOrdinaryWaitTargets(s, conversationId)) {
+    for (const { wait, actor, target, path } of acceptedOrdinaryWaitTargets(s, conversationId)) {
         if (target.state !== 'RUNNING' || !target.workId) continue;
         const active = !target.cleanupUnconfirmed ? live(target.conversationId) : undefined;
         const interrupted = !active ? inspectInterruptedDialog(s, target.conversationId, target.workId) : undefined;
@@ -577,8 +608,10 @@ export function inspectDelegatedWaitDialogs(s: Store, conversationId: string, li
         const hop = originalOrdinaryWaitHop(s, wait, actor, target.assignmentId, identity, false, interrupted);
         if (!hop || path.length && (path[0]?.root !== hop.root || captureAudience(s, conversationId, hop.project)?.rootWorkId !== hop.root)) continue;
         const requestId = interrupted?.requestId ?? hop.requestId;
-        if (requestId) dialogs.push({assignmentId:target.assignmentId,conversationId:target.conversationId,requestId,
-            path:[...path,hop],...(interrupted ? {interrupted} : {})});
+        if (requestId) dialogs.push({
+            assignmentId: target.assignmentId, conversationId: target.conversationId, requestId,
+            path: [...path, hop], ...(interrupted ? { interrupted } : {})
+        });
     }
     return dialogs;
 }
@@ -602,7 +635,7 @@ function waitWorkProof(s: Store, wait: AcceptedWait, target: AcceptedWait['targe
             path.length && (captureAudience(s, origin, project)?.rootWorkId !== root ||
                 path.some(hop => hop.root !== root || captureAudience(s, hop.target.conversationId, project)?.rootWorkId !== root))) return;
         const cleanupUnconfirmed = workCleanupUnconfirmed(s, original.work) ||
-            inspectRecoveredGovernedInterruption(s,target.assignmentId)?.cleanupUnconfirmed === true;
+            inspectRecoveredGovernedInterruption(s, target.assignmentId)?.cleanupUnconfirmed === true;
         if (!!target.cleanupUnconfirmed !== cleanupUnconfirmed) return;
         const currentResult = currentAssignmentResultId(original.data);
         if (path.length && (!descendantWaitStop(target) || target.state === 'UNAVAILABLE' &&
@@ -624,28 +657,36 @@ function waitWorkProof(s: Store, wait: AcceptedWait, target: AcceptedWait['targe
         if (!matchesWaitDependency(s, wait.conversationId, target.conversationId, target.assignmentId, actor,
             original.data.resultDependency !== false, nestedUnavailable, cancelled, earlierActors)) return;
         const lastRun = path.length ? s.one('SELECT id,phase FROM runs WHERE work=? ORDER BY rowid DESC LIMIT 1', original.work.id) : undefined;
-        const facts = originalStoppedWorkFacts(s,original);
-        return {workId:target.workId, proof:jsonSha256([original.proof,facts.evidence]), epoch:original.work.epoch, state:original.work.state,
+        const facts = originalStoppedWorkFacts(s, original);
+        return {
+            workId: target.workId, proof: jsonSha256([original.proof, facts.evidence]), epoch: original.work.epoch, state: original.work.state,
             ...facts.display,
-            cleanupUnconfirmed, ...(cancellation ? {cancellation} : {}),
-            ...(target.state === 'UNAVAILABLE' && original.data.launchResultUnavailable === true ? {launchFailed: true as const} : {}),
-            ...(path.length ? {pathProof:jsonSha256([path, target, original.data.reentries?.at(-1), original.data.launchResultUnavailable,
-                original.data.resultId, currentResult, original.work.generation, lastRun])} : {})};
+            cleanupUnconfirmed, ...(cancellation ? { cancellation } : {}),
+            ...(target.state === 'UNAVAILABLE' && original.data.launchResultUnavailable === true ? { launchFailed: true as const } : {}),
+            ...(path.length ? {
+                pathProof: jsonSha256([path, target, original.data.reentries?.at(-1), original.data.launchResultUnavailable,
+                    original.data.resultId, currentResult, original.work.generation, lastRun])
+            } : {})
+        };
     } catch { return; }
 }
 
 function originalStoppedWorkFacts(s: Store, original: ReturnType<typeof originalGovernedAssignment>) {
-    const {work,data} = original;
-    const change = s.one('SELECT work,epoch,phase,candidate FROM change_state WHERE work=?',work.id);
-    const version = typeof change?.candidate === 'string' ? s.one('SELECT id,work,kind,hash FROM change_versions WHERE id=?',change.candidate) : undefined;
+    const { work, data } = original;
+    const change = s.one('SELECT work,epoch,phase,candidate FROM change_state WHERE work=?', work.id);
+    const version = typeof change?.candidate === 'string' ? s.one('SELECT id,work,kind,hash FROM change_versions WHERE id=?', change.candidate) : undefined;
     const candidate = !change ? 'unknown' as const : change.candidate === null ? 'absent' as const :
         version?.work === work.id && version.kind === 'candidate' && /^[a-f0-9]{64}$/.test(version.hash) ? 'present' as const : 'unknown' as const;
-    const hasInterruption = Object.hasOwn(data,'recoveredInterruption');
-    const interruption = hasInterruption ? inspectRecoveredGovernedInterruption(s,original.assignment.id) : undefined;
-    const launchDiagnostic = interruption?.reason ? {text:interruption.reason,omitted:false} : !hasInterruption &&
+    const hasInterruption = Object.hasOwn(data, 'recoveredInterruption');
+    const interruption = hasInterruption ? inspectRecoveredGovernedInterruption(s, original.assignment.id) : undefined;
+    const launchDiagnostic = interruption?.reason ? { text: interruption.reason, omitted: false } : !hasInterruption &&
         data.launchResultUnavailable === true && typeof data.error === 'string' && data.error.trim()
-        ? {text:data.error.slice(0,4096).replace(/[\uD800-\uDBFF]$/u,''),omitted:data.error.length>4096} : undefined;
-    return {display:{candidate,...(launchDiagnostic ? {launchDiagnostic} : {})},evidence:[change,version,hasInterruption,hasInterruption?data.recoveredInterruption:undefined,interruption?.proof,interruption?.cleanupUnconfirmed]};
+        ? { text: data.error.slice(0, 4096).replace(/[\uD800-\uDBFF]$/u, ''), omitted: data.error.length > 4096 } : undefined;
+    return {
+        display: { candidate, ...(launchDiagnostic ? { launchDiagnostic } : {}) },
+        evidence: [change, version, hasInterruption, hasInterruption ? data.recoveredInterruption : undefined, interruption?.proof,
+            interruption?.cleanupUnconfirmed]
+    };
 }
 
 /** Read a direct stopped work or a verified stop reached through current ordinary waits. */
@@ -669,8 +710,8 @@ export function inspectDelegatedWaitWork(s: Store, conversationId: string, assig
  * producer reaching result publication. This proof grants inspection only. */
 function directStoppedAssignmentWork(s: Store, conversationId: string, assignmentId: string) {
     try {
-        const original = historicalGovernedAssignment(s, assignmentId, true), {assignment, work, data, value} = original;
-        const caller = s.one(`SELECT id,CASE WHEN length(CAST(data AS BLOB))<=1048576 THEN data END AS data FROM works WHERE id=?`,data.source?.workId);
+        const original = historicalGovernedAssignment(s, assignmentId, true), { assignment, work, data, value } = original;
+        const caller = s.one(`SELECT id,CASE WHEN length(CAST(data AS BLOB))<=1048576 THEN data END AS data FROM works WHERE id=?`, data.source?.workId);
         const callerData = caller?.data && parseUniqueJson(caller.data) as any;
         if (assignment.source_conversation !== conversationId || !['UNAVAILABLE', 'CANCELLED', 'RECOVERY_READY'].includes(assignment.state) ||
             assignment.state === 'UNAVAILABLE' && currentAssignmentResultId(data) || data.contextAssignment || data.contextReentry || value.contextOrigin ||
@@ -678,7 +719,7 @@ function directStoppedAssignmentWork(s: Store, conversationId: string, assignmen
             callerData?.kind !== 'ordinary-conversation' || callerData.conversation !== conversationId ||
             callerData.delegation?.rootWorkId !== data.delegationRoot || data.delegation?.rootWorkId !== data.delegationRoot ||
             !Array.isArray(callerData.delegation?.projectIds) || !callerData.delegation.projectIds.includes(work.project) ||
-            !s.one('SELECT id FROM works WHERE id=?',data.delegationRoot)) return;
+            !s.one('SELECT id FROM works WHERE id=?', data.delegationRoot)) return;
         const target = s.one(`SELECT c.project,c.generation,t.work,t.resource,t.archived,
             CASE WHEN length(CAST(t.data AS BLOB))<=65536 THEN t.data END AS data
             FROM conversations c JOIN conversation_state t ON t.conversation=c.id WHERE c.id=?`, assignment.target);
@@ -687,11 +728,11 @@ function directStoppedAssignmentWork(s: Store, conversationId: string, assignmen
             !['IDLE', 'UNKNOWN'].includes(target.resource) || targetData.contextOrigin || targetData.contextFamilyRoot) return;
         const cancellation = assignment.state === 'CANCELLED' ? originalOwnerCancellation(s, original) : undefined;
         if (assignment.state === 'CANCELLED' && !cancellation) return;
-        const recovery = assignment.state === 'RECOVERY_READY' ? readAssignmentAuthority(s,assignmentId,true).proof : undefined;
+        const recovery = assignment.state === 'RECOVERY_READY' ? readAssignmentAuthority(s, assignmentId, true).proof : undefined;
         if (assignment.state === 'RECOVERY_READY' && !recovery) return;
         const actor = data.reentries?.at(-1)?.actor ?? data.source;
         if (!actor || actor.conversationId !== conversationId || !matchesWaitDependency(s, conversationId, assignment.target,
-            assignmentId, actor, data.resultDependency === true, false, ['CANCELLED','RECOVERY_READY'].includes(assignment.state))) return;
+            assignmentId, actor, data.resultDependency === true, false, ['CANCELLED', 'RECOVERY_READY'].includes(assignment.state))) return;
         const runs = runSettlementRows(s, work.id);
         const launches = s.all(`WITH retained AS (SELECT id,status,data FROM role_launches WHERE work=? ORDER BY rowid LIMIT 1025)
             SELECT id,status,CASE WHEN length(CAST(data AS BLOB))<=1048576 AND
@@ -704,7 +745,8 @@ function directStoppedAssignmentWork(s: Store, conversationId: string, assignmen
             capacity.some(lease => ['QUEUED', 'ADMITTED', 'SETTLING'].includes(lease.state)) ||
             budgets.some(budget => Number.isSafeInteger(budget.reserved) && budget.reserved > 0)) return;
         const clean = (cleanup: unknown) => ['removed', 'not-allocated', 'unbound'].includes(cleanup as string);
-        let cleanupUnconfirmed = workCleanupUnconfirmed(s, work) || inspectRecoveredGovernedInterruption(s,assignmentId)?.cleanupUnconfirmed === true || target.resource === 'UNKNOWN' || !runs.length ||
+        let cleanupUnconfirmed = workCleanupUnconfirmed(s, work) ||
+            inspectRecoveredGovernedInterruption(s, assignmentId)?.cleanupUnconfirmed === true || target.resource === 'UNKNOWN' || !runs.length ||
             runs.length > 1024 || launches.length > 1024 || capacity.length > 1024 || budgets.length !== 2 ||
             budgets.some(budget => !Number.isSafeInteger(budget.reserved) || budget.reserved !== 0) ||
             capacity.some(lease => !['RELEASED', 'CANCELLED'].includes(lease.state));
@@ -719,13 +761,15 @@ function directStoppedAssignmentWork(s: Store, conversationId: string, assignmen
         // Canonical recovered interruption has its own typed census proof. Do
         // not turn an INTERRUPTED terminal run or unrelated large retained role
         // metadata into unknown cleanup after that same proof established it.
-        const recoveredInterruption = inspectRecoveredGovernedInterruption(s,assignmentId);
+        const recoveredInterruption = inspectRecoveredGovernedInterruption(s, assignmentId);
         if (recoveredInterruption) cleanupUnconfirmed = recoveredInterruption.cleanupUnconfirmed;
-        const facts = originalStoppedWorkFacts(s,original);
-        return {workId:work.id, proof:jsonSha256([original.proof, assignment, work, target, runs, launches, capacity, budgets,facts.evidence,caller,recovery]),
-            epoch:work.epoch, state:work.state, cleanupUnconfirmed,
+        const facts = originalStoppedWorkFacts(s, original);
+        return {
+            workId: work.id, proof: jsonSha256([original.proof, assignment, work, target, runs, launches, capacity, budgets, facts.evidence, caller, recovery]),
+            epoch: work.epoch, state: work.state, cleanupUnconfirmed,
             ...facts.display,
-            ...(cancellation ? {cancellation} : {}), ...(data.launchResultUnavailable === true ? {launchFailed:true as const} : {})};
+            ...(cancellation ? { cancellation } : {}), ...(data.launchResultUnavailable === true ? { launchFailed: true as const } : {})
+        };
     } catch { return; }
 }
 
@@ -736,7 +780,7 @@ function collectDirectAssignmentStops(s: Store, conversationId: string, result: 
         FROM conversation_assignments WHERE source_conversation=? AND state IN ('UNAVAILABLE','CANCELLED','RECOVERY_READY')
         AND (? IS NULL OR id IN (SELECT value FROM json_each(?)))
         AND CASE WHEN json_valid(data) THEN json_extract(data,'$.operation')='change' ELSE 1 END
-        ORDER BY rowid DESC LIMIT 33`, conversationId,handles,handles);
+        ORDER BY rowid DESC LIMIT 33`, conversationId, handles, handles);
     if (rows.length > 32) result.omitted = true;
     const stops: NonNullable<RecordedDelegatedResults['directAssignmentStops']> = [];
     let proofs = 0;
@@ -751,28 +795,33 @@ function collectDirectAssignmentStops(s: Store, conversationId: string, result: 
                 // Pending/settling producers retain their live display. Missing
                 // original custody must remain visibly unavailable, never clean.
                 const state = row.work && s.one('SELECT resource FROM conversation_state WHERE conversation=? AND work=?', row.target, row.work);
-                if (state && !['IDLE','UNKNOWN'].includes(state.resource)) continue;
-                if (row.work && (s.one("SELECT id FROM runs WHERE work=? AND phase NOT IN ('SETTLED','UNKNOWN','INTERRUPTED') LIMIT 1",row.work) ||
-                    s.one("SELECT id FROM role_launches WHERE work=? AND status IN ('RUNNING','STARTING','QUEUED') LIMIT 1",row.work) ||
-                    s.one("SELECT id FROM capacity_leases WHERE work=? AND state IN ('QUEUED','ADMITTED','SETTLING') LIMIT 1",row.work))) continue;
+                if (state && !['IDLE', 'UNKNOWN'].includes(state.resource)) continue;
+                if (row.work && (s.one("SELECT id FROM runs WHERE work=? AND phase NOT IN ('SETTLED','UNKNOWN','INTERRUPTED') LIMIT 1", row.work) ||
+                    s.one("SELECT id FROM role_launches WHERE work=? AND status IN ('RUNNING','STARTING','QUEUED') LIMIT 1", row.work) ||
+                    s.one("SELECT id FROM capacity_leases WHERE work=? AND state IN ('QUEUED','ADMITTED','SETTLING') LIMIT 1", row.work))) continue;
                 result.unavailable = true;
                 // A direct host assignment still exists when allocation or its
                 // original custody is unavailable. Expose only its identity and
                 // uncertainty; never borrow a current or replacement work ID.
-                stops.push({assignmentId:row.id,conversationId:row.target,workId:null,state:row.state,direct:true,candidate:'unknown',cleanupUnconfirmed:true});
+                stops.push({
+                    assignmentId: row.id, conversationId: row.target, workId: null, state: row.state, direct: true, candidate: 'unknown',
+                    cleanupUnconfirmed: true
+                });
                 continue;
             }
             if (stops.length >= 4) { result.omitted = true; continue; }
-            stops.push({assignmentId:row.id,conversationId:row.target,workId:proof.workId,state:row.state,direct:true,candidate:proof.candidate,
-                ...(proof.cleanupUnconfirmed ? {cleanupUnconfirmed:true as const} : {})});
+            stops.push({
+                assignmentId: row.id, conversationId: row.target, workId: proof.workId, state: row.state, direct: true, candidate: proof.candidate,
+                ...(proof.cleanupUnconfirmed ? { cleanupUnconfirmed: true as const } : {})
+            });
         } catch { result.unavailable = true; }
     }
     if (stops.length) result.directAssignmentStops = stops;
 }
 
 function originalOwnerCancellation(s: Store, original: ReturnType<typeof originalGovernedAssignment>) {
-    const {data,work} = original;
-    if (typeof data.cancellationSource !== 'string' || !['CANCELLED','UNKNOWN','QUARANTINED'].includes(work.state)) return;
+    const { data, work } = original;
+    if (typeof data.cancellationSource !== 'string' || !['CANCELLED', 'UNKNOWN', 'QUARANTINED'].includes(work.state)) return;
     const source = s.one(`SELECT id,origin,raw FROM sources WHERE id=? AND conversation IS NULL
         AND length(CAST(origin AS BLOB))<=65536 AND length(CAST(raw AS BLOB))<=131072 AND length(trim(raw))>0`, data.cancellationSource);
     const origin = source?.origin && parseUniqueJson(source.origin) as any;
@@ -780,21 +829,24 @@ function originalOwnerCancellation(s: Store, original: ReturnType<typeof origina
     if (origin?.kind !== 'owner-task-cancel' || !Number.isSafeInteger(origin.uid) || origin.uid !== process.getuid?.() ||
         requested?.version !== 1 || requested.id !== work.id || requested.sourceId !== work.source ||
         requested.toEpoch !== work.epoch || requested.toState !== work.state || !Number.isSafeInteger(requested.fromEpoch) ||
-        requested.fromEpoch < 1 || !['ACTIVE','DELIVERED','INTERRUPTED','CANCELLED','UNKNOWN','QUARANTINED'].includes(requested.fromState) ||
+        requested.fromEpoch < 1 || !['ACTIVE', 'DELIVERED', 'INTERRUPTED', 'CANCELLED', 'UNKNOWN', 'QUARANTINED'].includes(requested.fromState) ||
         requested.fromEpoch + (requested.fromState === 'CANCELLED' ? 0 : 1) !== requested.toEpoch) return;
-    const expectedState = ['UNKNOWN','QUARANTINED'].includes(requested.fromState) ? requested.fromState : 'CANCELLED';
+    const expectedState = ['UNKNOWN', 'QUARANTINED'].includes(requested.fromState) ? requested.fromState : 'CANCELLED';
     if (requested.toState !== expectedState) return;
     return jsonSha256(source);
 }
 /** Owner view of original receiver-bound publications, never current action eligibility. */
 function directRecordedDelegatedResults(s: Store, conversationId: string): RecordedDelegatedResults {
-    const result: RecordedDelegatedResults = {entries: [], omitted: false, unavailable: false};
+    const result: RecordedDelegatedResults = { entries: [], omitted: false, unavailable: false };
     const rows = s.all(`SELECT id, CASE WHEN length(CAST(data AS BLOB))<=65536 THEN data ELSE NULL END AS data
         FROM conversation_notifications WHERE target=? ORDER BY rowid DESC LIMIT 33`, conversationId);
     result.omitted = rows.length > 32;
     const selected = new Set<string>();
     let proofCount = 0, ordinaryProofCount = 0, bytes = 0, exhausted = false;
-    const charge = (size: number) => { bytes += size; if (bytes > 4 * 1024 * 1024) {exhausted = true; result.omitted = true; throw Error('Recorded result observation budget exceeded');} };
+    const charge = (size: number) => {
+        bytes += size;
+        if (bytes > 4 * 1024 * 1024) { exhausted = true; result.omitted = true; throw Error('Recorded result observation budget exceeded'); }
+    };
     for (const row of rows.slice(0, 32)) {
         let identified = false;
         try {
@@ -830,44 +882,52 @@ function directRecordedDelegatedResults(s: Store, conversationId: string): Recor
                 if (!binding || !id(data.delegationRoot) || binding.rootWorkId !== data.delegationRoot ||
                     data.projectId !== publication.projectId || data.source?.conversationId !== conversationId ||
                     !Array.isArray(publication.audience) || !publication.audience.some((audience: Audience) =>
-                        audience?.conversationId === conversationId && audience.rootWorkId === data.delegationRoot && audience.projectId === publication.projectId))
+                        audience?.conversationId === conversationId && audience.rootWorkId === data.delegationRoot &&
+                        audience.projectId === publication.projectId))
                     continue;
                 if (publication.result?.requestLimit === undefined) {
                     if (publication.result?.status !== 'unavailable') continue;
-                    const raw = publication.result, run = typeof raw?.runId === 'string' && s.one('SELECT work,phase,reservation,data FROM runs WHERE id=? AND length(CAST(data AS BLOB))<=1048576', raw.runId);
+                    const raw = publication.result,
+                        run = typeof raw?.runId === 'string' && s.one('SELECT work,phase,reservation,data FROM runs WHERE id=? AND length(CAST(data AS BLOB))<=1048576',
+                            raw.runId);
                     const rd = run && parseUniqueJson(run.data) as any;
-                    const input = s.one('SELECT * FROM conversation_inputs WHERE id=? AND length(CAST(data AS BLOB))<=65536 AND length(CAST(text AS BLOB))<=131072',data.inputId);
-                    const source = s.one('SELECT * FROM sources WHERE id=? AND length(CAST(origin AS BLOB))<=65536 AND length(CAST(raw AS BLOB))<=131072',data.instructionsSource);
-                    const work = s.one('SELECT id,project,source,data FROM works WHERE id=? AND length(CAST(data AS BLOB))<=1048576',assignment.work);
+                    const input = s.one('SELECT * FROM conversation_inputs WHERE id=? AND length(CAST(data AS BLOB))<=65536 AND length(CAST(text AS BLOB))<=131072',
+                        data.inputId);
+                    const source = s.one('SELECT * FROM sources WHERE id=? AND length(CAST(origin AS BLOB))<=65536 AND length(CAST(raw AS BLOB))<=131072',
+                        data.instructionsSource);
+                    const work = s.one('SELECT id,project,source,data FROM works WHERE id=? AND length(CAST(data AS BLOB))<=1048576', assignment.work);
                     const origin = source && parseUniqueJson(source.origin) as any;
                     const report = raw.coordinatorReport;
                     const timeoutEvidence = raw.responseTimeout === undefined ? undefined :
-                        ordinaryResponseTimeoutEvidence(s,raw.runId,rd ?? {},data.inputId,raw.responseTimeout);
-                    const allowed = ['conversationId','workId','runId','status','cleanup','failure','responseTimeout','coordinatorReport'];
-                    charge(jsonByteLength([run,input,source,work]));
-                    if (publication.version !== 2 || original.id !== 'result-' + jsonSha256([assignment.target,['ordinary-run',raw.runId]]) ||
+                        ordinaryResponseTimeoutEvidence(s, raw.runId, rd ?? {}, data.inputId, raw.responseTimeout);
+                    const allowed = ['conversationId', 'workId', 'runId', 'status', 'cleanup', 'failure', 'responseTimeout', 'coordinatorReport'];
+                    charge(jsonByteLength([run, input, source, work]));
+                    if (publication.version !== 2 || original.id !== 'result-' + jsonSha256([assignment.target, ['ordinary-run', raw.runId]]) ||
                         raw.conversationId !== assignment.target || raw.workId !== assignment.work ||
                         run?.work !== assignment.work || run.phase !== 'SETTLED' || run.reservation !== 'consumed' ||
                         !rd || rd.kind !== 'ordinary-conversation' || rd.ordinaryCoordinatorReportRequired !== true ||
                         rd.conversation !== assignment.target || rd.initialInputId !== data.inputId || rd.cleanup !== raw.cleanup ||
-                        !['removed','not-allocated','unbound'].includes(rd.cleanup) ||
+                        !['removed', 'not-allocated', 'unbound'].includes(rd.cleanup) ||
                         !input || input.work !== assignment.work || input.conversation !== assignment.target || input.source !== data.instructionsSource ||
                         rd.raw !== input.text || input.text !== source?.raw ||
                         !source || source.conversation !== assignment.target || origin?.kind !== 'agent-assignment' || origin.event !== assignment.id ||
-                        !sameNativeIdentity(origin.actor,data.source) || (parseUniqueJson(input.data) as any).assignment !== assignment.id ||
+                        !sameNativeIdentity(origin.actor, data.source) || (parseUniqueJson(input.data) as any).assignment !== assignment.id ||
                         !work || work.project !== publication.projectId || work.source !== source.id ||
                         (parseUniqueJson(work.data) as any).assignmentId !== assignment.id ||
-                        jsonSha256(data.result) !== jsonSha256(raw) || Object.keys(raw).some(key=>!allowed.includes(key)) ||
+                        jsonSha256(data.result) !== jsonSha256(raw) || Object.keys(raw).some(key => !allowed.includes(key)) ||
                         raw.responseTimeout !== undefined && !timeoutEvidence ||
                         report && (report.kind !== 'ordinary-coordinator-report/v1' || report.state !== 'unavailable' ||
-                            report.text !== undefined || report.textSha256 !== undefined || report.producer?.runId !== raw.runId || report.producer?.sessionId !== rd.nativeSessionId) ||
+                            report.text !== undefined || report.textSha256 !== undefined || report.producer?.runId !== raw.runId ||
+                            report.producer?.sessionId !== rd.nativeSessionId) ||
                         typeof publication.publicationHash !== 'string' || !/^[a-f0-9]{64}$/.test(publication.publicationHash))
                         throw Error('Original ordinary failure correspondence unavailable');
-                    (result.ordinaryFailures ??= []).push({assignmentId:assignment.id,conversationId:assignment.target,
-                        workId:assignment.work,resultId:notice.resultId,publicationHash:publication.publicationHash,
-                        proof:jsonSha256([assignment,original,run,input,source,work,timeoutEvidence ?? null]),
-                        reason:raw.failure === ordinaryResponseTimeoutFailure && timeoutEvidence ? 'response-timeout'
-                            : raw.failure === coordinatorReportRequiredFailure && rd.outcome === 'delivered' ? 'report-required' : 'execution-unavailable'});
+                    (result.ordinaryFailures ??= []).push({
+                        assignmentId: assignment.id, conversationId: assignment.target,
+                        workId: assignment.work, resultId: notice.resultId, publicationHash: publication.publicationHash,
+                        proof: jsonSha256([assignment, original, run, input, source, work, timeoutEvidence ?? null]),
+                        reason: raw.failure === ordinaryResponseTimeoutFailure && timeoutEvidence ? 'response-timeout'
+                            : raw.failure === coordinatorReportRequiredFailure && rd.outcome === 'delivered' ? 'report-required' : 'execution-unavailable'
+                    });
                     continue;
                 }
                 const failure = inspectConversationRequestFailure(s, assignment.target);
@@ -878,24 +938,28 @@ function directRecordedDelegatedResults(s: Store, conversationId: string): Recor
                         AND CASE WHEN json_valid(r.data) AND json_valid(i.data) THEN
                             json_extract(r.data,'$.initialInputId')=i.id AND json_extract(i.data,'$.assignment')=? END`,
                         data.inputId, data.instructionsSource, failure.runId, assignment.target, assignment.id))
-                    (result.requestFailures ??= []).push({ assignmentId: assignment.id, conversationId: failure.conversationId,
-                        workId: failure.workId, resultId: failure.resultId, limit: failure.limit, ...delegatedFailureLabel(s, failure.conversationId) });
+                    (result.requestFailures ??= []).push({
+                        assignmentId: assignment.id, conversationId: failure.conversationId,
+                        workId: failure.workId, resultId: failure.resultId, limit: failure.limit, ...delegatedFailureLabel(s, failure.conversationId)
+                    });
                 continue;
             }
             if (data?.operation !== 'change') continue;
             if (!id(assignment.work)) throw Error('Original work unavailable');
-            if (proofCount++ >= 4) {result.omitted = true; continue;}
+            if (proofCount++ >= 4) { result.omitted = true; continue; }
             // Reserve for the shared original reader's bounded source/input envelopes.
             charge(512 * 1024);
-            if (!id(data.delegationRoot) || data.source?.conversationId !== conversationId || !id(data.source?.workId)) throw Error('Original result scope unavailable');
+            if (!id(data.delegationRoot) || data.source?.conversationId !== conversationId || !id(data.source?.workId))
+                throw Error('Original result scope unavailable');
             const saved = originalGovernedAssignment(s, assignment.id, true);
             charge(Buffer.byteLength(saved.work.data));
             const childData = saved.value;
-            const initial = s.one(`SELECT CASE WHEN length(CAST(data AS BLOB))<=65536 THEN data ELSE NULL END AS data FROM conversation_inputs WHERE id=?`, data.inputId);
+            const initial = s.one(`SELECT CASE WHEN length(CAST(data AS BLOB))<=65536 THEN data ELSE NULL END AS data FROM conversation_inputs WHERE id=?`,
+                data.inputId);
             if (!initial?.data) throw Error('Original assigned input unavailable');
             parseUniqueJson(initial.data);
             const actor = data.source;
-            const run = originalCallerRun(s,actor.runId);
+            const run = originalCallerRun(s, actor.runId);
             if (run?.data) charge(Buffer.byteLength(run.data));
             const runData = run?.data ? parseUniqueJson(run.data) as any : null;
             const ownerInput = s.one('SELECT conversation,work,generation,state FROM conversation_inputs WHERE id=?', actor.initialInputId);
@@ -903,7 +967,8 @@ function directRecordedDelegatedResults(s: Store, conversationId: string): Recor
             if (!runData || run.work !== actor.workId || !Number.isSafeInteger(run.generation) || run.generation < 1 ||
                 !Number.isSafeInteger(run.epoch) || run.epoch < 1 || run.phase !== 'SETTLED' || run.reservation !== 'consumed' ||
                 runData.kind !== 'ordinary-conversation' || runData.conversation !== conversationId || runData.initialInputId !== actor.initialInputId ||
-                !runData.attainedNative || runData.ordinaryRoleBinding?.sourceRunId !== actor.runId || runData.ordinaryRoleBinding?.conversationId !== conversationId ||
+                !runData.attainedNative || runData.ordinaryRoleBinding?.sourceRunId !== actor.runId ||
+                runData.ordinaryRoleBinding?.conversationId !== conversationId ||
                 !Number.isSafeInteger(actor.generation) || actor.generation < 1 || !ownerInput || ownerInput.conversation !== conversationId ||
                 ownerInput.work !== actor.workId || ownerInput.generation !== actor.generation || ownerInput.state !== 'CONSUMED')
                 throw Error('Original assigning run/input correspondence unavailable');
@@ -917,7 +982,8 @@ function directRecordedDelegatedResults(s: Store, conversationId: string): Recor
                 childData.invocation?.delegationRoot !== data.delegationRoot || jsonSha256(saved.data.source) !== jsonSha256(data.source))
                 throw Error('Original assigning work/root correspondence unavailable');
             for (const sourceId of [saved.work.source, data.instructionsSource]) {
-                const source = s.one(`SELECT CASE WHEN length(CAST(origin AS BLOB))<=65536 THEN origin ELSE NULL END AS origin FROM sources WHERE id=?`, sourceId);
+                const source = s.one(`SELECT CASE WHEN length(CAST(origin AS BLOB))<=65536 THEN origin ELSE NULL END AS origin FROM sources WHERE id=?`,
+                    sourceId);
                 if (!source?.origin) throw Error('Original source unavailable');
                 charge(Buffer.byteLength(source.origin));
                 parseUniqueJson(source.origin);
@@ -929,7 +995,8 @@ function directRecordedDelegatedResults(s: Store, conversationId: string): Recor
             const publication = parseUniqueJson(original.data) as any;
             const producer = s.one('SELECT project FROM works WHERE id=?', assignment.work);
             if (!producer || data.projectId !== producer.project || publication.projectId !== producer.project || !Array.isArray(publication.audience) ||
-                !publication.audience.some((a: any) => a?.conversationId === conversationId && a.rootWorkId === data.delegationRoot && a.projectId === publication.projectId))
+                !publication.audience.some((a: any) => a?.conversationId === conversationId && a.rootWorkId === data.delegationRoot &&
+                    a.projectId === publication.projectId))
                 throw Error('Original captured audience unavailable');
             const metadata = recordedAssignmentResult(publicationView(s, original, publication), assignment, notice.resultId);
             if (!metadata) throw Error('Original governed observation unavailable');
@@ -938,38 +1005,43 @@ function directRecordedDelegatedResults(s: Store, conversationId: string): Recor
             if (snapshot.candidateVersion !== null && !id(snapshot.candidateVersion) ||
                 !id(snapshot.phase))
                 throw Error('Original recorded facts unavailable');
-            const uncertain = ['UNKNOWN','QUARANTINED'].includes(snapshot.state) || (summary?.workId === snapshot.workId &&
-                summary?.recordedPhase === snapshot.phase && ['UNKNOWN','QUARANTINED'].includes(summary?.state));
+            const uncertain = ['UNKNOWN', 'QUARANTINED'].includes(snapshot.state) || (summary?.workId === snapshot.workId &&
+                summary?.recordedPhase === snapshot.phase && ['UNKNOWN', 'QUARANTINED'].includes(summary?.state));
             const role = !uncertain && !snapshot.reviewReady && snapshot.phase === 'BLOCKED' &&
                 summary?.workId === snapshot.workId && summary?.recordedPhase === snapshot.phase ? summary.roleRequestLimit : undefined;
             const requestLimit = roleRequestLimit(role?.requestLimit);
             const stage = rolePresentationStage(role?.role, role?.roleStage);
             const attributedRole = requestLimit && id(role?.launchId) &&
                 ['planner', 'challenger', 'adjudicator', 'implementer', 'reviewer', 'repairer', 'confirmer'].includes(role?.role)
-                ? {role: role.role, ...(stage ? {roleStage: stage} : {}), launchId: role.launchId, requestLimit} : undefined;
+                ? { role: role.role, ...(stage ? { roleStage: stage } : {}), launchId: role.launchId, requestLimit } : undefined;
             const quota = !uncertain && !snapshot.reviewReady && snapshot.phase === 'BLOCKED' &&
                 summary?.workId === snapshot.workId && summary?.recordedPhase === snapshot.phase ? summary.providerUsageLimitReset : undefined;
             const recordedQuotaRole = providerUsageLimitRole(summary?.providerUsageLimitRole);
             const clarification = !uncertain && !snapshot.reviewReady && snapshot.phase === 'BLOCKED' &&
                 summary?.workId === snapshot.workId && summary?.recordedPhase === snapshot.phase ? summary.planningClarification : undefined;
             const planningQuestion = id(clarification?.outputId) && Number.isSafeInteger(clarification?.questionCount) && clarification.questionCount > 0
-                ? {outputId: clarification.outputId, questionCount: clarification.questionCount} : undefined;
-            result.entries.push({assignmentId: assignment.id, conversationId: assignment.target, workId: assignment.work, resultId: notice.resultId,
+                ? { outputId: clarification.outputId, questionCount: clarification.questionCount } : undefined;
+            result.entries.push({
+                assignmentId: assignment.id, conversationId: assignment.target, workId: assignment.work, resultId: notice.resultId,
                 assignmentProof: saved.proof, instructionPreview: saved.instructions.trimStart().slice(0, 256).replace(/[\uD800-\uDBFF]$/u, ''),
-                publicationHash: metadata.publicationHash, candidateVersion: snapshot.candidateVersion, phase: snapshot.phase, reviewReady: snapshot.reviewReady,
-                uncertain, formalChecks: snapshot.counts.checks, ...(attributedRole ? {roleRequestLimit: attributedRole} : {}),
+                publicationHash: metadata.publicationHash, candidateVersion: snapshot.candidateVersion, phase: snapshot.phase,
+                reviewReady: snapshot.reviewReady,
+                uncertain, formalChecks: snapshot.counts.checks, ...(attributedRole ? { roleRequestLimit: attributedRole } : {}),
                 ...(currentAssignmentResultId(data) === notice.resultId && snapshot.epoch === saved.work.epoch &&
-                    !s.one("SELECT id FROM runs WHERE work=? AND phase NOT IN ('SETTLED','UNKNOWN','INTERRUPTED') LIMIT 1",assignment.work) &&
-                    !s.one("SELECT id FROM role_launches WHERE work=? AND status IN ('RUNNING','STARTING','QUEUED') LIMIT 1",assignment.work) &&
-                    !s.one("SELECT id FROM capacity_leases WHERE work=? AND state IN ('QUEUED','ADMITTED','SETTLING') LIMIT 1",assignment.work) &&
-                    ['UNAVAILABLE','CANCELLED','RECOVERY_READY'].includes(assignment.state)
-                    ? {assignmentState:assignment.state as 'UNAVAILABLE' | 'CANCELLED' | 'RECOVERY_READY'} : {}),
-                ...(planningQuestion ? {planningQuestion} : {}),
-                ...(quota === null || validProviderReset(quota) ? {providerUsageLimitReset: quota,
-                    ...(recordedQuotaRole ? {providerUsageLimitRole: recordedQuotaRole} : {})} : {})});
+                    !s.one("SELECT id FROM runs WHERE work=? AND phase NOT IN ('SETTLED','UNKNOWN','INTERRUPTED') LIMIT 1", assignment.work) &&
+                    !s.one("SELECT id FROM role_launches WHERE work=? AND status IN ('RUNNING','STARTING','QUEUED') LIMIT 1", assignment.work) &&
+                    !s.one("SELECT id FROM capacity_leases WHERE work=? AND state IN ('QUEUED','ADMITTED','SETTLING') LIMIT 1", assignment.work) &&
+                    ['UNAVAILABLE', 'CANCELLED', 'RECOVERY_READY'].includes(assignment.state)
+                    ? { assignmentState: assignment.state as 'UNAVAILABLE' | 'CANCELLED' | 'RECOVERY_READY' } : {}),
+                ...(planningQuestion ? { planningQuestion } : {}),
+                ...(quota === null || validProviderReset(quota) ? {
+                    providerUsageLimitReset: quota,
+                    ...(recordedQuotaRole ? { providerUsageLimitRole: recordedQuotaRole } : {})
+                } : {})
+            });
         } catch { result.unavailable = true; if (!identified || exhausted) break; }
     }
-    if (result.entries.length > 4) {result.entries.length = 4; result.omitted = true;}
+    if (result.entries.length > 4) { result.entries.length = 4; result.omitted = true; }
     return result;
 }
 
@@ -980,17 +1052,17 @@ type CoordinatorDescendantFailure = {
     resultId: string;
     coordinatorConversationId: string;
     temporalScope: 'publication-only';
-} & ({kind: 'local-model-request-limit'; limit: number; used?: number; role?: Role} |
-    {kind: 'provider-usage-limit'; reset: number | null; role?: Role} | {kind: 'blocked' | 'unconfirmed'} |
-    {kind: 'ordinary-failure'; reason: OrdinaryDelegatedFailure['reason']});
+} & ({ kind: 'local-model-request-limit'; limit: number; used?: number; role?: Role } |
+{ kind: 'provider-usage-limit'; reset: number | null; role?: Role } | { kind: 'blocked' | 'unconfirmed' } |
+{ kind: 'ordinary-failure'; reason: OrdinaryDelegatedFailure['reason'] });
 
 /** Exact original ordinary assignment hops can carry a display-only failure
  * up their captured delegation. Visual conversation ancestry grants nothing. */
 function collectRecordedDescendantFailures(s: Store, conversationId: string, result: RecordedDelegatedResults,
-    scoped?: {reader: PublicationReader; firstAssignmentId: string}) {
+    scoped?: { reader: PublicationReader; firstAssignmentId: string }) {
     const entries: CoordinatorDescendantFailure[] = [];
     const unpublishedStops: DescendantAssignmentStop[] = [];
-    const coordinatorRoutes: Record<string, {conversationId: string; proof: string}> = Object.create(null);
+    const coordinatorRoutes: Record<string, { conversationId: string; proof: string }> = Object.create(null);
     const seen = new Set([conversationId]);
     const failures = new Set([...(result.requestFailures ?? []), ...(result.ordinaryFailures ?? []), ...result.entries].map(entry => entry.resultId));
     let descendantStops = 0;
@@ -1004,7 +1076,7 @@ function collectRecordedDescendantFailures(s: Store, conversationId: string, res
     const activeView = (cid: string) => s.one(`SELECT c.project,c.generation,cs.work,cs.direction FROM conversations c
         JOIN conversation_state cs ON cs.conversation=c.id WHERE c.id=? AND cs.archived=0
         AND CASE WHEN json_valid(cs.data) THEN json_extract(cs.data,'$.lifecycle.deleted') IS NOT 1 END`, cid);
-    type Hop = {conversationId: string; workId: string; projectId: string; proof: string};
+    type Hop = { conversationId: string; workId: string; projectId: string; proof: string };
     const visit = (parent: string, path: readonly Hop[], expectedRoot?: string, firstHop?: string, waitingChain = true) => {
         const depth = path.length;
         const parentTargets = waitingChain ? currentWaitTargets(parent) : [];
@@ -1056,9 +1128,10 @@ function collectRecordedDescendantFailures(s: Store, conversationId: string, res
                         AND json_extract(r.data,'$.ordinaryRoleBinding.conversationId')=p.conversation
                         AND json_type(r.data,'$.attainedNative')='true'
                         AND json_extract(j.data,'$.assignment')=? END`, parent, actor.initialInputId, data.inputId,
-                    assignment.target, assignment.work, data.instructionsSource, actor.runId, actor.workId, actor.generation, data.targetGeneration + 1, assignment.id);
+                    assignment.target, assignment.work, data.instructionsSource, actor.runId, actor.workId, actor.generation,
+                    data.targetGeneration + 1, assignment.id);
                 if (!bound) continue;
-                const hop = {conversationId: assignment.target, workId:assignment.work, projectId:project, proof:jsonSha256([assignment.id, data])};
+                const hop = { conversationId: assignment.target, workId: assignment.work, projectId: project, proof: jsonSha256([assignment.id, data]) };
                 seen.add(assignment.target);
                 const waitingHere = parentTargets.some(target => target.assignmentId === assignment.id &&
                     target.conversationId === assignment.target && target.workId === assignment.work && target.state === 'WAITING');
@@ -1067,23 +1140,25 @@ function collectRecordedDescendantFailures(s: Store, conversationId: string, res
                 collectDirectAssignmentStops(s, assignment.target, child);
                 if (child.omitted || child.unavailable) descendantSearchBounded = true;
                 for (const stop of child.directAssignmentStops ?? []) {
-                    if (descendantStops >= 4) {result.omitted = true; break;}
+                    if (descendantStops >= 4) { result.omitted = true; break; }
                     const hops = [...path, hop], views = hops.map(step => activeView(step.conversationId));
                     const originView = activeView(conversationId), leaf = activeView(stop.conversationId);
-                    if (!originView || hops.some((step,index) => views[index]?.work !== step.workId || views[index]?.project !== step.projectId) ||
+                    if (!originView || hops.some((step, index) => views[index]?.work !== step.workId || views[index]?.project !== step.projectId) ||
                         !leaf || leaf.project !== project || stop.workId !== null && leaf.work !== stop.workId) continue;
                     const direct = stop.workId !== null ? directStoppedAssignmentWork(s, assignment.target, stop.assignmentId) : undefined;
                     if (stop.workId !== null && !direct) continue;
                     const waitAssignmentId = firstHop ?? assignment.id;
                     const currentWait = waitingHere && childTargets.some(target => target.assignmentId === stop.assignmentId &&
                         target.conversationId === stop.conversationId && target.workId === stop.workId && target.state === stop.state);
-                    unpublishedStops.push({...stop,coordinatorConversationId:assignment.target,waitAssignmentId,
-                        ...(currentWait ? {currentWait:true as const} : {}),
-                        coordinatorProof:jsonSha256([originView,hops,views,leaf,stop,direct?.proof ?? null])});
+                    unpublishedStops.push({
+                        ...stop, coordinatorConversationId: assignment.target, waitAssignmentId,
+                        ...(currentWait ? { currentWait: true as const } : {}),
+                        coordinatorProof: jsonSha256([originView, hops, views, leaf, stop, direct?.proof ?? null])
+                    });
                     descendantStops++;
                 }
                 const childFailures = [...(child.requestFailures ?? []), ...(child.ordinaryFailures ?? []),
-                    ...child.entries.filter(entry => entry.uncertain || entry.assignmentState || entry.phase === 'BLOCKED' && !entry.reviewReady)];
+                ...child.entries.filter(entry => entry.uncertain || entry.assignmentState || entry.phase === 'BLOCKED' && !entry.reviewReady)];
                 for (const failure of childFailures) {
                     if (failures.has(failure.resultId)) continue;
                     const original = boundedPublication(s, { target: failure.conversationId, work: failure.workId }, failure.resultId);
@@ -1099,7 +1174,7 @@ function collectRecordedDescendantFailures(s: Store, conversationId: string, res
                             captureAudience(s, assignment.target, publication.projectId)?.rootWorkId !== root) return;
                         const current = s.one(`SELECT data FROM conversation_assignments WHERE id=? AND target=? AND work=?
                             AND source_conversation=? AND state='UNAVAILABLE' AND length(CAST(data AS BLOB))<=65536`,
-                        failure.assignmentId, failure.conversationId, failure.workId, assignment.target);
+                            failure.assignmentId, failure.conversationId, failure.workId, assignment.target);
                         const data = current && parseUniqueJson(current.data) as any;
                         if (!data || data.contextAssignment || data.contextReentry || data.delegationRoot !== root ||
                             data.delegation?.rootWorkId !== root || !Array.isArray(data.delegation.projectIds) ||
@@ -1108,7 +1183,7 @@ function collectRecordedDescendantFailures(s: Store, conversationId: string, res
                             currentAssignmentResultId(data) !== failure.resultId) return;
                         const latest = s.one(`SELECT id FROM conversation_results WHERE conversation=? AND
                             CASE WHEN json_valid(data) THEN json_extract(data,'$.assignmentId')=? END ORDER BY rowid DESC LIMIT 1`,
-                        failure.conversationId, failure.assignmentId);
+                            failure.conversationId, failure.assignmentId);
                         if (latest?.id !== failure.resultId) return;
                         if (('limit' in failure || 'reason' in failure) && !originalOrdinaryAssignmentInput(s, failure.assignmentId, failure.conversationId,
                             publication.result?.runId, data)) return;
@@ -1116,18 +1191,24 @@ function collectRecordedDescendantFailures(s: Store, conversationId: string, res
                     };
                     if (scoped) {
                         if (!scoped.reader.delegation.projectIds.includes(publication.projectId) || !currentLeaf()) continue;
-                        const {assignmentId, conversationId, workId, resultId} = failure;
-                        const observed = {assignmentId, conversationId, workId, resultId, coordinatorConversationId:assignment.target,
-                            temporalScope:'publication-only' as const};
-                        if ('reason' in failure) entries.push({...observed,kind:'ordinary-failure',reason:failure.reason});
-                        else if ('limit' in failure) entries.push({...observed, kind:'local-model-request-limit', limit:failure.limit});
-                        else if (failure.roleRequestLimit) entries.push({...observed, kind:'local-model-request-limit',
-                            limit:failure.roleRequestLimit.requestLimit.limit, used:failure.roleRequestLimit.requestLimit.used,
-                            role:failure.roleRequestLimit.role});
-                        else if ('assignmentProof' in failure) entries.push(failure.uncertain ? {...observed, kind:'unconfirmed'} :
-                            failure.providerUsageLimitReset !== undefined ? {...observed, kind:'provider-usage-limit',
-                                reset:failure.providerUsageLimitReset, ...(failure.providerUsageLimitRole ? {role:failure.providerUsageLimitRole} : {})}
-                                : {...observed, kind:'blocked'});
+                        const { assignmentId, conversationId, workId, resultId } = failure;
+                        const observed = {
+                            assignmentId, conversationId, workId, resultId, coordinatorConversationId: assignment.target,
+                            temporalScope: 'publication-only' as const
+                        };
+                        if ('reason' in failure) entries.push({ ...observed, kind: 'ordinary-failure', reason: failure.reason });
+                        else if ('limit' in failure) entries.push({ ...observed, kind: 'local-model-request-limit', limit: failure.limit });
+                        else if (failure.roleRequestLimit) entries.push({
+                            ...observed, kind: 'local-model-request-limit',
+                            limit: failure.roleRequestLimit.requestLimit.limit, used: failure.roleRequestLimit.requestLimit.used,
+                            role: failure.roleRequestLimit.role
+                        });
+                        else if ('assignmentProof' in failure) entries.push(failure.uncertain ? { ...observed, kind: 'unconfirmed' } :
+                            failure.providerUsageLimitReset !== undefined ? {
+                                ...observed, kind: 'provider-usage-limit',
+                                reset: failure.providerUsageLimitReset, ...(failure.providerUsageLimitRole ? { role: failure.providerUsageLimitRole } : {})
+                            }
+                                : { ...observed, kind: 'blocked' });
                         failures.add(failure.resultId);
                         descendantStops++;
                         continue;
@@ -1143,8 +1224,9 @@ function collectRecordedDescendantFailures(s: Store, conversationId: string, res
                             if (originView && hops.every((step, index) =>
                                 views[index]?.work === step.workId && views[index]?.project === step.projectId))
                                 coordinatorRoutes[failure.resultId] = {
-                                    conversationId:assignment.target,
-                                    proof:jsonSha256([originView, hops, views, leaf, current, failure.assignmentId, failure.workId, failure.resultId, original?.data]),
+                                    conversationId: assignment.target,
+                                    proof: jsonSha256([originView, hops, views, leaf, current, failure.assignmentId, failure.workId,
+                                        failure.resultId, original?.data]),
                                 };
                         }
                     } catch { /* Historical review remains available. */ }
@@ -1154,25 +1236,31 @@ function collectRecordedDescendantFailures(s: Store, conversationId: string, res
                     const matchesCurrentWait = childTargets.some(target => target.assignmentId === failure.assignmentId &&
                         target.conversationId === failure.conversationId && target.workId === failure.workId &&
                         target.state === 'UNAVAILABLE' && target.resultId === failure.resultId);
-                    const currentWait = matchesCurrentWait ? {currentWait: true as const} : {};
+                    const currentWait = matchesCurrentWait ? { currentWait: true as const } : {};
                     if ('reason' in failure) {
-                        (result.ordinaryFailures ??= []).push({...failure,waitAssignmentId,...currentWait,
-                            coordinatorConversationId:assignment.target,proof:jsonSha256([failure.proof,path,hop])});
+                        (result.ordinaryFailures ??= []).push({
+                            ...failure, waitAssignmentId, ...currentWait,
+                            coordinatorConversationId: assignment.target, proof: jsonSha256([failure.proof, path, hop])
+                        });
                     } else if (!('assignmentProof' in failure)) {
                         (result.requestFailures ??= []).push({ ...failure, waitAssignmentId, ...currentWait });
                     } else {
-                        const {assignmentId, conversationId, workId, resultId, roleRequestLimit, uncertain, providerUsageLimitReset,
-                            providerUsageLimitRole, planningQuestion} = failure;
+                        const { assignmentId, conversationId, workId, resultId, roleRequestLimit, uncertain, providerUsageLimitReset,
+                            providerUsageLimitRole, planningQuestion } = failure;
                         if (roleRequestLimit) {
-                            (result.requestFailures ??= []).push({assignmentId, conversationId, workId, resultId, waitAssignmentId,
-                                roleRequestLimit, ...currentWait, ...delegatedFailureLabel(s, conversationId)});
+                            (result.requestFailures ??= []).push({
+                                assignmentId, conversationId, workId, resultId, waitAssignmentId,
+                                roleRequestLimit, ...currentWait, ...delegatedFailureLabel(s, conversationId)
+                            });
                         } else {
-                            (result.descendantStops ??= []).push({assignmentId, conversationId, workId, resultId, waitAssignmentId,
+                            (result.descendantStops ??= []).push({
+                                assignmentId, conversationId, workId, resultId, waitAssignmentId,
                                 proof: jsonSha256([failure.assignmentProof, failure.publicationHash]),
                                 stop: uncertain ? 'unconfirmed' : providerUsageLimitReset !== undefined ? 'provider-limit' : 'blocked',
-                                ...(providerUsageLimitReset !== undefined ? {providerUsageLimitReset} : {}),
-                                ...(providerUsageLimitRole ? {providerUsageLimitRole} : {}),
-                                ...(planningQuestion ? {planningQuestion} : {}), ...currentWait});
+                                ...(providerUsageLimitReset !== undefined ? { providerUsageLimitReset } : {}),
+                                ...(providerUsageLimitRole ? { providerUsageLimitRole } : {}),
+                                ...(planningQuestion ? { planningQuestion } : {}), ...currentWait
+                            });
                         }
                     }
                 }
@@ -1184,13 +1272,13 @@ function collectRecordedDescendantFailures(s: Store, conversationId: string, res
     if (Object.keys(coordinatorRoutes).length) result.descendantCoordinatorRoutes = coordinatorRoutes;
     if (unpublishedStops.length) result.descendantAssignmentStops = unpublishedStops;
     if (descendantSearchBounded) result.omitted = true;
-    return {entries, ...(unpublishedStops.length ? {unpublishedStops} : {}), omitted:result.omitted || descendantSearchBounded};
+    return { entries, ...(unpublishedStops.length ? { unpublishedStops } : {}), omitted: result.omitted || descendantSearchBounded };
 }
 
 export function inspectCoordinatorDescendantRecovery(s: Store, firstAssignmentId: string, reader: PublicationReader) {
     if (reader.identity.launchId !== null) return;
-    const report = collectRecordedDescendantFailures(s, reader.identity.conversationId, {entries:[], omitted:false, unavailable:false},
-        {reader, firstAssignmentId});
+    const report = collectRecordedDescendantFailures(s, reader.identity.conversationId, { entries: [], omitted: false, unavailable: false },
+        { reader, firstAssignmentId });
     return report.entries.length || report.unpublishedStops?.length || report.omitted ? report : undefined;
 }
 
@@ -1205,9 +1293,11 @@ export function inspectRecordedDelegatedResults(s: Store, conversationId: string
         const hop = branch.path.at(-1), failure = branch.wait.continuationFailure;
         if (hop && failure && !continuationFailures.has(hop.assignmentId)) {
             if (continuationFailures.size < 4)
-                continuationFailures.set(hop.assignmentId, {assignmentId:hop.assignmentId,
-                    conversationId:branch.wait.conversationId, workId:branch.wait.workId,
-                    reason:failure.reason, proof:jsonSha256([branch.path, failure.proof])});
+                continuationFailures.set(hop.assignmentId, {
+                    assignmentId: hop.assignmentId,
+                    conversationId: branch.wait.conversationId, workId: branch.wait.workId,
+                    reason: failure.reason, proof: jsonSha256([branch.path, failure.proof])
+                });
             else result.omitted = true;
         }
         if (!branch.path.length || !descendantWaitStop(branch.target) || waitStops.has(branch.target.assignmentId)) continue;
@@ -1253,30 +1343,44 @@ function referencedAssignmentWork(s: Store, runId: string, projectIds: readonly 
                 if (event.toolName !== 'conversation_assign' || typeof event.isError !== 'boolean') { relatedWorkIncomplete = true; continue; }
                 if (event.isError) continue;
                 const content = event.result?.content;
-                if (typeof event.toolCallId !== 'string' || !event.toolCallId || event.toolCallId.length > 512 || !Array.isArray(content) || content.length !== 1 || content[0]?.type !== 'text' || typeof content[0].text !== 'string') throw Error('Unsupported receipt');
+                if (typeof event.toolCallId !== 'string' || !event.toolCallId || event.toolCallId.length > 512 || !Array.isArray(content) ||
+                    content.length !== 1 || content[0]?.type !== 'text' || typeof content[0].text !== 'string')
+                    throw Error('Unsupported receipt');
                 const receipt = parseUniqueJson(content[0].text) as any;
-                if (!receipt || typeof receipt !== 'object' || typeof receipt.accepted !== 'boolean' || !identity(receipt.assignmentId) || !identity(receipt.conversationId)) throw Error('Unsupported assignment pointer');
+                if (!receipt || typeof receipt !== 'object' || typeof receipt.accepted !== 'boolean' || !identity(receipt.assignmentId) ||
+                    !identity(receipt.conversationId))
+                    throw Error('Unsupported assignment pointer');
                 const assignment = s.one('SELECT * FROM conversation_assignments WHERE id=?', receipt.assignmentId);
-                if (!assignment || assignment.target !== receipt.conversationId || !identity(assignment.work) || receipt.workId !== undefined && receipt.workId !== assignment.work) throw Error('Changed assignment pointer');
+                if (!assignment || assignment.target !== receipt.conversationId || !identity(assignment.work) ||
+                    receipt.workId !== undefined && receipt.workId !== assignment.work)
+                    throw Error('Changed assignment pointer');
                 const data = parse(assignment.data), work = s.one('SELECT project,data FROM works WHERE id=?', assignment.work), actor = data.source;
                 if (!work || !projectIds.includes(work.project) || data.projectId !== work.project || !actor || actor.launchId !== null ||
-                    !identity(actor.conversationId) || actor.conversationId !== assignment.source_conversation || !identity(actor.workId) || !identity(actor.runId) ||
+                    !identity(actor.conversationId) || actor.conversationId !== assignment.source_conversation || !identity(actor.workId) ||
+                    !identity(actor.runId) ||
                     !identity(actor.initialInputId) || !Number.isSafeInteger(actor.generation) || actor.generation < 1 ||
                     !Number.isSafeInteger(actor.directionRevision) || actor.directionRevision < 0) throw Error('Original assignment source unavailable');
                 const owned = parse(work.data);
                 if (owned.conversation !== assignment.target ||
                     (owned.kind === 'governed-change' ? owned.invocation?.assignmentId !== assignment.id || jsonSha256(owned.invocation.actor) !== jsonSha256(actor)
-                        : owned.kind !== 'ordinary-conversation' || owned.assignmentId !== assignment.id)) throw Error('Work is not bound to original assignment');
-                const source = s.one('SELECT conversation,origin,raw FROM sources WHERE id=?', data.instructionsSource), input = s.one('SELECT conversation,source,text FROM conversation_inputs WHERE id=?', data.inputId);
-                if (!source || !input || source.conversation !== assignment.target || input.conversation !== assignment.target || input.source !== data.instructionsSource || input.text !== source.raw) throw Error('Original instructions unavailable');
+                        : owned.kind !== 'ordinary-conversation' || owned.assignmentId !== assignment.id))
+                    throw Error('Work is not bound to original assignment');
+                const source = s.one('SELECT conversation,origin,raw FROM sources WHERE id=?', data.instructionsSource),
+                    input = s.one('SELECT conversation,source,text FROM conversation_inputs WHERE id=?', data.inputId);
+                if (!source || !input || source.conversation !== assignment.target || input.conversation !== assignment.target ||
+                    input.source !== data.instructionsSource || input.text !== source.raw)
+                    throw Error('Original instructions unavailable');
                 const origin = parse(source.origin);
-                if (origin.kind !== 'agent-assignment' || origin.event !== assignment.id || jsonSha256(origin.actor) !== jsonSha256(actor)) throw Error('Original actor changed');
+                if (origin.kind !== 'agent-assignment' || origin.event !== assignment.id || jsonSha256(origin.actor) !== jsonSha256(actor))
+                    throw Error('Original actor changed');
                 const originalRun = s.one(`SELECT work,json_extract(data,'$.kind') AS kind,json_extract(data,'$.conversation') AS conversation,
                     json_extract(data,'$.initialInputId') AS inputId,json_extract(data,'$.nativeSessionId') AS nativeSessionId
                     FROM runs WHERE id=?`, actor.runId);
                 const originalInput = s.one('SELECT conversation,work,generation FROM conversation_inputs WHERE id=?', actor.initialInputId);
-                if (!originalRun || originalRun.work !== actor.workId || originalRun.kind !== 'ordinary-conversation' || originalRun.conversation !== actor.conversationId ||
-                    originalRun.inputId !== actor.initialInputId || !identity(originalRun.nativeSessionId) || !originalInput || originalInput.conversation !== actor.conversationId ||
+                if (!originalRun || originalRun.work !== actor.workId || originalRun.kind !== 'ordinary-conversation' ||
+                    originalRun.conversation !== actor.conversationId ||
+                    originalRun.inputId !== actor.initialInputId || !identity(originalRun.nativeSessionId) || !originalInput ||
+                    originalInput.conversation !== actor.conversationId ||
                     originalInput.work !== actor.workId || originalInput.generation !== actor.generation) throw Error('Original native actor tuple changed');
                 if (!seen.has(assignment.work)) {
                     if (relatedWorkIds.length >= 8) { relatedWorkIncomplete = true; continue; }
@@ -1298,17 +1402,22 @@ export function inspectConversationRequestFailure(s: Store, conversationId: stri
         const run = s.one('SELECT * FROM runs WHERE id=? AND work=?', state.runId ?? '', current.work);
         if (!run || !['SETTLED', 'UNKNOWN'].includes(run.phase) || run.reservation !== 'consumed') return null;
         const data = parse(run.data);
-        if (data.kind !== 'ordinary-conversation' || data.conversation !== conversationId || data.manualAction !== undefined || data.outcome !== 'unavailable') return null;
-        const observations = s.all("SELECT data FROM observations WHERE run=? AND CASE WHEN json_valid(data) THEN json_extract(data,'$.kind')='ordinary-request-limit' ELSE 0 END ORDER BY rowid LIMIT 2", run.id);
+        if (data.kind !== 'ordinary-conversation' || data.conversation !== conversationId || data.manualAction !== undefined || data.outcome !== 'unavailable')
+            return null;
+        const observations = s.all("SELECT data FROM observations WHERE run=? AND CASE WHEN json_valid(data) THEN json_extract(data,'$.kind')='ordinary-request-limit' ELSE 0 END ORDER BY rowid LIMIT 2",
+            run.id);
         if (observations.length !== 1) return null;
         const observed = parseUniqueJson(observations[0].data) as Record<string, any>;
-        if (observed?.kind !== 'ordinary-request-limit' || !Number.isSafeInteger(observed.limit) || observed.limit < 1 || observed.inputId !== data.initialInputId ||
+        if (observed?.kind !== 'ordinary-request-limit' || !Number.isSafeInteger(observed.limit) || observed.limit < 1 ||
+            observed.inputId !== data.initialInputId ||
             observed.generation !== current.generation || observed.directionRevision !== current.direction ||
             observed.nativeSessionId !== data.nativeSessionId || current.native_id !== data.nativeSessionId ||
             current.history !== data.historyRef) return null;
         const work = s.one('SELECT * FROM works WHERE id=?', run.work), input = s.one('SELECT * FROM conversation_inputs WHERE id=?', data.initialInputId);
-        if (!work || !['ACTIVE', 'UNKNOWN'].includes(work.state) || work.project !== current.project || work.epoch !== run.epoch || work.generation !== run.generation ||
-            !input || input.conversation !== conversationId || input.work !== run.work || input.generation !== current.generation || input.state !== 'CONSUMED' ||
+        if (!work || !['ACTIVE', 'UNKNOWN'].includes(work.state) || work.project !== current.project || work.epoch !== run.epoch ||
+            work.generation !== run.generation ||
+            !input || input.conversation !== conversationId || input.work !== run.work || input.generation !== current.generation ||
+            input.state !== 'CONSUMED' ||
             input.source !== observed.sourceId || input.text !== data.raw) return null;
         const owner = parse(work.data);
         if (owner.kind !== 'ordinary-conversation' || owner.conversation !== conversationId) return null;
@@ -1317,19 +1426,27 @@ export function inspectConversationRequestFailure(s: Store, conversationId: stri
         const source = s.one('SELECT conversation,raw FROM sources WHERE id=?', input.source);
         if (!source || source.conversation !== conversationId || (!captured.value && source.raw !== input.text) ||
             jsonSha256(projectProtection(s, current.project)) !== jsonSha256(data.projectProtection) ||
-            s.one("SELECT id FROM conversation_inputs WHERE conversation=? AND id!=? AND state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING','RECONCILIATION_REQUIRED') LIMIT 1", conversationId, input.id)) return null;
-        const resultId = 'result-' + jsonSha256([conversationId, ['ordinary-run', run.id]]), publication = inspectConversationResult(s, resultId), result = publication.result;
-        if (publication.conversationId !== conversationId || publication.workId !== run.work || result?.conversationId !== conversationId || result.workId !== run.work ||
+            s.one("SELECT id FROM conversation_inputs WHERE conversation=? AND id!=? AND state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING','RECONCILIATION_REQUIRED') LIMIT 1",
+                conversationId, input.id))
+            return null;
+        const resultId = 'result-' + jsonSha256([conversationId, ['ordinary-run', run.id]]),
+            publication = inspectConversationResult(s, resultId),
+            result = publication.result;
+        if (publication.conversationId !== conversationId || publication.workId !== run.work || result?.conversationId !== conversationId ||
+            result.workId !== run.work ||
             result.runId !== run.id || result.status !== 'unavailable' || result.cleanup !== data.cleanup || result.requestLimit?.limit !== observed.limit ||
-            result.answer?.state === 'delivered' || result.coordinatorReport?.state === 'delivered' || publication.publicationHash !== jsonSha256(result)) return null;
-        return { conversationId, workId: run.work, runId: run.id, resultId, limit: observed.limit, cleanup: result.cleanup,
+            result.answer?.state === 'delivered' || result.coordinatorReport?.state === 'delivered' || publication.publicationHash !== jsonSha256(result))
+            return null;
+        return {
+            conversationId, workId: run.work, runId: run.id, resultId, limit: observed.limit, cleanup: result.cleanup,
             ...(typeof result.failure === 'string' ? { failure: result.failure } : {}),
-            ...referencedAssignmentWork(s, run.id, Array.isArray(owner.delegation?.projectIds) ? owner.delegation.projectIds : []) };
+            ...referencedAssignmentWork(s, run.id, Array.isArray(owner.delegation?.projectIds) ? owner.delegation.projectIds : [])
+        };
     } catch { return null; } // Missing, changed or unsupported provenance is not a current display fact.
 }
 
 /** A named coordinator read may diagnose only its own current ordinary assignment. */
-export function inspectOrdinaryAssignmentRecovery(s: Store, assignment: {id: string; target: string; work: string | null; data: string},
+export function inspectOrdinaryAssignmentRecovery(s: Store, assignment: { id: string; target: string; work: string | null; data: string },
     resultId: string, reader: PublicationReader) {
     try {
         const original = boundedPublication(s, assignment, resultId);
@@ -1338,32 +1455,32 @@ export function inspectOrdinaryAssignmentRecovery(s: Store, assignment: {id: str
         if (data?.operation !== 'investigate' || data.contextAssignment || data.contextReentry ||
             source?.conversationId !== reader.identity.conversationId || source.workId !== reader.identity.workId ||
             data.delegationRoot !== reader.delegation.rootWorkId || currentAssignmentResultId(data) !== resultId) return;
-        if (!original) return {kind:'current-result-unreadable' as const};
+        if (!original) return { kind: 'current-result-unreadable' as const };
         const publication = publicationView(s, original, parseUniqueJson(original.data) as any, reader);
         const result = publication.result;
         if (publication.assignmentId !== assignment.id || publication.workId !== assignment.work || publication.conversationId !== assignment.target ||
             publication.projectId !== data.projectId || result?.status !== 'unavailable' ||
             result.conversationId !== assignment.target || result.workId !== assignment.work ||
             typeof result.runId !== 'string' || resultId !== 'result-' + jsonSha256([assignment.target, ['ordinary-run', result.runId]]))
-            return {kind:'current-result-unreadable' as const};
+            return { kind: 'current-result-unreadable' as const };
         const hasHostMarker = s.one(`SELECT 1 FROM observations o JOIN runs r ON r.id=o.run AND r.work=?
             WHERE o.run=? AND CASE WHEN json_valid(o.data) THEN json_extract(o.data,'$.kind')='ordinary-request-limit' END LIMIT 1`,
-        assignment.work, result.runId);
+            assignment.work, result.runId);
         if (result.requestLimit === undefined && !hasHostMarker) return;
         // A host-cap result has no private delivered answer or report to redact.
         // Other assigned v2 results can legitimately differ from their full-outcome digest.
-        if (publication.publicationHash !== jsonSha256(result)) return {kind:'current-result-unreadable' as const};
+        if (publication.publicationHash !== jsonSha256(result)) return { kind: 'current-result-unreadable' as const };
         const failure = inspectConversationRequestFailure(s, assignment.target);
-        const unverified = {kind:'failure-cause-unverified' as const};
+        const unverified = { kind: 'failure-cause-unverified' as const };
         if (!failure || failure.resultId !== resultId || failure.workId !== assignment.work ||
-            !['removed','not-allocated','unbound'].includes(failure.cleanup)) return unverified;
+            !['removed', 'not-allocated', 'unbound'].includes(failure.cleanup)) return unverified;
         if (!originalOrdinaryAssignmentInput(s, assignment.id, assignment.target, failure.runId, data)) return unverified;
-        return {kind:'local-model-request-limit' as const, limit:failure.limit};
-    } catch { return {kind:'current-result-unreadable' as const}; }
+        return { kind: 'local-model-request-limit' as const, limit: failure.limit };
+    } catch { return { kind: 'current-result-unreadable' as const }; }
 }
 
 function originalOrdinaryAssignmentInput(s: Store, assignmentId: string, target: string, runId: unknown,
-    data: {inputId: string; instructionsSource: string; source: NativeIdentity}) {
+    data: { inputId: string; instructionsSource: string; source: NativeIdentity }) {
     const actor = data.source;
     if (typeof runId !== 'string' || typeof data.inputId !== 'string' || typeof data.instructionsSource !== 'string' ||
         actor?.launchId !== null || typeof actor.runId !== 'string' || typeof actor.initialInputId !== 'string') return false;
@@ -1376,7 +1493,7 @@ function originalOrdinaryAssignmentInput(s: Store, assignmentId: string, target:
         AND json_extract(o.origin,'$.event')=?`, data.inputId, data.instructionsSource, runId, target, assignmentId, assignmentId);
     if (!input) return false;
     try {
-        if (!sameNativeIdentity((parseUniqueJson(input.origin) as {actor?: NativeIdentity}).actor, actor)) return false;
+        if (!sameNativeIdentity((parseUniqueJson(input.origin) as { actor?: NativeIdentity }).actor, actor)) return false;
         return !!s.one(`SELECT 1 FROM runs r JOIN conversation_inputs i ON i.id=? AND i.work=r.work
             WHERE r.id=? AND r.work=? AND i.conversation=? AND i.generation=? AND i.state='CONSUMED'
             AND CASE WHEN length(CAST(r.data AS BLOB))<=65536 AND json_valid(r.data) THEN
@@ -1384,7 +1501,7 @@ function originalOrdinaryAssignmentInput(s: Store, assignmentId: string, target:
                 AND json_extract(r.data,'$.initialInputId')=i.id
                 AND json_extract(r.data,'$.conversation')=i.conversation
                 AND json_type(r.data,'$.attainedNative')='true' END`,
-        actor.initialInputId, actor.runId, actor.workId, actor.conversationId, actor.generation);
+            actor.initialInputId, actor.runId, actor.workId, actor.conversationId, actor.generation);
     } catch { return false; }
 }
 
@@ -1431,7 +1548,7 @@ export function inspectRetainedConversationInterruption(s: Store, conversationId
                 AND json_extract(r.data,'$.cleanup') IN ('removed','not-allocated','unbound')
                 AND i.state='QUEUED' AND json_extract(i.data,'$.interruptedRun')=r.id
                 AND json_type(i.data,'$.assignment') IS NULL AND json_type(i.data,'$.goalId') IS NULL`, conversationId);
-        return row ? {status: 'interrupted' as const, cleanup: row.cleanup as string, workId: row.workId as string, runId: row.runId as string} : undefined;
+        return row ? { status: 'interrupted' as const, cleanup: row.cleanup as string, workId: row.workId as string, runId: row.runId as string } : undefined;
     } catch { return undefined; }
 }
 
@@ -1481,8 +1598,10 @@ export function inspectRetainedConversationCompletion(s: Store, conversationId: 
         const direction = inspectCapturedInputSource(s, current.directionInputId);
         if (!direction.value && direction.row.text !== direction.row.source_raw) return;
         const { workId, runId, cleanup, generation, directionRevision } = current;
-        return { status: 'delivered' as const, workId: workId as string, runId: runId as string, cleanup: cleanup as string,
-            generation: generation as number, directionRevision: directionRevision as number };
+        return {
+            status: 'delivered' as const, workId: workId as string, runId: runId as string, cleanup: cleanup as string,
+            generation: generation as number, directionRevision: directionRevision as number
+        };
     } catch { return undefined; }
 }
 
@@ -1515,8 +1634,10 @@ export function inspectConversationResponseFailure(s: Store, conversationId: str
             ...(Number.isSafeInteger(current.choiceRevision) ? { choiceRevision: current.choiceRevision as number } : {}),
             ...(Number.isSafeInteger(current.requestedAt) ? { requestedAt: current.requestedAt as number } : {}),
         };
-        return { workId: current.workId as string, runId: current.runId as string, cleanup: current.cleanup as string,
-            failure: result.failure as string, ...request, ...(mismatch ? { bridgeProfileMismatch: mismatch } : {}) };
+        return {
+            workId: current.workId as string, runId: current.runId as string, cleanup: current.cleanup as string,
+            failure: result.failure as string, ...request, ...(mismatch ? { bridgeProfileMismatch: mismatch } : {})
+        };
     } catch { return null; }
 }
 
@@ -1532,8 +1653,11 @@ export function inspectConversationStartupFailure(s: Store, conversationId: stri
         if (!run) return null;
         const data = parse(run.data);
         if (data.kind !== 'ordinary-conversation' || data.conversation !== conversationId || data.manualAction !== undefined ||
-            data.outcome !== 'unavailable' || !['not-allocated', 'removed'].includes(data.cleanup) || data.allocatedNative || data.nativePromptAttempted || data.modelDispatchAttempted) return null;
-        const work = s.one("SELECT * FROM works WHERE id=? AND project=? AND state='ACTIVE' AND epoch=? AND generation=?", run.work, current.project, run.epoch, run.generation);
+            data.outcome !== 'unavailable' || !['not-allocated', 'removed'].includes(data.cleanup) || data.allocatedNative ||
+            data.nativePromptAttempted || data.modelDispatchAttempted)
+            return null;
+        const work = s.one("SELECT * FROM works WHERE id=? AND project=? AND state='ACTIVE' AND epoch=? AND generation=?", run.work, current.project,
+            run.epoch, run.generation);
         const owner = work && parse(work.data);
         if (owner?.kind !== 'ordinary-conversation' || owner.conversation !== conversationId || owner.assignmentId) return null;
         const input = s.one(`SELECT i.*,src.conversation AS sourceConversation,src.origin AS sourceOrigin,src.raw AS sourceRaw
@@ -1546,13 +1670,17 @@ export function inspectConversationStartupFailure(s: Store, conversationId: stri
             parse(input.sourceOrigin).kind !== 'owner-conversation-input') return null;
         const captured = inspectCapturedInputSource(s, input.id);
         if (jsonSha256(captured.value ?? null) !== jsonSha256(data.inputContext ?? null) || (!captured.value && input.sourceRaw !== input.text) ||
-            s.one("SELECT id FROM conversation_inputs WHERE conversation=? AND id!=? AND state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING','RECONCILIATION_REQUIRED') LIMIT 1", conversationId, input.id)) return null;
+            s.one("SELECT id FROM conversation_inputs WHERE conversation=? AND id!=? AND state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING','RECONCILIATION_REQUIRED') LIMIT 1",
+                conversationId, input.id))
+            return null;
         const rows = s.all(`SELECT CASE WHEN length(CAST(data AS BLOB))<=32768 THEN data END AS data FROM observations WHERE run=?
             AND CASE WHEN json_valid(data) THEN json_extract(data,'$.kind')='ordinary-response-unavailable' ELSE 0 END LIMIT 2`, run.id);
         if (rows.length !== 1 || !rows[0].data) return null;
         const observed = parseUniqueJson(rows[0].data) as { unsupportedCaptureLink?: unknown; runtimeHelperUnavailable?: unknown; error?: unknown };
         if (typeof observed?.error !== 'string') return null;
-        const resultId = 'result-' + jsonSha256([conversationId, ['ordinary-run', run.id]]), publication = inspectConversationResult(s, resultId), result = publication.result;
+        const resultId = 'result-' + jsonSha256([conversationId, ['ordinary-run', run.id]]),
+            publication = inspectConversationResult(s, resultId),
+            result = publication.result;
         if (publication.conversationId !== conversationId || publication.workId !== run.work || publication.publicationHash !== jsonSha256(result) ||
             result?.conversationId !== conversationId || result.workId !== run.work || result.runId !== run.id || result.status !== 'unavailable' ||
             result.cleanup !== data.cleanup || result.failure !== observed.error.slice(0, 4096) ||
@@ -1579,7 +1707,9 @@ export function inspectConversationStartupFailure(s: Store, conversationId: stri
 }
 
 /** The immutable publication grants the scope; a digest alone never grants file access. */
-export async function inspectConversationResultDetail(s: Store, home: string, request: { resultId: string; detail?: string; cursor?: number; fingerprint?: string }, reader?: Parameters<typeof inspectConversationResult>[2], validate: () => void = () => {}) {
+export async function inspectConversationResultDetail(s: Store, home: string,
+    request: { resultId: string; detail?: string; cursor?: number; fingerprint?: string }, reader?: Parameters<typeof inspectConversationResult>[2],
+    validate: () => void = () => {}) {
     const captured = inspectConversationResult(s, request.resultId, reader), fingerprint = jsonSha256(captured);
     const original = s.one('SELECT id,conversation,work FROM conversation_results WHERE id=?', request.resultId);
     const result = captured.result;
@@ -1598,18 +1728,24 @@ export async function inspectConversationResultDetail(s: Store, home: string, re
     if (!Number.isSafeInteger(cursor) || cursor < 0 || cursor >= result.detailRef.bytes || request.fingerprint !== result.detailRef.sha256 ||
         request.detail !== undefined && request.detail !== result.detailRef.kind)
         throw Error('Governed detail fingerprint or UTF-8 cursor mismatch');
-    const {bytes,offset,identity:full} = await readGovernedDetailWindow(home, result.detailRef, cursor, guard);
+    const { bytes, offset, identity: full } = await readGovernedDetailWindow(home, result.detailRef, cursor, guard);
     guard();
     if (full.workId !== result.workId || full.epoch !== result.epoch || full.phase !== result.phase || full.reviewReady !== result.reviewReady)
         throw Error('Governed detail publication correspondence differs');
     if (offset >= bytes.length || (bytes[offset]! & 0xc0) === 0x80)
         throw Error('Governed detail fingerprint or UTF-8 cursor mismatch');
     let end = Math.min(bytes.length, offset + governedPageBytes);
-    for (;;) {
+    for (; ;) {
         while (end < bytes.length && (bytes[end]! & 0xc0) === 0x80) end--;
-        const next = cursor + end-offset;
-        const page = { kind: result.detailRef.kind === 'governed-work-detail/v2' ? 'governed-work-detail-page/v2' : 'governed-work-detail-page/v1', resultId: request.resultId, fingerprint: result.detailRef.sha256,
-            bytes: result.detailRef.bytes, cursor, nextCursor: next === result.detailRef.bytes ? null : next, encoding: 'utf8', text: new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(offset, end)) };
+        const next = cursor + end - offset;
+        const page = {
+            kind: result.detailRef.kind === 'governed-work-detail/v2'
+                ? 'governed-work-detail-page/v2'
+                : 'governed-work-detail-page/v1',
+            resultId: request.resultId, fingerprint: result.detailRef.sha256,
+            bytes: result.detailRef.bytes, cursor, nextCursor: next === result.detailRef.bytes ? null : next, encoding: 'utf8',
+            text: new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(offset, end))
+        };
         if (jsonByteLength(page) <= 8 * 1024) return page;
         end = offset + Math.floor((end - offset) * 0.75);
         if (end <= offset) throw Error('Governed detail page envelope unavailable');

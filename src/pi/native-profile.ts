@@ -24,7 +24,8 @@ async function assertNativeOAuthProfile(provider: string, modelId: string, value
         throw new Error('Native profile requires the selected openai-codex/gpt-6.1-sol OAuth configuration');
     await assertPrivateAuthFile(value.authPath, [...value.projectRoots, ...additionalRoots]);
 }
-export async function assertNativeProviderProfile(provider: string, modelId: string, value: NativeProviderProfile, additionalRoots: readonly string[] = []): Promise<void> {
+export async function assertNativeProviderProfile(provider: string, modelId: string, value: NativeProviderProfile,
+    additionalRoots: readonly string[] = []): Promise<void> {
     if (value?.kind === 'pi-oauth')
         return assertNativeOAuthProfile(provider, modelId, value, additionalRoots);
     if (!value || value.kind !== 'pi-stored' || Object.keys(value).some(key => !['kind', 'credentialType', 'authPath', 'projectRoots'].includes(key)) ||

@@ -94,12 +94,19 @@ function validate(input: CapabilityRequest) {
     string(input.target.repositoryNodeId);
     segment(input.target.owner);
     segment(input.target.repository);
-    if (!['public', 'private'].includes(input.target.visibility) || !['create-issue', 'create-draft-pr', 'create-comment', 'existing-ref-forward', 'merge-pull-request'].includes(input.action))
+    if (!['public', 'private'].includes(input.target.visibility) || !['create-issue', 'create-draft-pr', 'create-comment', 'existing-ref-forward',
+        'merge-pull-request'].includes(input.action))
         throw Error('Unsupported finite capability request');
 }
 function limits(options: Options): ReadLimits {
-    const result: ReadLimits = { requestTimeoutMs: 10000, responseBytes: 1024 * 1024, pages: 100, collectionBytes: 8 * 1024 * 1024, collectionItems: 10000, ...options.limits };
-    const max: ReadLimits = { requestTimeoutMs: 120000, responseBytes: 16 * 1024 * 1024, pages: 1000, collectionBytes: 64 * 1024 * 1024, collectionItems: 100000 };
+    const result: ReadLimits = {
+        requestTimeoutMs: 10000, responseBytes: 1024 * 1024, pages: 100, collectionBytes: 8 * 1024 * 1024,
+        collectionItems: 10000, ...options.limits
+    };
+    const max: ReadLimits = {
+        requestTimeoutMs: 120000, responseBytes: 16 * 1024 * 1024, pages: 1000, collectionBytes: 64 * 1024 * 1024,
+        collectionItems: 100000
+    };
     if (Object.keys(result).some(key => !Object.hasOwn(max, key)))
         throw Error('Unsupported capability read limit');
     for (const key of Object.keys(max) as (keyof ReadLimits)[])
@@ -152,11 +159,15 @@ export function createOwnedCapabilityFixture(options: Options & {
 }
 class CapabilityReader {
     private readonly credentialInstanceId = randomUUID();
-    constructor(private readonly origin: string, private readonly read: ReadTransport, private readonly timeoutMs: number, private readonly allowShared = false) { }
+    constructor(private readonly origin: string, private readonly read: ReadTransport, private readonly timeoutMs: number,
+        private readonly allowShared = false) {}
     private async get(route: string, context: Context, signal: AbortSignal) {
         const response = await this.read(new URL(route, this.origin), AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)]));
-        context.receipts.push({ route, status: response.status, requestId: response.requestId, bodyHash: response.bodyHash, bodyBytes: response.bodyBytes,
-            grantedScopeHeader: header(response, 'x-oauth-scopes'), acceptedScopeHeader: header(response, 'x-accepted-oauth-scopes'), acceptedPermissionHeader: header(response, 'x-accepted-github-permissions') });
+        context.receipts.push({
+            route, status: response.status, requestId: response.requestId, bodyHash: response.bodyHash, bodyBytes: response.bodyBytes,
+            grantedScopeHeader: header(response, 'x-oauth-scopes'), acceptedScopeHeader: header(response, 'x-accepted-oauth-scopes'),
+            acceptedPermissionHeader: header(response, 'x-accepted-github-permissions')
+        });
         if (response.status !== 200)
             return fail('Native identity/visibility response unavailable; status alone does not prove capability');
         return response;
@@ -170,12 +181,14 @@ class CapabilityReader {
             return denied('Actual User does not match the selected owner profile');
         const repoPath = `/repos/${segment(t.owner)}/${segment(t.repository)}`;
         const repoResponse = await this.get(repoPath, context, signal), repo = object(repoResponse.data), owner = object(repo.owner);
-        if (integer(repo.id) !== t.repositoryId || string(repo.node_id) !== t.repositoryNodeId || string(repo.full_name) !== `${t.owner}/${t.repository}` || repo.url !== `https://api.github.com${repoPath}`)
+        if (integer(repo.id) !== t.repositoryId || string(repo.node_id) !== t.repositoryNodeId ||
+            string(repo.full_name) !== `${t.owner}/${t.repository}` || repo.url !== `https://api.github.com${repoPath}`)
             return fail('Canonical repository identity differs from retained target');
         const ownerType = identityType(owner.type), ownerId = integer(owner.id), ownerLogin = login(owner.login);
         if (ownerLogin !== t.owner || ownerType === 'Bot')
             return denied('Canonical User or organization repository owner required');
-        if (typeof repo.private !== 'boolean' || !['public', 'private'].includes(String(repo.visibility)) || repo.private !== (repo.visibility === 'private') || repo.visibility !== t.visibility)
+        if (typeof repo.private !== 'boolean' || !['public', 'private'].includes(String(repo.visibility)) ||
+            repo.private !== (repo.visibility === 'private') || repo.visibility !== t.visibility)
             return fail('Repository visibility is missing/inconsistent/changed');
         const permissions = object(repo.permissions);
         if (typeof permissions.admin !== 'boolean' || typeof repo.archived !== 'boolean' || typeof repo.disabled !== 'boolean')
@@ -189,8 +202,13 @@ class CapabilityReader {
             return denied('Repository is archived or disabled');
         return { userResponse, repoResponse, repoPath, repo, personalAdmin };
     }
-    private result(context: Context, state: CapabilityObservation['state'], conditions: readonly string[], profile: CapabilityObservation['profile'] = 'scope-bearing-user/personal-admin/v1'): CapabilityObservation {
-        return { profile, credentialInstanceId: this.credentialInstanceId, observedAt: new Date().toISOString(), state, activation: 'disabled', action: context.input.action, target: context.input.target, expectedUserId: context.input.expectedUserId, observedUserId: context.userId, grantedScopes: context.scopes, receipts: context.receipts, conditions };
+    private result(context: Context, state: CapabilityObservation['state'], conditions: readonly string[],
+        profile: CapabilityObservation['profile'] = 'scope-bearing-user/personal-admin/v1'): CapabilityObservation {
+        return {
+            profile, credentialInstanceId: this.credentialInstanceId, observedAt: new Date().toISOString(), state, activation: 'disabled',
+            action: context.input.action, target: context.input.target, expectedUserId: context.input.expectedUserId, observedUserId: context.userId,
+            grantedScopes: context.scopes, receipts: context.receipts, conditions
+        };
     }
     async observePublicationCapability(input: CapabilityRequest, signal?: AbortSignal): Promise<CapabilityObservation> {
         const captured = structuredClone(input);
@@ -213,11 +231,18 @@ class CapabilityReader {
                 if (!actual.repo.has_issues)
                     return denied('Issues are disabled on this repository');
             }
-            return this.result(context, 'matched', ['Native scope/account/target operands match only; this is not canWrite or token-family classification', 'Authorized real same-User permitted/insufficient-token fixture for THIS action remains pending', 'Core authority/delegation/current procedure/source/payload and exact action head/base/parent prerequisites remain independent', 'External app restrictions/revocation/permission races remain unproved; hosted activation stays disabled'],
+            return this.result(context, 'matched',
+                ['Native scope/account/target operands match only; this is not canWrite or token-family classification',
+                    'Authorized real same-User permitted/insufficient-token fixture for THIS action remains pending',
+                    'Core authority/delegation/current procedure/source/payload and exact action head/base/parent prerequisites remain independent',
+                    'External app restrictions/revocation/permission races remain unproved; hosted activation stays disabled'],
                 actual.personalAdmin ? 'scope-bearing-user/personal-admin/v1' : 'scope-bearing-user/public-repository-writer/v1');
         }
         catch (error) {
-            return this.result(context, error instanceof ObservationFailure ? error.state : 'unknown', [error instanceof ObservationFailure ? error.message : 'Native read cancelled/unavailable or unsupported response', 'Hosted activation remains disabled; obtain supported operands or use the manual path']);
+            return this.result(context, error instanceof ObservationFailure ? error.state : 'unknown', [error instanceof ObservationFailure
+                ? error.message
+                : 'Native read cancelled/unavailable or unsupported response',
+                'Hosted activation remains disabled; obtain supported operands or use the manual path']);
         }
     }
     async observeRulesetAdministration(input: {
@@ -231,7 +256,10 @@ class CapabilityReader {
         validate(ordinary);
         const context: Context = { input: ordinary, receipts: [], userId: null, scopes: null };
         signal = hostedOperationSignal(signal);
-        const result = (state: CapabilityObservation['state'], conditions: string[]): CapabilityObservation => ({ ...this.result(context, state, conditions, 'existing-ruleset-history-gate/v1'), action: 'repository-ruleset-administration' });
+        const result = (state: CapabilityObservation['state'], conditions: string[]): CapabilityObservation => ({
+            ...this.result(context, state, conditions, 'existing-ruleset-history-gate/v1'),
+            action: 'repository-ruleset-administration'
+        });
         try {
             const actual = await this.repositoryTarget(context, signal), source = `${captured.target.owner}/${captured.target.repository}`;
             const route = actual.repoPath + `/rulesets/${captured.rulesetId}`;
@@ -244,12 +272,22 @@ class CapabilityReader {
                 return fail('Usable selected ruleset history version unavailable');
             const versionId = integer(object(history[0]).version_id);
             const version = object((await this.get(route + `/history/${versionId}`, context, signal)).data), state = object(version.state);
-            if (integer(version.version_id) !== versionId || integer(state.id) !== captured.rulesetId || state.source_type !== 'Repository' || state.source !== source)
+            if (integer(version.version_id) !== versionId || integer(state.id) !== captured.rulesetId || state.source_type !== 'Repository' ||
+                state.source !== source)
                 return fail('Selected ruleset history identity differs');
-            return { ...result('matched', ['Documented history/version permission-gate response observed, not proven Administration write or full policy coverage', 'Actual same-User Administration:write vs Administration:read discriminator remains pending; if both pass the sensor is invalid', 'No policy was created; configuration activation and unrelated issue/PR/landing authority remain disabled']), ruleset: { id: captured.rulesetId, nodeId, versionId } };
+            return {
+                ...result('matched',
+                    ['Documented history/version permission-gate response observed, not proven Administration write or full policy coverage',
+                        'Actual same-User Administration:write vs Administration:read discriminator remains pending; if both pass the sensor is invalid',
+                        'No policy was created; configuration activation and unrelated issue/PR/landing authority remain disabled']),
+                ruleset: { id: captured.rulesetId, nodeId, versionId }
+            };
         }
         catch (error) {
-            return result(error instanceof ObservationFailure ? error.state : 'unknown', [error instanceof ObservationFailure ? error.message : 'Native ruleset read cancelled/unavailable or unsupported response', 'No policy creation probe; select an existing eligible rule/profile or use manual guidance']);
+            return result(error instanceof ObservationFailure ? error.state : 'unknown', [error instanceof ObservationFailure
+                ? error.message
+                : 'Native ruleset read cancelled/unavailable or unsupported response',
+                'No policy creation probe; select an existing eligible rule/profile or use manual guidance']);
         }
     }
 }
@@ -271,12 +309,19 @@ export function createNativePublicOwnerCapabilityObserver(read: ReadTransport, t
             if (observation.state !== 'matched')
                 return observation;
             if (captured.target.visibility !== 'public')
-                return { ...observation, state: 'denied', conditions: ['Normal hosted actions support PUBLIC personal repositories only; readonly/private acceptance paths remain separate'] };
+                return {
+                    ...observation, state: 'denied',
+                    conditions: ['Normal hosted actions support PUBLIC personal repositories only; readonly/private acceptance paths remain separate']
+                };
             if (!repository || typeof repository !== 'object' || Array.isArray(repository) || typeof (repository as Record<string, unknown>).fork !== 'boolean')
                 return { ...observation, state: 'unknown', conditions: ['Actual repository fork operand unavailable'] };
             if ((repository as Record<string, unknown>).fork)
                 return { ...observation, state: 'denied', conditions: ['Fork repositories are outside the normal public personal profile'] };
-            return { ...observation, conditions: ['Current PUBLIC personally owned nonfork User/admin and coherent native granted scopes match this finite action profile', 'Not branch-policy completeness, separate-account approval, permanent authority or guaranteed server acceptance'] };
+            return {
+                ...observation,
+                conditions: ['Current PUBLIC personally owned nonfork User/admin and coherent native granted scopes match this finite action profile',
+                    'Not branch-policy completeness, separate-account approval, permanent authority or guaranteed server acceptance']
+            };
         },
     };
 }
@@ -289,7 +334,8 @@ export function createOwnedPublicOwnerCapabilityReader(options: Options & {
     origin: string;
 }) {
     const origin = new URL(options.origin);
-    if (origin.protocol !== 'http:' || origin.hostname !== '127.0.0.1' || !origin.port || origin.pathname !== '/' || origin.search || origin.hash || origin.username || origin.password)
+    if (origin.protocol !== 'http:' || origin.hostname !== '127.0.0.1' || !origin.port || origin.pathname !== '/' || origin.search || origin.hash ||
+        origin.username || origin.password)
         throw Error('Owned public-owner fixture required');
     const b = limits(options), read = nativeReadTransport(options.token, b);
     return createNativePublicOwnerCapabilityObserver((url, signal) => read(new URL(url.pathname + url.search, origin), signal), b.requestTimeoutMs);

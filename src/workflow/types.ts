@@ -51,7 +51,7 @@ export interface CheckSpec {
         path: string;
         replacementPath?: string;
         failedAssertions: string[];
-        observations: {id: string; observed: CheckOutputCase['observed']}[];
+        observations: { id: string; observed: CheckOutputCase['observed'] }[];
     };
 }
 export interface CheckAmendmentProposal {
@@ -104,10 +104,10 @@ interface HistoricalBaselineFacts {
     dutyProjectionHash: string;
     inputHash: string;
 }
-export type HistoricalBaselineInput = HistoricalBaselineFacts & ({version:1} | {
-    version:2;
-    originalCriteria:{versionId:string;digest:string};
-    previousCarry:{sourceId:string;sourceHash:string;inputHash:string;carryHash:string};
+export type HistoricalBaselineInput = HistoricalBaselineFacts & ({ version: 1 } | {
+    version: 2;
+    originalCriteria: { versionId: string; digest: string };
+    previousCarry: { sourceId: string; sourceHash: string; inputHash: string; carryHash: string };
 });
 export interface HistoricalBaselineDecision {
     version: 1 | 2;

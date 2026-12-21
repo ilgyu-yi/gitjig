@@ -51,7 +51,11 @@ export function sourceCatalogue(bundle: InputBundle): SourceCatalogue | undefine
 }
 
 export function sourceCatalogueHeader(catalogue: SourceCatalogue, context: Record<string, unknown> = {}) {
-    return { format: catalogue.format, version: catalogue.version, side: catalogue.side, count: catalogue.files.length,
+    return {
+        format: catalogue.format, version: catalogue.version, side: catalogue.side, count: catalogue.files.length,
         sha256: jsonSha256(catalogue), idPrefix: `${catalogue.side}:`,
-        semantics: sourceScopeVersion(context) === 2 ? 'Metadata for the captured native workspace, not read exposure. Discover project paths with existing tools; successful exact text reads can support assessedScope using idPrefix + relative path and inclusive physical line ranges. A terminal LF ends the last line; real blank lines count and empty input has sentinel line1. Other immutable versions are not mounted by this catalogue.' : 'Metadata for the captured native workspace, not read exposure. Discover project paths with existing tools; successful exact text reads can support assessedScope using idPrefix + relative path and actual inclusive 1-based LF line ranges. Other immutable versions are not mounted by this catalogue.' };
+        semantics: sourceScopeVersion(context) === 2
+            ? 'Metadata for the captured native workspace, not read exposure. Discover project paths with existing tools; successful exact text reads can support assessedScope using idPrefix + relative path and inclusive physical line ranges. A terminal LF ends the last line; real blank lines count and empty input has sentinel line1. Other immutable versions are not mounted by this catalogue.'
+            : 'Metadata for the captured native workspace, not read exposure. Discover project paths with existing tools; successful exact text reads can support assessedScope using idPrefix + relative path and actual inclusive 1-based LF line ranges. Other immutable versions are not mounted by this catalogue.'
+    };
 }

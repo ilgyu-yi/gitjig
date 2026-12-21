@@ -16,7 +16,7 @@ export type ModelChoiceInput = {
 export type ConversationModelChoice = ModelChoiceInput & {
     revision: number;
 };
-export function matchesExternalModel(choice: Extract<ModelChoiceInput, {kind: 'legacy-external'}>, model?: {provider: string; modelId: string}): boolean {
+export function matchesExternalModel(choice: Extract<ModelChoiceInput, { kind: 'legacy-external' }>, model?: { provider: string; modelId: string }): boolean {
     return !!model && model.provider === choice.provider && model.modelId === choice.modelId;
 }
 const levels = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);

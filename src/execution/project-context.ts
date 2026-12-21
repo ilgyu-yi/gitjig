@@ -9,7 +9,9 @@ export interface ProjectExecutionContext {
 }
 
 export function captureProjectExecutionContext(value: ProjectExecutionContext): ProjectExecutionContext {
-    return Object.freeze({ projectRoot: value.projectRoot, shellCwd: value.shellCwd, projectAccess: value.projectAccess,
+    return Object.freeze({
+        projectRoot: value.projectRoot, shellCwd: value.shellCwd, projectAccess: value.projectAccess,
         readOnlyPaths: Object.freeze([...value.readOnlyPaths]), scratchRoots: Object.freeze([...value.scratchRoots]),
-        inputMountRoot: value.inputMountRoot });
+        inputMountRoot: value.inputMountRoot
+    });
 }

@@ -26,7 +26,7 @@ export function inspectOriginalPrerequisites(host: Parameters<typeof managedMode
     const directions = needsRuntime ? [t('delegated.runtimePrerequisite')] : [];
     if (accountBlocker) {
         const next = accountBlocker.kind === 'conversation'
-            ? t(`delegated.accountBlocker.${accountBlocker.next}`, {conversation: escapeDisplayControls(accountBlocker.conversationId)})
+            ? t(`delegated.accountBlocker.${accountBlocker.next}`, { conversation: escapeDisplayControls(accountBlocker.conversationId) })
             : t(`delegated.accountBlocker.${accountBlocker.kind}`);
         directions.push(...assessment.messages, t('delegated.accountSetupHeld'), next, t('delegated.accountSetupRetry'));
     } else if (baseline && !mutationBlocker) {
@@ -35,7 +35,7 @@ export function inspectOriginalPrerequisites(host: Parameters<typeof managedMode
     return {
         directions, needsRuntime, accountBlocker,
         checkpoint: [work.workId, work.epoch, work.generation, work.state, work.sourceId, work.projectId,
-            entry.origin?.generation, entry.origin?.directionRevision, baseline, roleChoices, assessment],
+        entry.origin?.generation, entry.origin?.directionRevision, baseline, roleChoices, assessment],
     };
 }
 
@@ -43,21 +43,23 @@ export function workOriginGuidance(work: ReturnType<Controller['inspectWorkRecov
     originBlocked: boolean, locale: UiLocale) {
     if (!originBlocked) return;
     return translator(locale)(origin?.deleted ? 'workRecovery.originDeleted' : origin?.archived
-        ? 'workRecovery.originArchived' : 'workRecovery.originUnavailable', {conversation: work.conversationId});
+        ? 'workRecovery.originArchived' : 'workRecovery.originUnavailable',
+        { conversation: work.conversationId });
 }
 
-export function workRecoveryGuidance(work: ReturnType<Controller['inspectWorkRecovery']>, locale: UiLocale, allowanceHold: ContinuationAllowanceHold, live: boolean,
+export function workRecoveryGuidance(work: ReturnType<Controller['inspectWorkRecovery']>, locale: UiLocale, allowanceHold: ContinuationAllowanceHold,
+    live: boolean,
     surface: 'work' | 'delegated-result' = 'work', allowanceUnsettled = false) {
     const hold = work.recoveryHold, t = translator(locale);
     const settlementUnconfirmed = isWorkSettlementUnconfirmed(work.state);
     if (!hold && !allowanceHold && !live && !settlementUnconfirmed && !work.heldDirectionCount) return [];
     const continuationGuidance = [
         ...(live ? [t('workRecovery.live')] : []),
-        ...(work.heldDirectionCount ? [t('workRecovery.heldDirections', {count:work.heldDirectionCount})] : []),
+        ...(work.heldDirectionCount ? [t('workRecovery.heldDirections', { count: work.heldDirectionCount })] : []),
         ...(allowanceHold && allowanceUnsettled ? [t('workRecovery.allowanceWaiting')]
             : allowanceHold && work.governed ? [t('workRecovery.allowanceNeeded', { action: t(`workRecovery.${allowanceHold}`) })] : []),
         ...(work.governed ? limitedSharedAllowanceText(locale, work)
-            : allowanceHold ? [workAllowanceText(locale,'execution',work.execution)] : []),
+            : allowanceHold ? [workAllowanceText(locale, 'execution', work.execution)] : []),
     ];
     if (!hold) return settlementUnconfirmed
         ? [t('workRecovery.settlementUnconfirmed'), ...continuationGuidance] : continuationGuidance;
@@ -65,12 +67,12 @@ export function workRecoveryGuidance(work: ReturnType<Controller['inspectWorkRec
     let reason: string;
     if (hold.kind === 'blocked') {
         const { roleRequestLimit, ...otherDiagnostics } = hold;
-        const failure = modelContextPresentation(hold.modelContextFailure, work.workId, locale)?.title
-            ?? roleRequestLimitPresentation(roleRequestLimit, work.workId, locale)?.summary
-            ?? producerFailurePresentation({ workId: work.workId, ...otherDiagnostics }, locale)?.title;
+        const failure = modelContextPresentation(hold.modelContextFailure, work.workId, locale)?.title ??
+            roleRequestLimitPresentation(roleRequestLimit, work.workId, locale)?.summary ??
+            producerFailurePresentation({ workId: work.workId, ...otherDiagnostics }, locale)?.title;
         const preview = surface === 'work' ? truncateToWidth(plainTerminalText(hold.blocker ?? '').replace(/\s+/gu, ' ').trim(), 100, '…') : '';
         reason = work.activationPending ? t('workRecovery.activationPending') : criteriaHold ? t(`criteria.recovery.${criteriaHold}`)
-            : failure ?? (preview ? t('workRecovery.blocker', {reason:preview}) : t('workRecovery.blocked'));
+            : failure ?? (preview ? t('workRecovery.blocker', { reason: preview }) : t('workRecovery.blocked'));
     } else {
         reason = t(hold.kind === 'settlement' ? 'workRecovery.settlementUnconfirmed' : 'workRecovery.guidanceUnavailable');
     }

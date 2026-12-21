@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import ts from 'typescript';
 import {Store} from '../../dist/controller/store.js';
 import {ChangeCore} from '../../dist/controller/change-core.js';
 import {effective, freeze, delta, hash} from '../../dist/controller/change-files.js';
@@ -42,9 +43,19 @@ test('alias spellings of a protected name are matched by normalized key', () => 
 test('only the authoring scope may be writable; the others stay read-only', async () => {
     const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
     const calls = [];
-    for (const name of ['src/controller/change-core.ts', 'src/controller/controller.ts', 'src/controller/ordinary.ts'])
-        for (const line of (await fs.readFile(path.join(root, name), 'utf8')).split('\n'))
-            if (line.includes('await createScope(')) calls.push([name, /readOnlyWork: (true|!writable)/.exec(line)?.[1]]);
+    for (const name of ['src/controller/change-core.ts', 'src/controller/controller.ts', 'src/controller/ordinary.ts']) {
+        const tree = ts.createSourceFile(name, await fs.readFile(path.join(root, name), 'utf8'), ts.ScriptTarget.Latest, true);
+        const visit = node => {
+            if (ts.isAwaitExpression(node) && ts.isCallExpression(node.expression) && node.expression.expression.getText(tree) === 'createScope') {
+                const options = node.expression.arguments[0];
+                const readOnly = options && ts.isObjectLiteralExpression(options) &&
+                    options.properties.find(p => ts.isPropertyAssignment(p) && p.name.getText(tree) === 'readOnlyWork');
+                calls.push([name, readOnly ? readOnly.initializer.getText(tree) : undefined]);
+            }
+            ts.forEachChild(node, visit);
+        };
+        visit(tree);
+    }
     assert.deepEqual(calls.map(([, mode]) => mode).sort(), ['!writable', 'true', 'true', 'true'], JSON.stringify(calls));
     assert.deepEqual(calls.find(([, mode]) => mode === '!writable')[0], 'src/controller/change-core.ts');
 });

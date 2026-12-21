@@ -43,7 +43,8 @@ export function ordinaryMergeRequirements(policy: HostedPolicyObservation): Ordi
         else if (rule.type === 'pull_request') {
             const count = parameters?.required_approving_review_count;
             if (!Number.isSafeInteger(count) || Number(count) < 0 || Number(count) > 10 ||
-                parameters?.require_extra_approval_for_unattributed_changes === true || parameters?.require_code_owner_review !== false || parameters.require_last_push_approval !== false || parameters.required_review_thread_resolution !== false ||
+                parameters?.require_extra_approval_for_unattributed_changes === true || parameters?.require_code_owner_review !== false ||
+                parameters.require_last_push_approval !== false || parameters.required_review_thread_resolution !== false ||
                 parameters.allowed_merge_methods !== undefined && (!Array.isArray(parameters.allowed_merge_methods) || !parameters.allowed_merge_methods.includes('merge')))
                 throw Error('Native PR review conditions exceed the initial ordinary merge profile');
             // Current-head, distinct non-author accounts are checked separately;
@@ -55,5 +56,9 @@ export function ordinaryMergeRequirements(policy: HostedPolicyObservation): Ordi
     }
     if (!strict || !checks.size)
         throw Error('Native strict up-to-date enforcement is unavailable for PR merge handoff');
-    return { approvingAccounts, checks: [...checks.values()].sort((a, b) => a.context.localeCompare(b.context) || (a.integrationId ?? 0) - (b.integrationId ?? 0)), policyFingerprint: policy.fingerprint };
+    return {
+        approvingAccounts,
+        checks: [...checks.values()].sort((a, b) => a.context.localeCompare(b.context) || (a.integrationId ?? 0) - (b.integrationId ?? 0)),
+        policyFingerprint: policy.fingerprint
+    };
 }

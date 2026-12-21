@@ -96,10 +96,10 @@ class OrdinaryMergeSession {
     readonly credentialSessionId = randomUUID();
     private stopped = new AbortController();
     private tasks = new Set<Promise<unknown>>();
-    constructor(private readonly start: NativeJsonTransport, private readonly limits: ReadLimits) { }
+    constructor(private readonly start: NativeJsonTransport, private readonly limits: ReadLimits) {}
     private own<T>(task: Promise<T>): Promise<T> {
         this.tasks.add(task);
-        void task.finally(() => this.tasks.delete(task)).catch(() => { });
+        void task.finally(() => this.tasks.delete(task)).catch(() => {});
         return task;
     }
     async close() { this.stopped.abort(); await Promise.allSettled([...this.tasks]); }
@@ -113,19 +113,25 @@ class OrdinaryMergeSession {
                 throw Error('Native merge origin or operation request bound unavailable');
             requests++;
             const started = this.start(url, request, AbortSignal.any([combined, ...(nested ? [nested] : [])]));
-            return { handoff: started.handoff, response: started.response.then(response => {
+            return {
+                handoff: started.handoff, response: started.response.then(response => {
                     bytes += response.bodyBytes;
                     if (bytes > this.limits.collectionBytes)
                         throw Error('Native merge operation response bound exceeded');
-                    receipts.push({ route: url.pathname + url.search, method: request.method, status: response.status, bodyHash: response.bodyHash, bodyBytes: response.bodyBytes, requestId: response.requestId });
+                    receipts.push({
+                        route: url.pathname + url.search, method: request.method, status: response.status, bodyHash: response.bodyHash,
+                        bodyBytes: response.bodyBytes, requestId: response.requestId
+                    });
                     return response;
-                }) };
+                })
+            };
         };
         const reader = new GitHubReadClient(origin, (url, abort) => native(url, { method: 'GET' }, abort).response, this.limits);
         return { native, reader, signal: combined, receipts };
     }
     private async authority(value: NativeMergeIdentity, op: ReturnType<OrdinaryMergeSession['operation']>) {
-        const observed = await createNativeRepositoryWriterObserver((url, signal) => op.native(url, { method: 'GET' }, signal).response, this.limits.requestTimeoutMs)
+        const observed = await createNativeRepositoryWriterObserver((url, signal) => op.native(url, { method: 'GET' }, signal).response,
+            this.limits.requestTimeoutMs)
             .observePublicationCapability({ expectedUserId: value.expectedUserId, target: value.target, action: 'merge-pull-request' }, op.signal);
         if (observed.state !== 'matched')
             throw Error('Original native merge account or repository unavailable');
@@ -160,10 +166,15 @@ class OrdinaryMergeSession {
         expectedHead: string;
         expectedBase: string;
     }, open: boolean, ready = open) {
-        const row = successful(response), head = policyObject(row.head), base = policyObject(row.base), headRepo = policyObject(head.repo), baseRepo = policyObject(base.repo);
+        const row = successful(response),
+            head = policyObject(row.head),
+            base = policyObject(row.base),
+            headRepo = policyObject(head.repo),
+            baseRepo = policyObject(base.repo);
         if (row.id !== wanted.pullId || row.node_id !== wanted.pullNodeId || row.number !== wanted.pullNumber ||
             head.ref !== wanted.headRef || base.ref !== wanted.baseRef ||
-            headRepo.id !== wanted.target.repositoryId || headRepo.node_id !== wanted.target.repositoryNodeId || baseRepo.id !== wanted.target.repositoryId || baseRepo.node_id !== wanted.target.repositoryNodeId ||
+            headRepo.id !== wanted.target.repositoryId || headRepo.node_id !== wanted.target.repositoryNodeId ||
+            baseRepo.id !== wanted.target.repositoryId || baseRepo.node_id !== wanted.target.repositoryNodeId ||
             headRepo.full_name !== wanted.target.owner + '/' + wanted.target.repository || baseRepo.full_name !== headRepo.full_name)
             throw Error('Original native PR identity, head or repository differs');
         if (open && row.stack != null)
@@ -178,7 +189,8 @@ class OrdinaryMergeSession {
         }
         if (ready) this.assertReady(row);
         const title = policyText(row.title);
-        if (Buffer.byteLength(title) > 1024 || typeof row.body !== 'string' && row.body !== null || typeof row.body === 'string' && Buffer.byteLength(row.body) > 512 * 1024)
+        if (Buffer.byteLength(title) > 1024 || typeof row.body !== 'string' && row.body !== null ||
+            typeof row.body === 'string' && Buffer.byteLength(row.body) > 512 * 1024)
             throw Error('Original bounded PR source unavailable');
         return { row, title, author: policyId(policyObject(row.user).id), sourceHash: policyHash({ title, body: row.body }) };
     }
@@ -243,15 +255,22 @@ class OrdinaryMergeSession {
             const status = latest.get(requirement.context);
             if (status && requirement.integrationId !== null)
                 throw Error('Commit status app identity cannot establish the selected native check source');
-            if (!matching.length && !status || matching.some(row => row.status !== 'completed' || row.conclusion !== 'success') || status && status.state !== 'success')
+            if (!matching.length && !status || matching.some(row => row.status !== 'completed' || row.conclusion !== 'success') ||
+                status && status.state !== 'success')
                 throw Error('Required native current-head checks are not successful');
             identities.push(...matching.map(row => 'check:' + row.app + ':' + row.id), ...(status ? ['status:' + status.id] : []));
         }
         return [...new Set(identities)].sort();
     }
     private async observe(value: NativeMergeSubject, op: ReturnType<OrdinaryMergeSession['operation']>, previousHead?: string) {
-        const { reader, signal } = op, first = this.pull(await reader.pullRequest(value.target.owner, value.target.repository, value.pullNumber, signal), value, true, false);
-        const policy = await createNativePublicMergePolicyObserver(op.native, this.limits).observeTargetPolicy({ expectedUserId: value.expectedUserId, target: value.target, branch: value.baseRef, expectedBase: value.expectedBase, referencedHead: { branch: value.headRef, expectedCommit: value.expectedHead } }, signal);
+        const { reader, signal } = op,
+            first = this.pull(await reader.pullRequest(value.target.owner, value.target.repository, value.pullNumber, signal), value, true, false);
+        const policy = await createNativePublicMergePolicyObserver(op.native, this.limits).observeTargetPolicy({
+            expectedUserId: value.expectedUserId,
+            target: value.target, branch: value.baseRef, expectedBase: value.expectedBase,
+            referencedHead: { branch: value.headRef, expectedCommit: value.expectedHead }
+        },
+            signal);
         const requirements = ordinaryMergeRequirements(policy);
         const commit = successful(await reader.gitCommit(value.target.owner, value.target.repository, value.expectedHead, signal));
         if (commit.sha !== value.expectedHead || policyObject(commit.tree).sha !== value.expectedTree)
@@ -269,17 +288,23 @@ class OrdinaryMergeSession {
             if (status === 'identical')
                 throw Error('The reviewed PR head has no changes from its required ancestor');
             if (status !== 'ahead')
-                throw new NativeMergeSourceChanged(ancestor === value.expectedBase ? 'Current native base is not an ancestor of the reviewed head' : 'Prior published head is not an ancestor of the reviewed successor');
+                throw new NativeMergeSourceChanged(ancestor === value.expectedBase
+                    ? 'Current native base is not an ancestor of the reviewed head'
+                    : 'Prior published head is not an ancestor of the reviewed successor');
         }
         this.assertReady(first.row);
         const reviews = await reader.pullRequestReviews(value.target.owner, value.target.repository, value.pullNumber, signal);
         const approvalIds = this.approvals(reviews.items, value, first.author, requirements.approvingAccounts);
-        const statuses = await reader.commitStatuses(value.target.owner, value.target.repository, value.expectedHead, signal), checks = await reader.commitCheckRuns(value.target.owner, value.target.repository, value.expectedHead, signal);
+        const statuses = await reader.commitStatuses(value.target.owner, value.target.repository, value.expectedHead, signal),
+            checks = await reader.commitCheckRuns(value.target.owner, value.target.repository, value.expectedHead, signal);
         const checkIds = this.checks(statuses.items, checks.items, value, requirements.checks);
         const last = this.pull(await reader.pullRequest(value.target.owner, value.target.repository, value.pullNumber, signal), value, true);
         if (last.sourceHash !== first.sourceHash || last.author !== first.author)
             throw Error('Original PR source changed during preparation');
-        const captured = { subject: value, title: first.title, sourceHash: first.sourceHash, requirements, approvalIds, checkIds, ...previousHead === undefined ? {} : { previousHead } };
+        const captured = {
+            subject: value, title: first.title, sourceHash: first.sourceHash, requirements, approvalIds, checkIds,
+            ...previousHead === undefined ? {} : { previousHead }
+        };
         return { ...captured, fingerprint: policyHash(captured) };
     }
     prepare(input: NativeMergeSubject, guard: () => void, signal?: AbortSignal, previousHead?: string): Promise<PreparedNativeMerge> {
@@ -311,11 +336,16 @@ class OrdinaryMergeSession {
             await this.authority(value, op);
             const pull = this.pull(await op.reader.pullRequest(value.target.owner, value.target.repository, value.pullNumber, op.signal), value, false);
             const commit = successful(await op.reader.gitCommit(value.target.owner, value.target.repository, wanted, op.signal));
-            if (pull.row.merged !== true || pull.row.state !== 'closed' || pull.row.merge_commit_sha !== wanted || commit.sha !== wanted || policyObject(commit.tree).sha !== value.expectedTree ||
-                !Array.isArray(commit.parents) || commit.parents.length !== 2 || policyObject(commit.parents[0]).sha !== value.expectedBase || policyObject(commit.parents[1]).sha !== value.expectedHead)
+            if (pull.row.merged !== true || pull.row.state !== 'closed' || pull.row.merge_commit_sha !== wanted || commit.sha !== wanted ||
+                policyObject(commit.tree).sha !== value.expectedTree ||
+                !Array.isArray(commit.parents) || commit.parents.length !== 2 || policyObject(commit.parents[0]).sha !== value.expectedBase ||
+                policyObject(commit.parents[1]).sha !== value.expectedHead)
                 throw Error('Actual merged PR tree or parents do not match the reviewed native candidate');
             await this.authority(value, op);
-            return { kind: 'merged-candidate-correspondence' as const, sendCausality: 'not-established-by-resource-observation' as const, mergedCommit: wanted, tree: value.expectedTree, parents: [value.expectedBase, value.expectedHead], receipts: op.receipts };
+            return {
+                kind: 'merged-candidate-correspondence' as const, sendCausality: 'not-established-by-resource-observation' as const,
+                mergedCommit: wanted, tree: value.expectedTree, parents: [value.expectedBase, value.expectedHead], receipts: op.receipts
+            };
         })());
     }
 }
@@ -332,8 +362,12 @@ export function createOwnedOrdinaryMergeSession(options: {
     origin: string;
     limits?: Partial<ReadLimits>;
 }) {
-    const captured = structuredClone(options), endpoint = new URL(captured.origin), limits = policyReadLimits(captured.limits), native = nativeJsonTransport(captured.token, limits);
-    if (endpoint.protocol !== 'http:' || endpoint.hostname !== '127.0.0.1' || !endpoint.port || endpoint.pathname !== '/' || endpoint.username || endpoint.password || endpoint.search || endpoint.hash)
+    const captured = structuredClone(options),
+        endpoint = new URL(captured.origin),
+        limits = policyReadLimits(captured.limits),
+        native = nativeJsonTransport(captured.token, limits);
+    if (endpoint.protocol !== 'http:' || endpoint.hostname !== '127.0.0.1' || !endpoint.port || endpoint.pathname !== '/' || endpoint.username ||
+        endpoint.password || endpoint.search || endpoint.hash)
         throw Error('Owned ordinary merge loopback fixture required');
     return Object.freeze(new OrdinaryMergeSession((url, request, signal) => {
         if (url.origin !== origin)

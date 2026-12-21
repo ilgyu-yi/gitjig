@@ -20,14 +20,14 @@ export interface ConversationWait {
     targets: { assignmentId: string; conversationId: string; workId: string | null; state: string; resultId?: string; cleanupUnconfirmed?: true }[];
     omitted: number;
     settlementUnconfirmed?: true;
-    continuationFailure?: {reason: WaitContinuationFailure; proof: string};
+    continuationFailure?: { reason: WaitContinuationFailure; proof: string };
 }
 
 /** Additional proof for exact recovery selection after the accepted turn has settled. */
 export function settledConversationWaitActor(s: Store, wait: ConversationWait): NativeIdentity | undefined {
     const row = s.one('SELECT CASE WHEN length(CAST(data AS BLOB))<=65536 THEN data END AS data FROM conversation_state WHERE conversation=?',
         wait.conversationId);
-    const metadata = row?.data ? parseUniqueJson(row.data) as {sourceIdentity?: NativeIdentity; acceptedWaitDirection?: unknown} : undefined;
+    const metadata = row?.data ? parseUniqueJson(row.data) as { sourceIdentity?: NativeIdentity; acceptedWaitDirection?: unknown } : undefined;
     const actor = metadata?.sourceIdentity;
     if (!actor || actor.conversationId !== wait.conversationId || actor.runId !== wait.runId || actor.workId !== wait.workId ||
         actor.generation !== wait.generation || acceptedWaitDirection(s, actor, metadata!) !== wait.directionRevision) return;
@@ -44,10 +44,10 @@ export function inspectConversationWait(store: Store, conversationId: string): C
 
 export function captureWaitContinuationFailure(store: Store, conversationId: string, reason: WaitContinuationFailure) {
     const proof = inspectWait(store, conversationId, true)?.proof;
-    return proof ? {version: 1, reason, proof} : undefined;
+    return proof ? { version: 1, reason, proof } : undefined;
 }
 
-function inspectWait(store: Store, conversationId: string, captureFailure = false): {wait: ConversationWait; proof?: string} | undefined {
+function inspectWait(store: Store, conversationId: string, captureFailure = false): { wait: ConversationWait; proof?: string } | undefined {
     const id = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && Buffer.byteLength(value) <= 512;
     try {
         if (!id(conversationId)) return;
@@ -55,22 +55,29 @@ function inspectWait(store: Store, conversationId: string, captureFailure = fals
             CASE WHEN length(CAST(s.data AS BLOB))<=65536 THEN s.data END AS data
             FROM conversation_state s JOIN conversations c ON c.id=s.conversation
             WHERE s.conversation=? AND s.resource='WAITING' AND s.archived=0`, conversationId);
-        if (!row?.data || !id(row.work) || !Number.isSafeInteger(row.generation) || row.generation < 0 || !Number.isSafeInteger(row.direction) || row.direction < 0) return;
+        if (!row?.data || !id(row.work) || !Number.isSafeInteger(row.generation) || row.generation < 0 || !Number.isSafeInteger(row.direction) ||
+            row.direction < 0)
+            return;
         const data = parseUniqueJson(row.data) as any, actor = data?.sourceIdentity, handles = data?.waitHandles;
         if (!data || typeof data !== 'object' || Array.isArray(data) || data.lifecycle?.deleted || data.continuationAuthorized !== true ||
             !actor || actor.conversationId !== conversationId || actor.workId !== row.work || actor.runId !== data.runId ||
-            actor.generation !== row.generation || acceptedWaitDirection(store, actor, data) !== row.direction || !id(actor.runId) || !id(actor.initialInputId) ||
-            !Array.isArray(handles) || !handles.length || handles.length > 64 || handles.some(value => !id(value)) || new Set(handles).size !== handles.length) return;
-        const run = conversationWaitRun(store,actor.runId);
-        if (!run?.data || run.work !== row.work || !Number.isSafeInteger(run.epoch) || run.epoch < 1 || !Number.isSafeInteger(run.generation) || run.generation < 1 ||
+            actor.generation !== row.generation || acceptedWaitDirection(store, actor, data) !== row.direction || !id(actor.runId) ||
+            !id(actor.initialInputId) ||
+            !Array.isArray(handles) || !handles.length || handles.length > 64 || handles.some(value => !id(value)) || new Set(handles).size !== handles.length)
+            return;
+        const run = conversationWaitRun(store, actor.runId);
+        if (!run?.data || run.work !== row.work || !Number.isSafeInteger(run.epoch) || run.epoch < 1 || !Number.isSafeInteger(run.generation) ||
+            run.generation < 1 ||
             run.epoch !== run.workEpoch || run.generation !== run.workGeneration) return;
         const runData = parseUniqueJson(run.data) as any;
         const initial = store.one('SELECT conversation,work,generation,state FROM conversation_inputs WHERE id=?', actor.initialInputId);
         if (actor.launchId !== null || runData?.kind !== 'ordinary-conversation' || runData.conversation !== conversationId ||
-            runData.initialInputId !== actor.initialInputId || !initial || initial.conversation !== conversationId || initial.work !== row.work || initial.generation !== actor.generation) return;
+            runData.initialInputId !== actor.initialInputId || !initial || initial.conversation !== conversationId || initial.work !== row.work ||
+            initial.generation !== actor.generation)
+            return;
         const identity = { conversationId, workId: row.work, runId: actor.runId, generation: row.generation, directionRevision: row.direction };
         if (isWorkSettlementUnconfirmed(run.workState))
-            return initial.state === 'CONSUMED' ? {wait: { ...identity, targets: [], omitted: 0, settlementUnconfirmed: true }} : undefined;
+            return initial.state === 'CONSUMED' ? { wait: { ...identity, targets: [], omitted: 0, settlementUnconfirmed: true } } : undefined;
         const targets = store.all(`SELECT a.id AS assignmentId,
             CASE WHEN length(CAST(a.target AS BLOB))<=512 THEN a.target END AS conversationId,
             CASE WHEN a.work IS NULL OR length(CAST(a.work AS BLOB))<=512 THEN a.work END AS workId,
@@ -84,10 +91,13 @@ function inspectWait(store: Store, conversationId: string, captureFailure = fals
             CASE WHEN length(CAST(t.data AS BLOB))<=65536 THEN t.data END AS targetData
             FROM json_each(?) h LEFT JOIN conversation_assignments a ON a.id=h.value
             LEFT JOIN conversations c ON c.id=a.target LEFT JOIN conversation_state t ON t.conversation=c.id
-            WHERE t.archived=0 ORDER BY CAST(h.key AS INTEGER)`, Number(captureFailure || !!data.continuationFailure), conversationId, conversationId, JSON.stringify(handles));
+            WHERE t.archived=0 ORDER BY CAST(h.key AS INTEGER)`, Number(captureFailure || !!data.continuationFailure), conversationId,
+            conversationId, JSON.stringify(handles));
         if (targets.length !== handles.length || targets.some((target, index) => target.assignmentId !== handles[index] ||
             !id(target.conversationId) || !target.sameWork || !target.related || !target.validWork ||
-            target.workId !== null && !id(target.workId) || !['QUEUED', 'RUNNING', 'WAITING', 'COMPLETE', 'UNAVAILABLE', 'CANCELLED', 'RECOVERY_READY'].includes(target.state))) return;
+            target.workId !== null && !id(target.workId) ||
+            !['QUEUED', 'RUNNING', 'WAITING', 'COMPLETE', 'UNAVAILABLE', 'CANCELLED', 'RECOVERY_READY'].includes(target.state)))
+            return;
         for (const target of targets) {
             if (!target.targetData) return;
             const targetData = parseUniqueJson(target.targetData) as any;
@@ -96,11 +106,14 @@ function inspectWait(store: Store, conversationId: string, captureFailure = fals
         let proof: string | undefined;
         if ((captureFailure || data.continuationFailure) && run.phase === 'SETTLED' && run.reservation === 'consumed' &&
             runData.outcome === 'waiting' && initial.state === 'CONSUMED' && !store.one(
-                "SELECT 1 FROM conversation_inputs WHERE conversation=? AND state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING','RECONCILIATION_REQUIRED') LIMIT 1", conversationId)) {
-            proof = continuationFailureProof(store, [actor, run.epoch, run.generation, ...(data.acceptedWaitDirection ? [data.acceptedWaitDirection] : [])], targets);
+                "SELECT 1 FROM conversation_inputs WHERE conversation=? AND state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING','RECONCILIATION_REQUIRED') LIMIT 1",
+                conversationId)) {
+            proof = continuationFailureProof(store,
+                [actor, run.epoch, run.generation, ...(data.acceptedWaitDirection ? [data.acceptedWaitDirection] : [])], targets);
         }
         const failure = data.continuationFailure;
-        const wait: ConversationWait = { ...identity,
+        const wait: ConversationWait = {
+            ...identity,
             targets: targets.slice(0, 8).map(({ assignmentId, conversationId, workId, state, assignmentData }) => {
                 const work = workId ? store.one('SELECT id,state FROM works WHERE id=?', workId) : undefined;
                 let resultId: string | undefined;
@@ -108,31 +121,36 @@ function inspectWait(store: Store, conversationId: string, captureFailure = fals
                     if (state === 'UNAVAILABLE' && assignmentData)
                         resultId = currentAssignmentResultId(parseUniqueJson(assignmentData) as Parameters<typeof currentAssignmentResultId>[0]);
                 } catch { /* An unreadable assignment result pointer is not current evidence. */ }
-                return { assignmentId, conversationId, workId, state, ...(id(resultId) ? { resultId } : {}),
-                    ...(work && (workCleanupUnconfirmed(store, work) || inspectRecoveredGovernedInterruption(store,assignmentId)?.cleanupUnconfirmed)
-                        ? { cleanupUnconfirmed: true as const } : {}) };
+                return {
+                    assignmentId, conversationId, workId, state, ...(id(resultId) ? { resultId } : {}),
+                    ...(work && (workCleanupUnconfirmed(store, work) || inspectRecoveredGovernedInterruption(store, assignmentId)?.cleanupUnconfirmed)
+                        ? { cleanupUnconfirmed: true as const } : {})
+                };
             }), omitted: targets.length - Math.min(targets.length, 8),
             ...(proof && failure?.version === 1 && failure.proof === proof && continuationFailureReasons.includes(failure.reason)
-                ? {continuationFailure:{reason:failure.reason as WaitContinuationFailure, proof}} : {}) };
-        return proof ? {wait, proof} : {wait};
+                ? { continuationFailure: { reason: failure.reason as WaitContinuationFailure, proof } } : {})
+        };
+        return proof ? { wait, proof } : { wait };
     } catch { return; }
 }
 
 /** The marker describes a refused attempt for these exact original outcome records. */
-function continuationFailureProof(store: Store, owner: unknown, targets: {assignmentId: string; conversationId: string;
-    workId: string | null; state: string; assignmentData: string | null}[]) {
+function continuationFailureProof(store: Store, owner: unknown, targets: {
+    assignmentId: string; conversationId: string;
+    workId: string | null; state: string; assignmentData: string | null
+}[]) {
     try {
         const digest = createHash('sha256').update(JSON.stringify(owner));
         let publicationBytes = 0;
         for (const target of targets) {
-            if (!target.workId || !target.assignmentData || !['COMPLETE','UNAVAILABLE'].includes(target.state)) return;
+            if (!target.workId || !target.assignmentData || !['COMPLETE', 'UNAVAILABLE'].includes(target.state)) return;
             const work = store.one('SELECT id,state,epoch,generation FROM works WHERE id=?', target.workId);
             if (!work || workCleanupUnconfirmed(store, work)) return;
             const id = currentAssignmentResultId(parseUniqueJson(target.assignmentData) as Parameters<typeof currentAssignmentResultId>[0]);
             const publication = id && store.one(`SELECT data FROM conversation_results WHERE id=? AND conversation=? AND work=?
                 AND length(CAST(data AS BLOB))<=131072`, id, target.conversationId, target.workId);
             if (!publication?.data || (publicationBytes += Buffer.byteLength(publication.data)) > 2 * 1024 * 1024 ||
-                (parseUniqueJson(publication.data) as {assignmentId?: unknown})?.assignmentId !== target.assignmentId) return;
+                (parseUniqueJson(publication.data) as { assignmentId?: unknown })?.assignmentId !== target.assignmentId) return;
             digest.update(JSON.stringify([target.assignmentId, target.conversationId, target.state, work, id, publication.data]));
         }
         return digest.digest('hex');

@@ -7,7 +7,9 @@ export function settleWithCapacity<T>(lease: CapacityLease | undefined, cleanup:
         result = commit();
     } catch (error) {
         try { lease?.release({ cleanup, settled: false }); }
-        catch (releaseError) { throw new AggregateError([error,releaseError], 'Capacity settlement and its quarantine receipt both failed', {cause:error}); }
+        catch (releaseError) {
+            throw new AggregateError([error, releaseError], 'Capacity settlement and its quarantine receipt both failed', { cause: error });
+        }
         throw error;
     }
     lease?.release({ cleanup, settled: producerSettled });

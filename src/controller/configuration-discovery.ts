@@ -13,7 +13,10 @@ function scope(store: Store, kind: 'targets' | 'plans', options: ConfigurationDi
     const allowed = kind === 'targets' ? ['limit', 'before'] : ['limit', 'before', 'targetId'], limit = options.limit ?? 50;
     if (Object.keys(options).some(k => !allowed.includes(k)) || !Number.isSafeInteger(limit) || limit < 1 || limit > 100)
         throw Error('Repository discovery requires a limit from 1 to 100 and supported options');
-    const table = kind === 'targets' ? 'effect_targets' : 'effect_operations', family = kind === 'targets' ? targetFamily : operationFamily, clauses = [family], values: (string | number)[] = [];
+    const table = kind === 'targets' ? 'effect_targets' : 'effect_operations',
+        family = kind === 'targets' ? targetFamily : operationFamily,
+        clauses = [family],
+        values: (string | number)[] = [];
     if (options.targetId !== undefined) {
         if (typeof options.targetId !== 'string' || !store.one(`SELECT id FROM effect_targets WHERE id=? AND ${targetFamily}`, options.targetId))
             throw Error('Repository discovery target is unavailable');
@@ -34,12 +37,17 @@ function scope(store: Store, kind: 'targets' | 'plans', options: ConfigurationDi
 function targetView(data: string, project: unknown) {
     try {
         const parsed = JSON.parse(data);
-        if (project !== null || Buffer.byteLength(data) > 16384 || parsed.kind !== (Object.hasOwn(parsed.target, 'provider') ? 'native-repository-configuration' : 'github-configuration'))
+        if (project !== null || Buffer.byteLength(data) > 16384 || parsed.kind !== (Object.hasOwn(parsed.target, 'provider')
+            ? 'native-repository-configuration'
+            : 'github-configuration'))
             throw Error();
         return { state: 'RETAINED' as const, target: validateRepositoryConfigurationTarget(parsed.target) };
     }
     catch {
-        return { state: 'UNAVAILABLE' as const, reason: 'Retained configuration target is malformed or unsupported; inspect the original record before dispatch' };
+        return {
+            state: 'UNAVAILABLE' as const,
+            reason: 'Retained configuration target is malformed or unsupported; inspect the original record before dispatch'
+        };
     }
 }
 /** Pure retained ledger reads: never instantiate configuration recovery or refresh permission. */
@@ -52,8 +60,13 @@ export function inspectConfigurationTarget(store: Store, targetId: string) {
     return { targetId: row.id, ...targetView(row.data, row.project) };
 }
 export function listConfigurationTargets(store: Store, options: ConfigurationDiscoveryOptions = {}) {
-    const s = scope(store, 'targets', options), rows = store.all(`SELECT id,project,substr(data,1,16385) AS data FROM ${s.table} WHERE ${s.where} ORDER BY rowid DESC LIMIT ?`, ...s.values, s.limit + 1);
-    return { targets: rows.slice(0, s.limit).map(row => ({ targetId: row.id, ...targetView(row.data, row.project) })), nextCursor: rows.length > s.limit ? rows[s.limit - 1]!.id : null };
+    const s = scope(store, 'targets', options),
+        rows = store.all(`SELECT id,project,substr(data,1,16385) AS data FROM ${s.table} WHERE ${s.where} ORDER BY rowid DESC LIMIT ?`, ...s.values,
+            s.limit + 1);
+    return {
+        targets: rows.slice(0, s.limit).map(row => ({ targetId: row.id, ...targetView(row.data, row.project) })),
+        nextCursor: rows.length > s.limit ? rows[s.limit - 1]!.id : null
+    };
 }
 const planColumns = "id,work,target,phase,json_extract(data,'$.revision') AS revision,substr(json_extract(data,'$.nextAction'),1,1025) AS nextAction";
 type PlanRow = {
@@ -68,9 +81,17 @@ function planEntry(store: Store, row: PlanRow) {
     const target = store.one(`SELECT project,substr(data,1,16385) AS data FROM effect_targets WHERE id=? AND ${targetFamily}`, row.target);
     const identity = target ? targetView(target.data, target.project) : { state: 'UNAVAILABLE' as const, reason: 'Original configuration target unavailable' };
     const base = { planId: row.id, workId: row.work, targetId: row.target };
-    const work = store.one("SELECT w.project,json_extract(w.data,'$.kind') AS kind,json_extract(w.data,'$.operationId') AS operationId,json_extract(s.origin,'$.kind') AS sourceKind,json_extract(s.origin,'$.operationId') AS sourceOperation FROM works w JOIN sources s ON s.id=w.source WHERE w.id=?", row.work);
-    if (identity.state === 'UNAVAILABLE' || !work || work.project !== null || work.kind !== 'repository-configuration' || work.operationId !== row.id || work.sourceKind !== 'owner-repository-configuration' || work.sourceOperation !== row.id || !phases.includes(row.phase) || row.revision === null || !Number.isSafeInteger(row.revision) || row.revision < 1 || typeof row.nextAction !== 'string' || row.nextAction.length > 1024)
-        return { ...base, state: 'UNAVAILABLE' as const, reason: identity.state === 'UNAVAILABLE' ? identity.reason : 'Retained configuration metadata is malformed or unsupported; inspect the original operation' };
+    const work = store.one("SELECT w.project,json_extract(w.data,'$.kind') AS kind,json_extract(w.data,'$.operationId') AS operationId,json_extract(s.origin,'$.kind') AS sourceKind,json_extract(s.origin,'$.operationId') AS sourceOperation FROM works w JOIN sources s ON s.id=w.source WHERE w.id=?",
+        row.work);
+    if (identity.state === 'UNAVAILABLE' || !work || work.project !== null || work.kind !== 'repository-configuration' ||
+        work.operationId !== row.id || work.sourceKind !== 'owner-repository-configuration' || work.sourceOperation !== row.id ||
+        !phases.includes(row.phase) || row.revision === null || !Number.isSafeInteger(row.revision) || row.revision < 1 ||
+        typeof row.nextAction !== 'string' || row.nextAction.length > 1024)
+        return {
+            ...base, state: 'UNAVAILABLE' as const, reason: identity.state === 'UNAVAILABLE'
+                ? identity.reason
+                : 'Retained configuration metadata is malformed or unsupported; inspect the original operation'
+        };
     return { ...base, state: 'RETAINED' as const, target: identity.target, recordedPhase: row.phase, revision: row.revision, nextAction: row.nextAction };
 }
 export function inspectConfigurationPlanEntry(store: Store, planId: string) {

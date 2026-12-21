@@ -54,7 +54,7 @@ async function interactiveReset(home: string, scope: ResetScope, locale: UiLocal
         }
         console.log(ko ? '초기화 대상과 실행 정리 상태를 확인하고 있습니다…' : 'Inspecting reset targets and execution cleanup…');
         const preview = await prepareApplicationReset(home, scope, disposition);
-        const selected = t('reset.previewHome', {home:quoteText(preview.home), scope:t(scope === 'all' ? 'reset.all' : 'reset.settings')});
+        const selected = t('reset.previewHome', { home: quoteText(preview.home), scope: t(scope === 'all' ? 'reset.all' : 'reset.settings') });
         if (!preview.paths.length) {
             console.log(selected);
             console.log(t('reset.noTargets'));
@@ -68,10 +68,14 @@ async function interactiveReset(home: string, scope: ResetScope, locale: UiLocal
         for (const relative of preview.paths)
             console.log('  ' + quoteText(path.join(preview.home, relative)));
         console.log(t(disposition === 'backup' ? 'reset.backupPolicy' : 'reset.deletePolicy'));
-        if (preview.backupDirectory) console.log(t('reset.previewBackup', {directory:quoteText(preview.backupDirectory)}));
+        if (preview.backupDirectory) console.log(t('reset.previewBackup', { directory: quoteText(preview.backupDirectory) }));
         console.log(t('reset.previewPreserved'));
         const word = disposition === 'backup' ? 'RESET' : 'DELETE';
-        const answer = await terminal.question(ko ? `위 대상의 ${disposition === 'backup' ? '백업 후 초기화' : '영구 삭제'}를 확인하려면 ${word}를 입력하세요. 그 외 입력은 취소합니다: ` : `Type ${word} to confirm ${disposition === 'backup' ? 'these reset targets with a private backup' : 'permanent deletion of these targets without a backup'}. Any other response cancels: `);
+        const answer = await terminal.question(ko
+            ? `위 대상의 ${disposition === 'backup' ? '백업 후 초기화' : '영구 삭제'}를 확인하려면 ${word}를 입력하세요. 그 외 입력은 취소합니다: `
+            : `Type ${word} to confirm ${disposition === 'backup'
+                ? 'these reset targets with a private backup'
+                : 'permanent deletion of these targets without a backup'}. Any other response cancels: `);
         if (answer !== word) {
             console.log(ko ? '초기화를 취소했습니다' : 'Reset cancelled');
             return false;
@@ -79,7 +83,9 @@ async function interactiveReset(home: string, scope: ResetScope, locale: UiLocal
         console.log(t(disposition === 'backup' ? 'reset.applyingBackup' : 'reset.applyingDelete'));
         const result = await applyApplicationReset(home, scope, preview.fingerprint, disposition);
         console.log(JSON.stringify(result, null, 2));
-        console.log(!result.reset ? t('reset.noTargets') : result.backup ? t('reset.completeBackup', {path: quoteText(result.backup)}) : t('reset.completeDelete'));
+        console.log(!result.reset
+            ? t('reset.noTargets')
+            : result.backup ? t('reset.completeBackup', { path: quoteText(result.backup) }) : t('reset.completeDelete'));
         return result.reset;
     }
     finally {
@@ -103,8 +109,8 @@ async function interactiveResetBackups(home: string, locale: UiLocale) {
     }
     const ordered = backups.toSorted((a, b) => (b.receiptModifiedAt ?? '').localeCompare(a.receiptModifiedAt ?? ''));
     const describe = (backup: typeof backups[number]) => t('reset.backupSummary', {
-        id:backup.backupId, scope:t(backup.scope === 'all' ? 'reset.all' : 'reset.settings'),
-        date:backup.receiptModifiedAt ?? t('reset.backupDateUnavailable'),
+        id: backup.backupId, scope: t(backup.scope === 'all' ? 'reset.all' : 'reset.settings'),
+        date: backup.receiptModifiedAt ?? t('reset.backupDateUnavailable'),
     });
     for (const [index, backup] of ordered.entries())
         console.log(`${index + 1}. ${describe(backup)}`);

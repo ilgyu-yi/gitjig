@@ -24,9 +24,9 @@ export interface ScopeAmendmentProfile {
 const evidenceId = (value: unknown): value is string =>
     typeof value === 'string' && /^[a-zA-Z0-9-]{1,128}$/u.test(value);
 
-export function scopeStrategyDigest(strategy: Extract<AtomicVerificationStrategy,{kind:'manifest-scope-duty'}>) {
+export function scopeStrategyDigest(strategy: Extract<AtomicVerificationStrategy, { kind: 'manifest-scope-duty' }>) {
     return jsonSha256([strategy.requirementId, strategy.reviewKey,
-        [...strategy.allowedChangePaths].sort(), [...strategy.unchangedPaths].sort()]);
+    [...strategy.allowedChangePaths].sort(), [...strategy.unchangedPaths].sort()]);
 }
 
 /** Capture the exact finite domain before presenting it to an independent adjudicator. */

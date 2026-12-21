@@ -21,7 +21,8 @@ export async function readTargetProfile(file: string, projectRoots: readonly str
     if ('kind' in row) {
         const repository = row.repository;
         if (row.kind !== 'github-existing-ref' ||
-            Object.keys(row).some(key => !['kind', 'projectId', 'repository', 'expectedUserId', 'ref', 'basisCommit', 'publicationInventory', 'authorizedDeltaPaths'].includes(key)) ||
+            Object.keys(row).some(key => !['kind', 'projectId', 'repository', 'expectedUserId', 'ref', 'basisCommit', 'publicationInventory',
+                'authorizedDeltaPaths'].includes(key)) ||
             typeof row.projectId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(row.projectId) ||
             typeof row.ref !== 'string' || typeof row.basisCommit !== 'string' ||
             !repository || typeof repository !== 'object' || Array.isArray(repository) ||
@@ -47,7 +48,8 @@ export async function readTargetProfile(file: string, projectRoots: readonly str
     }
     for (const key of ['publicationInventory', 'authorizedDeltaPaths']) {
         const paths = row[key];
-        if (!Array.isArray(paths) || paths.length > 100000 || paths.some(path => typeof path !== 'string' || !path || path.includes('\0')) || new Set(paths).size !== paths.length) {
+        if (!Array.isArray(paths) || paths.length > 100000 || paths.some(path => typeof path !== 'string' || !path || path.includes('\0')) ||
+            new Set(paths).size !== paths.length) {
             throw new Error('Target profile inventories require distinct literal paths within the supported entry limit');
         }
     }

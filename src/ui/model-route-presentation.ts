@@ -69,6 +69,6 @@ export function modelRouteDetails(catalogue: ModelCatalogue, choice: Conversatio
         [t('model.route.future', { model: future }), t('model.route.projectScope')].join('\n'),
         [bridgeCatalogueLabel(catalogue.bridgeCatalogue, t), bridgeAction].filter(Boolean).join('\n'),
         [t('model.route.scope'), scope.patterns.length ? scope.patterns.join('\n') : t('value.none'),
-            t('model.route.matches', { count: scope.models.length }), ...scope.models, ...scope.diagnostics.map(diagnostic => diagnostic.message)].join('\n'),
+        t('model.route.matches', { count: scope.models.length }), ...scope.models, ...scope.diagnostics.map(diagnostic => diagnostic.message)].join('\n'),
     ].join('\n\n');
 }

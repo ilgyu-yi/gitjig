@@ -39,9 +39,11 @@ export function nativeClaudeSettings() {
 /** Persisted field shape only. Paths and the pin acquire no native authority here. */
 export function parseNativeClaudeProfileShape(value: unknown): NativeClaudeProfile {
     const p = value as NativeClaudeProfile;
-    if (!p || typeof p !== 'object' || Array.isArray(p) || p.kind !== 'installed-claude-bridge' || Object.keys(p).some(key => !['kind', 'cwd', 'agentDir', 'executable'].includes(key)) ||
+    if (!p || typeof p !== 'object' || Array.isArray(p) || p.kind !== 'installed-claude-bridge' ||
+        Object.keys(p).some(key => !['kind', 'cwd', 'agentDir', 'executable'].includes(key)) ||
         typeof p.cwd !== 'string' || typeof p.agentDir !== 'string' || !p.executable || typeof p.executable !== 'object' || Array.isArray(p.executable) ||
-        Object.keys(p.executable).some(key => !['file', 'sha256'].includes(key)) || typeof p.executable.file !== 'string' || typeof p.executable.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(p.executable.sha256))
+        Object.keys(p.executable).some(key => !['file', 'sha256'].includes(key)) || typeof p.executable.file !== 'string' ||
+        typeof p.executable.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(p.executable.sha256))
         throw new Error('Bridge profile requires only kind, canonical cwd/agentDir and pinned executable');
     return Object.freeze({ kind: p.kind, cwd: p.cwd, agentDir: p.agentDir, executable: Object.freeze({ ...p.executable }) });
 }
@@ -82,7 +84,8 @@ export function assertNativeClaudeAccountRoute(home: unknown, accountDirectory: 
         assertNativeClaudeHome(home);
         try {
             const configuration = lstatSync(join(home, '.claude.json'));
-            if (!configuration.isFile() || configuration.isSymbolicLink() || configuration.nlink !== 1 || configuration.uid !== process.getuid?.() || configuration.mode & 0o077)
+            if (!configuration.isFile() || configuration.isSymbolicLink() || configuration.nlink !== 1 || configuration.uid !== process.getuid?.() ||
+                configuration.mode & 0o077)
                 throw Error('Default Claude account configuration must be an owner-private regular file');
         }
         catch (error) {

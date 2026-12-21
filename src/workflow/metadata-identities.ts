@@ -20,15 +20,20 @@ export function metadataIdentityInput(role: Role, context: Record<string, unknow
     if (!Object.hasOwn(context, 'metadataIdentityInput')) return;
     const value = context.metadataIdentityInput;
     if (!isRecord(value) || Object.keys(value).join(',') !== 'version' ||
-        !(value.version === 1 && (role === 'planner' && context.stage === 'planning' || role === 'challenger' && context.stage === 'planning-challenge' || role === 'adjudicator' && context.stage === 'planning-adjudication') ||
-          value.version === 2 && role === 'adjudicator' && context.stage === 'review-adjudication' ||
-          value.version === 3 && role === 'adjudicator' && (context.stage === 'planning-adjudication' || context.stage === 'review-adjudication') &&
-          isRecord(context.subjectActionsInput) && Object.keys(context.subjectActionsInput).join(',') === 'version' && context.subjectActionsInput.version === 1 ||
-          value.version === 4 && role === 'adjudicator' && context.stage === 'planning-adjudication' && !Object.hasOwn(context,'subjectActionsInput'))) return invalid();
+        !(value.version === 1 && (role === 'planner' && context.stage === 'planning' ||
+            role === 'challenger' && context.stage === 'planning-challenge' || role === 'adjudicator' && context.stage === 'planning-adjudication') ||
+            value.version === 2 && role === 'adjudicator' && context.stage === 'review-adjudication' ||
+            value.version === 3 && role === 'adjudicator' && (context.stage === 'planning-adjudication' || context.stage === 'review-adjudication') &&
+            isRecord(context.subjectActionsInput) && Object.keys(context.subjectActionsInput).join(',') === 'version' &&
+            context.subjectActionsInput.version === 1 ||
+            value.version === 4 && role === 'adjudicator' && context.stage === 'planning-adjudication' && !Object.hasOwn(context, 'subjectActionsInput')))
+        return invalid();
     return Object.freeze({ version: value.version as IdentityVersion });
 }
-const fieldVersion = (input: {version:IdentityVersion}, context: Record<string,unknown>): 1|2 => input.version === 4 ? 1 : input.version === 3 ? context.stage === 'review-adjudication' ? 2 : 1 : input.version;
-const inputMeaning = (version:1|2|3) => version === 1 ? meaning : version === 2 ? reviewMeaning : actionMeaning;
+const fieldVersion = (input: { version: IdentityVersion }, context: Record<string, unknown>): 1 | 2 => input.version === 4
+    ? 1
+    : input.version === 3 ? context.stage === 'review-adjudication' ? 2 : 1 : input.version;
+const inputMeaning = (version: 1 | 2 | 3) => version === 1 ? meaning : version === 2 ? reviewMeaning : actionMeaning;
 
 /** Frozen v1 metadata positions, never arbitrary keys or semantic text. */
 function visit(context: Record<string, unknown>, act: (container: Container, key: string | number, path: Location) => void, version: 1 | 2 = 1) {
@@ -49,7 +54,10 @@ function visit(context: Record<string, unknown>, act: (container: Container, key
         each(value, path, 'selectedSources', (row, p) => fields(row, p, ['version']));
     };
     each(context, [], 'occurrences', (row, p) => { fields(row, p, ['id', 'output', 'work']); fields(row?.data, [...p, 'data'], ['launchId']); });
-    each(context, [], 'dispositions', (row, p) => { fields(row, p, ['id', 'occurrence', 'launch']); fields(row?.data, [...p, 'data'], ['occurrenceId', 'equivalentTo']); });
+    each(context, [], 'dispositions', (row, p) => {
+        fields(row, p, ['id', 'occurrence', 'launch']);
+        fields(row?.data, [...p, 'data'], ['occurrenceId', 'equivalentTo']);
+    });
     each(context, [], 'pendingObligations', (row, p) => fields(row, p, ['id', 'occurrence']));
     each(context, [], 'obligationStates', (row, p) => { fields(row, p, ['id', 'work']); fields(row?.data, [...p, 'data'], ['occurrence']); });
     for (const key of ['plannerInputScope', 'challengerInputScope']) scope(context[key], [key]);
@@ -69,42 +77,43 @@ function visit(context: Record<string, unknown>, act: (container: Container, key
     if (version !== 2) return;
     // Frozen review-v2 additions: host identity/digest positions only. Never
     // descend by arbitrary key names into raw, findings or plan definitions.
-    fields(context, [], ['ownerSource','baseVersion','candidateVersion','planVersion','verificationVersion']);
+    fields(context, [], ['ownerSource', 'baseVersion', 'candidateVersion', 'planVersion', 'verificationVersion']);
     ids(context, [], 'requirementSourceIds');
-    const manifest = (value: any, p: Location) => fields(value,p,['id','workId','sha256','arraySha256']);
-    for (const key of ['historicalPlansInput','dispositionHistoryInput','workflowCriteriaInput']) fields(context[key],[key],['id']);
-    manifest(context.dispositionHistory,['dispositionHistory']);
-    manifest(h?.planBodyEncoding?.manifest,[...path,'planBodyEncoding','manifest']);
-    each(h,path,'links',(row,p)=>fields(row,p,['planHash']));
-    each(h,path,'plans',(row,p)=>{fields(row,p,['planHash']);fields(row?.record,[...p,'record'],['id','sha256']);});
-    each(h,path,'producers',(row,p)=>{
-        fields(row,p,['outputRawSha256']);fields(row?.checkpoint,[...p,'checkpoint'],['sha256']);
-        fields(row?.initialView,[...p,'initialView'],['textSha256']);
-        fields(row?.initialView?.metadataIdentities,[...p,'initialView','metadataIdentities'],['fieldFootprintSha256']);
-        fields(row?.materialSource,[...p,'materialSource'],['corroboratingOutputId']);
-        fields(row?.materialSource?.source,[...p,'materialSource','source'],['nativeSessionId','rawSha256']);
+    const manifest = (value: any, p: Location) => fields(value, p, ['id', 'workId', 'sha256', 'arraySha256']);
+    for (const key of ['historicalPlansInput', 'dispositionHistoryInput', 'workflowCriteriaInput']) fields(context[key], [key], ['id']);
+    manifest(context.dispositionHistory, ['dispositionHistory']);
+    manifest(h?.planBodyEncoding?.manifest, [...path, 'planBodyEncoding', 'manifest']);
+    each(h, path, 'links', (row, p) => fields(row, p, ['planHash']));
+    each(h, path, 'plans', (row, p) => { fields(row, p, ['planHash']); fields(row?.record, [...p, 'record'], ['id', 'sha256']); });
+    each(h, path, 'producers', (row, p) => {
+        fields(row, p, ['outputRawSha256']); fields(row?.checkpoint, [...p, 'checkpoint'], ['sha256']);
+        fields(row?.initialView, [...p, 'initialView'], ['textSha256']);
+        fields(row?.initialView?.metadataIdentities, [...p, 'initialView', 'metadataIdentities'], ['fieldFootprintSha256']);
+        fields(row?.materialSource, [...p, 'materialSource'], ['corroboratingOutputId']);
+        fields(row?.materialSource?.source, [...p, 'materialSource', 'source'], ['nativeSessionId', 'rawSha256']);
     });
-    ids(h?.censusEncoding,[...path,'censusEncoding'],'occurrenceIdDictionary');
-    each(h?.censusEncoding,[...path,'censusEncoding'],'sourceSets',(set,p)=>{
-        if(Array.isArray(set))set.forEach((row,index)=>fields(row,[...p,index],['sha256']));
+    ids(h?.censusEncoding, [...path, 'censusEncoding'], 'occurrenceIdDictionary');
+    each(h?.censusEncoding, [...path, 'censusEncoding'], 'sourceSets', (set, p) => {
+        if (Array.isArray(set)) set.forEach((row, index) => fields(row, [...p, index], ['sha256']));
     });
-    const inventory=context.sourceInventory as any;
-    ids(inventory,['sourceInventory'],'completeManifestRefs');
-    for(const key of ['baseSample','candidateSample'])each(inventory,['sourceInventory'],key,(row,p)=>fields(row,p,['sha256']));
-    const receipt=(row:any,p:Location)=>{
-        fields(row,p,['id','work','run','candidate','verification']);
-        fields(row?.data,[...p,'data'],['inputHash']);versions(row?.data?.boundVersions,[...p,'data','boundVersions']);
-        fields(row?.data?.target,[...p,'data','target'],['versionId','digest','candidateAtDispatch']);
-        fields(row?.data?.caseResults,[...p,'data','caseResults'],['checkBinding','descriptorHash']);
-        fields(row?.data?.caseDescriptor,[...p,'data','caseDescriptor'],['checkBinding']);
-        for(const key of ['consumerFiles','fixtureFiles'])each(row?.data?.caseDescriptor,[...p,'data','caseDescriptor'],key,(file,q)=>fields(file,q,['sha256']));
+    const inventory = context.sourceInventory as any;
+    ids(inventory, ['sourceInventory'], 'completeManifestRefs');
+    for (const key of ['baseSample', 'candidateSample']) each(inventory, ['sourceInventory'], key, (row, p) => fields(row, p, ['sha256']));
+    const receipt = (row: any, p: Location) => {
+        fields(row, p, ['id', 'work', 'run', 'candidate', 'verification']);
+        fields(row?.data, [...p, 'data'], ['inputHash']); versions(row?.data?.boundVersions, [...p, 'data', 'boundVersions']);
+        fields(row?.data?.target, [...p, 'data', 'target'], ['versionId', 'digest', 'candidateAtDispatch']);
+        fields(row?.data?.caseResults, [...p, 'data', 'caseResults'], ['checkBinding', 'descriptorHash']);
+        fields(row?.data?.caseDescriptor, [...p, 'data', 'caseDescriptor'], ['checkBinding']);
+        for (const key of ['consumerFiles', 'fixtureFiles'])
+            each(row?.data?.caseDescriptor, [...p, 'data', 'caseDescriptor'], key, (file, q) => fields(file, q, ['sha256']));
     };
-    each(context,[],'checks',receipt);each(context,[],'verificationEvidence',receipt);
-    const selected=context.selectedReviewEvidence as any;
-    fields(selected,['selectedReviewEvidence'],['binding']);
-    each(selected,['selectedReviewEvidence'],'reviews',(row,p)=>{
-        fields(row,p,['launchId','runId','outputId','rawSha256']);versions(row?.inputVersions,[...p,'inputVersions']);
-        fields(row?.native,[...p,'native'],['sessionId']);fields(row?.native?.checkpoint,[...p,'native','checkpoint'],['sessionId','sha256']);
+    each(context, [], 'checks', receipt); each(context, [], 'verificationEvidence', receipt);
+    const selected = context.selectedReviewEvidence as any;
+    fields(selected, ['selectedReviewEvidence'], ['binding']);
+    each(selected, ['selectedReviewEvidence'], 'reviews', (row, p) => {
+        fields(row, p, ['launchId', 'runId', 'outputId', 'rawSha256']); versions(row?.inputVersions, [...p, 'inputVersions']);
+        fields(row?.native, [...p, 'native'], ['sessionId']); fields(row?.native?.checkpoint, [...p, 'native', 'checkpoint'], ['sessionId', 'sha256']);
     });
 }
 
@@ -113,7 +122,8 @@ function visit(context: Record<string, unknown>, act: (container: Container, key
  * Reuse the owned positions; never inspect arbitrary claim/evidence values. */
 export function assertLiteralMetadataIdentities(role: Role, context: Record<string, unknown>): void {
     if (role !== 'adjudicator' || !(context.stage === 'planning-adjudication' || context.stage === 'review-adjudication') ||
-        Object.hasOwn(context, 'metadataIdentityInput') || Object.hasOwn(context, 'metadataIdentityEncoding') || jsonByteLength(context) > limit) return invalid();
+        Object.hasOwn(context, 'metadataIdentityInput') || Object.hasOwn(context, 'metadataIdentityEncoding') || jsonByteLength(context) > limit)
+        return invalid();
     visit(cloneJson(context), (container, key) => {
         const value = (container as any)[key];
         if (value !== null && typeof value !== 'string') return invalid();
@@ -129,7 +139,7 @@ export function metadataIdentityFootprint(role: Role, context: Record<string, un
     if (Object.hasOwn(context, 'metadataIdentityEncoding') || jsonByteLength(context) > limit) return invalid();
     const fields: unknown[] = [];
     visit(cloneJson(context), (container, key, path) => fields.push([path, (container as any)[key]]),
-        literal ? context.stage === 'review-adjudication' ? 2 : 1 : fieldVersion(input!,context));
+        literal ? context.stage === 'review-adjudication' ? 2 : 1 : fieldVersion(input!, context));
     return jsonSha256({ version: literal ? 'literal-subject-actions2' : input!.version, fields });
 }
 
@@ -146,7 +156,7 @@ export function presentMetadataIdentities(role: Role, context: Record<string, un
         const value = (container as any)[key];
         if (isRecord(value) && Object.hasOwn(value, 'ref')) collision = true;
         if (typeof value === 'string' && value.length >= 16) counts.set(value, (counts.get(value) ?? 0) + 1);
-    }, fieldVersion(input,context));
+    }, fieldVersion(input, context));
     // Original unknown metadata must never silently acquire reference semantics.
     if (collision) return context;
     const ids = [...counts].filter(([, count]) => count > 1).map(([id]) => id);
@@ -155,7 +165,7 @@ export function presentMetadataIdentities(role: Role, context: Record<string, un
     visit(projected, (container, key) => {
         const value = (container as any)[key];
         if (typeof value === 'string' && positions.has(value)) (container as any)[key] = { ref: positions.get(value) };
-    }, fieldVersion(input,context));
+    }, fieldVersion(input, context));
     projected.metadataIdentityEncoding = { version: input.version, meaning: inputMeaning(input.version), ids };
     return jsonByteLength(projected) < originalBytes ? projected : context;
 }
@@ -164,7 +174,7 @@ export function presentMetadataIdentities(role: Role, context: Record<string, un
 export function restoreMetadataIdentities(role: Role, context: Record<string, unknown>): Record<string, unknown> {
     if (!Object.hasOwn(context, 'metadataIdentityEncoding')) {
         if (isRecord(context.metadataIdentityInput) && context.metadataIdentityInput.version === 4) {
-            metadataIdentityInput(role,context);
+            metadataIdentityInput(role, context);
             if (jsonByteLength(context) > limit) return invalid();
         }
         return context;
@@ -173,14 +183,19 @@ export function restoreMetadataIdentities(role: Role, context: Record<string, un
     if (!input) return context;
     if (input.version === 4 || jsonByteLength(context) > limit) return invalid();
     const encoding = context.metadataIdentityEncoding;
-    if (!isRecord(encoding) || Object.keys(encoding).sort().join(',') !== 'ids,meaning,version' || encoding.version !== input.version || encoding.meaning !== inputMeaning(input.version) ||
-        !Array.isArray(encoding.ids) || !encoding.ids.length || Array.from(encoding.ids).some(id => typeof id !== 'string' || !id.length) || new Set(encoding.ids).size !== encoding.ids.length) return invalid();
+    if (!isRecord(encoding) || Object.keys(encoding).sort().join(',') !== 'ids,meaning,version' || encoding.version !== input.version ||
+        encoding.meaning !== inputMeaning(input.version) ||
+        !Array.isArray(encoding.ids) || !encoding.ids.length || Array.from(encoding.ids).some(id => typeof id !== 'string' || !id.length) ||
+        new Set(encoding.ids).size !== encoding.ids.length)
+        return invalid();
     const ids = encoding.ids as string[], identities = new Set(ids), lengths = ids.map(id => jsonByteLength(id)), used = new Set<number>();
     const { metadataIdentityEncoding: _encoding, ...literal } = context;
     let expanded = jsonByteLength(literal);
     const reference = (value: unknown): number | undefined => {
         if (!isRecord(value) || !Object.hasOwn(value, 'ref')) return;
-        if (Object.keys(value).join(',') !== 'ref' || typeof value.ref !== 'number' || !Number.isSafeInteger(value.ref) || value.ref < 0 || value.ref >= ids.length) return invalid();
+        if (Object.keys(value).join(',') !== 'ref' || typeof value.ref !== 'number' || !Number.isSafeInteger(value.ref) || value.ref < 0 ||
+            value.ref >= ids.length)
+            return invalid();
         return value.ref;
     };
     visit(literal, (container, key) => {
@@ -188,12 +203,12 @@ export function restoreMetadataIdentities(role: Role, context: Record<string, un
         if (typeof value === 'string' && identities.has(value)) return invalid();
         if (index === undefined) return;
         used.add(index); expanded += lengths[index]! - jsonByteLength(value);
-    }, fieldVersion(input,context));
+    }, fieldVersion(input, context));
     if (used.size !== ids.length || expanded > limit) return invalid();
     const restored = cloneJson(literal);
     visit(restored, (container, key) => {
         const index = reference((container as any)[key]);
         if (index !== undefined) (container as any)[key] = ids[index];
-    }, fieldVersion(input,context));
+    }, fieldVersion(input, context));
     return restored;
 }

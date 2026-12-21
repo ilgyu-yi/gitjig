@@ -69,7 +69,8 @@ export async function discoverRuntimeCandidates(kind: 'contexts' | 'images', inp
         return readNativeObservation(file, args, { cwd: options.home, env, signal: options.signal, kind: 'Docker discovery' });
     };
     assertRoute(dockerBinary, dockerConfigDirectory);
-    const snapshot = () => routeIdentity(captured, { cwd: options.home, env, signal: options.signal, guard: () => assertRoute(dockerBinary, dockerConfigDirectory), checkPath: options.checkPath,
+    const snapshot = () => routeIdentity(captured, {
+        cwd: options.home, env, signal: options.signal, guard: () => assertRoute(dockerBinary, dockerConfigDirectory), checkPath: options.checkPath,
         execute: async (file: string, args: string[]) => ({ stdout: new TextDecoder('utf-8', { fatal: true }).decode(await observe(file, args)) }),
     });
     const before = await snapshot();
@@ -107,7 +108,8 @@ export async function discoverRuntimeCandidates(kind: 'contexts' | 'images', inp
                     Repository?: unknown;
                     Tag?: unknown;
                 };
-                if (!value || typeof value.ID !== 'string' || !imageId.test(value.ID) || typeof value.Repository !== 'string' || !(/^[!-~]{1,512}$/).test(value.Repository) || typeof value.Tag !== 'string' || !(/^[!-~]{1,128}$/).test(value.Tag))
+                if (!value || typeof value.ID !== 'string' || !imageId.test(value.ID) || typeof value.Repository !== 'string' ||
+                    !(/^[!-~]{1,512}$/).test(value.Repository) || typeof value.Tag !== 'string' || !(/^[!-~]{1,128}$/).test(value.Tag))
                     throw Error('image');
                 const references = entries.get(value.ID) ?? new Set<string>();
                 references.add(value.Repository + ':' + value.Tag);
@@ -131,7 +133,9 @@ export async function discoverRuntimeCandidates(kind: 'contexts' | 'images', inp
                 marked.add(id);
     }
     const candidates = [...entries.keys()].sort((a, b) => Number(marked.has(b)) - Number(marked.has(a)));
-    const labels = candidates.map(id => kind === 'contexts' ? id : [...entries.get(id)!][0] + ' · ' + id + (entries.get(id)!.size > 1 ? ' · +' + (entries.get(id)!.size - 1) + ' references' : ''));
+    const labels = candidates.map(id => kind === 'contexts'
+        ? id
+        : [...entries.get(id)!][0] + ' · ' + id + (entries.get(id)!.size > 1 ? ' · +' + (entries.get(id)!.size - 1) + ' references' : ''));
     assertRoute(dockerBinary, dockerConfigDirectory);
     return { kind, ...captured, candidates, labels, recipeImages: [...marked] };
 }

@@ -87,7 +87,8 @@ export class ResetRecoveryRequired extends Error {
         this.recovery = resetRecoveryCommand(home, action);
     }
 }
-function rootPlan(home: string, scope: ResetScope, paths: string[], roots: RootPlan['roots'], anchors: RootPlan['anchors'], fingerprint: string, backup: string, disposition: ResetDisposition, stagingIdentity: RootIdentity, phase: 'moving' | 'deleting' = 'moving', format: 4 | 5 = 5): RootPlan {
+function rootPlan(home: string, scope: ResetScope, paths: string[], roots: RootPlan['roots'], anchors: RootPlan['anchors'], fingerprint: string,
+    backup: string, disposition: ResetDisposition, stagingIdentity: RootIdentity, phase: 'moving' | 'deleting' = 'moving', format: 4 | 5 = 5): RootPlan {
     const body = { format, home, scope, paths, roots, anchors, fingerprint, backup, disposition, phase, stagingIdentity };
     return { ...body, manifestDigest: jsonSha256(body) };
 }
@@ -109,16 +110,21 @@ export function validResetPlan(p: Plan, home: string): boolean {
     if (p.format !== 2 && p.format !== 3 && p.format !== 4 && p.format !== 5 || !Array.isArray(p.roots) || p.roots.length !== p.paths.length ||
         new Set(p.paths).size !== p.paths.length || !/^[a-f0-9]{64}$/.test(p.fingerprint))
         return false;
-    if (p.format === 2 && p.roots.some((root, i) => !root || root.path !== p.paths[i] || typeof root.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(root.sha256)))
+    if (p.format === 2 && p.roots.some((root, i) => !root || root.path !== p.paths[i] || typeof root.sha256 !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(root.sha256)))
         return false;
     if ((p.format === 3 || p.format === 4 || p.format === 5) && (!p.anchors || !validRootIdentity(p.anchors.home) || !validRootIdentity(p.anchors.state) ||
         p.anchors.home.kind !== 'directory' || p.anchors.state.kind !== 'directory' ||
         p.scope === 'settings' && p.paths.some(relative => relative !== 'config') ||
         p.roots.some((root, i) => !root || root.path !== p.paths[i] || !validRootIdentity(root.identity)) ||
-        p.fingerprint !== jsonSha256({ home, scope: p.scope, paths: p.paths, roots: p.roots, anchors: p.anchors, ...(p.format === 5 ? { format: 5 } : {}), ...(p.format === 4 || p.format === 5 ? { disposition: p.disposition } : {}) })))
+        p.fingerprint !== jsonSha256({
+            home, scope: p.scope, paths: p.paths, roots: p.roots, anchors: p.anchors,
+            ...(p.format === 5 ? { format: 5 } : {}), ...(p.format === 4 || p.format === 5 ? { disposition: p.disposition } : {})
+        })))
         return false;
     if ((p.format === 4 || p.format === 5) && (!['backup', 'delete'].includes(p.disposition!) || !['moving', 'deleting'].includes(p.phase!) ||
-        p.phase === 'deleting' && p.disposition !== 'delete' || !p.stagingIdentity || !validRootIdentity(p.stagingIdentity) || p.stagingIdentity.kind !== 'directory'))
+        p.phase === 'deleting' && p.disposition !== 'delete' || !p.stagingIdentity || !validRootIdentity(p.stagingIdentity) ||
+        p.stagingIdentity.kind !== 'directory'))
         return false;
     const { manifestDigest, ...body } = p;
     return jsonSha256(body) === manifestDigest;
@@ -222,7 +228,7 @@ async function legacyInventory(home: string, roots: string[]): Promise<Entry[]> 
                     throw Error('Reset file changed');
                 const hash = createHash('sha256'), buffer = Buffer.alloc(65536);
                 let bytes = 0;
-                for (;;) {
+                for (; ;) {
                     const read = await handle.read(buffer, 0, buffer.length, null);
                     if (!read.bytesRead)
                         break;
@@ -240,7 +246,10 @@ async function legacyInventory(home: string, roots: string[]): Promise<Entry[]> 
                 await handle.close();
             }
         }
-        rows.push({ path: relative, dev: s.dev, ino: s.ino, size: kind === 'directory' ? 0 : s.size, mtime: kind === 'directory' ? 0 : s.mtimeMs, kind, ...kind === 'symlink' ? { target: await fs.readlink(file) } : {}, ...sha256 ? { sha256 } : {} });
+        rows.push({
+            path: relative, dev: s.dev, ino: s.ino, size: kind === 'directory' ? 0 : s.size, mtime: kind === 'directory' ? 0 : s.mtimeMs,
+            kind, ...kind === 'symlink' ? { target: await fs.readlink(file) } : {}, ...sha256 ? { sha256 } : {}
+        });
         if (kind === 'directory')
             for (const leaf of (await fs.readdir(file)).sort())
                 await visit(path.join(relative, leaf));
@@ -278,7 +287,9 @@ async function safeToReset(home: string, scope: ResetScope) {
                     if (inside(path.join(home, selected), root) || inside(root, home))
                         throw Error('Reset overlaps registered project source: ' + root);
             }
-            for (const [sql, reason] of [["SELECT id FROM runs WHERE phase NOT IN ('SETTLED','INTERRUPTED') LIMIT 1", 'unsettled run'], ["SELECT id FROM capacity_leases WHERE state!='RELEASED' LIMIT 1", 'reserved execution'], ["SELECT id FROM works WHERE state IN ('UNKNOWN','QUARANTINED') LIMIT 1", 'unknown work cleanup']])
+            for (const [sql, reason] of [["SELECT id FROM runs WHERE phase NOT IN ('SETTLED','INTERRUPTED') LIMIT 1", 'unsettled run'],
+            ["SELECT id FROM capacity_leases WHERE state!='RELEASED' LIMIT 1", 'reserved execution'],
+            ["SELECT id FROM works WHERE state IN ('UNKNOWN','QUARANTINED') LIMIT 1", 'unknown work cleanup']])
                 if (db.prepare(sql!).get())
                     throw Error('Reset held by ' + reason + '. Reopen the original home, inspect /work, and resolve its recovery before reset.');
         }
@@ -294,7 +305,8 @@ async function safeToReset(home: string, scope: ResetScope) {
     for (const name of await fs.readdir(runtime))
         if (name.endsWith('.json')) {
             const record = await readResetMetadata(path.join(runtime, name));
-            if (record.state !== 'removed' || record.nativeCleanupUnknown || typeof record.nonce !== 'string' || typeof record.workId !== 'string' || typeof record.runId !== 'string')
+            if (record.state !== 'removed' || record.nativeCleanupUnknown || typeof record.nonce !== 'string' || typeof record.workId !== 'string' ||
+                typeof record.runId !== 'string')
                 throw Error('Unsettled runtime journal ' + name + '. Restore its runtime and reopen the original home for cleanup.');
         }
     const owners = path.join(runtime, 'native-owners/v1');
@@ -315,7 +327,10 @@ export async function resetRootIdentity(file: string): Promise<RootIdentity> {
     const info = await fs.lstat(file, { bigint: true });
     if (info.uid !== BigInt(process.getuid!()) || info.mode & 0o022n || !info.isDirectory() && !info.isFile())
         throw Error('Reset requires an owned regular file or directory root: ' + file);
-    return { device: String(info.dev), inode: String(info.ino), owner: String(info.uid), mode: Number(info.mode), kind: info.isDirectory() ? 'directory' : 'file' };
+    return {
+        device: String(info.dev), inode: String(info.ino), owner: String(info.uid), mode: Number(info.mode),
+        kind: info.isDirectory() ? 'directory' : 'file'
+    };
 }
 async function resetAnchors(home: string): Promise<RootPlan['anchors']> {
     await assertPrivateResetDirectory(home);
@@ -361,7 +376,13 @@ export async function prepareApplicationReset(home: string, scope: ResetScope, d
         const backupPolicy = !p.paths.length ? 'No data to reset in the selected scope.' : keepsBackup
             ? 'Original data, including credentials, is retained in a private reset-backups directory. Reset is not secure erasure.'
             : 'Selected application data is permanently deleted without a retained backup. This is not secure erasure.';
-        return { home, scope, disposition, paths: p.paths, backupScope: 'Each selected root includes all current contents. Nested files are not individually scanned, counted or compared.', fingerprint: p.fingerprint, backupDirectory: keepsBackup ? path.join(home, 'reset-backups') : null, backupPolicy, preserved: ['Registered project source and project settings', 'Installed binaries and installation metadata', 'Shared Docker/Colima and native provider accounts', 'Previous reset backups'] };
+        return {
+            home, scope, disposition, paths: p.paths,
+            backupScope: 'Each selected root includes all current contents. Nested files are not individually scanned, counted or compared.',
+            fingerprint: p.fingerprint, backupDirectory: keepsBackup ? path.join(home, 'reset-backups') : null, backupPolicy,
+            preserved: ['Registered project source and project settings', 'Installed binaries and installation metadata',
+                'Shared Docker/Colima and native provider accounts', 'Previous reset backups']
+        };
     });
 }
 async function assertRootContext(home: string, p: RootPlan) {
@@ -427,7 +448,8 @@ async function finishRoots(home: string, p: RootPlan) {
     }
     await assertRootLocations(home, backup, p);
     if ((p.format === 4 || p.format === 5) && p.disposition === 'delete') {
-        const deleting = rootPlan(home, p.scope, p.paths, p.roots, p.anchors, p.fingerprint, p.backup, 'delete', p.stagingIdentity!, 'deleting', p.format as 4 | 5);
+        const deleting = rootPlan(home, p.scope, p.paths, p.roots, p.anchors, p.fingerprint, p.backup, 'delete', p.stagingIdentity!, 'deleting',
+            p.format as 4 | 5);
         await writeOwnedJson(path.join(home, pendingName), deleting);
         return finishPermanentReset(home, deleting);
     }
@@ -435,7 +457,12 @@ async function finishRoots(home: string, p: RootPlan) {
     await assertRootLocations(home, backup, p);
     await fs.unlink(path.join(home, pendingName));
     await syncDirectory(home);
-    return { scope: p.scope, backup, reset: true, nextAction: 'Launch gitjig again to configure the fresh active data. Original data remains in the private backup.' + (p.scope === 'all' && (p.format === 3 || p.format === 4) ? ' This historical reset did not include owned effects data; review a new all-data reset to include it.' : '') };
+    return {
+        scope: p.scope, backup, reset: true,
+        nextAction: 'Launch gitjig again to configure the fresh active data. Original data remains in the private backup.' + (p.scope === 'all' && (p.format === 3 || p.format === 4)
+            ? ' This historical reset did not include owned effects data; review a new all-data reset to include it.'
+            : '')
+    };
 }
 const permissionDenied = (error: unknown) => ['EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException)?.code ?? '');
 /**
@@ -464,7 +491,9 @@ export async function removeOwnedTree(root: string): Promise<void> {
                 try {
                     const opened = await handle!.stat();
                     if (!opened.isDirectory() || opened.dev !== info.dev || opened.ino !== info.ino) refuse(entry, 'changed during removal');
-                    try { await handle!.chmod((opened.mode & 0o7777) | 0o700); } catch { refuse(entry, 'permission cannot be changed, for example an immutable flag'); }
+                    try { await handle!.chmod((opened.mode & 0o7777) | 0o700); } catch {
+                        refuse(entry, 'permission cannot be changed, for example an immutable flag');
+                    }
                 } finally { await handle!.close(); }
             }
             await repair(entry);
@@ -497,7 +526,12 @@ async function finishPermanentReset(home: string, p: RootPlan) {
         throw Error('New active data appeared during deletion; retain the pending reset');
     await fs.unlink(path.join(home, pendingName));
     await syncDirectory(home);
-    return { scope: p.scope, disposition: 'delete' as const, backup: null, reset: true, nextAction: 'Selected application data was permanently deleted without a backup. Launch gitjig for fresh active data.' + (p.scope === 'all' && p.format === 4 ? ' This historical reset did not include owned effects data; review a new all-data reset to include it.' : '') };
+    return {
+        scope: p.scope, disposition: 'delete' as const, backup: null, reset: true,
+        nextAction: 'Selected application data was permanently deleted without a backup. Launch gitjig for fresh active data.' + (p.scope === 'all' && p.format === 4
+            ? ' This historical reset did not include owned effects data; review a new all-data reset to include it.'
+            : '')
+    };
 }
 async function finish(home: string, p: Plan) {
     if (p.format === 1 || p.format === 2)
@@ -524,7 +558,9 @@ async function finishLegacy(home: string, p: LegacyPlan | CompactPlan) {
     await assertPrivateResetDirectory(backup);
     for (const [index, relative] of p.paths.entries()) {
         const source = path.join(home, relative), destination = path.join(backup, relative);
-        const original = p.format === 1 ? jsonSha256(p.inventory.filter(row => row.path === relative || row.path.startsWith(relative + path.sep))) : p.roots[index]!.sha256;
+        const original = p.format === 1
+            ? jsonSha256(p.inventory.filter(row => row.path === relative || row.path.startsWith(relative + path.sep)))
+            : p.roots[index]!.sha256;
         if (await exists(source)) {
             if (await exists(destination))
                 throw Error('Reset source and backup both exist; retained for inspection');
@@ -542,7 +578,10 @@ async function finishLegacy(home: string, p: LegacyPlan | CompactPlan) {
     await writeOwnedJson(path.join(backup, 'reset-receipt.json'), { ...p, complete: true });
     await fs.unlink(path.join(home, pendingName));
     await syncDirectory(home);
-    return { scope: p.scope, backup, reset: true, nextAction: 'Launch gitjig again to configure the fresh active data. Original data remains in the private backup.' };
+    return {
+        scope: p.scope, backup, reset: true,
+        nextAction: 'Launch gitjig again to configure the fresh active data. Original data remains in the private backup.'
+    };
 }
 export async function applyApplicationReset(home: string, scope: ResetScope, expectedFingerprint: string, disposition: ResetDisposition = 'backup') {
     return withResetOwner(home, async () => {
@@ -550,15 +589,18 @@ export async function applyApplicationReset(home: string, scope: ResetScope, exp
         if (p.fingerprint !== expectedFingerprint)
             throw Error('Reset preview changed; review a new preview before confirming');
         if (!p.paths.length)
-            return { scope, disposition, backup: null, reset: false as const, reason: 'nothing-to-reset' as const,
-                nextAction: 'Launch gitjig to continue.' };
+            return {
+                scope, disposition, backup: null, reset: false as const, reason: 'nothing-to-reset' as const,
+                nextAction: 'Launch gitjig to continue.'
+            };
         const backup = randomUUID();
         const backups = path.join(home, disposition === 'delete' ? 'reset-deletions' : 'reset-backups');
         if (!await exists(backups))
             await fs.mkdir(backups, { mode: 0o700 });
         await assertPrivateResetDirectory(backups);
         await fs.mkdir(path.join(backups, backup), { mode: 0o700 });
-        const pending = rootPlan(home, scope, p.paths, p.roots, p.anchors, p.fingerprint, backup, disposition, await resetRootIdentity(path.join(backups, backup)));
+        const pending = rootPlan(home, scope, p.paths, p.roots, p.anchors, p.fingerprint, backup, disposition,
+            await resetRootIdentity(path.join(backups, backup)));
         assertManifestFits(pending);
         await syncDirectory(backups);
         await syncDirectory(home);

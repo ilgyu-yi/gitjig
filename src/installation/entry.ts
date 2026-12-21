@@ -3,7 +3,8 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 try {
     const payload = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..'), home = path.resolve(payload, '../..');
-    if (!/^[a-f0-9]{64}$/.test(path.basename(payload)) || path.dirname(payload) !== path.join(home, 'versions') || process.execPath !== path.join(home, 'bootstrap/node') || process.version !== 'v24.22.0')
+    if (!/^[a-f0-9]{64}$/.test(path.basename(payload)) || path.dirname(payload) !== path.join(home, 'versions') ||
+        process.execPath !== path.join(home, 'bootstrap/node') || process.version !== 'v24.22.0')
         throw Error('Use the owned installed launcher and runtime');
     if (process.env.NODE_OPTIONS || process.env.NODE_PATH || process.env.PI_PACKAGE_DIR || process.env.TMPDIR !== path.join(home, 'artifacts'))
         throw Error('Installed startup environment differs; use the owned launcher');
@@ -25,6 +26,9 @@ try {
     await import(pathToFileURL(cli).href);
 }
 catch (e) {
-    console.error(JSON.stringify({ error: 'INSTALLATION_ENTRY_UNAVAILABLE', message: (e as Error).message, recovery: 'Use this installation\'s owned launcher; retained state has not been opened by the entry' }));
+    console.error(JSON.stringify({
+        error: 'INSTALLATION_ENTRY_UNAVAILABLE', message: (e as Error).message,
+        recovery: 'Use this installation\'s owned launcher; retained state has not been opened by the entry'
+    }));
     process.exitCode = 2;
 }

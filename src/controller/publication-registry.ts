@@ -19,30 +19,45 @@ export function retainedPublication(store: Store, id: string, inspect: (id: stri
     const row = store.one(prefix + ' SELECT * FROM catalogue WHERE id=? AND ' + scope, id);
     if (!row)
         throw Error('Original publication or unavailable-family operation not found');
-    const unavailable = { state: 'UNAVAILABLE' as const, operationId: row.id as string, workId: row.work as string, targetId: row.target as string, reason: 'Retained publication identity, bounded evidence or operation family unavailable; original records were kept' };
+    const unavailable = {
+        state: 'UNAVAILABLE' as const, operationId: row.id as string, workId: row.work as string, targetId: row.target as string,
+        reason: 'Retained publication identity, bounded evidence or operation family unavailable; original records were kept'
+    };
     try {
-        const data = json(row.data), targetRow = store.one('SELECT id,project,CASE WHEN length(CAST(data AS BLOB))<=131072 THEN data ELSE NULL END AS data FROM effect_targets WHERE id=?', row.target), target = json(targetRow?.data);
-        const grantRow = store.one('SELECT id,root,target,CASE WHEN length(CAST(data AS BLOB))<=65536 THEN data ELSE NULL END AS data FROM effect_delegations WHERE id=?', row.grant_id), grant = json(grantRow?.data);
+        const data = json(row.data),
+            targetRow = store.one('SELECT id,project,CASE WHEN length(CAST(data AS BLOB))<=131072 THEN data ELSE NULL END AS data FROM effect_targets WHERE id=?',
+                row.target),
+            target = json(targetRow?.data);
+        const grantRow = store.one('SELECT id,root,target,CASE WHEN length(CAST(data AS BLOB))<=65536 THEN data ELSE NULL END AS data FROM effect_delegations WHERE id=?',
+            row.grant_id),
+            grant = json(grantRow?.data);
         const work = store.one('SELECT id,project,source FROM works WHERE id=?', row.work);
-        if (data.kind !== 'publication' || target.kind !== 'github-publication' || grant.kind !== 'publication' || grantRow.target !== row.target || !work || !store.one('SELECT id FROM sources WHERE id=?', work.source) ||
-            !sameJson(data.target, target.target) || data.visibility !== target.visibility || !['public', 'private'].includes(target.visibility) || !['PREPARED', 'RESERVED', 'INVOKING', 'CONFIRMED', 'REFUSED', 'UNKNOWN'].includes(row.phase))
+        if (data.kind !== 'publication' || target.kind !== 'github-publication' || grant.kind !== 'publication' || grantRow.target !== row.target ||
+            !work || !store.one('SELECT id FROM sources WHERE id=?', work.source) ||
+            !sameJson(data.target, target.target) || data.visibility !== target.visibility || !['public', 'private'].includes(target.visibility) ||
+            !['PREPARED', 'RESERVED', 'INVOKING', 'CONFIRMED', 'REFUSED', 'UNKNOWN'].includes(row.phase))
             throw Error('Contradictory original publication');
         validatePublicationTargetPolicy(target.target, target.carrierPolicy);
         const action = data.action?.kind === 'create-comment' ? 'create-comment:' + data.action.purpose : data.action?.kind;
-        if (!Array.isArray(grant.actions) || !grant.actions.includes(action) || !Array.isArray(grant.projectIds) || !grant.projectIds.includes(work.project ?? null))
+        if (!Array.isArray(grant.actions) || !grant.actions.includes(action) || !Array.isArray(grant.projectIds) ||
+            !grant.projectIds.includes(work.project ?? null))
             throw Error('Original grant correspondence unavailable');
         historicalGrantRoot(store, row.work, grantRow.root, grant.scope);
         const sealed = sealPublicationPayload({ operationId: row.id, target: data.target, action: data.action, carrierPolicy: data.carrierPolicy });
-        if (sealed.payloadHash !== data.payloadHash || typeof data.payloadBase64 !== 'string' || Buffer.from(data.payloadBase64, 'base64').toString('base64') !== data.payloadBase64 || !Buffer.from(data.payloadBase64, 'base64').equals(Buffer.from(sealed.payloadUtf8)))
+        if (sealed.payloadHash !== data.payloadHash || typeof data.payloadBase64 !== 'string' ||
+            Buffer.from(data.payloadBase64, 'base64').toString('base64') !== data.payloadBase64 ||
+            !Buffer.from(data.payloadBase64, 'base64').equals(Buffer.from(sealed.payloadUtf8)))
             throw Error('Original payload correspondence unavailable');
         // Bound every collection consumed by the original inspector before transferring/parsing rows.
         const collections = [
-            ['effect_receipts', 'operation=?', [row.id]], ['role_launches', 'work=?', [row.work]], ['finding_occurrences', 'work=?', [row.work]], ['obligations', 'work=? OR id IN (SELECT id FROM finding_occurrences WHERE work=?)', [row.work, row.work]],
+            ['effect_receipts', 'operation=?', [row.id]], ['role_launches', 'work=?', [row.work]], ['finding_occurrences', 'work=?', [row.work]],
+            ['obligations', 'work=? OR id IN (SELECT id FROM finding_occurrences WHERE work=?)', [row.work, row.work]],
             ['role_outputs', 'launch IN (SELECT id FROM role_launches WHERE work=?)', [row.work]],
             ['finding_dispositions', 'occurrence IN (SELECT id FROM finding_occurrences WHERE work=?)', [row.work]],
         ] as const;
         for (const [table, where, values] of collections) {
-            const size = store.one(`SELECT COUNT(*) AS count,COALESCE(SUM(length(CAST(data AS BLOB))),0) AS bytes,COALESCE(MAX(length(CAST(data AS BLOB))),0) AS largest FROM ${table} WHERE ${where}`, ...values);
+            const size = store.one(`SELECT COUNT(*) AS count,COALESCE(SUM(length(CAST(data AS BLOB))),0) AS bytes,COALESCE(MAX(length(CAST(data AS BLOB))),0) AS largest FROM ${table} WHERE ${where}`,
+                ...values);
             if (size.count > 256 || size.bytes > 2097152 || size.largest > 1048576)
                 throw Error('Bounded original inspection unavailable');
         }
@@ -50,7 +65,9 @@ export function retainedPublication(store: Store, id: string, inspect: (id: stri
             throw Error('Foreign finding obligation unavailable');
         // Reject cross-work references before the inspector follows IDs embedded in findings/obligations.
         for (const finding of store.all('SELECT output,data FROM finding_occurrences WHERE work=?', row.work)) {
-            const value = json(finding.data), output = store.one('SELECT launch FROM role_outputs WHERE id=?', finding.output), launch = output && store.one('SELECT work FROM role_launches WHERE id=?', output.launch);
+            const value = json(finding.data),
+                output = store.one('SELECT launch FROM role_outputs WHERE id=?', finding.output),
+                launch = output && store.one('SELECT work FROM role_launches WHERE id=?', output.launch);
             if (!launch || launch.work !== row.work || value.launchId !== output.launch)
                 throw Error('Finding provenance unavailable');
         }
@@ -60,10 +77,18 @@ export function retainedPublication(store: Store, id: string, inspect: (id: stri
                 throw Error('Obligation provenance unavailable');
         }
         const view = inspect(row.id);
-        if (view.operationId !== row.id || view.workId !== row.work || view.targetId !== row.target || view.phase !== row.phase || view.payloadHash !== data.payloadHash || typeof view.nextAction !== 'string' || view.nextAction.length > 4096)
+        if (view.operationId !== row.id || view.workId !== row.work || view.targetId !== row.target || view.phase !== row.phase ||
+            view.payloadHash !== data.payloadHash || typeof view.nextAction !== 'string' || view.nextAction.length > 4096)
             throw Error('Inspection correspondence unavailable');
-        return { entry: { state: 'RETAINED' as const, operationId: row.id as string, workId: row.work as string, targetId: row.target as string, projectId: (work.project ?? null) as string | null, target: target.target as import('../platform/github-publication.js').PublicationTarget,
-                recordedPhase: view.phase, action: view.action, purpose: view.purpose, payloadHash: view.payloadHash, transportOutcome: view.transportOutcome, observedOutcome: view.observedOutcome, nextAction: view.nextAction }, view };
+        return {
+            entry: {
+                state: 'RETAINED' as const, operationId: row.id as string, workId: row.work as string, targetId: row.target as string,
+                projectId: (work.project ?? null) as string | null,
+                target: target.target as import('../platform/github-publication.js').PublicationTarget,
+                recordedPhase: view.phase, action: view.action, purpose: view.purpose, payloadHash: view.payloadHash,
+                transportOutcome: view.transportOutcome, observedOutcome: view.observedOutcome, nextAction: view.nextAction
+            }, view
+        };
     }
     catch {
         return { entry: unavailable, view: undefined };
@@ -86,5 +111,9 @@ export function listRetainedPublications(store: Store, options: {
         position = cursor.position;
     }
     const rows = store.all(prefix + ' SELECT id FROM catalogue WHERE ' + scope + ' AND position<? ORDER BY position DESC LIMIT ?', position, limit + 1);
-    return { scope: 'Retained GitHub publications and unavailable-family records; no recovery, current authority or dispatch', operations: rows.slice(0, limit).map(row => retainedPublication(store, row.id, inspect).entry), nextCursor: rows.length > limit ? rows[limit - 1]!.id as string : null };
+    return {
+        scope: 'Retained GitHub publications and unavailable-family records; no recovery, current authority or dispatch',
+        operations: rows.slice(0, limit).map(row => retainedPublication(store, row.id, inspect).entry),
+        nextCursor: rows.length > limit ? rows[limit - 1]!.id as string : null
+    };
 }

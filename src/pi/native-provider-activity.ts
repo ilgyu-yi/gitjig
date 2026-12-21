@@ -9,9 +9,13 @@ const finite = (value: unknown, max: number): value is number => typeof value ==
 export function captureNativeProviderActivity(value: unknown): NativeProviderActivity | undefined {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return;
     const activity = value as Record<string, unknown>;
-    if (activity.kind === 'retry' && integer(activity.attempt, 1000000) && integer(activity.maxAttempts, 1000000) && activity.attempt <= activity.maxAttempts && finite(activity.delayMs, 604800000)) {
+    if (activity.kind === 'retry' && integer(activity.attempt, 1000000) && integer(activity.maxAttempts, 1000000) &&
+        activity.attempt <= activity.maxAttempts && finite(activity.delayMs, 604800000)) {
         const status = integer(activity.status, 599) && activity.status >= 100 ? activity.status : undefined;
-        return { kind: 'retry', attempt: activity.attempt, maxAttempts: activity.maxAttempts, delayMs: activity.delayMs, ...(status === undefined ? {} : { status }) };
+        return {
+            kind: 'retry', attempt: activity.attempt, maxAttempts: activity.maxAttempts, delayMs: activity.delayMs,
+            ...(status === undefined ? {} : { status })
+        };
     }
     if (activity.kind === 'rate-limit') return { kind: 'rate-limit', ...(finite(activity.resetsAt, 8640000000000) ? { resetsAt: activity.resetsAt } : {}) };
 }
@@ -22,7 +26,10 @@ export function nativeProviderActivity(value: unknown): NativeProviderActivity |
     const event = value as Record<string, unknown>;
     if (event.parent_tool_use_id != null) return;
     if (event.type === 'system' && event.subtype === 'api_retry') {
-        return captureNativeProviderActivity({ kind: 'retry', attempt: event.attempt, maxAttempts: event.max_retries, delayMs: event.retry_delay_ms, status: event.error_status });
+        return captureNativeProviderActivity({
+            kind: 'retry', attempt: event.attempt, maxAttempts: event.max_retries, delayMs: event.retry_delay_ms,
+            status: event.error_status
+        });
     }
     if (event.type === 'rate_limit_event') {
         const info = event.rate_limit_info;
@@ -71,7 +78,9 @@ export function createNativeProviderActivityReporter(observer: (activity: Native
                     const info = event.type === 'rate_limit_event' ? event.rate_limit_info as Record<string, unknown> | undefined : undefined;
                     const allowed = info?.status === 'allowed' || info?.status === 'allowed_warning';
                     const windows = ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet', 'seven_day_overage_included', 'overage'];
-                    const window = info?.rateLimitType === undefined ? 'unnamed' : typeof info?.rateLimitType === 'string' && windows.includes(info.rateLimitType) ? info.rateLimitType : 'unknown';
+                    const window = info?.rateLimitType === undefined
+                        ? 'unnamed'
+                        : typeof info?.rateLimitType === 'string' && windows.includes(info.rateLimitType) ? info.rateLimitType : 'unknown';
                     return () => {
                         if (closed || sealed) return;
                         if (init) {

@@ -13,8 +13,10 @@ class ObservationCancelled extends Error {
 }
 function cancellation(kind: NativeObservationOptions['kind'], signal: AbortSignal): Error {
     const reason = signal.reason;
-    return reason instanceof Error && !(reason instanceof DOMException && reason.name === 'AbortError' && reason.message === 'This operation was aborted') ? reason :
-        new ObservationCancelled(kind + ' observation cancelled', {cause:reason});
+    return reason instanceof Error && !(reason instanceof DOMException && reason.name === 'AbortError' && reason.message === 'This operation was aborted')
+        ? reason
+        :
+        new ObservationCancelled(kind + ' observation cancelled', { cause: reason });
 }
 export function isObservationCancellation(error: unknown, signal?: AbortSignal): boolean {
     return !!signal?.aborted && (error === signal.reason || error instanceof ObservationCancelled && error.cause === signal.reason);
@@ -23,7 +25,9 @@ export async function readNativeObservation(file: string, args: string[], option
     return (await readNativeObservationResult(file, args, options)).stdout;
 }
 export function readNativeObservationResult(file: string, args: string[], options: NativeObservationOptions): Promise<{ stdout: Buffer; exitCode: number }> {
-    const name = options.kind, cleanupCode = name === 'Git' ? 'LOCAL_GIT_CLEANUP_UNKNOWN' : name === 'Claude setup' ? 'CLAUDE_SETUP_CLEANUP_UNKNOWN' : 'RUNTIME_DISCOVERY_CLEANUP_UNKNOWN';
+    const name = options.kind, cleanupCode = name === 'Git'
+        ? 'LOCAL_GIT_CLEANUP_UNKNOWN'
+        : name === 'Claude setup' ? 'CLAUDE_SETUP_CLEANUP_UNKNOWN' : 'RUNTIME_DISCOVERY_CLEANUP_UNKNOWN';
     if (process.platform === 'win32')
         return Promise.reject(Error('Native Windows process-group ownership unavailable'));
     if (options.signal.aborted)
@@ -87,7 +91,8 @@ export function readNativeObservationResult(file: string, args: string[], option
                     child.stdout.destroy();
                     child.stderr.destroy();
                     child.unref();
-                    reject(new ControllerError(cleanupCode, 'Native ' + name + ' observation cleanup could not be confirmed', 'Inspect only the recorded native process group ' + (child.pid ?? 'not-started') + ' on this host before retrying. No complete observation, rollback or successful cleanup is claimed.'));
+                    reject(new ControllerError(cleanupCode, 'Native ' + name + ' observation cleanup could not be confirmed',
+                        'Inspect only the recorded native process group ' + (child.pid ?? 'not-started') + ' on this host before retrying. No complete observation, rollback or successful cleanup is claimed.'));
                 }, 2000);
             }
             finish();

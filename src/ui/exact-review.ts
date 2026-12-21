@@ -27,7 +27,8 @@ export function showExactReview(host: ReviewPageHost, title: string, value: unkn
 }
 
 /** A read-only inspection closes on Escape on any page. */
-export async function showExactInspection(host: ReviewPageHost, title: string, value: unknown, fresh: () => void, suffix: string, locale: UiLocale = 'en'): Promise<void> {
+export async function showExactInspection(host: ReviewPageHost, title: string, value: unknown, fresh: () => void, suffix: string,
+    locale: UiLocale = 'en'): Promise<void> {
     await showInspectionText(host, title, escapeJsonControls(JSON.stringify(value, null, 2)), fresh, suffix, locale);
 }
 
@@ -36,7 +37,8 @@ export async function showInspectionText(host: ReviewPageHost, title: string, te
     await showPages(host, title, text, fresh, suffix, locale, { next });
 }
 
-export function showReviewText(host: ReviewPageHost, title: string, text: string, fresh: () => void, suffix: string, locale: UiLocale, advance: Advance): Promise<boolean> {
+export function showReviewText(host: ReviewPageHost, title: string, text: string, fresh: () => void, suffix: string, locale: UiLocale,
+    advance: Advance): Promise<boolean> {
     return showPages(host, title, text, fresh, suffix, locale, advance);
 }
 

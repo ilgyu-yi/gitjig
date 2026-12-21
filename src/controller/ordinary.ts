@@ -1,5 +1,5 @@
 import { settleWithCapacity } from './capacity-settlement.js';
-import {operationalDefaults} from '../app/operational-limits.js';
+import { operationalDefaults } from '../app/operational-limits.js';
 import { matchesPublishedOwnerHandoff, readConfirmedOwnerHandoff, readPendingOwnerHandoff } from './merge-handoff.js';
 import { defaultRoleBounds } from '../workflow/execution-bounds.js';
 import { originalFailedWaitOutcome } from './original-wait-outcome.js';
@@ -15,7 +15,10 @@ import { captureConversationOptions, captureConversationMode, captureOrdinaryRol
 import { conversationModelChoice } from './model-choice.js';
 import { prepareCapturedInput, assertCapturedInputRun } from './input-context.js';
 import { observeCapturedInputPresentation, observeHostInputPresentation } from './captured-input-presentation.js';
-import { inspectConversationResult, nativeBridgeProfileMismatch, ordinaryResponseTimeoutFailure, publishConversationResult, type AnswerObservation, type CoordinatorReportObservation } from './conversation-results.js';
+import {
+    inspectConversationResult, nativeBridgeProfileMismatch, ordinaryResponseTimeoutFailure, publishConversationResult, type AnswerObservation,
+    type CoordinatorReportObservation
+} from './conversation-results.js';
 import { captureCoordinatorReport, collectCoordinatorReport, coordinatorReportCurrent, type CoordinatorReportDraft } from './coordinator-report.js';
 import { projectProtection, scopeProtection } from './protection.js';
 import { coordination, type Delegation } from './coordination.js';
@@ -25,7 +28,10 @@ import type { Store } from './store.js';
 import type { Interactions } from './interaction.js';
 import type { Capacity } from './capacity.js';
 import { InterruptedInputBindingChanged, type ControllerOptions } from './types.js';
-import type { RunConversationOptions, ResolvedConversationOptions, ConversationModelRequest, ConversationModelMode, ConversationTurnResult, LiveConversationTurnResult, NativeIdentity } from './interaction-types.js';
+import type {
+    RunConversationOptions, ResolvedConversationOptions, ConversationModelRequest, ConversationModelMode, ConversationTurnResult,
+    LiveConversationTurnResult, NativeIdentity
+} from './interaction-types.js';
 import type { PiSession } from '../pi/session.js';
 import type { PiProjectOperations } from '../pi/operations.js';
 import { privateDirectory } from './ownership.js';
@@ -124,8 +130,11 @@ export class Ordinary {
         }
         if (this.h.goals.isPendingReview(cid))
             return { projectIds: project ? [project] : [], maxAssignments: 0, rootWorkId: wid };
-        const config = this.h.options.interactionDelegation, maxAssignments = config?.maxAssignments ?? 8, projectIds = [...(config?.projectIds ?? (project ? [project] : []))];
-        if (!Number.isSafeInteger(maxAssignments) || maxAssignments < 1 || maxAssignments > 100 || projectIds.some(id => !this.h.store.one('SELECT id FROM projects WHERE id=?', id)))
+        const config = this.h.options.interactionDelegation,
+            maxAssignments = config?.maxAssignments ?? 8,
+            projectIds = [...(config?.projectIds ?? (project ? [project] : []))];
+        if (!Number.isSafeInteger(maxAssignments) || maxAssignments < 1 || maxAssignments > 100 ||
+            projectIds.some(id => !this.h.store.one('SELECT id FROM projects WHERE id=?', id)))
             throw new Error('Invalid explicit conversation delegation');
         return { projectIds, maxAssignments, rootWorkId: wid };
     }
@@ -164,8 +173,10 @@ export class Ordinary {
             throw new Error('No queued owner input');
         if (input.generation !== view.generation)
             throw new Error('Queued input generation needs explicit reconciliation');
-        const bounds = {maxProviderRequests:this.h.options.maxProviderRequests ?? defaultRoleBounds.maxProviderRequests,
-            maxReadBytes:operationalDefaults.readBytes};
+        const bounds = {
+            maxProviderRequests: this.h.options.maxProviderRequests ?? defaultRoleBounds.maxProviderRequests,
+            maxReadBytes: operationalDefaults.readBytes
+        };
         this.running.add(cid);
         if (options.modelMode.kind === 'explicit')
             this.models.set(cid, options.model);
@@ -201,7 +212,8 @@ export class Ordinary {
                 if (!retry && view.projectId && !runtimeProfile)
                     throw new Error('Explicit runtime profile required for project conversation');
                 const currentInput = this.h.store.one('SELECT * FROM conversation_inputs WHERE id=?', input.id);
-                if (this.h.interactions.inspect(cid).generation !== view.generation || currentInput?.state !== inputState || currentInput.generation !== view.generation ||
+                if (this.h.interactions.inspect(cid).generation !== view.generation || currentInput?.state !== inputState ||
+                    currentInput.generation !== view.generation ||
                     currentInput.source !== input.source || currentInput.text !== input.text || currentInput.data !== input.data)
                     throw new Error('Selected conversation input changed before admission');
                 if (retry) {
@@ -213,11 +225,16 @@ export class Ordinary {
                     if (changed)
                         throw new InterruptedInputBindingChanged(changed, retry.inputId, retry.workId, retry.receipt.runId);
                 }
-                if (options.manual && (this.h.interactions.inspect(cid).directionRevision !== view.directionRevision || input.mode !== 'manual' || !sameJson(JSON.parse(input.data).manual, options.manual) || this.h.store.one("SELECT id FROM conversation_inputs WHERE conversation=? AND id<>? AND state IN ('QUEUED','NATIVE_PENDING','INITIAL_RESERVED','RECONCILIATION_REQUIRED')", cid, input.id)))
+                if (options.manual && (this.h.interactions.inspect(cid).directionRevision !== view.directionRevision || input.mode !== 'manual' ||
+                    !sameJson(JSON.parse(input.data).manual, options.manual) ||
+                    this.h.store.one("SELECT id FROM conversation_inputs WHERE conversation=? AND id<>? AND state IN ('QUEUED','NATIVE_PENDING','INITIAL_RESERVED','RECONCILIATION_REQUIRED')",
+                        cid, input.id)))
                     throw new Error('Pending input changed before manual history admission');
                 const runId = randomUUID();
                 options.supersedeWait?.(input.id, runId);
-                const prior = view.workId ? this.h.store.one('SELECT * FROM works WHERE id=?', view.workId) : null, incomingAssignment = JSON.parse(input.data).assignment ?? null;
+                const prior = view.workId
+                    ? this.h.store.one('SELECT * FROM works WHERE id=?', view.workId)
+                    : null, incomingAssignment = JSON.parse(input.data).assignment ?? null;
                 if (incomingAssignment && this.h.store.one('SELECT state FROM conversation_assignments WHERE id=?', incomingAssignment)?.state === 'CANCELLED')
                     throw new Error('Assigned task cancelled before ordinary admission');
                 if (incomingAssignment) {
@@ -228,7 +245,10 @@ export class Ordinary {
                     if (binding.applicationConversation && (options.modelMode.kind !== 'application' || options.modelMode.choiceRevision !== binding.applicationConversation.choiceRevision) || binding.model && options.modelMode.kind !== 'explicit')
                         throw Error('APPLICATION_MODEL_UNAVAILABLE: assignment operation lost its model binding');
                 }
-                let work = prior && prior.project === view.projectId && JSON.parse(prior.data).kind === 'ordinary-conversation' && (!incomingAssignment || JSON.parse(prior.data).assignmentId === incomingAssignment) ? prior : null;
+                let work = prior && prior.project === view.projectId && JSON.parse(prior.data).kind === 'ordinary-conversation' &&
+                    (!incomingAssignment || JSON.parse(prior.data).assignmentId === incomingAssignment)
+                    ? prior
+                    : null;
                 const previousRoleBinding = work ? subjectRoleModel(this.h.store, work.id).ordinary : undefined;
                 if (work && (work.state === 'CANCELLED' || workCleanupUnconfirmed(this.h.store, work)))
                     throw new Error('Explicit retained work recovery required');
@@ -236,14 +256,24 @@ export class Ordinary {
                     const wid = randomUUID();
                     const context = admitContextWork(this.h.store, cid, wid, this.delegation(cid, wid, view.projectId, incomingAssignment));
                     const origin = JSON.parse(this.h.store.one('SELECT origin FROM sources WHERE id=?', input.source).origin);
-                    const ownerRoot = !prior && !incomingAssignment && context.lineage === wid && !Object.hasOwn(context.metadata, 'contextContinuation') && !this.h.goals.isPendingReview(cid) && origin.kind === 'owner-conversation-input' && origin.uid === process.getuid?.();
+                    const ownerRoot = !prior && !incomingAssignment && context.lineage === wid &&
+                        !Object.hasOwn(context.metadata, 'contextContinuation') && !this.h.goals.isPendingReview(cid) &&
+                        origin.kind === 'owner-conversation-input' && origin.uid === process.getuid?.();
                     const ownerProfile = ownerRoot ? (this.h.goals.ownerRootProfileForInput(input.id) ?? this.h.ownerRootProfile()) : null;
-                    this.h.store.run('INSERT INTO works VALUES(?,?,?,?,?,?,?,?,?,?)', wid, view.projectId, input.source, prior?.id ?? null, context.lineage, 'ACTIVE', 1, 1, null, JSON.stringify({ kind: 'ordinary-conversation', conversationModelMode: options.modelMode, conversation: cid, raw: input.text, scopeTransition: JSON.parse(this.h.store.one('SELECT data FROM conversation_state WHERE conversation=?', cid).data).scopeTransition ?? null, assignmentId: incomingAssignment, delegation: context.delegation, ...context.metadata, ...(ownerRoot ? { ownerRootActivation: pendingOwnerRoot(ownerProfile!) } : {}) }));
+                    this.h.store.run('INSERT INTO works VALUES(?,?,?,?,?,?,?,?,?,?)', wid, view.projectId, input.source, prior?.id ?? null,
+                        context.lineage, 'ACTIVE', 1, 1, null,
+                        JSON.stringify({
+                            kind: 'ordinary-conversation', conversationModelMode: options.modelMode, conversation: cid, raw: input.text,
+                            scopeTransition: JSON.parse(this.h.store.one('SELECT data FROM conversation_state WHERE conversation=?', cid).data).scopeTransition ?? null,
+                            assignmentId: incomingAssignment, delegation: context.delegation, ...context.metadata,
+                            ...(ownerRoot ? { ownerRootActivation: pendingOwnerRoot(ownerProfile!) } : {})
+                        }));
                     if (context.initializeBudgets)
                         for (const kind of ['execution', 'resolution'])
                             this.h.store.run('INSERT INTO budgets VALUES(?,?,?,0,0)', context.lineage, kind,
                                 kind === 'execution' ? defaultConversationExecutionLimit() : defaultConversationResolutionLimit());
-                    this.h.store.run('INSERT INTO requirements VALUES(?,?,?,?)', wid, 1, input.text, JSON.stringify({ status: 'unconfirmed', english: 'Ordinary dialogue; no implementation or external-action authority.' }));
+                    this.h.store.run('INSERT INTO requirements VALUES(?,?,?,?)', wid, 1, input.text,
+                        JSON.stringify({ status: 'unconfirmed', english: 'Ordinary dialogue; no implementation or external-action authority.' }));
                     // Activate before reserving a run, within this admission transaction.
                     // A fault rolls back the root, grants, sources and budgets together.
                     if (ownerRoot)
@@ -252,12 +282,18 @@ export class Ordinary {
                 }
                 else {
                     const context = admitContextWork(this.h.store, cid, work.id, this.delegation(cid, work.id, view.projectId, incomingAssignment), work);
-                    this.h.store.run('UPDATE works SET data=? WHERE id=?', JSON.stringify({ ...JSON.parse(work.data), ...context.metadata, delegation: context.delegation, conversationModelMode: options.modelMode }), work.id);
+                    this.h.store.run('UPDATE works SET data=? WHERE id=?',
+                        JSON.stringify({
+                            ...JSON.parse(work.data), ...context.metadata, delegation: context.delegation,
+                            conversationModelMode: options.modelMode
+                        }),
+                        work.id);
                     this.h.store.run('UPDATE works SET state=?,generation=generation+1 WHERE id=?', 'ACTIVE', work.id);
                     work = this.h.store.one('SELECT * FROM works WHERE id=?', work.id);
                     if (!retry) {
                         const version = this.h.store.one('SELECT MAX(version) AS n FROM requirements WHERE work=?', work.id).n + 1;
-                        this.h.store.run('INSERT INTO requirements VALUES(?,?,?,?)', work.id, version, input.text, JSON.stringify({ status: 'unconfirmed', sourceId: input.source }));
+                        this.h.store.run('INSERT INTO requirements VALUES(?,?,?,?)', work.id, version, input.text,
+                            JSON.stringify({ status: 'unconfirmed', sourceId: input.source }));
                     }
                 }
                 const mergeDiagnosticReceipt = assertMergeDiagnosticAdmission(this.h.store, cid, input.id, runId);
@@ -269,13 +305,21 @@ export class Ordinary {
                 let roleMode: OrdinaryRoleBinding['mode'];
                 if (options.modelMode.kind === 'application') {
                     const choice = conversationModelChoice(this.h.store, cid);
-                    if (choice.kind !== 'managed' || choice.revision !== options.modelMode.choiceRevision || options.model.provider !== choice.provider || options.model.modelId !== choice.modelId)
+                    if (choice.kind !== 'managed' || choice.revision !== options.modelMode.choiceRevision ||
+                        options.model.provider !== choice.provider || options.model.modelId !== choice.modelId)
                         throw Error('APPLICATION_MODEL_UNAVAILABLE: ordinary admitted choice differs from selected source');
                     if (this.h.assertApplicationSource)
                         this.h.assertApplicationSource(options.model, choice);
                     else if (options.model.managed?.home !== this.h.options.installationHome || options.model.managed.thinkingLevel !== choice.thinkingLevel)
                         throw Error('APPLICATION_MODEL_UNAVAILABLE: ordinary admitted choice differs from selected source');
-                    roleMode = { kind: 'application', baseline: { version: 1, revision, choice: { kind: 'managed', provider: choice.provider, modelId: choice.modelId, thinkingLevel: choice.thinkingLevel }, source: { kind: 'conversation', conversationId: cid, choiceRevision: choice.revision } } };
+                    roleMode = {
+                        kind: 'application',
+                        baseline: {
+                            version: 1, revision,
+                            choice: { kind: 'managed', provider: choice.provider, modelId: choice.modelId, thinkingLevel: choice.thinkingLevel },
+                            source: { kind: 'conversation', conversationId: cid, choiceRevision: choice.revision }
+                        }
+                    };
                 }
                 else
                     roleMode = { kind: 'explicit', provider: options.modelMode.provider, modelId: options.modelMode.modelId };
@@ -287,15 +331,32 @@ export class Ordinary {
                     throw new Error('Retained conversation allowance exhausted; extend same W explicitly');
                 this.h.store.run('UPDATE budgets SET reserved=reserved+1 WHERE lineage=? AND kind=?', work.lineage, 'execution');
                 const staging = path.join(this.h.options.installationHome, 'inputs', runId), generation = view.generation + 1;
-                this.h.store.run('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)', runId, work.id, work.epoch, work.generation, 'CREATED', staging, 'reserved', JSON.stringify({ kind: 'ordinary-conversation', conversationModelMode: options.modelMode, ordinaryRoleBinding, modelIdentity, projectProtection: protection, runtimeProfile, raw: input.text, inputContext: JSON.parse(input.data).context ?? null, ...(options.manual ? { manualAction: options.manual } : {}), ...(retry ? { interruptedInputRetry: retry.receipt } : {}), conversation: cid, createdAt: Date.now(), initialInputId: input.id }));
+                this.h.store.run('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)', runId, work.id, work.epoch, work.generation, 'CREATED', staging,
+                    'reserved',
+                    JSON.stringify({
+                        kind: 'ordinary-conversation', conversationModelMode: options.modelMode, ordinaryRoleBinding, modelIdentity,
+                        projectProtection: protection, runtimeProfile, raw: input.text, inputContext: JSON.parse(input.data).context ?? null,
+                        ...(options.manual ? { manualAction: options.manual } : {}), ...(retry ? { interruptedInputRetry: retry.receipt } : {}),
+                        conversation: cid, createdAt: Date.now(), initialInputId: input.id
+                    }));
                 this.h.store.run('UPDATE conversations SET generation=?,state=? WHERE id=?', generation, 'QUEUED', cid);
-                this.h.store.run('UPDATE conversation_state SET work=?,resource=?,data=? WHERE conversation=?', work.id, 'QUEUED', JSON.stringify({ ...JSON.parse(this.h.store.one('SELECT data FROM conversation_state WHERE conversation=?', cid).data), runId, effectHold: true }), cid);
+                this.h.store.run('UPDATE conversation_state SET work=?,resource=?,data=? WHERE conversation=?', work.id, 'QUEUED',
+                    JSON.stringify({
+                        ...JSON.parse(this.h.store.one('SELECT data FROM conversation_state WHERE conversation=?', cid).data), runId,
+                        effectHold: true
+                    }),
+                    cid);
                 this.h.store.run('UPDATE conversation_inputs SET work=?,generation=?,state=? WHERE id=?', work.id, generation, 'INITIAL_RESERVED', input.id);
                 // All inputs already admitted to this same old generation follow
                 // this one authorized run transition. Submission provenance stays unchanged.
-                this.h.store.run("UPDATE conversation_inputs SET generation=? WHERE conversation=? AND generation=? AND state='QUEUED'", generation, cid, view.generation);
-                this.h.store.run("UPDATE conversation_directions SET data=json_set(data,'$.affectedWorkId',?,'$.affectedGeneration',?,'$.affectedRunId',?,'$.affectedAssignmentId',?) WHERE conversation=? AND json_extract(data,'$.inputId')=? AND json_extract(data,'$.affectedWorkId') IS NULL", work.id, generation, runId, incomingAssignment, cid, input.id);
-                const identity = { conversationId: cid, workId: work.id, runId, launchId: null, generation, directionRevision: view.directionRevision, initialInputId: input.id } satisfies NativeIdentity;
+                this.h.store.run("UPDATE conversation_inputs SET generation=? WHERE conversation=? AND generation=? AND state='QUEUED'", generation,
+                    cid, view.generation);
+                this.h.store.run("UPDATE conversation_directions SET data=json_set(data,'$.affectedWorkId',?,'$.affectedGeneration',?,'$.affectedRunId',?,'$.affectedAssignmentId',?) WHERE conversation=? AND json_extract(data,'$.inputId')=? AND json_extract(data,'$.affectedWorkId') IS NULL",
+                    work.id, generation, runId, incomingAssignment, cid, input.id);
+                const identity = {
+                    conversationId: cid, workId: work.id, runId, launchId: null, generation,
+                    directionRevision: view.directionRevision, initialInputId: input.id
+                } satisfies NativeIdentity;
                 this.h.goals.admit(identity, options.model);
                 // Registration is the admission's last step, so a busy refusal rolls the admission back.
                 this.h.register(work.id, handle);
@@ -371,25 +432,36 @@ export class Ordinary {
                 const current = JSON.parse(assignment.data), reentry = current.reentries?.at(-1);
                 delete current.launchResultUnavailable;
                 this.h.store.run('UPDATE conversation_assignments SET state=?,work=?,data=? WHERE id=?', delivered ? 'COMPLETE' : 'UNAVAILABLE', result.workId,
-                    JSON.stringify({ ...current, result: published, resultId: id, ...(reentry ? {publishedForInputId: reentry.inputId} : {}) }), assignment.id);
+                    JSON.stringify({ ...current, result: published, resultId: id, ...(reentry ? { publishedForInputId: reentry.inputId } : {}) }),
+                    assignment.id);
                 if (delivered)
                     this.h.store.run('UPDATE conversation_dependencies SET state=? WHERE assignment=?', 'RESOLVED', assignment.id);
             }
         });
     }
-    private publishResult(cid: string, assignmentId: string | null, result: unknown) { return publishConversationResult(this.h.store, cid, assignmentId, result); }
+    private publishResult(cid: string, assignmentId: string | null, result: unknown) {
+        return publishConversationResult(this.h.store, cid, assignmentId, result);
+    }
     private pendingResumes = new Set<string>();
     private waitFingerprint(cid: string): string {
-        const row = this.h.store.one('SELECT work,resource,data,direction FROM conversation_state WHERE conversation=?', cid), view = this.h.interactions.inspect(cid);
+        const row = this.h.store.one('SELECT work,resource,data,direction FROM conversation_state WHERE conversation=?', cid),
+            view = this.h.interactions.inspect(cid);
         const data = JSON.parse(row.data);
         delete data.continuationError;
         delete data.continuationFailure;
         const work = row.work ? this.h.store.one('SELECT state,epoch,generation FROM works WHERE id=?', row.work) : null;
-        const results = Array.isArray(data.waitHandles) ? data.waitHandles.map((id: string) => { const a = this.h.store.one('SELECT * FROM conversation_assignments WHERE id=?', id); return [a, a ? this.h.store.one("SELECT id FROM conversation_results WHERE conversation=? AND json_extract(data,'$.assignmentId')=? ORDER BY rowid DESC LIMIT 1", a.target, id) : null]; }) : null;
-        const inputs = this.h.store.all("SELECT id,state FROM conversation_inputs WHERE conversation=? AND state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING','RECONCILIATION_REQUIRED') ORDER BY rowid", cid);
+        const results = Array.isArray(data.waitHandles) ? data.waitHandles.map((id: string) => {
+            const a = this.h.store.one('SELECT * FROM conversation_assignments WHERE id=?', id);
+            return [a, a
+                ? this.h.store.one("SELECT id FROM conversation_results WHERE conversation=? AND json_extract(data,'$.assignmentId')=? ORDER BY rowid DESC LIMIT 1",
+                    a.target, id)
+                : null];
+        }) : null;
+        const inputs = this.h.store.all("SELECT id,state FROM conversation_inputs WHERE conversation=? AND state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING','RECONCILIATION_REQUIRED') ORDER BY rowid",
+            cid);
         return JSON.stringify([row.work, row.resource, row.direction, data, view.generation, view.historyRef, view.nativeSessionId, work, results, inputs]);
     }
-    private resumeDependents(explicit?: {conversationId: string; request: RunConversationOptions; validate: () => void}) {
+    private resumeDependents(explicit?: { conversationId: string; request: RunConversationOptions; validate: () => void }) {
         if (this.quiesced)
             return;
         try {
@@ -417,7 +489,8 @@ export class Ordinary {
             const work = this.h.store.one('SELECT id,data,state FROM works WHERE id=?', row.work);
             if (work && workCleanupUnconfirmed(this.h.store, work))
                 continue;
-            if (this.h.store.one("SELECT id FROM conversation_inputs WHERE conversation=? AND state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING','RECONCILIATION_REQUIRED')", row.conversation))
+            if (this.h.store.one("SELECT id FROM conversation_inputs WHERE conversation=? AND state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING','RECONCILIATION_REQUIRED')",
+                row.conversation))
                 continue;
             const results = handles.map((id: string) => this.h.store.one('SELECT * FROM conversation_assignments WHERE id=?', id));
             if (results.some((r: any) => !r || r.state !== 'COMPLETE' && originalFailedWaitOutcome(this.h.store, row.conversation, r.id).state !== 'deliverable'))
@@ -440,8 +513,10 @@ export class Ordinary {
                     const state = JSON.parse(current.data);
                     const changed = !sameJson(state.continuationFailure, failure);
                     if (changed || state.continuationError !== message) {
-                        this.h.store.run('UPDATE conversation_state SET data=? WHERE conversation=?', JSON.stringify({ ...state,
-                            continuationError: message, continuationFailure: failure }), cid);
+                        this.h.store.run('UPDATE conversation_state SET data=? WHERE conversation=?', JSON.stringify({
+                            ...state,
+                            continuationError: message, continuationFailure: failure
+                        }), cid);
                         if (changed) this.h.interactions.assignmentChanged(cid);
                     }
                 }
@@ -475,7 +550,8 @@ export class Ordinary {
                 explicit?.validate();
                 return this.runInner(resolved);
             }).catch(() => {
-                diagnose('startup', 'APPLICATION_CONTINUATION_UNAVAILABLE: inspect the retained model, runtime, native history and pending inputs; authorization is preserved');
+                diagnose('startup',
+                    'APPLICATION_CONTINUATION_UNAVAILABLE: inspect the retained model, runtime, native history and pending inputs; authorization is preserved');
             }).finally(() => {
                 this.pendingResumes.delete(cid);
                 if (this.quiesced)
@@ -491,7 +567,7 @@ export class Ordinary {
     resumeAuthorized() { this.resumeDependents(); }
     /** Restore only a supplied recipe; original WAIT/model/source admission still owns authority. */
     prepareGoalContinuation(conversationId: string, request: ConversationModelRequest): (validateGoal: () => void) => void {
-        const captured = captureConversationOptions({conversationId, ...request});
+        const captured = captureConversationOptions({ conversationId, ...request });
         if (!captured.model || captured.applicationConversation || captured.model.runtime || captured.model.bridge && !captured.model.bridgeProfile)
             throw Error('EXPLICIT_MODEL_REQUIRED: use the original identifiable owned explicit profile');
         const state = this.h.store.one('SELECT work,resource,data FROM conversation_state WHERE conversation=?', conversationId);
@@ -499,7 +575,8 @@ export class Ordinary {
         const work = state?.work && this.h.store.one('SELECT data FROM works WHERE id=?', state.work);
         const mode = work && captureConversationMode(JSON.parse(work.data).conversationModelMode), expected = run && JSON.parse(run.data).modelIdentity;
         if (!state || state.resource !== 'WAITING' || !run || run.work !== state.work || mode?.kind !== 'explicit' ||
-            mode.provider !== captured.model.provider || mode.modelId !== captured.model.modelId || typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected))
+            mode.provider !== captured.model.provider || mode.modelId !== captured.model.modelId || typeof expected !== 'string' ||
+            !/^[a-f0-9]{64}$/.test(expected))
             throw Error('EXPLICIT_MODEL_REQUIRED: original WAIT profile identity unavailable or different');
         const validateRecipe = () => {
             this.h.assertOpen();
@@ -516,13 +593,13 @@ export class Ordinary {
         return validateGoal => {
             validateGoal(); validateRecipe();
             if (this.waitFingerprint(conversationId) !== token) throw Error('Original goal WAIT changed before resume');
-            this.resumeDependents({conversationId, request: captured, validate: () => {validateGoal(); validateRecipe();}});
+            this.resumeDependents({ conversationId, request: captured, validate: () => { validateGoal(); validateRecipe(); } });
         };
     }
     private async execute(options: ResolvedConversationOptions, a: any, input: any, historyRef: string | null, nativeId: string | null, handle: {
         abort: AbortController;
         scope?: ContainerScope;
-    }, bounds: {maxProviderRequests:number;maxReadBytes:number}, retry?: InterruptedInputRetry) {
+    }, bounds: { maxProviderRequests: number; maxReadBytes: number }, retry?: InterruptedInputRetry) {
         let answer: AnswerObservation | undefined;
         let coordinatorReport: CoordinatorReportObservation | undefined, reportDraft: CoordinatorReportDraft | undefined;
         const assigned = !!JSON.parse(a.work.data).assignmentId;
@@ -540,7 +617,14 @@ export class Ordinary {
         let initialPrepared: Awaited<ReturnType<typeof prepareCapturedInput>> | undefined;
         let reviewedText: string | undefined;
         let interruptedAtSettlement: boolean | undefined;
-        let scope: ContainerScope | undefined, lease: Awaited<ReturnType<Capacity['acquire']>> | undefined, cleanup = 'not-allocated', runtimeAttempted = false, pi: Awaited<ReturnType<typeof import('../pi/index.js')['createPiSession']>> | undefined, unsubscribe: (() => void) | undefined, status: ConversationTurnResult['status'] = 'unavailable', nativeResult: unknown;
+        let scope: ContainerScope | undefined,
+            lease: Awaited<ReturnType<Capacity['acquire']>> | undefined,
+            cleanup = 'not-allocated',
+            runtimeAttempted = false,
+            pi: Awaited<ReturnType<typeof import('../pi/index.js')['createPiSession']>> | undefined,
+            unsubscribe: (() => void) | undefined,
+            status: ConversationTurnResult['status'] = 'unavailable',
+            nativeResult: unknown;
         const beginSettlement = () => {
             interruptedAtSettlement ??= handle.abort.signal.aborted;
             this.h.interactions.lifecycle.settling(a.identity);
@@ -559,7 +643,10 @@ export class Ordinary {
         if (options.signal?.aborted)
             abort();
         try {
-            lease = await this.h.capacity.acquire({ workId: a.work.id, runId: a.runId, epoch: a.work.epoch, kind: 'conversation', signal: handle.abort.signal });
+            lease = await this.h.capacity.acquire({
+                workId: a.work.id, runId: a.runId, epoch: a.work.epoch, kind: 'conversation',
+                signal: handle.abort.signal
+            });
             this.h.entry(a.runId);
             let operations: PiProjectOperations;
             if (a.work.project) {
@@ -571,11 +658,16 @@ export class Ordinary {
                 if (retry && manifest.digest !== retry.captureDigest && !this.retainedCaptureMatches(retry.receipt.runId, retry.captureDigest, manifest))
                     throw Error('Project contents changed since the original request; continuation was held before model dispatch');
                 const protectedPaths = await scopeProtection(this.h.store, a.runId, a.staging);
-                scope = await createScope({ ...a.runtimeProfile!, workRoot: a.staging, stateRoot: path.join(this.h.options.installationHome, 'state/runtime'), workId: a.work.id, runId: a.runId, protectedPaths, readOnlyWork: true, signal: handle.abort.signal }, () => {
-                    this.h.entry(a.runId);
-                    this.h.patchRun(a.runId, 'RUNTIME_CREATING', {});
-                    runtimeAttempted = true;
-                });
+                scope = await createScope({
+                    ...a.runtimeProfile!, workRoot: a.staging,
+                    stateRoot: path.join(this.h.options.installationHome, 'state/runtime'), workId: a.work.id, runId: a.runId, protectedPaths,
+                    readOnlyWork: true, signal: handle.abort.signal
+                },
+                    () => {
+                        this.h.entry(a.runId);
+                        this.h.patchRun(a.runId, 'RUNTIME_CREATING', {});
+                        runtimeAttempted = true;
+                    });
                 handle.scope = scope;
                 if (scope.storageSignal) {
                     operationSignal = AbortSignal.any([handle.abort.signal, scope.storageSignal]);
@@ -592,11 +684,14 @@ export class Ordinary {
                 const deny = () => {
                     throw new Error('PROJECT_UNBOUND: select an explicit registered project; no host execution fallback');
                 };
-                operations = { workspaceRoot: cwd, validatePath: p => {
+                operations = {
+                    workspaceRoot: cwd, validatePath: p => {
                         if (path.resolve(p) !== cwd)
                             deny();
                         return cwd;
-                    }, exec: async () => deny(), readFile: async () => deny(), access: async () => deny(), writeFile: async () => deny(), mkdir: async () => deny() };
+                    }, exec: async () => deny(), readFile: async () => deny(), access: async () => deny(), writeFile: async () => deny(),
+                    mkdir: async () => deny()
+                };
                 cleanup = 'unbound';
                 this.h.patchRun(a.runId, 'RUNNING', { unbound: true });
             }
@@ -607,7 +702,10 @@ export class Ordinary {
                 this.h.activateEffects(a.work.id);
             const { initializePiHost, createPiSession } = await import('../pi/index.js');
             const { SessionManager } = await import('@earendil-works/pi-coding-agent');
-            const host = await initializePiHost({ stateRoot: path.join(this.h.options.installationHome, 'state'), artifactRoot: path.join(this.h.options.installationHome, 'artifacts') });
+            const host = await initializePiHost({
+                stateRoot: path.join(this.h.options.installationHome, 'state'),
+                artifactRoot: path.join(this.h.options.installationHome, 'artifacts')
+            });
             let sessionManager;
             if (historyRef) {
                 await this.h.interactions.history(a.identity.conversationId);
@@ -628,9 +726,18 @@ export class Ordinary {
                 reportDraft = captureCoordinatorReport(pi.sessionManager, value.text, toolCallId, direction);
                 return { recorded: true };
             };
-            const controls = goal?.strict ? undefined : { ...(assignedDialogue ? { report: recordCoordinatorReport } : {}), ...coordination({ installationHome: this.h.options.installationHome, store: this.h.store, interactions: this.h.interactions, identity: a.identity, modelMode: options.modelMode, entry: () => this.h.entry(a.runId), delegation: JSON.parse(a.work.data).delegation, busyWork: id => this.h.busyWork?.(id) ?? false, assignmentOwnerAction: (work, prospectiveHeldInput) => this.h.assignmentOwnerAction(work, prospectiveHeldInput), cancel: (id, reason, actor) => this.h.cancelAssignment(id, reason, actor), launch: (cid, assignmentId, operation) => {
+            const controls = goal?.strict ? undefined : {
+                ...(assignedDialogue ? { report: recordCoordinatorReport } : {}), ...coordination({
+                    installationHome: this.h.options.installationHome, store: this.h.store, interactions: this.h.interactions, identity: a.identity,
+                    modelMode: options.modelMode, entry: () => this.h.entry(a.runId), delegation: JSON.parse(a.work.data).delegation,
+                    busyWork: id => this.h.busyWork?.(id) ?? false,
+                    assignmentOwnerAction: (work, prospectiveHeldInput) => this.h.assignmentOwnerAction(work, prospectiveHeldInput),
+                    cancel: (id, reason, actor) => this.h.cancelAssignment(id, reason, actor), launch: (cid, assignmentId, operation) => {
                         const dispatchToken = operation === 'change' ? assignmentDispatchToken(this.h.store, assignmentId) : null;
-                        const ownsAssignment = () => { const row = this.h.store.one('SELECT state FROM conversation_assignments WHERE id=?', assignmentId); return row && ['QUEUED', 'RUNNING'].includes(row.state) && assignmentDispatchToken(this.h.store, assignmentId) === dispatchToken; };
+                        const ownsAssignment = () => {
+                            const row = this.h.store.one('SELECT state FROM conversation_assignments WHERE id=?', assignmentId);
+                            return row && ['QUEUED', 'RUNNING'].includes(row.state) && assignmentDispatchToken(this.h.store, assignmentId) === dispatchToken;
+                        };
                         pendingLaunches.push(() => {
                             if (this.quiesced)
                                 return;
@@ -639,62 +746,88 @@ export class Ordinary {
                                     throw Error('Original assignment dispatch ownership changed');
                                 validateContextAssignmentLaunch(this.h.store, assignmentId);
                                 const request = this.h.assignmentModelRequest(assignmentId, options.model, options.modelMode);
-                                return operation === 'change' ? this.h.launchChange(assignmentId, request) : this.run({ conversationId: cid, initialInputId: JSON.parse(this.h.store.one('SELECT data FROM conversation_assignments WHERE id=?', assignmentId).data).inputId, ...request });
+                                return operation === 'change'
+                                    ? this.h.launchChange(assignmentId, request)
+                                    : this.run({
+                                        conversationId: cid,
+                                        initialInputId: JSON.parse(this.h.store.one('SELECT data FROM conversation_assignments WHERE id=?', assignmentId).data).inputId,
+                                        ...request
+                                    });
                             });
                             this.own(task.then(async result => {
                                 if (operation !== 'change' || !ownsAssignment())
                                     return;
-                                const subject = this.h.store.one('SELECT id,project,source,epoch,generation,state FROM works WHERE id=?', (result as {workId: string}).workId);
+                                const subject = this.h.store.one('SELECT id,project,source,epoch,generation,state FROM works WHERE id=?',
+                                    (result as { workId: string }).workId);
                                 const originalChange = subject && this.h.store.one('SELECT * FROM change_state WHERE work=?', subject.id);
                                 const targetContext = () => {
-                                    const row = this.h.store.one('SELECT c.project,c.generation,s.work,s.direction,s.resource,s.archived,s.native_id,s.data FROM conversations c JOIN conversation_state s ON s.conversation=c.id WHERE c.id=?', cid);
+                                    const row = this.h.store.one('SELECT c.project,c.generation,s.work,s.direction,s.resource,s.archived,s.native_id,s.data FROM conversations c JOIN conversation_state s ON s.conversation=c.id WHERE c.id=?',
+                                        cid);
                                     if (!row) return null;
                                     const data = JSON.parse(row.data);
-                                    return {project: row.project, generation: row.generation, work: row.work, direction: row.direction,
+                                    return {
+                                        project: row.project, generation: row.generation, work: row.work, direction: row.direction,
                                         resource: row.resource, archived: row.archived, nativeId: row.native_id,
                                         effectHold: data.effectHold ?? false, deleted: data.lifecycle?.deleted ?? false,
                                         contextOrigin: data.contextOrigin ?? null, contextFamilyRoot: data.contextFamilyRoot ?? null,
-                                        nativeInputRecovery: data.nativeInputRecovery ?? null};
+                                        nativeInputRecovery: data.nativeInputRecovery ?? null
+                                    };
                                 };
                                 const originalTarget = JSON.stringify(targetContext());
                                 const sourceImpacts = () => JSON.stringify(this.h.interactions.impacts(subject.id));
                                 const originalImpacts = subject && sourceImpacts();
-                                const originalHold = (result as {reviewReady: boolean}).reviewReady ? recoveredCompletionHold(this.h.store, assignmentId) : null;
+                                const originalHold = (result as { reviewReady: boolean }).reviewReady
+                                    ? recoveredCompletionHold(this.h.store, assignmentId)
+                                    : null;
                                 const validateResult = () => {
                                     this.h.assertOpen();
                                     const assignment = this.h.store.one('SELECT target,work FROM conversation_assignments WHERE id=?', assignmentId);
-                                    const current = subject && this.h.store.one('SELECT id,project,source,epoch,generation,state FROM works WHERE id=?', subject.id);
+                                    const current = subject && this.h.store.one('SELECT id,project,source,epoch,generation,state FROM works WHERE id=?',
+                                        subject.id);
                                     const target = targetContext();
                                     if (!ownsAssignment() || !subject || !current || assignment?.target !== cid || assignment.work !== subject.id ||
                                         !target || target.work !== subject.id || target.project !== subject.project ||
                                         !sameJson(current, subject) || ['CANCELLED', 'UNKNOWN', 'INTERRUPTED'].includes(current.state) ||
-                                        current.epoch !== (result as {epoch: number}).epoch ||
+                                        current.epoch !== (result as { epoch: number }).epoch ||
                                         JSON.stringify(targetContext()) !== originalTarget || sourceImpacts() !== originalImpacts ||
                                         !sameJson(this.h.store.one('SELECT * FROM change_state WHERE work=?', subject.id), originalChange))
                                         throw Error('Original governed result context changed before publication');
-                                    if (((result as {reviewReady: boolean}).reviewReady ? recoveredCompletionHold(this.h.store, assignmentId) : null) !== originalHold)
+                                    if (((result as { reviewReady: boolean }).reviewReady
+                                        ? recoveredCompletionHold(this.h.store, assignmentId)
+                                        : null) !== originalHold)
                                         throw Error('Original governed completion hold changed before publication');
-                                    if ((result as {reviewReady: boolean}).reviewReady && this.h.interactions.impacts(subject.id).some(input => input.data.effectHold))
+                                    if ((result as { reviewReady: boolean }).reviewReady && this.h.interactions.impacts(subject.id).some(input => input.data.effectHold))
                                         throw Error('Original governed result retains unconsumed owner input');
                                 };
                                 validateResult();
                                 const change = originalChange;
                                 const selection = change ? JSON.parse(change.data).selection ?? {} : {};
-                                const checkIds = change ? this.h.store.all('SELECT id FROM check_runs WHERE work=? AND candidate=? AND verification=?', subject.id, change.candidate, change.verification).map(row => row.id) : [];
-                                const verification = (result as {reviewReady: boolean}).reviewReady ? this.h.verificationEvidence?.(subject.id) : undefined;
+                                const checkIds = change
+                                    ? this.h.store.all('SELECT id FROM check_runs WHERE work=? AND candidate=? AND verification=?', subject.id,
+                                        change.candidate, change.verification).map(row => row.id)
+                                    : [];
+                                const verification = (result as { reviewReady: boolean }).reviewReady ? this.h.verificationEvidence?.(subject.id) : undefined;
                                 const recordedResult = this.h.inspectResult(subject.id);
                                 if (recordedResult.workId !== subject.id || recordedResult.projectId !== subject.project ||
                                     recordedResult.state !== subject.state || recordedResult.recordedPhase !== originalChange.phase ||
-                                    !sameJson(recordedResult.provenance, {baseVersion: originalChange.base,
-                                        candidateVersion: originalChange.candidate, planVersion: originalChange.plan, verificationVersion: originalChange.verification}))
+                                    !sameJson(recordedResult.provenance, {
+                                        baseVersion: originalChange.base,
+                                        candidateVersion: originalChange.candidate, planVersion: originalChange.plan,
+                                        verificationVersion: originalChange.verification
+                                    }))
                                     throw Error('Original governed result reading identity differs');
                                 const readingFingerprint = JSON.stringify(recordedResult);
                                 validateResult();
-                                const compact = await prepareGovernedResult(this.h.options.installationHome, { ...(result as object), state: subject.state,
+                                const compact = await prepareGovernedResult(this.h.options.installationHome, {
+                                    ...(result as object), state: subject.state,
                                     recordedResult,
-                                    ...(originalHold ? {assignmentHold: originalHold} : {}),
-                                    selectedEvidence: {selectionIdsDigest: jsonSha256(selection), sourceImpactsDigest: sha256(originalImpacts),
-                                        ...(verification ? {verificationStrategyDigest: verification.digest} : {}), checkIds, reviewLaunchIds: Object.values(selection)} }, validateResult);
+                                    ...(originalHold ? { assignmentHold: originalHold } : {}),
+                                    selectedEvidence: {
+                                        selectionIdsDigest: jsonSha256(selection), sourceImpactsDigest: sha256(originalImpacts),
+                                        ...(verification ? { verificationStrategyDigest: verification.digest } : {}), checkIds,
+                                        reviewLaunchIds: Object.values(selection)
+                                    }
+                                }, validateResult);
                                 validateResult();
                                 this.h.store.tx(() => {
                                     validateResult();
@@ -718,12 +851,16 @@ export class Ordinary {
                                     const complete = reviewReady && !hold && (published.result as { reviewReady?: boolean }).reviewReady === true;
                                     const current = JSON.parse(assignment.data), reentry = current.reentries?.at(-1);
                                     delete current.launchResultUnavailable;
-                                    const data = JSON.stringify({ ...current, result: published.result, resultId,
-                                        ...(reentry ? { publishedForInputId: reentry.inputId } : {}), ...(hold ? { error: hold } : {}) });
+                                    const data = JSON.stringify({
+                                        ...current, result: published.result, resultId,
+                                        ...(reentry ? { publishedForInputId: reentry.inputId } : {}), ...(hold ? { error: hold } : {})
+                                    });
                                     if (Buffer.byteLength(data) > 64 * 1024) throw Error('Governed assignment metadata exceeds64KiB');
-                                    this.h.store.run('UPDATE conversation_assignments SET state=?,data=? WHERE id=?', complete ? 'COMPLETE' : 'UNAVAILABLE', data, assignmentId);
+                                    this.h.store.run('UPDATE conversation_assignments SET state=?,data=? WHERE id=?',
+                                        complete ? 'COMPLETE' : 'UNAVAILABLE', data, assignmentId);
                                     if (complete)
-                                        this.h.store.run("UPDATE conversation_dependencies SET state='RESOLVED' WHERE assignment=? AND state='PENDING'", assignmentId);
+                                        this.h.store.run("UPDATE conversation_dependencies SET state='RESOLVED' WHERE assignment=? AND state='PENDING'",
+                                            assignmentId);
                                 });
                                 this.h.interactions.resultsCommitted(cid);
                                 this.resumeDependents();
@@ -736,7 +873,12 @@ export class Ordinary {
                                 }
                                 if (operation === 'change' && !ownsAssignment() || this.h.store.one('SELECT state FROM conversation_assignments WHERE id=?', assignmentId).state === 'CANCELLED')
                                     return;
-                                this.h.store.run('UPDATE conversation_assignments SET state=?,data=? WHERE id=?', 'UNAVAILABLE', JSON.stringify({ ...JSON.parse(this.h.store.one('SELECT data FROM conversation_assignments WHERE id=?', assignmentId).data), error: String(error), launchResultUnavailable: true }), assignmentId);
+                                this.h.store.run('UPDATE conversation_assignments SET state=?,data=? WHERE id=?', 'UNAVAILABLE',
+                                    JSON.stringify({
+                                        ...JSON.parse(this.h.store.one('SELECT data FROM conversation_assignments WHERE id=?', assignmentId).data),
+                                        error: String(error), launchResultUnavailable: true
+                                    }),
+                                    assignmentId);
                                 this.h.interactions.assignmentChanged(a.identity.conversationId);
                                 this.h.observe(a.runId, { kind: 'assignment-launch-unavailable', conversationId: cid, error: String(error) });
                                 this.h.goals.observeDependencies();
@@ -744,7 +886,8 @@ export class Ordinary {
                         });
                     }, onWait: () => {
                         waiting = true;
-                    } }), ...this.h.effectControls(a.identity, receipt => {
+                    }
+                }), ...this.h.effectControls(a.identity, receipt => {
                     const dispatchToken = assignmentDispatchToken(this.h.store, receipt.assignmentId);
                     const original = this.h.store.one('SELECT work,data FROM conversation_assignments WHERE id=?', receipt.assignmentId);
                     const originalData = JSON.parse(original.data), source = JSON.stringify(originalData.source);
@@ -756,9 +899,11 @@ export class Ordinary {
                     };
                     const ownsEffect = () => {
                         const row = this.h.store.one('SELECT * FROM conversation_assignments WHERE id=?', receipt.assignmentId);
-                        if (!row || !['QUEUED', 'RUNNING'].includes(row.state) || row.target !== receipt.conversationId || row.work !== original.work) return false;
+                        if (!row || !['QUEUED', 'RUNNING'].includes(row.state) || row.target !== receipt.conversationId || row.work !== original.work)
+                            return false;
                         const data = JSON.parse(row.data);
-                        return data.operation === originalData.operation && data.effectOperationId === receipt.operationId && JSON.stringify(data.source) === source &&
+                        return data.operation === originalData.operation && data.effectOperationId === receipt.operationId &&
+                            JSON.stringify(data.source) === source &&
                             assignmentDispatchToken(this.h.store, receipt.assignmentId) === dispatchToken;
                     };
                     pendingLaunches.push(() => {
@@ -771,13 +916,15 @@ export class Ordinary {
                                 const operation = this.h.store.one('SELECT * FROM effect_operations WHERE id=?', receipt.operationId);
                                 const data = operation && JSON.parse(operation.data);
                                 const matchingFamily = matchesEffectAssignmentProfile(originalData.operation, data?.kind);
-                                if (!matchingFamily || result.operationId !== receipt.operationId || result.workId !== assignment.work || !operation || operation.work !== assignment.work ||
+                                if (!matchingFamily || result.operationId !== receipt.operationId || result.workId !== assignment.work ||
+                                    !operation || operation.work !== assignment.work ||
                                     data.assignmentId !== assignment.id || data.conversationId !== receipt.conversationId ||
                                     result.phase === 'CONFIRMED' && operation.phase !== 'CONFIRMED')
                                     throw Error('Effect completion operation correspondence changed');
                                 const resultId = this.publishResult(receipt.conversationId, receipt.assignmentId, result);
                                 const published = inspectConversationResult(this.h.store, resultId);
-                                if (published.assignmentId !== receipt.assignmentId || published.conversationId !== receipt.conversationId || published.workId !== assignment.work)
+                                if (published.assignmentId !== receipt.assignmentId || published.conversationId !== receipt.conversationId ||
+                                    published.workId !== assignment.work)
                                     throw Error('Effect result publication correspondence changed');
                                 const outcome = published.result as Partial<import('./merge-types.js').MergeView>;
                                 const handoff = originalData.operation === 'effect-merge' && Object.hasOwn(data, 'handoffMode');
@@ -785,10 +932,14 @@ export class Ordinary {
                                     !!(operation.phase === 'CONFIRMED' ? readConfirmedOwnerHandoff(this.h.store, operation.id, data) :
                                         operation.phase === 'RESERVED' && readPendingOwnerHandoff(this.h.store, operation.id, data)) &&
                                     matchesPublishedOwnerHandoff(this.h.store, operation.id, data, outcome) : outcome.phase === 'CONFIRMED';
-                                this.h.store.run('UPDATE conversation_assignments SET state=?,data=? WHERE id=?', complete ? 'COMPLETE' : 'UNAVAILABLE', JSON.stringify({ ...JSON.parse(assignment.data), result: published.result, resultId }), receipt.assignmentId);
-                                this.h.store.run('UPDATE conversation_state SET resource=? WHERE conversation=?', effectResource(result.phase), receipt.conversationId);
+                                this.h.store.run('UPDATE conversation_assignments SET state=?,data=? WHERE id=?',
+                                    complete ? 'COMPLETE' : 'UNAVAILABLE',
+                                    JSON.stringify({ ...JSON.parse(assignment.data), result: published.result, resultId }), receipt.assignmentId);
+                                this.h.store.run('UPDATE conversation_state SET resource=? WHERE conversation=?', effectResource(result.phase),
+                                    receipt.conversationId);
                                 if (complete)
-                                    this.h.store.run("UPDATE conversation_dependencies SET state='RESOLVED' WHERE assignment=? AND state='PENDING'", receipt.assignmentId);
+                                    this.h.store.run("UPDATE conversation_dependencies SET state='RESOLVED' WHERE assignment=? AND state='PENDING'",
+                                        receipt.assignmentId);
                                 return true;
                             });
                             if (published) this.h.interactions.resultsCommitted(receipt.conversationId);
@@ -801,7 +952,9 @@ export class Ordinary {
                                     const assignment = this.h.store.one('SELECT * FROM conversation_assignments WHERE id=?', receipt.assignmentId);
                                     const result = { status: 'unavailable', operationId: receipt.operationId, error: String(error) };
                                     const resultId = this.publishResult(receipt.conversationId, receipt.assignmentId, result);
-                                    this.h.store.run('UPDATE conversation_assignments SET state=?,data=? WHERE id=?', 'UNAVAILABLE', JSON.stringify({ ...JSON.parse(assignment.data), error: String(error), result, resultId }), receipt.assignmentId);
+                                    this.h.store.run('UPDATE conversation_assignments SET state=?,data=? WHERE id=?', 'UNAVAILABLE',
+                                        JSON.stringify({ ...JSON.parse(assignment.data), error: String(error), result, resultId }),
+                                        receipt.assignmentId);
                                     this.h.store.run('UPDATE conversation_state SET resource=? WHERE conversation=?', effectResource(), receipt.conversationId);
                                     return true;
                                 });
@@ -811,9 +964,15 @@ export class Ordinary {
                                 this.h.store.tx(() => {
                                     if (!ownsEffect()) return;
                                     const assignment = this.h.store.one('SELECT data,work FROM conversation_assignments WHERE id=?', receipt.assignmentId);
-                                    this.h.store.run('UPDATE conversation_assignments SET state=?,data=? WHERE id=?', 'UNAVAILABLE', JSON.stringify({ ...JSON.parse(assignment.data), error: String(error), resultPublicationError: String(publicationError) }), receipt.assignmentId);
+                                    this.h.store.run('UPDATE conversation_assignments SET state=?,data=? WHERE id=?', 'UNAVAILABLE',
+                                        JSON.stringify({
+                                            ...JSON.parse(assignment.data), error: String(error),
+                                            resultPublicationError: String(publicationError)
+                                        }),
+                                        receipt.assignmentId);
                                     this.h.store.run('UPDATE conversation_state SET resource=? WHERE conversation=?', effectResource(), receipt.conversationId);
-                                    this.h.observe(a.runId, { kind: 'assignment-publication-unavailable', assignmentId: receipt.assignmentId, error: String(publicationError) });
+                                    this.h.observe(a.runId,
+                                        { kind: 'assignment-publication-unavailable', assignmentId: receipt.assignmentId, error: String(publicationError) });
                                 });
                                 throw publicationError;
                             }
@@ -823,16 +982,19 @@ export class Ordinary {
                             }
                         }), true);
                     });
-                }) };
-            const {maxProviderRequests} = bounds;
+                })
+            };
+            const { maxProviderRequests } = bounds;
             const responseTimeoutMs = this.h.options.responseTimeoutMs ?? defaultRoleBounds.timeoutMs;
-            this.h.patchRun(a.runId,'RUNNING',{ordinaryResponsePolicy:{timeoutMs:responseTimeoutMs,maxProviderRequests}});
+            this.h.patchRun(a.runId, 'RUNNING', { ordinaryResponsePolicy: { timeoutMs: responseTimeoutMs, maxProviderRequests } });
             let requests = 0;
             const systemPrompt = [
                 'Configured integration grants (not proof of procedure or current authority): ' +
-                    JSON.stringify(goal?.strict ? {reviewOnly:true} : this.h.effectContext(a.work.id)) + '.',
-                'Current host-bound scope: ' + JSON.stringify({projectId:a.work.project, workId:a.work.id,
-                    scopeTransition:JSON.parse(a.work.data).scopeTransition ?? null}),
+                JSON.stringify(goal?.strict ? { reviewOnly: true } : this.h.effectContext(a.work.id)) + '.',
+                'Current host-bound scope: ' + JSON.stringify({
+                    projectId: a.work.project, workId: a.work.id,
+                    scopeTransition: JSON.parse(a.work.data).scopeTransition ?? null
+                }),
                 'Older history may describe prior scopes; only current owned operations address current project.',
                 'This is an ordinary conversation and read-only investigation. Answer the retained owner input naturally; preserve uncertainty and earlier obligations. Project writes, governed implementation, review-ready standing, publication and merge require the separate governed workflow. Project-unbound conversations cannot execute or access project/host files.',
                 ...(controls && !goal?.strict ? [
@@ -843,12 +1005,20 @@ export class Ordinary {
                 ] : []),
                 ...(goal ? [goal.systemPrompt] : []),
             ].join('\n');
-            pi = await createPiSession({ host, operations, requestLanguagePolicy: () => conversationLanguagePolicy(this.h.store, a.identity.conversationId, !!JSON.parse(a.work.data).assignmentId, !!goal?.strict), ...(controls ? { coordination: controls } : {}), ...(goal ? { goal: goal.controls, readOnly: goal.strict } : {}),
-                ...(goal?.strict ? {roleContextBudget: {assertEntry: () => {
-                    this.h.entry(a.runId);
-                    this.h.goals.assertCurrent(a.identity);
-                    operationSignal.throwIfAborted();
-                }}} : {}),
+            pi = await createPiSession({
+                host, operations,
+                requestLanguagePolicy: () => conversationLanguagePolicy(this.h.store, a.identity.conversationId,
+                    !!JSON.parse(a.work.data).assignmentId, !!goal?.strict),
+                ...(controls ? { coordination: controls } : {}), ...(goal ? { goal: goal.controls, readOnly: goal.strict } : {}),
+                ...(goal?.strict ? {
+                    roleContextBudget: {
+                        assertEntry: () => {
+                            this.h.entry(a.runId);
+                            this.h.goals.assertCurrent(a.identity);
+                            operationSignal.throwIfAborted();
+                        }
+                    }
+                } : {}),
                 model: options.model, maxReadBytes: bounds.maxReadBytes, systemPrompt, beforeModelRequest: async (manager) => {
                     this.h.entry(a.runId);
                     this.h.goals.assertCurrent(a.identity);
@@ -856,9 +1026,11 @@ export class Ordinary {
                         throw new Error('Conversation request cancelled');
                     if (++requests > maxProviderRequests) {
                         if (!requestLimit) {
-                            this.h.observe(a.runId, { kind: 'ordinary-request-limit', limit: maxProviderRequests, inputId: input.id, sourceId: input.source,
+                            this.h.observe(a.runId, {
+                                kind: 'ordinary-request-limit', limit: maxProviderRequests, inputId: input.id, sourceId: input.source,
                                 generation: a.identity.generation, directionRevision: this.h.interactions.inspect(a.identity.conversationId).directionRevision,
-                                nativeSessionId: manager.getSessionId() });
+                                nativeSessionId: manager.getSessionId()
+                            });
                             requestLimit = { limit: maxProviderRequests };
                         }
                         throw new Error(`Conversation response reached its ${maxProviderRequests}-request limit; the original request and work are retained.`);
@@ -884,7 +1056,8 @@ export class Ordinary {
                     reviewedDispatch = true;
                 }, onModelDispatch: model => { this.h.entry(a.runId); this.h.observe(a.runId, { type: 'resolved-model', model }); },
                 onRequestPrepared: evidence => this.h.observe(a.runId, evidence),
-                onProviderActivity: activity => this.h.interactions.lifecycle.activity?.(a.identity, activity), ...(sessionManager ? { sessionManager } : {}) });
+                onProviderActivity: activity => this.h.interactions.lifecycle.activity?.(a.identity, activity), ...(sessionManager ? { sessionManager } : {})
+            });
             this.h.history(a.runId, pi.sessionManager.getSessionFile()!, pi.sessionManager.getSessionId());
             let initial = true, settled = false;
             unsubscribe = pi.session.subscribe(event => {
@@ -893,7 +1066,8 @@ export class Ordinary {
                     if (initial) {
                         initial = false;
                         if (pi && initialPrepared?.comparison)
-                            observeCapturedInputPresentation(this.h.store, a.identity, pi.sessionManager, event.message, initialPrepared.text, initialPrepared.comparison);
+                            observeCapturedInputPresentation(this.h.store, a.identity, pi.sessionManager, event.message, initialPrepared.text,
+                                initialPrepared.comparison);
                         else if (pi && initialPrepared)
                             observeHostInputPresentation(this.h.store, a.identity, pi.sessionManager, event.message, initialPrepared.text);
                         initialPrepared = undefined;
@@ -911,12 +1085,17 @@ export class Ordinary {
                     settled = true;
                     beginSettlement();
                 }
-                if (event.type === 'tool_execution_end' && ['conversation_assign', 'conversation_resume_assignment', 'conversation_integrate', 'conversation_merge', 'conversation_publish', 'conversation_publish_contribution'].includes(event.toolName))
+                if (event.type === 'tool_execution_end' && ['conversation_assign', 'conversation_resume_assignment', 'conversation_integrate',
+                    'conversation_merge', 'conversation_publish', 'conversation_publish_contribution'].includes(event.toolName))
                     pendingLaunches.shift()?.();
                 if (event.type === 'tool_execution_end')
-                    this.h.observe(a.runId, { type: event.type, toolCallId: event.toolCallId, toolName: event.toolName, isError: event.isError, result: event.result });
+                    this.h.observe(a.runId,
+                        { type: event.type, toolCallId: event.toolCallId, toolName: event.toolName, isError: event.isError, result: event.result });
             });
-            this.h.interactions.lifecycle.ready({ identity: a.identity, session: pi.session, sessionManager: pi.sessionManager, executeUserBash: pi.executeUserBash });
+            this.h.interactions.lifecycle.ready({
+                identity: a.identity, session: pi.session, sessionManager: pi.sessionManager,
+                executeUserBash: pi.executeUserBash
+            });
             const before = pi.session.messages.length;
             const beforeEntries = new Set(pi.sessionManager.getBranch().map(e => e.id));
             await this.h.interactions.deliverNotices(a.identity.conversationId);
@@ -929,7 +1108,7 @@ export class Ordinary {
                         this.h.observe(a.runId, { kind: 'ordinary-response-timeout', inputId: input.id, ...responseTimeout });
                     });
                 } catch (error) {
-                    timeoutDiagnosticFailure = 'RESPONSE_TIMEOUT: the host deadline expired, but its diagnostic could not be retained: ' + String(error).slice(0,2048);
+                    timeoutDiagnosticFailure = 'RESPONSE_TIMEOUT: the host deadline expired, but its diagnostic could not be retained: ' + String(error).slice(0, 2048);
                 }
                 abort();
             }, responseTimeoutMs);
@@ -947,22 +1126,33 @@ export class Ordinary {
                         const result = await pi.navigateTreeOwned(options.manual.entryId, operationSignal);
                         if (result.cancelled || result.aborted)
                             throw new Error('Native tree navigation unavailable/cancelled');
-                        const marker = pi.sessionManager.appendCustomEntry('gitjig.owner-tree-navigation', { sourceId: input.source, workId: a.work.id, runId: a.runId, targetEntryId: options.manual.entryId });
+                        const marker = pi.sessionManager.appendCustomEntry('gitjig.owner-tree-navigation',
+                            { sourceId: input.source, workId: a.work.id, runId: a.runId, targetEntryId: options.manual.entryId });
                         nativeResult = { ...result, marker, targetEntryId: options.manual.entryId };
                     }
-                    this.h.observe(a.runId, { kind: 'native-manual-action', action: options.manual.kind, historyRef: pi.sessionManager.getSessionFile(), leafId: pi.sessionManager.getLeafId() });
+                    this.h.observe(a.runId,
+                        {
+                            kind: 'native-manual-action', action: options.manual.kind, historyRef: pi.sessionManager.getSessionFile(),
+                            leafId: pi.sessionManager.getLeafId()
+                        });
                     this.h.store.run('UPDATE conversation_inputs SET state=? WHERE id=?', 'CONSUMED', input.id);
                     settled = true;
                 }
                 else if (options.userBash) {
                     this.h.patchRun(a.runId, 'RUNNING', { nativeUserBashAttempted: true });
-                    const receipt = await pi.executeUserBash(options.userBash.command, operationSignal, { excludeFromContext: options.userBash.excludeFromContext, id: a.runId, onChunk: delta => this.h.observe(a.runId, { type: 'bash_execution_update', delta }) });
-                    this.h.observe(a.runId, { kind: 'native-user-bash', command: options.userBash.command, excludeFromContext: options.userBash.excludeFromContext, receipt });
+                    const receipt = await pi.executeUserBash(options.userBash.command, operationSignal,
+                        {
+                            excludeFromContext: options.userBash.excludeFromContext, id: a.runId,
+                            onChunk: delta => this.h.observe(a.runId, { type: 'bash_execution_update', delta })
+                        });
+                    this.h.observe(a.runId,
+                        { kind: 'native-user-bash', command: options.userBash.command, excludeFromContext: options.userBash.excludeFromContext, receipt });
                     this.h.store.run('UPDATE conversation_inputs SET state=? WHERE id=?', 'CONSUMED', input.id);
                     settled = true;
                 }
                 else {
-                    const prepared = await prepareCapturedInput(this.h.store, path.join(this.h.options.installationHome, 'state'), input.id, { identity: a.identity, kind: 'initial' });
+                    const prepared = await prepareCapturedInput(this.h.store, path.join(this.h.options.installationHome, 'state'), input.id,
+                        { identity: a.identity, kind: 'initial' });
                     this.h.entry(a.runId);
                     if (operationSignal.aborted || this.h.store.one('SELECT state FROM conversation_inputs WHERE id=?', input.id)?.state !== 'INITIAL_RESERVED')
                         throw new Error('Initial captured input was cancelled or superseded before dispatch');
@@ -970,8 +1160,10 @@ export class Ordinary {
                     if (bound.row.source !== input.source || bound.row.text !== input.text || bound.row.data !== input.data)
                         throw new Error('Initial captured input changed before dispatch');
                     assertMergeDiagnosticDispatch(this.h.store, a.identity.conversationId, a.mergeDiagnosticReceipt);
-                    this.h.patchRun(a.runId, 'RUNNING', { nativePromptAttempted: true,
-                        ...(prepared.comparison ? { initialInputComparison: prepared.comparison } : {}) });
+                    this.h.patchRun(a.runId, 'RUNNING', {
+                        nativePromptAttempted: true,
+                        ...(prepared.comparison ? { initialInputComparison: prepared.comparison } : {})
+                    });
                     initialPrepared = prepared;
                     if (retry) reviewedText = prepared.text;
                     await pi.session.prompt(prepared.text);
@@ -986,13 +1178,26 @@ export class Ordinary {
             this.h.checkpoint(a.runId, cp);
             scope?.storageSignal?.throwIfAborted();
             const last = pi.session.messages.slice(before).filter(m => m.role === 'assistant').at(-1);
-            status = responseTimeout ? 'unavailable' : responseInterrupted() ? 'interrupted' : waiting ? 'waiting' : (options.userBash || options.manual) && settled ? 'delivered' : settled && last?.stopReason === 'stop' ? 'delivered' : 'unavailable';
+            status = responseTimeout
+                ? 'unavailable'
+                : responseInterrupted()
+                    ? 'interrupted'
+                    : waiting
+                        ? 'waiting'
+                        : (options.userBash || options.manual) && settled ? 'delivered' : settled && last?.stopReason === 'stop' ? 'delivered' : 'unavailable';
             if (!options.manual && !options.userBash && status === 'delivered') {
                 const entries = pi.sessionManager.getBranch().filter(e => !beforeEntries.has(e.id));
                 const current = entries.filter(e => e.type === 'message' && e.message.role === 'assistant').at(-1);
-                const proof = { runId: a.runId, generation: a.identity.generation, inputId: input.id, sessionId: pi.sessionManager.getSessionId(), nativeEntryId: current?.id ?? '', checkpoint: cp };
+                const proof = {
+                    runId: a.runId, generation: a.identity.generation, inputId: input.id, sessionId: pi.sessionManager.getSessionId(),
+                    nativeEntryId: current?.id ?? '', checkpoint: cp
+                };
                 const body = last?.content;
-                const valid = current?.type === 'message' && current.message.role === 'assistant' && sameJson(current.message, last) && entries.some(e => e.type === 'message' && e.message.role === 'user') && Array.isArray(body) && body.some(b => b.type === 'text' && typeof b.text === 'string' && b.text.length > 0) && body.every(b => b.type === 'text' ? typeof b.text === 'string' : b.type === 'thinking' && typeof b.thinking === 'string');
+                const valid = current?.type === 'message' && current.message.role === 'assistant' && sameJson(current.message, last) &&
+                    entries.some(e => e.type === 'message' && e.message.role === 'user') && Array.isArray(body) &&
+                    body.some(b => b.type === 'text' && typeof b.text === 'string' && b.text.length > 0) && body.every(b => b.type === 'text'
+                        ? typeof b.text === 'string'
+                        : b.type === 'thinking' && typeof b.thinking === 'string');
                 if (valid) {
                     const text = body.filter((b): b is {
                         type: 'text';
@@ -1012,21 +1217,36 @@ export class Ordinary {
                 if (assigned && answer?.state === 'delivered') {
                     const conversationId = a.identity.conversationId;
                     const { direction } = this.h.store.one('SELECT direction FROM conversation_state WHERE conversation=?', conversationId);
-                    const pendingDirection = !!this.h.store.one("SELECT i.id FROM conversation_inputs i JOIN sources s ON s.id=i.source WHERE i.conversation=? AND i.state IN ('QUEUED','NATIVE_PENDING') AND json_extract(s.origin,'$.kind')='owner-conversation-input' LIMIT 1", conversationId);
+                    const pendingDirection = !!this.h.store.one("SELECT i.id FROM conversation_inputs i JOIN sources s ON s.id=i.source WHERE i.conversation=? AND i.state IN ('QUEUED','NATIVE_PENDING') AND json_extract(s.origin,'$.kind')='owner-conversation-input' LIMIT 1",
+                        conversationId);
                     coordinatorReport = collectCoordinatorReport(pi.sessionManager, reportDraft, proof, direction, pendingDirection);
                 }
             }
             if (answer?.state === 'delivered')
-                this.h.patchRun(a.runId, 'RUNNING', { ordinaryAnswerHash: jsonSha256(answer), ordinaryAnswerEntryId: answer.producer.nativeEntryId, ordinaryAnswerStartEntryId: [...beforeEntries].at(-1) ?? null });
+                this.h.patchRun(a.runId, 'RUNNING',
+                    {
+                        ordinaryAnswerHash: jsonSha256(answer), ordinaryAnswerEntryId: answer.producer.nativeEntryId,
+                        ordinaryAnswerStartEntryId: [...beforeEntries].at(-1) ?? null
+                    });
             if (coordinatorReport?.state === 'delivered')
-                this.h.patchRun(a.runId, 'RUNNING', { ordinaryReportHash: jsonSha256(coordinatorReport), ordinaryReportEntryId: coordinatorReport.producer.nativeEntryId, ordinaryReportToolResultEntryId: coordinatorReport.producer.toolResultEntryId });
+                this.h.patchRun(a.runId, 'RUNNING',
+                    {
+                        ordinaryReportHash: jsonSha256(coordinatorReport), ordinaryReportEntryId: coordinatorReport.producer.nativeEntryId,
+                        ordinaryReportToolResultEntryId: coordinatorReport.producer.toolResultEntryId
+                    });
             if (status === 'unavailable') {
-                failure = responseTimeout ? timeoutDiagnosticFailure ?? ordinaryResponseTimeoutFailure : (last?.errorMessage ?? 'The model response was unavailable; inspect the retained run diagnostics.').slice(0, 4096);
+                failure = responseTimeout
+                    ? timeoutDiagnosticFailure ?? ordinaryResponseTimeoutFailure
+                    : (last?.errorMessage ?? 'The model response was unavailable; inspect the retained run diagnostics.').slice(0, 4096);
                 if (options.model.bridge && !options.manual && !options.userBash && last?.stopReason === 'error')
                     bridgeProfileMismatch = nativeBridgeProfileMismatch(last.errorMessage);
             }
             if (status === 'unavailable')
-                this.h.observe(a.runId, { kind: 'native-terminal-unavailable', settled, stopReason: last?.stopReason ?? 'no-current-assistant', errorMessage: last?.errorMessage ?? null });
+                this.h.observe(a.runId,
+                    {
+                        kind: 'native-terminal-unavailable', settled, stopReason: last?.stopReason ?? 'no-current-assistant',
+                        errorMessage: last?.errorMessage ?? null
+                    });
         }
         catch (error) {
             failure = responseTimeout ? timeoutDiagnosticFailure ?? ordinaryResponseTimeoutFailure : String(error).slice(0, 4096);
@@ -1036,9 +1256,11 @@ export class Ordinary {
                 runtimeHelperUnavailable = true;
             if (error instanceof UnsupportedProjectLink)
                 unsupportedCaptureLink = error.entry;
-            this.h.observe(a.runId, { kind: 'ordinary-response-unavailable', error: String(error),
+            this.h.observe(a.runId, {
+                kind: 'ordinary-response-unavailable', error: String(error),
                 ...runtimeHelperUnavailable ? { runtimeHelperUnavailable: true } : {},
-                ...unsupportedCaptureLink ? { unsupportedCaptureLink } : {} });
+                ...unsupportedCaptureLink ? { unsupportedCaptureLink } : {}
+            });
             if (responseTimeout)
                 status = 'unavailable';
             else if (responseInterrupted())
@@ -1055,7 +1277,7 @@ export class Ordinary {
                         this.h.checkpoint(a.runId, cp);
                         checkpointReady = true;
                     }
-                    catch { }
+                    catch {}
                     unsubscribe?.();
                     pi.sealOwned();
                     if (this.h.completed.enabled && !pi.canRetainOwned)
@@ -1079,7 +1301,7 @@ export class Ordinary {
                     try {
                         await pi.closeOwned();
                     }
-                    catch { }
+                    catch {}
                 }
                 finally {
                     try {
@@ -1092,7 +1314,7 @@ export class Ordinary {
                         try {
                             await pi.closeOwned();
                         }
-                        catch { }
+                        catch {}
                     }
                 }
             }
@@ -1129,7 +1351,8 @@ export class Ordinary {
                         if (retry && (!reviewedDispatch || status === 'interrupted') && status !== 'cancelled')
                             this.h.store.run("UPDATE conversation_inputs SET state=? WHERE id=? AND state<>'CANCELLED'", 'RECONCILIATION_REQUIRED', input.id);
                         else if (status === 'interrupted')
-                            this.h.store.run("UPDATE conversation_inputs SET state=?,data=? WHERE id=? AND state<>'CANCELLED'", 'QUEUED', JSON.stringify({ ...JSON.parse(input.data), interruptedRun: a.runId }), input.id);
+                            this.h.store.run("UPDATE conversation_inputs SET state=?,data=? WHERE id=? AND state<>'CANCELLED'", 'QUEUED',
+                                JSON.stringify({ ...JSON.parse(input.data), interruptedRun: a.runId }), input.id);
                         this.h.settleBudget(a.runId);
                         this.h.patchRun(a.runId, cleanup.startsWith('quarantined') ? 'UNKNOWN' : 'SETTLED', { cleanup, outcome: status });
                         if (options.manual)
@@ -1171,17 +1394,22 @@ export class Ordinary {
                 answer = { kind: 'ordinary-answer/v1', state: 'unavailable', code: 'CLEANUP_UNAVAILABLE', producer: answer.producer };
         }
         if (coordinatorReport && status !== 'delivered')
-            coordinatorReport = { kind: coordinatorReport.kind, state: 'unavailable', code: 'COORDINATOR_REPORT_RUN_UNAVAILABLE', producer: coordinatorReport.producer };
+            coordinatorReport = {
+                kind: coordinatorReport.kind, state: 'unavailable', code: 'COORDINATOR_REPORT_RUN_UNAVAILABLE',
+                producer: coordinatorReport.producer
+            };
         else if (coordinatorReport?.state === 'delivered' && !coordinatorReportCurrent(this.h.store, a.identity.conversationId, coordinatorReport))
             coordinatorReport = { kind: coordinatorReport.kind, state: 'unavailable', code: 'COORDINATOR_REPORT_STALE', producer: coordinatorReport.producer };
-        const result = { conversationId: a.identity.conversationId, workId: a.work.id, runId: a.runId, status, cleanup,
+        const result = {
+            conversationId: a.identity.conversationId, workId: a.work.id, runId: a.runId, status, cleanup,
             ...(failure ? { failure } : {}), ...(requestLimit ? { requestLimit } : {}),
             ...(responseTimeout ? { responseTimeout } : {}),
             ...(bridgeProfileMismatch && status === 'unavailable' ? { bridgeProfileMismatch } : {}),
             ...(missingRuntimeContext && status === 'unavailable' && cleanup === 'removed' ? { missingRuntimeContext } : {}),
             ...(runtimeHelperUnavailable && status === 'unavailable' && cleanup === 'removed' ? { runtimeHelperUnavailable: true as const } : {}),
             ...(unsupportedCaptureLink && status === 'unavailable' && cleanup === 'not-allocated' ? { unsupportedCaptureLink } : {}),
-            ...(nativeResult !== undefined ? { nativeResult } : {}), ...(answer ? { answer } : {}), ...(coordinatorReport ? { coordinatorReport } : {}) } satisfies ConversationTurnResult;
+            ...(nativeResult !== undefined ? { nativeResult } : {}), ...(answer ? { answer } : {}), ...(coordinatorReport ? { coordinatorReport } : {})
+        } satisfies ConversationTurnResult;
         // Private physical ownership transfers to runInner only after actual cleanup.
         return { result, completedClient: retained ? pi : undefined };
     }

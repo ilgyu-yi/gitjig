@@ -27,16 +27,20 @@ async function inspectInstallation(root: string) {
     if (marker.installation !== undefined && (marker.installation.format !== 1 || !['active', 'removed'].includes(marker.installation.state)))
         throw Error('Managed installation marker differs');
     const binding = await readPrivateJson(path.join(root, 'binding.json'), maxMetadataBytes);
-    if (binding.format !== 1 || !Number.isSafeInteger(binding.generation) || binding.generation < 1 || typeof binding.payloadId !== 'string' || !/^[a-f0-9]{64}$/.test(binding.payloadId) || typeof binding.manifestSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(binding.manifestSha256))
+    if (binding.format !== 1 || !Number.isSafeInteger(binding.generation) || binding.generation < 1 || typeof binding.payloadId !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(binding.payloadId) || typeof binding.manifestSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(binding.manifestSha256))
         throw Error('Unsupported installation binding');
     const manifestFile = path.join(root, 'manifests', binding.payloadId + '.json');
     const bytes = await readPrivateBytes(manifestFile, maxMetadataBytes);
     if (hash(bytes) !== binding.manifestSha256)
         throw Error('Bound manifest changed');
     const manifest = JSON.parse(bytes.toString());
-    if (manifest.format !== 1 || manifest.payloadId !== binding.payloadId || manifest.platform?.version !== '24.22.0' || manifest.platform?.platform !== process.platform || manifest.platform?.arch !== process.arch || process.version !== 'v24.22.0')
+    if (manifest.format !== 1 || manifest.payloadId !== binding.payloadId || manifest.platform?.version !== '24.22.0' ||
+        manifest.platform?.platform !== process.platform || manifest.platform?.arch !== process.arch || process.version !== 'v24.22.0')
         throw Error('Installation/runtime profile differs');
-    const payload = path.join(root, 'versions', binding.payloadId), actual = await inventoryTree(payload), bootstrap = await inventoryTree(path.join(root, 'bootstrap'));
+    const payload = path.join(root, 'versions', binding.payloadId),
+        actual = await inventoryTree(payload),
+        bootstrap = await inventoryTree(path.join(root, 'bootstrap'));
     if (!matchesAssetInventory(actual, manifest.assets, binding.payloadId))
         throw Error('Installed payload assets missing or changed');
     const launcherStat = await fs.lstat(path.join(root, 'gitjig'));
@@ -60,7 +64,14 @@ async function inspectInstallation(root: string) {
         if ((e as NodeJS.ErrnoException).code !== 'ENOENT')
             throw e;
     }
-    return { format: 1, root, managedState: marker.installation?.state ?? 'legacy-bound', payloadId: binding.payloadId, generation: binding.generation, payload, source: { current: 'unavailable-without-source-inspection', recorded: manifest.source }, installed: 'matching-manifest', bound: 'matching', loaded: { node: process.execPath, version: process.version, sdk: 'not-loaded-by-stable-health' }, activation, customization: path.join(root, 'config'), state: path.join(root, 'state'), artifacts: path.join(root, 'artifacts'), externalPrerequisites: { git: 'not-probed', executionEngine: 'not-probed' }, liveEligibility: 'not-established-by-health' };
+    return {
+        format: 1, root, managedState: marker.installation?.state ?? 'legacy-bound', payloadId: binding.payloadId,
+        generation: binding.generation, payload, source: { current: 'unavailable-without-source-inspection', recorded: manifest.source },
+        installed: 'matching-manifest', bound: 'matching',
+        loaded: { node: process.execPath, version: process.version, sdk: 'not-loaded-by-stable-health' }, activation,
+        customization: path.join(root, 'config'), state: path.join(root, 'state'), artifacts: path.join(root, 'artifacts'),
+        externalPrerequisites: { git: 'not-probed', executionEngine: 'not-probed' }, liveEligibility: 'not-established-by-health'
+    };
 }
 async function bootstrapMain(args: readonly string[]): Promise<number> {
     const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));

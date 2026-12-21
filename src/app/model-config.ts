@@ -23,7 +23,8 @@ export function admitModelConfiguration(value: ObjectValue): void {
             throw new Error('Invalid model definitions');
         if (provider.modelOverrides !== undefined && (!isRecord(provider.modelOverrides) || !Object.values(provider.modelOverrides).every(isRecord)))
             throw new Error('Invalid model overrides');
-        const entries = [provider, ...(provider.models as ObjectValue[] | undefined ?? []), ...Object.values(provider.modelOverrides as Record<string, ObjectValue> | undefined ?? {})];
+        const entries = [provider, ...(provider.models as ObjectValue[] | undefined ?? []),
+            ...Object.values(provider.modelOverrides as Record<string, ObjectValue> | undefined ?? {})];
         for (const entry of entries) {
             if (entry.headers !== undefined) {
                 if (!isRecord(entry.headers))
@@ -55,7 +56,8 @@ export function admitCredentials(value: ObjectValue): void {
                     literalValue(entry);
             }
         }
-        else if (credential.type !== 'oauth' || typeof credential.access !== 'string' || typeof credential.refresh !== 'string' || typeof credential.expires !== 'number' || !Number.isFinite(credential.expires)) {
+        else if (credential.type !== 'oauth' || typeof credential.access !== 'string' || typeof credential.refresh !== 'string' ||
+            typeof credential.expires !== 'number' || !Number.isFinite(credential.expires)) {
             throw new Error('Invalid managed credential; repair the application auth file');
         }
     }

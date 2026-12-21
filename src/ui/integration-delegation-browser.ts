@@ -17,7 +17,19 @@ export async function browseIntegrationDelegation(host: Host, c: Controller, tar
         host.guard();
         const initial = pinnedWorkId ?? initialWorkId;
         initialWorkId = undefined;
-        const page = initial ? { works: [c.inspectIntegrationDelegation(initial, targetId)], nextCursor: null } : c.listIntegrationDelegationWorks(targetId, { limit: 25, ...before ? { before } : {} }), labels = page.works.map(work => `${work.eligible ? 'Owner work' : 'Held work'} · ${work.recordedPhase} · ${work.workId}`), pick = initial ? labels[0] : await host.choose(page.works.length ? 'Integration delegation · select original owner work' : 'Integration delegation · no retained work; use /change start', [...labels, ...(!page.works.length && !before && host.navigate ? ['Review a new managed change · /change start'] : []), ...page.nextCursor ? ['Older work'] : [], ...newer.length ? ['Newer work'] : [], 'Refresh work list', 'Back']);
+        const page = initial
+            ? { works: [c.inspectIntegrationDelegation(initial, targetId)], nextCursor: null }
+            : c.listIntegrationDelegationWorks(targetId, { limit: 25, ...before ? { before } : {} }),
+            labels = page.works.map(work => `${work.eligible ? 'Owner work' : 'Held work'} · ${work.recordedPhase} · ${work.workId}`),
+            pick = initial
+                ? labels[0]
+                : await host.choose(page.works.length
+                    ? 'Integration delegation · select original owner work'
+                    : 'Integration delegation · no retained work; use /change start',
+                    [...labels, ...(!page.works.length && !before && host.navigate
+                        ? ['Review a new managed change · /change start']
+                        : []),
+                    ...page.nextCursor ? ['Older work'] : [], ...newer.length ? ['Newer work'] : [], 'Refresh work list', 'Back']);
         host.guard();
         if (!pick || pick === 'Back')
             return completed;
@@ -49,7 +61,8 @@ export async function browseIntegrationDelegation(host: Host, c: Controller, tar
             await showExactInspection(host, 'Original integration delegation held', context, fresh, 'no grant created', host.locale ?? 'en');
             const renewal = c.inspectIntegrationGrantRenewal(context.workId, targetId);
             if (renewal.eligible && renewal.existing) {
-                const review = await host.choose('Original grant is stale · separate owner renewal', ['Back without renewal', 'Review renewal of this original grant']);
+                const review = await host.choose('Original grant is stale · separate owner renewal',
+                    ['Back without renewal', 'Review renewal of this original grant']);
                 fresh();
                 if (!review || review === 'Back without renewal') {
                     if (pinnedWorkId) return completed;
@@ -70,7 +83,12 @@ export async function browseIntegrationDelegation(host: Host, c: Controller, tar
                     if (c.inspectIntegrationGrantRenewal(context.workId, targetId).fingerprint !== renewal.fingerprint)
                         throw Error('Original grant renewal context changed; inspect it again');
                 };
-                if (!await showExactReview(host, 'Review exact original grant renewal', { scope: 'Renew the same ordinary ' + renewal.existing.scope + ' grant for the current original work epoch. Preserve original issuer, target project, scope, limit and cumulative usage. Advance grant epoch and retain the owner decision. Existing operations remain bound to their old grant epoch; inspect their own recovery eligibility separately. This does not revive native identities or old assignment/context standing. No work, operation, model run, preparation, native request or send is created.', rootProject: renewal.projectId ?? 'unbound', receiverProject: renewal.receiverProjectId, context: renewal, reason }, renewalFresh, 'no native request', host.locale ?? 'en')) {
+                if (!await showExactReview(host, 'Review exact original grant renewal',
+                    {
+                        scope: 'Renew the same ordinary ' + renewal.existing.scope + ' grant for the current original work epoch. Preserve original issuer, target project, scope, limit and cumulative usage. Advance grant epoch and retain the owner decision. Existing operations remain bound to their old grant epoch; inspect their own recovery eligibility separately. This does not revive native identities or old assignment/context standing. No work, operation, model run, preparation, native request or send is created.',
+                        rootProject: renewal.projectId ?? 'unbound', receiverProject: renewal.receiverProjectId, context: renewal, reason
+                    },
+                    renewalFresh, 'no native request', host.locale ?? 'en')) {
                     if (pinnedWorkId) return completed;
                     continue;
                 }
@@ -89,7 +107,8 @@ export async function browseIntegrationDelegation(host: Host, c: Controller, tar
                     host.guard();
                 }
                 catch (error) {
-                    throw Error('Original integration grant ' + result.delegationId + ' renewed; work ' + context.workId + ' and target ' + targetId + ' retained; no preparation or send started', { cause: error });
+                    throw Error('Original integration grant ' + result.delegationId + ' renewed; work ' + context.workId + ' and target ' + targetId + ' retained; no preparation or send started',
+                        { cause: error });
                 }
                 if (pinnedWorkId) return completed;
                 continue;
@@ -112,11 +131,18 @@ export async function browseIntegrationDelegation(host: Host, c: Controller, tar
                 throw Error('Enter a finite integration operation limit1..100');
             operationLimit = Number(value);
         }
-        if (!await showExactReview(host, 'Review exact owner integration delegation', { scope: 'A new explicit owner decision, separate from the captured startup activation profile. Ordinary integration only. New grants cover this work only, never descendants or an approval override. Existing grants retain their original scope, epoch, operation count and limit. Delegation is a conditional ceiling; actual native authority and current procedure still gate preparation and sending. No work, operation, model run, preparation or send is created.', context, requested: { workId: context.workId, targetId, operationLimit, mode: 'ordinary', scope: context.existing?.scope ?? 'work' } }, fresh, 'no native request', host.locale ?? 'en')) {
+        if (!await showExactReview(host, 'Review exact owner integration delegation',
+            {
+                scope: 'A new explicit owner decision, separate from the captured startup activation profile. Ordinary integration only. New grants cover this work only, never descendants or an approval override. Existing grants retain their original scope, epoch, operation count and limit. Delegation is a conditional ceiling; actual native authority and current procedure still gate preparation and sending. No work, operation, model run, preparation or send is created.',
+                context, requested: { workId: context.workId, targetId, operationLimit, mode: 'ordinary', scope: context.existing?.scope ?? 'work' }
+            },
+            fresh, 'no native request', host.locale ?? 'en')) {
             if (pinnedWorkId) return completed;
             continue;
         }
-        const accept = context.existing ? 'Keep this original grant' : 'Delegate ordinary integration to this work', decision = await host.choose('Confirm exact owner delegation', ['Back without delegation', accept]);
+        const accept = context.existing
+            ? 'Keep this original grant'
+            : 'Delegate ordinary integration to this work', decision = await host.choose('Confirm exact owner delegation', ['Back without delegation', accept]);
         fresh();
         if (!decision || decision === 'Back without delegation') {
             if (pinnedWorkId) return completed;
@@ -127,11 +153,13 @@ export async function browseIntegrationDelegation(host: Host, c: Controller, tar
         const result = c.delegateOwnerIntegration({ workId: context.workId, targetId, operationLimit, expectedContext: context.fingerprint }, host.guard);
         completed = true;
         try {
-            await host.show('Integration grant retained · no preparation or send', JSON.stringify({ ...result, workId: context.workId, targetId, operationLimit }, null, 2));
+            await host.show('Integration grant retained · no preparation or send',
+                JSON.stringify({ ...result, workId: context.workId, targetId, operationLimit }, null, 2));
             host.guard();
         }
         catch (error) {
-            throw Error('Original integration grant ' + result.delegationId + ' retained for work ' + context.workId + ' and target ' + targetId + '; no preparation or send started', { cause: error });
+            throw Error('Original integration grant ' + result.delegationId + ' retained for work ' + context.workId + ' and target ' + targetId + '; no preparation or send started',
+                { cause: error });
         }
         if (pinnedWorkId) return completed;
     }

@@ -7,8 +7,10 @@ export interface ConversationContextStatus {
     readonly rows: readonly string[];
     readonly more: boolean;
 }
-const states: Record<string, string> = { QUEUED: 'queued', INITIAL_RESERVED: 'initial reserved', NATIVE_PENDING: 'native pending',
-    CONSUMED: 'consumed', CANCELLED: 'cancelled', CONFLICTED: 'superseded', RECONCILIATION_REQUIRED: 'reconciliation required' };
+const states: Record<string, string> = {
+    QUEUED: 'queued', INITIAL_RESERVED: 'initial reserved', NATIVE_PENDING: 'native pending',
+    CONSUMED: 'consumed', CANCELLED: 'cancelled', CONFLICTED: 'superseded', RECONCILIATION_REQUIRED: 'reconciliation required'
+};
 const modes = new Set(['idle', 'steer', 'follow-up', 'manual']);
 const invalid = () => { throw new Error('Invalid retained context'); };
 function admittedManifest(store: Store, row: any): InputContextManifest {
@@ -19,13 +21,16 @@ function admittedManifest(store: Store, row: any): InputContextManifest {
         !Number.isSafeInteger(row.generation) || row.generation < 0 || !Object.hasOwn(states, row.state) || !modes.has(row.mode) ||
         m.rawSha256 !== sha256(row.source_raw) || m.textSha256 !== sha256(row.text) || !Array.isArray(m.files) || m.files.length > 16 ||
         !sameJson(parseFileReferences(row.source_raw).references, m.references) || parseFileReferences(row.source_raw).text !== row.text ||
-        (m.projectId === null ? m.sourceRoot !== null || m.files.length > 0 : store.one('SELECT root FROM projects WHERE id=?', m.projectId)?.root !== m.sourceRoot))
+        (m.projectId === null
+            ? m.sourceRoot !== null || m.files.length > 0
+            : store.one('SELECT root FROM projects WHERE id=?', m.projectId)?.root !== m.sourceRoot))
         invalid();
     const seen = new Set<string>();
     let bytes = 0;
     for (const file of m.files) {
         contextRelativePath(file.path);
-        if (!isUuid(file.artifactId) || seen.has(file.path) || !/^[a-f0-9]{64}$/u.test(file.sha256) || !Number.isSafeInteger(file.bytes) || file.bytes < 0 || file.bytes > 256 * 1024 ||
+        if (!isUuid(file.artifactId) || seen.has(file.path) || !/^[a-f0-9]{64}$/u.test(file.sha256) || !Number.isSafeInteger(file.bytes) ||
+            file.bytes < 0 || file.bytes > 256 * 1024 ||
             (bytes += file.bytes) > 1024 * 1024)
             invalid();
         seen.add(file.path);

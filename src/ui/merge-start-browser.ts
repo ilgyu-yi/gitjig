@@ -44,7 +44,7 @@ export async function browseFirstOwnerMerge(host: Host, c: Controller, target: E
             const items: UiChoice[] = page.publications.map(row => ({
                 value: 'publication:' + row.operationId,
                 label: [t(row.state === 'RECORDED' ? 'merge.publication.recorded' : 'merge.publication.held'),
-                    row.headCommit, JSON.stringify(row.recordedPhase).replace(/\p{Bidi_Control}/gu, ''), row.operationId].filter(Boolean).join(' · '),
+                row.headCommit, JSON.stringify(row.recordedPhase).replace(/\p{Bidi_Control}/gu, ''), row.operationId].filter(Boolean).join(' · '),
             }));
             if (page.nextCursor)
                 items.push({ value: 'older', label: t('merge.publication.older') });
@@ -78,9 +78,9 @@ export async function browseFirstOwnerMerge(host: Host, c: Controller, target: E
         let preparation: ReturnType<Controller['inspectOwnerMergePreparation']> | undefined;
         if (retained.continuationPublicationId) {
             const next = await chooseUiItem(host, t('merge.successor.title'), [
-                {value:'back',label:t('merge.record.back')},
-                {value:'original',label:t('merge.successor.original')},
-                {value:'successor',label:t('merge.successor.review')},
+                { value: 'back', label: t('merge.record.back') },
+                { value: 'original', label: t('merge.successor.original') },
+                { value: 'successor', label: t('merge.successor.review') },
             ]);
             host.guard();
             if (!sameJson(c.listOwnerMergeOriginals(work.workId, targetId), retained))
@@ -144,7 +144,10 @@ export async function browseFirstOwnerMerge(host: Host, c: Controller, target: E
             continue;
         }
         const proceed = context.precedingHandoffId ? t('merge.successor.prepare') : 'Prepare this original PR merge';
-        const decision = await host.choose(context.precedingHandoffId ? t('merge.successor.confirm') : 'Confirm first PR merge preparation', ['Back without preparation', proceed]);
+        const decision = await host.choose(context.precedingHandoffId
+            ? t('merge.successor.confirm')
+            : 'Confirm first PR merge preparation',
+            ['Back without preparation', proceed]);
         fresh();
         if (!decision || decision === 'Back without preparation')
             continue;
@@ -153,29 +156,34 @@ export async function browseFirstOwnerMerge(host: Host, c: Controller, target: E
         const result = await host.prepare(context, fresh);
         host.guard();
         if (result !== undefined) {
-            const changed = () => Error(t('merge.firstOutcomeChanged')+' · '+quoteIdentity(result.operationId));
+            const changed = () => Error(t('merge.firstOutcomeChanged') + ' · ' + quoteIdentity(result.operationId));
             if (result.workId !== work.workId || result.targetId !== targetId) throw changed();
             const read = () => c.inspectRetainedMerge(result.operationId), original = read();
             if (original.operationId !== result.operationId || original.workId !== work.workId || original.targetId !== targetId) throw changed();
             if (original.state !== 'RETAINED') {
-                await host.show(t('merge.record.unavailable'),JSON.stringify(original,null,2));
+                await host.show(t('merge.record.unavailable'), JSON.stringify(original, null, 2));
                 host.guard();
                 return true;
             }
-            const custody = captureDeliveryWork(c,work.workId,locale);
-            const title = t('merge.firstOutcomeTitle'), body = [
-                t('merge.record.title',{repository:original.repository.owner+'/'+original.repository.repository,pull:original.pullNumber,base:quoteIdentity(original.baseRef)}),
-                ...mergeRecordedFacts(original.view,locale),
-                ...(original.view.ownerHandoff ? [original.view.ownerHandoff.url] : []),
-            ].join('\n\n');
+            const custody = captureDeliveryWork(c, work.workId, locale);
+            const title = t('merge.firstOutcomeTitle'),
+                body = [
+                    t('merge.record.title',
+                        {
+                            repository: original.repository.owner + '/' + original.repository.repository, pull: original.pullNumber,
+                            base: quoteIdentity(original.baseRef)
+                        }),
+                    ...mergeRecordedFacts(original.view, locale),
+                    ...(original.view.ownerHandoff ? [original.view.ownerHandoff.url] : []),
+                ].join('\n\n');
             let open = false;
-            if (host.navigate) open = await showReviewAction(host,title,body,t('merge.firstOutcomeOpen'));
-            else await host.show(title,body);
+            if (host.navigate) open = await showReviewAction(host, title, body, t('merge.firstOutcomeOpen'));
+            else await host.show(title, body);
             host.guard();
             if (open) {
                 custody.assertCurrent();
                 if (!sameJson(read(), original)) throw changed();
-                const outcome = await host.navigate!('/repo operation '+result.operationId+' '+work.workId);
+                const outcome = await host.navigate!('/repo operation ' + result.operationId + ' ' + work.workId);
                 if (outcome !== 'cancelled') return outcome;
             }
             return true;

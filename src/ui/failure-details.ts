@@ -44,7 +44,9 @@ export function failurePresentation(error: unknown): FailurePresentation {
     for (const key of ['workId', 'runId'] as const)
         if (typeof value[key] === 'string' && value[key])
             fields.push(`${key}: ${display(value[key], 1024)}`);
-    const relatedWorkIds = Array.isArray(value.relatedWorkIds) ? [...new Set(value.relatedWorkIds.filter((id): id is string => typeof id === 'string' && /^[A-Za-z0-9-]{1,128}$/u.test(id)))].slice(0, 8) : [];
+    const relatedWorkIds = Array.isArray(value.relatedWorkIds)
+        ? [...new Set(value.relatedWorkIds.filter((id): id is string => typeof id === 'string' && /^[A-Za-z0-9-]{1,128}$/u.test(id)))].slice(0, 8)
+        : [];
     const projectHold = error instanceof ProjectChangeHeld ? error : undefined;
     const headline = main.split('\n')[0]!.slice(0, 180);
     return {
@@ -61,7 +63,8 @@ export function failurePresentation(error: unknown): FailurePresentation {
         detail: fields.join('\n\n'),
     };
 }
-export function bridgeProfileFailure(result: Pick<ConversationTurnResult, 'bridgeProfileMismatch' | 'workId' | 'runId' | 'failure'>, locale: UiLocale): FailurePresentation {
+export function bridgeProfileFailure(result: Pick<ConversationTurnResult, 'bridgeProfileMismatch' | 'workId' | 'runId' | 'failure'>,
+    locale: UiLocale): FailurePresentation {
     const diagnostic = result.bridgeProfileMismatch === 'plugins' ? 'error.bridgePlugins' : 'error.bridgeProfile';
     const failure = failurePresentation({
         message: uiText(locale, diagnostic) + (result.failure ? '\n\n' + result.failure : ''),

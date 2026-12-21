@@ -19,17 +19,17 @@ export function localCheckResultText(result: ObservationResult, command: string,
     const preparation = !unallocated ? undefined : result.captureRef === null
         ? { title: uiText(locale, 'localCheck.resultWithoutSnapshot'), next: uiText(locale, 'localCheck.resultBeforeSnapshotNext') }
         : result.captureRef ? { title: uiText(locale, 'localCheck.resultUnallocated'), next: uiText(locale, 'localCheck.resultBeforeAllocationNext') }
-        : undefined;
+            : undefined;
     const status = !cleanupKnown ? t('localCheck.result.cleanup') : success
         ? t('localCheck.result.success')
         : result.status === 'failed' && result.cleanup === 'removed' && Number.isInteger(result.exitCode) && result.exitCode !== 0 ? t('localCheck.result.failed')
-        : result.status === 'cancelled' ? t('localCheck.result.cancelled')
-        : preparation?.title ?? t('localCheck.result.unavailable');
+            : result.status === 'cancelled' ? t('localCheck.result.cancelled')
+                : preparation?.title ?? t('localCheck.result.unavailable');
     const next = surface === 'candidate' ? t('localEvidence.candidateCheckHistorical') :
         !cleanupKnown ? t('localCheck.result.cleanupNext') :
-        preparation?.next ?? (result.actualCwd === '/scratch' ? t('localCheck.result.scratch') :
-        evidenceAvailable ? t('localCheck.result.evidenceNext') :
-        surface === 'result' && !success ? t('localCheck.result.reviewFailure') : undefined);
+            preparation?.next ?? (result.actualCwd === '/scratch' ? t('localCheck.result.scratch') :
+                evidenceAvailable ? t('localCheck.result.evidenceNext') :
+                    surface === 'result' && !success ? t('localCheck.result.reviewFailure') : undefined);
     return [status,
         t('localCheck.result.exitAndCleanup', { exit: result.exitCode ?? t('localCheck.result.valueUnavailable'), cleanup: result.cleanup }),
         t('localCheck.result.locator', { work: result.workId, run: result.runId }),
@@ -46,7 +46,11 @@ export function localCheckResultText(result: ObservationResult, command: string,
         t('localCheck.result.sourceScope'),
         t('localCheck.result.verificationScope'),
         ...(surface === 'result' ? [t('localCheck.result.receiptNext')] : []),
-        t('localCheck.result.command', { command: commandText.length > 4000 ? commandText.slice(0, 4000) + '\n' + t('localCheck.result.commandShortened') : commandText }),
+        t('localCheck.result.command', {
+            command: commandText.length > 4000
+                ? commandText.slice(0, 4000) + '\n' + t('localCheck.result.commandShortened')
+                : commandText
+        }),
     ].join('\n\n');
 }
 
@@ -84,9 +88,11 @@ export function localCheckReviewText(view: CheckReview): string {
     const text = [
         resume ? 'Run another attempt of this original check.' : 'Run one new independent local check.',
         'Project: ' + quoteText(view.projectId), 'Exact command: ' + quoteText(view.command), 'Isolated directory: ' + view.cwd,
-        view.cwd === '/work' ? 'The command reads a captured project snapshot. Your project files and Git index stay unchanged.' : 'The command uses mutable scratch space. This cannot establish staged-source correspondence.',
+        view.cwd === '/work'
+            ? 'The command reads a captured project snapshot. Your project files and Git index stay unchanged.'
+            : 'The command uses mutable scratch space. This cannot establish staged-source correspondence.',
         ...(resume ? ['Original work: ' + quoteText(view.workId), 'Original state: ' + view.state,
-            `Execution allowance: ${view.allowance.execution.consumed} used · ${view.allowance.execution.reserved} reserved · ${view.allowance.execution.limit} total. Existing spend is retained.`] : ['Execution allowance: ' + view.executionAllowance + ' total attempts; this action starts one.']),
+        `Execution allowance: ${view.allowance.execution.consumed} used · ${view.allowance.execution.reserved} reserved · ${view.allowance.execution.limit} total. Existing spend is retained.`] : ['Execution allowance: ' + view.executionAllowance + ' total attempts; this action starts one.']),
         '', 'Active runtime for the next attempt', ...runtimeLines(view.nextAttemptRuntime),
         ...(resume ? ['', 'Previous attempt runtime · historical only', ...runtimeLines(view.previousRuntime)] : []),
         '', view.scope,
@@ -126,8 +132,15 @@ export function localCheckHistoryText(view: LocalCheckView, runtime: RuntimeProf
         ...(resumeHold ? [resumeHold] : []),
         t('localCheck.history.command', { command: quoteIdentity(view.command), cwd: view.cwd }),
         t('localCheck.history.allowance', { consumed, reserved, limit }),
-        result ? t('localCheck.history.result', { status: result.status, exit: result.exitCode ?? t('localCheck.result.valueUnavailable'), cleanup: result.cleanup }) : t('localCheck.history.noResult'),
-        t('localCheck.history.locator', { work: quoteIdentity(view.workId), attempt: latestRun ? quoteIdentity(latestRun.runId) : t('localCheck.history.none'), result: result ? quoteIdentity(result.runId) : t('localCheck.history.none') }),
+        result
+            ? t('localCheck.history.result',
+                { status: result.status, exit: result.exitCode ?? t('localCheck.result.valueUnavailable'), cleanup: result.cleanup })
+            : t('localCheck.history.noResult'),
+        t('localCheck.history.locator',
+            {
+                work: quoteIdentity(view.workId), attempt: latestRun ? quoteIdentity(latestRun.runId) : t('localCheck.history.none'),
+                result: result ? quoteIdentity(result.runId) : t('localCheck.history.none')
+            }),
         ...(evidenceAvailable ? [t('localCheck.evidenceNext')] : []),
         t('localCheck.history.runtime', { image: runtime ? quoteIdentity(runtime.image) : t('localCheck.history.notConfigured') }),
         t('localCheck.history.historicalRuntime'),

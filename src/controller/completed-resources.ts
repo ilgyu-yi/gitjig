@@ -14,11 +14,13 @@ export interface CompletedResourcePolicy {
 /** Physical cleanup cannot establish delivery or replayability of an uncertain native input. */
 export function nativeInputRecoveryRequired(s: Store, cid: string): boolean {
     const row = s.one('SELECT data FROM conversation_state WHERE conversation=?', cid);
-    return !!row && (Object.hasOwn(JSON.parse(row.data), 'nativeInputRecovery') || !!s.one("SELECT id FROM conversation_inputs WHERE conversation=? AND state='RECONCILIATION_REQUIRED'", cid));
+    return !!row && (Object.hasOwn(JSON.parse(row.data), 'nativeInputRecovery') || !!s.one("SELECT id FROM conversation_inputs WHERE conversation=? AND state='RECONCILIATION_REQUIRED'",
+        cid));
 }
 export function resourcePolicy(value?: CompletedResourcePolicy): Readonly<CompletedResourcePolicy> {
     const p: CompletedResourcePolicy = value ?? { mode: 'immediate', idleMs: 0, maxRetained: 0 };
-    if (!['immediate', 'finite'].includes(p.mode) || !Number.isSafeInteger(p.idleMs) || p.idleMs < 0 || p.idleMs > 86400000 || !Number.isSafeInteger(p.maxRetained) || p.maxRetained < 0 || p.maxRetained > 16)
+    if (!['immediate', 'finite'].includes(p.mode) || !Number.isSafeInteger(p.idleMs) || p.idleMs < 0 || p.idleMs > 86400000 ||
+        !Number.isSafeInteger(p.maxRetained) || p.maxRetained < 0 || p.maxRetained > 16)
         throw Error('Invalid completed resource policy');
     return Object.freeze({ ...p });
 }
@@ -81,7 +83,7 @@ export function governedConversationHolds(s: Store, cid: string) {
     return works.flatMap(work => {
         const settlementUnconfirmed = isWorkSettlementUnconfirmed(work.state);
         if (!settlementUnconfirmed && (work.state === 'CANCELLED' || work.phase === 'REVIEW_READY')) return [];
-        return [{workId: work.id as string, reason: 'governed:' + work.id + ':' + work.phase, settlementUnconfirmed}];
+        return [{ workId: work.id as string, reason: 'governed:' + work.id + ':' + work.phase, settlementUnconfirmed }];
     });
 }
 
@@ -96,11 +98,13 @@ export function conversationLifecycle(s: Store, cid: string) {
         reasons.push('resource:' + st.resource);
     if (d.continuationAuthorized || d.dialogs?.length)
         reasons.push('authorized continuation/dialog pending');
-    for (const r of s.all("SELECT id,state FROM conversation_inputs WHERE conversation=? AND state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING','RECONCILIATION_REQUIRED')", cid))
+    for (const r of s.all("SELECT id,state FROM conversation_inputs WHERE conversation=? AND state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING','RECONCILIATION_REQUIRED')",
+        cid))
         reasons.push('input:' + r.id + ':' + r.state);
     for (const r of s.all("SELECT id FROM conversation_dependencies WHERE (waiting=? OR target=?) AND state='PENDING'", cid, cid))
         reasons.push('dependency:' + r.id);
-    for (const r of s.all("SELECT id,state FROM conversation_assignments WHERE (source_conversation=? OR target=?) AND state IN ('QUEUED','RUNNING','WAITING')", cid, cid))
+    for (const r of s.all("SELECT id,state FROM conversation_assignments WHERE (source_conversation=? OR target=?) AND state IN ('QUEUED','RUNNING','WAITING')",
+        cid, cid))
         reasons.push('assignment:' + r.id + ':' + r.state);
     const runs = s.all(`SELECT ${runResourceColumns('r')} FROM runs r WHERE r.id=? OR
         CASE WHEN json_valid(r.data) THEN json_extract(r.data,'$.conversation') END=?`, d.runId ?? null, cid);
@@ -144,8 +148,11 @@ export function* lifecycleEffectHolds(s: Store, cid: string): Generator<Lifecycl
             if (o.phase === 'RESERVED' && readPendingOwnerHandoff(s, o.id, x))
                 continue;
             const w = s.one('SELECT state,epoch FROM works WHERE id=?', o.work);
-            const cancelledSource = w?.state === 'CANCELLED' || Number.isSafeInteger(x.rootEpoch ?? x.evidence?.epoch) && (x.rootEpoch ?? x.evidence.epoch) < w?.epoch && Array.isArray(x.blocked) && x.blocked.some((v: unknown) => v === 'Owned work cancelled' || v === 'Publication work cancelled');
-            const cancelledConfiguration = o.phase === 'CANCELLED' && x.kind === 'configuration' && Array.isArray(x.steps) && x.steps.every((step: any) => !['INVOKING', 'UNKNOWN'].includes(step.state));
+            const cancelledSource = w?.state === 'CANCELLED' || Number.isSafeInteger(x.rootEpoch ?? x.evidence?.epoch) &&
+                (x.rootEpoch ?? x.evidence.epoch) < w?.epoch && Array.isArray(x.blocked) &&
+                x.blocked.some((v: unknown) => v === 'Owned work cancelled' || v === 'Publication work cancelled');
+            const cancelledConfiguration = o.phase === 'CANCELLED' && x.kind === 'configuration' && Array.isArray(x.steps) &&
+                x.steps.every((step: any) => !['INVOKING', 'UNKNOWN'].includes(step.state));
             const sends = s.all("SELECT data FROM effect_receipts WHERE operation=? AND kind='send'", o.id).map(r => JSON.parse(r.data));
             const noHandoff = sends.length ? sends.every(r => r.handoff === 'not-started') : !x.dispatchRun;
             if ((o.phase === 'REFUSED' && ((cancelledSource && noHandoff) ||
@@ -175,7 +182,12 @@ export class CompletedResources {
     readonly policy: Readonly<CompletedResourcePolicy>;
     constructor(private s: Store, policy: CompletedResourcePolicy | undefined, private protectedNow: (cid: string) => boolean) { this.policy = resourcePolicy(policy); }
     get enabled() { return this.policy.mode === 'finite' && this.policy.idleMs > 0 && this.policy.maxRetained > 0; }
-    inspect(cid: string) { const e = this.entries.get(cid); return e ? { state: e.state, runId: e.identity.runId, generation: e.identity.generation, completedAt: e.completed, lastHumanUse: e.used } : { state: 'absent' }; }
+    inspect(cid: string) {
+        const e = this.entries.get(cid);
+        return e
+            ? { state: e.state, runId: e.identity.runId, generation: e.identity.generation, completedAt: e.completed, lastHumanUse: e.used }
+            : { state: 'absent' };
+    }
     touch(cid: string) {
         const e = this.entries.get(cid);
         if (e)
@@ -188,7 +200,9 @@ export class CompletedResources {
         try {
             const r = this.s.one('SELECT data FROM conversation_state WHERE conversation=?', e.identity.conversationId);
             if (r)
-                this.s.run('UPDATE conversation_state SET resource=?,data=? WHERE conversation=?', 'UNKNOWN', JSON.stringify({ ...JSON.parse(r.data), completedResourceUnknown: { runId: e.identity.runId, generation: e.identity.generation } }), e.identity.conversationId);
+                this.s.run('UPDATE conversation_state SET resource=?,data=? WHERE conversation=?', 'UNKNOWN',
+                    JSON.stringify({ ...JSON.parse(r.data), completedResourceUnknown: { runId: e.identity.runId, generation: e.identity.generation } }),
+                    e.identity.conversationId);
         }
         catch { /* Keep the actual in-memory UNKNOWN owner even when state recording is unavailable. */ }
     }
@@ -221,7 +235,8 @@ export class CompletedResources {
         return { conversationId: cid, outcome: 'closed', runId: e.identity.runId };
     }
     private async evictOne() {
-        const e = [...this.entries.values()].filter(e => e.state === 'retained' && !this.protectedNow(e.identity.conversationId)).sort((a, b) => a.used - b.used || a.completed - b.completed || a.identity.conversationId.localeCompare(b.identity.conversationId))[0];
+        const e = [...this.entries.values()].filter(e => e.state === 'retained' && !this.protectedNow(e.identity.conversationId)).sort((a, b) => a.used - b.used ||
+            a.completed - b.completed || a.identity.conversationId.localeCompare(b.identity.conversationId))[0];
         if (!e)
             throw Error('COMPLETED_RESOURCES_PROTECTED: reclaim/settle an owned client before fresh admission');
         await this.closeEntry(e);
@@ -263,8 +278,15 @@ export class CompletedResources {
             return false;
         if (this.entries.has(identity.conversationId))
             throw Error('Duplicate completed owner');
-        const c = this.s.one('SELECT generation FROM conversations WHERE id=?', identity.conversationId), st = this.s.one('SELECT * FROM conversation_state WHERE conversation=?', identity.conversationId), run = this.s.one('SELECT * FROM runs WHERE id=?', identity.runId), d = run ? JSON.parse(run.data) : null;
-        return !!(c && c.generation === identity.generation && st && st.resource === 'IDLE' && st.work === identity.workId && JSON.parse(st.data).runId === identity.runId && run && run.work === identity.workId && run.phase === 'SETTLED' && run.reservation === 'consumed' && ['removed', 'not-allocated', 'unbound'].includes(d.cleanup) && d.nativeSessionId === pi.sessionManager.getSessionId() && d.nativeCheckpoint?.sessionId === pi.sessionManager.getSessionId() && this.s.one("SELECT id FROM capacity_leases WHERE run=? AND state='RELEASED'", identity.runId));
+        const c = this.s.one('SELECT generation FROM conversations WHERE id=?', identity.conversationId),
+            st = this.s.one('SELECT * FROM conversation_state WHERE conversation=?', identity.conversationId),
+            run = this.s.one('SELECT * FROM runs WHERE id=?', identity.runId),
+            d = run ? JSON.parse(run.data) : null;
+        return !!(c && c.generation === identity.generation && st && st.resource === 'IDLE' && st.work === identity.workId &&
+            JSON.parse(st.data).runId === identity.runId && run && run.work === identity.workId && run.phase === 'SETTLED' &&
+            run.reservation === 'consumed' && ['removed', 'not-allocated', 'unbound'].includes(d.cleanup) &&
+            d.nativeSessionId === pi.sessionManager.getSessionId() && d.nativeCheckpoint?.sessionId === pi.sessionManager.getSessionId() &&
+            this.s.one("SELECT id FROM capacity_leases WHERE run=? AND state='RELEASED'", identity.runId));
     }
     async admit(identity: NativeIdentity, pi: PiSession) {
         // Re-read current authority after every await; neither an earlier idle result

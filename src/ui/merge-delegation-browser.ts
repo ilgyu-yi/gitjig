@@ -33,10 +33,15 @@ export async function browseMergeDelegation(host: Host, c: Controller, targetId:
             await showExactInspection(host, 'Original PR merge delegation held', context, fresh, 'no grant or native request', host.locale ?? 'en');
             const renewal = c.inspectMergeGrantRenewal(context.workId, targetId);
             if (renewal.eligible) {
-                const decision = await host.choose('Original PR merge grant is stale · separate owner renewal', ['Back without renewal', 'Review renewal of this original PR merge grant']);
+                const decision = await host.choose('Original PR merge grant is stale · separate owner renewal',
+                    ['Back without renewal', 'Review renewal of this original PR merge grant']);
                 fresh();
                 if (decision === 'Review renewal of this original PR merge grant') {
-                    const outcome = await recoverMergeAuthority({ ...host, reauthorize: async () => { throw Error('Grant renewal cannot reauthorize an operation'); } }, c, '', 'renew', { workId: context.workId, targetId });
+                    const outcome = await recoverMergeAuthority({
+                        ...host, reauthorize: async () => {
+                            throw Error('Grant renewal cannot reauthorize an operation');
+                        }
+                    }, c, '', 'renew', { workId: context.workId, targetId });
                     if (typeof outcome === 'string')
                         return outcome;
                     if (outcome) {
@@ -62,22 +67,36 @@ export async function browseMergeDelegation(host: Host, c: Controller, targetId:
                 throw Error('Enter a finite PR merge operation limit1..100');
             operationLimit = Number(value);
         }
-        if (!await showExactReview(host, 'Review exact owner PR merge delegation', { scope: 'Bound PR handoff preparation for this original governed work. New grants cover this work only; compatible grants retain their original scope, epoch, limit and usage. A later handoff checks the exact published candidate, current procedure evidence, native CI and approvals. An authorized maintainer merges on GitHub', context, requested: { workId: context.workId, targetId, operationLimit, scope: context.existing?.scope ?? 'work' } }, fresh, 'no native request', host.locale ?? 'en'))
+        if (!await showExactReview(host, 'Review exact owner PR merge delegation',
+            {
+                scope: 'Bound PR handoff preparation for this original governed work. New grants cover this work only; compatible grants retain their original scope, epoch, limit and usage. A later handoff checks the exact published candidate, current procedure evidence, native CI and approvals. An authorized maintainer merges on GitHub',
+                context, requested: { workId: context.workId, targetId, operationLimit, scope: context.existing?.scope ?? 'work' }
+            },
+            fresh, 'no native request', host.locale ?? 'en'))
             continue;
-        const accept = context.existing ? 'Keep this original merge grant' : 'Delegate PR handoff preparation to this work', decision = await host.choose('Confirm separate PR merge authority', ['Back without delegation', accept]);
+        const accept = context.existing
+            ? 'Keep this original merge grant'
+            : 'Delegate PR handoff preparation to this work',
+            decision = await host.choose('Confirm separate PR merge authority', ['Back without delegation', accept]);
         fresh();
         if (!decision || decision === 'Back without delegation')
             continue;
         if (decision !== accept)
             throw Error('Unknown PR merge delegation decision');
-        const result = c.delegateOwnerMerge({ workId: context.workId, targetId, operationLimit, notifications: 'allow-merge-notifications', expectedContext: context.fingerprint }, host.guard);
+        const result = c.delegateOwnerMerge({
+            workId: context.workId, targetId, operationLimit, notifications: 'allow-merge-notifications',
+            expectedContext: context.fingerprint
+        },
+            host.guard);
         completed = true;
         try {
-            await host.show('PR merge grant retained · no preparation or send', JSON.stringify({ ...result, workId: context.workId, targetId, operationLimit }, null, 2));
+            await host.show('PR merge grant retained · no preparation or send',
+                JSON.stringify({ ...result, workId: context.workId, targetId, operationLimit }, null, 2));
             host.guard();
         }
         catch (error) {
-            throw Error('Original PR merge grant ' + result.delegationId + ' retained for work ' + context.workId + ' and target ' + targetId + '; no preparation or send started', { cause: error });
+            throw Error('Original PR merge grant ' + result.delegationId + ' retained for work ' + context.workId + ' and target ' + targetId + '; no preparation or send started',
+                { cause: error });
         }
     }
 }

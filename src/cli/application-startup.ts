@@ -16,14 +16,21 @@ export async function validateApplicationStartup(prepared: PreparedStartup, home
         throw Error('Bridge startup requires the owned launcher or process-start TMPDIR set to application artifacts; close and relaunch');
     configured = true;
 }
-export async function adoptApplicationStartup(prepared: PreparedStartup | undefined, controller: Controller, environment: Readonly<NodeJS.ProcessEnv>): Promise<void> {
+export async function adoptApplicationStartup(prepared: PreparedStartup | undefined, controller: Controller,
+    environment: Readonly<NodeJS.ProcessEnv>): Promise<void> {
     const bridge = prepared?.configuration.bridge;
     if (!bridge)
         return;
-    const nativeEnvironment = { ...nativeClaudeEnvironment(environment), HOME: join(bridge.profile.agentDir, 'home'), CLAUDE_CONFIG_DIR: bridge.nativeAccountDirectory };
+    const nativeEnvironment = {
+        ...nativeClaudeEnvironment(environment), HOME: join(bridge.profile.agentDir, 'home'),
+        CLAUDE_CONFIG_DIR: bridge.nativeAccountDirectory
+    };
     const { createOwnedClaudeHost } = await import('../pi/claude-host.js');
     const { kind: _kind, ...input } = bridge.profile;
-    const owner = await createOwnedClaudeHost({ ...input, environment: nativeEnvironment, ...(bridge.nativeAccountHome ? { nativeAccountHome: bridge.nativeAccountHome } : {}) });
+    const owner = await createOwnedClaudeHost({
+        ...input, environment: nativeEnvironment,
+        ...(bridge.nativeAccountHome ? { nativeAccountHome: bridge.nativeAccountHome } : {})
+    });
     try {
         await controller.adoptModelResource(owner);
     }

@@ -1,7 +1,7 @@
-import {maximumAllowance, operationalDefaults, wholeNumber} from '../app/operational-limits.js';
+import { maximumAllowance, operationalDefaults, wholeNumber } from '../app/operational-limits.js';
 /** Requests are bounded; elapsed time alone does not end a governed role.
  * Callers may supply a deadline. Cancellation and owned cleanup stay separate. */
-export const defaultRoleBounds = Object.freeze({ timeoutMs: null, get maxProviderRequests() {return operationalDefaults.providerRequests;} });
+export const defaultRoleBounds = Object.freeze({ timeoutMs: null, get maxProviderRequests() { return operationalDefaults.providerRequests; } });
 /** Ordinary dialogue shares the no-deadline default; explicit host deadlines must fit Node timers. */
 export function validResponseTimeoutMs(value: unknown): value is number {
     return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= 2147483647;
@@ -42,5 +42,5 @@ export function roleRequestLimit(value: unknown): RoleRequestLimit | undefined {
     const v = value as Record<string, unknown>;
     if (Object.keys(v).sort().join(',') !== 'kind,limit,used,version' || v.version !== 1 || v.kind !== 'role-request-limit' ||
         !validProviderRequestLimit(v.limit) || v.used !== v.limit) return;
-    return {version: 1, kind: 'role-request-limit', used: v.limit, limit: v.limit};
+    return { version: 1, kind: 'role-request-limit', used: v.limit, limit: v.limit };
 }

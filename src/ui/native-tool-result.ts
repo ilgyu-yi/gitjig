@@ -29,10 +29,10 @@ function resultPage(args: Record<string, unknown>, body: Record<string, unknown>
     const detail = body.kind === 'governed-work-detail-page/v2' ? 'governed-work-detail/v2'
         : body.kind === 'governed-work-detail-page/v1' ? 'governed-work-detail/v1' : undefined;
     if ((!detail && body.kind !== 'conversation-result-page/v1') ||
-        !keys(args, ['resultId','detail','cursor','fingerprint']) || !id(body.resultId) || args.resultId !== body.resultId ||
+        !keys(args, ['resultId', 'detail', 'cursor', 'fingerprint']) || !id(body.resultId) || args.resultId !== body.resultId ||
         (detail ? args.detail !== detail || body.hashAlgorithm !== undefined
             : args.detail !== undefined || !revision(args.cursor) || body.hashAlgorithm !== 'sha256') ||
-        !keys(body, ['kind','resultId','fingerprint','bytes','cursor','nextCursor','encoding','hashAlgorithm','text']) ||
+        !keys(body, ['kind', 'resultId', 'fingerprint', 'bytes', 'cursor', 'nextCursor', 'encoding', 'hashAlgorithm', 'text']) ||
         !isSha256(body.fingerprint) || args.fingerprint !== body.fingerprint ||
         body.cursor !== (args.cursor ?? 0) || !revision(body.cursor) || !revision(body.bytes) ||
         (detail ? !isGovernedDetailSize(detail, body.bytes) : body.bytes === 0 || body.bytes > fullResultBytes) || body.cursor >= body.bytes ||
@@ -68,32 +68,34 @@ function resultSummary(args: Record<string, unknown>, body: Record<string, unkno
         return uiText(locale, `response.${outcome.status}`);
     if (result.blockerCount > 0 || result.phase === 'BLOCKED') return uiText(locale, 'delegated.blocked');
     if (oneOf(['INTERRUPTED', 'CANCELLED'] as const, result.phase))
-        return uiText(locale, 'tool.workState', {state: result.phase});
+        return uiText(locale, 'tool.workState', { state: result.phase });
     if (result.phase === 'REFUSED') return uiText(locale, 'integration.notice.refused');
     // A transport summary deliberately omits fields; it cannot establish completion.
     return uiText(locale, 'tool.resultSummary');
 }
 
 function effectStatus(body: Record<string, unknown>, locale: UiLocale): string | undefined {
-    const {phase, transportOutcome, observedOutcome, lastAttempt} = body;
+    const { phase, transportOutcome, observedOutcome, lastAttempt } = body;
     if (!id(body.operationId) || !id(body.workId) || !id(body.targetId) || !oneOf(phases, phase) ||
         !oneOf(transports, transportOutcome) || !oneOf(observations, observedOutcome) ||
-        !keys(body, ['operationId','workId','targetId','phase','previousOperationId','candidateVersion','expectedBase',
-            'headCommit','integrationCommit','receiptIds','transportOutcome','observedOutcome','lastAttempt','blocked','nextAction']) ||
+        !keys(body, ['operationId', 'workId', 'targetId', 'phase', 'previousOperationId', 'candidateVersion', 'expectedBase',
+            'headCommit', 'integrationCommit', 'receiptIds', 'transportOutcome', 'observedOutcome', 'lastAttempt', 'blocked', 'nextAction']) ||
         !(body.candidateVersion === null || id(body.candidateVersion)) ||
-        !['expectedBase','headCommit','integrationCommit'].every(key=>body[key] === null ||
+        !['expectedBase', 'headCommit', 'integrationCommit'].every(key => body[key] === null ||
             typeof body[key] === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(body[key] as string)) ||
         !Array.isArray(body.receiptIds) || !body.receiptIds.every(id) || !Array.isArray(body.blocked) ||
-        !body.blocked.every(reason=>typeof reason === 'string') || typeof body.nextAction !== 'string' ||
+        !body.blocked.every(reason => typeof reason === 'string') || typeof body.nextAction !== 'string' ||
         lastAttempt !== undefined && lastAttempt !== 'no-launch') return;
     if (phase === 'CONFIRMED' && observedOutcome !== 'contains-integration')
         return;
-    return integrationOutcomeStatus({phase, transportOutcome, observedOutcome,
-        ...(lastAttempt === 'no-launch' ? {lastAttempt} : {})}, locale);
+    return integrationOutcomeStatus({
+        phase, transportOutcome, observedOutcome,
+        ...(lastAttempt === 'no-launch' ? { lastAttempt } : {})
+    }, locale);
 }
 
 function publicationStatus(value: Record<string, unknown>, locale: UiLocale): string | undefined {
-    const {resultId, conversationId, workId, result, version, publicationHash} = value;
+    const { resultId, conversationId, workId, result, version, publicationHash } = value;
     const body = record(result);
     if (value.kind !== undefined || !id(resultId) || !id(conversationId) || !id(workId) || !body ||
         (version !== 1 && version !== 2) || typeof publicationHash !== 'string' || !/^[a-f0-9]{64}$/u.test(publicationHash) ||
@@ -113,8 +115,8 @@ function publicationStatus(value: Record<string, unknown>, locale: UiLocale): st
 
 /** A folded line describes one recognized native receipt.
  * Unknown or contradictory shapes keep the original SDK preview. */
-export function nativeToolResultSummary(call: {id: string; name: string; arguments: unknown},
-    result: {toolCallId: string; toolName: string; isError: boolean; content: readonly {type: string; text?: string}[]} | undefined,
+export function nativeToolResultSummary(call: { id: string; name: string; arguments: unknown },
+    result: { toolCallId: string; toolName: string; isError: boolean; content: readonly { type: string; text?: string }[] } | undefined,
     locale: UiLocale): string | undefined {
     if (!result || result.toolCallId !== call.id || result.toolName !== call.name || result.isError !== false ||
         result.content.length !== 1) return;
@@ -142,9 +144,9 @@ export function nativeToolResultSummary(call: {id: string; name: string; argumen
                 if (!id(args.conversationId) || args.conversationId !== body.conversationId ||
                     !oneOf(conversationStates, body.state) || !Array.isArray(body.assignments)) return;
                 if (body.state === 'UNKNOWN')
-                    return uiText(locale, 'tool.recordedStatus', {status: uiText(locale, 'task.resource.UNKNOWN')});
+                    return uiText(locale, 'tool.recordedStatus', { status: uiText(locale, 'task.resource.UNKNOWN') });
                 if (isGovernedSettlementUnconfirmed(body.workState)) return uiText(locale, 'task.resource.UNKNOWN');
-                if (oneOf(stoppedWork, body.workState)) return uiText(locale, 'tool.workState', {state: body.workState});
+                if (oneOf(stoppedWork, body.workState)) return uiText(locale, 'tool.workState', { state: body.workState });
                 if (body.workState !== null && !oneOf(['ACTIVE', 'DELIVERED'], body.workState)) return;
                 if (body.originalRecovery || body.descendantRecovery || body.assignments.some(item => {
                     const assignment = record(item);
@@ -165,12 +167,12 @@ export function nativeToolResultSummary(call: {id: string; name: string; argumen
                         return observation?.outcome;
                     return;
                 }
-                return uiText(locale, 'tool.recordedStatus', {status: uiText(locale, `task.resource.${body.state}`)});
+                return uiText(locale, 'tool.recordedStatus', { status: uiText(locale, `task.resource.${body.state}`) });
             }
             case 'goal_status':
                 if (keys(args, []) && id(body.goalId) && revision(body.revision) && body.revision > 0 &&
                     oneOf(goalStates, body.state) && typeof body.attempts === 'string' && /^\d+\/\d+$/u.test(body.attempts))
-                    return uiText(locale, 'tool.recordedStatus', {status: uiText(locale, `goal.state.${body.state}`)});
+                    return uiText(locale, 'tool.recordedStatus', { status: uiText(locale, `goal.state.${body.state}`) });
                 return;
             case 'conversation_assign':
             case 'conversation_resume_assignment': {

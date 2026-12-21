@@ -21,37 +21,56 @@ interface Host extends UiChoiceHost, ReviewPageHost {
 }
 /** One exact owner rule adoption; task purpose and independent adoption stay separate. */
 export async function reviewCriteriaRefresh(host: Host, workId: string, target: string): Promise<'completed' | 'cancelled'> {
-    const c = host.controller, t = translator(host.locale), source = c.inspectConversation(target), model = c.getConversationModelChoice(target), language = c.getConversationLanguage(target);
+    const c = host.controller,
+        t = translator(host.locale),
+        source = c.inspectConversation(target),
+        model = c.getConversationModelChoice(target),
+        language = c.getConversationLanguage(target);
     const sourceCurrent = () => {
         host.guard();
         const now = c.inspectConversation(target);
-        if (source.role || now.role || now.generation !== source.generation || now.directionRevision !== source.directionRevision || now.workId !== source.workId ||
-            now.projectId !== source.projectId || now.archived || now.deleted || c.getConversationModelChoice(target).revision !== model.revision || c.getConversationLanguage(target).revision !== language.revision)
+        if (source.role || now.role || now.generation !== source.generation || now.directionRevision !== source.directionRevision ||
+            now.workId !== source.workId ||
+            now.projectId !== source.projectId || now.archived || now.deleted || c.getConversationModelChoice(target).revision !== model.revision ||
+            c.getConversationLanguage(target).revision !== language.revision)
             throw new Error(t('criteria.sourceChanged'));
     };
     sourceCurrent();
     const reviewed = c.inspectChangeCriteriaRefresh(workId);
     const balances = reviewed.eligible && reviewed.sharedAllowance ? limitedSharedAllowanceText(host.locale, reviewed.sharedAllowance) : [];
-    const planningAllowance = balances.length ? [...balances, t('criteria.planningAllowanceHint', {work:workId})] : [];
+    const planningAllowance = balances.length ? [...balances, t('criteria.planningAllowanceHint', { work: workId })] : [];
     const current = () => {
         sourceCurrent();
         if (c.inspectChangeCriteriaRefresh(workId).fingerprint !== reviewed.fingerprint) throw new Error(t('criteria.changed'));
     };
-    const holdLabels: Record<string, string> = { busy: t('criteria.busy'), 'work-state': t('criteria.workHeld'), 'historical-base-unavailable':t('criteria.historicalUnavailable'), 'current-unavailable': t('criteria.currentUnavailable'), 'retained-unavailable': t('criteria.retainedUnavailable') };
+    const holdLabels: Record<string, string> = {
+        busy: t('criteria.busy'), 'work-state': t('criteria.workHeld'),
+        'historical-base-unavailable': t('criteria.historicalUnavailable'), 'current-unavailable': t('criteria.currentUnavailable'),
+        'retained-unavailable': t('criteria.retainedUnavailable')
+    };
     const summary = {
         ...(reviewed.holds.length ? { [t('criteria.held')]: reviewed.holds.map(hold => holdLabels[hold] ?? hold) }
             : { [t('criteria.scope')]: t(reviewed.changed ? 'criteria.explanation' : 'criteria.alreadyCurrent') }),
-        ...(planningAllowance.length ? {[t('criteria.nextPlanning')]:planningAllowance} : {}),
-        ...(reviewed.historicalBaseDiagnostic?{[t('criteria.historicalDiagnostic')]:reviewed.historicalBaseDiagnostic}:{}),
+        ...(planningAllowance.length ? { [t('criteria.nextPlanning')]: planningAllowance } : {}),
+        ...(reviewed.historicalBaseDiagnostic ? { [t('criteria.historicalDiagnostic')]: reviewed.historicalBaseDiagnostic } : {}),
         [t('criteria.work')]: { workId, projectId: reviewed.projectId, sourceId: reviewed.sourceId, epoch: reviewed.epoch },
         [t('criteria.previous')]: { version: reviewed.fromContractsVersion, hash: reviewed.previousHash },
-        ...(reviewed.supersededUnadoptedCriteria ? { [t('criteria.supersedesUnadopted')]: {
-            displaced: { version: reviewed.supersededUnadoptedCriteria.displacedVersionId, hash: reviewed.supersededUnadoptedCriteria.displacedHash },
-            adoptionBasis: { version: reviewed.supersededUnadoptedCriteria.adoptionBasisVersionId, hash: reviewed.supersededUnadoptedCriteria.adoptionBasisHash },
-        } } : {}),
+        ...(reviewed.supersededUnadoptedCriteria ? {
+            [t('criteria.supersedesUnadopted')]: {
+                displaced: { version: reviewed.supersededUnadoptedCriteria.displacedVersionId, hash: reviewed.supersededUnadoptedCriteria.displacedHash },
+                adoptionBasis: {
+                    version: reviewed.supersededUnadoptedCriteria.adoptionBasisVersionId,
+                    hash: reviewed.supersededUnadoptedCriteria.adoptionBasisHash
+                },
+            }
+        } : {}),
         [t('criteria.installed')]: { hash: reviewed.currentHash },
-        [t('criteria.assets')]: reviewed.assets.map(asset => ({ name: asset.name, previousSha256: asset.previousSha256, currentSha256: asset.currentSha256,
-            change: t(asset.currentSha256 === null ? 'criteria.currentUnavailable' : asset.selectedChanged ? 'criteria.selectedChanged' : asset.provenanceChanged ? 'criteria.provenanceOnly' : 'criteria.unchanged') })),
+        [t('criteria.assets')]: reviewed.assets.map(asset => ({
+            name: asset.name, previousSha256: asset.previousSha256, currentSha256: asset.currentSha256,
+            change: t(asset.currentSha256 === null
+                ? 'criteria.currentUnavailable'
+                : asset.selectedChanged ? 'criteria.selectedChanged' : asset.provenanceChanged ? 'criteria.provenanceOnly' : 'criteria.unchanged')
+        })),
     };
     if (!reviewed.eligible) {
         await showExactInspection(host, t('criteria.title'), summary, current, t('criteria.noExecution'), host.locale);
@@ -74,16 +93,25 @@ export async function reviewCriteriaRefresh(host: Host, workId: string, target: 
                 const previous = asset.previousSelected.split('\n'), installed = asset.currentSelected!.split('\n');
                 let start = 0, end = 0;
                 while (start < previous.length && start < installed.length && previous[start] === installed[start]) start++;
-                while (end < previous.length - start && end < installed.length - start && previous[previous.length - end - 1] === installed[installed.length - end - 1]) end++;
-                return { name: asset.name, previousStartLine: start + 1, installedStartLine: start + 1,
-                    [t('criteria.previous')]: previous.slice(start, previous.length - end), [t('criteria.installed')]: installed.slice(start, installed.length - end) };
+                while (end < previous.length - start && end < installed.length - start &&
+                    previous[previous.length - end - 1] === installed[installed.length - end - 1])
+                    end++;
+                return {
+                    name: asset.name, previousStartLine: start + 1, installedStartLine: start + 1,
+                    [t('criteria.previous')]: previous.slice(start, previous.length - end),
+                    [t('criteria.installed')]: installed.slice(start, installed.length - end)
+                };
             }), current, t('criteria.noExecution'), host.locale);
             continue;
         }
         if (action === 'complete') {
-            await showExactInspection(host, t('criteria.inspectComplete'), { [t('criteria.scope')]: t('criteria.retainedTextNote'),
-                [t('criteria.assets')]: reviewed.assets.map(asset => ({ name: asset.name,
-                    [t('criteria.previous')]: asset.previousSelected.split('\n'), [t('criteria.installed')]: asset.currentSelected!.split('\n') })) }, current, t('criteria.noExecution'), host.locale);
+            await showExactInspection(host, t('criteria.inspectComplete'), {
+                [t('criteria.scope')]: t('criteria.retainedTextNote'),
+                [t('criteria.assets')]: reviewed.assets.map(asset => ({
+                    name: asset.name,
+                    [t('criteria.previous')]: asset.previousSelected.split('\n'), [t('criteria.installed')]: asset.currentSelected!.split('\n')
+                }))
+            }, current, t('criteria.noExecution'), host.locale);
             continue;
         }
         let reason = '';
@@ -98,9 +126,9 @@ export async function reviewCriteriaRefresh(host: Host, workId: string, target: 
         }
         const reasonPoints = Array.from(reason), preview = reasonPoints.slice(0, 160).join('') + (reasonPoints.length > 160 ? '…' : '');
         const confirmation = [t('criteria.confirm'), `${t('criteria.work')}: ${workId}`,
-            t('criteria.epochChange', { from: reviewed.epoch, to: reviewed.epoch + 1 }), `${t('criteria.installed')}: ${reviewed.currentHash}`,
-            ...planningAllowance,
-            `${t('criteria.reasonPreview')}: ${quoteText(preview)}`].join('\n');
+        t('criteria.epochChange', { from: reviewed.epoch, to: reviewed.epoch + 1 }), `${t('criteria.installed')}: ${reviewed.currentHash}`,
+        ...planningAllowance,
+        `${t('criteria.reasonPreview')}: ${quoteText(preview)}`].join('\n');
         const confirm = await chooseUiItem(host, confirmation, [{ value: 'back', label: t('criteria.back') }, { value: 'adopt', label: t('criteria.adopt') }]);
         current();
         if (!confirm || confirm === 'back') return 'cancelled';
@@ -108,7 +136,8 @@ export async function reviewCriteriaRefresh(host: Host, workId: string, target: 
         try {
             sourceCurrent();
             const fresh = c.inspectChangeCriteriaRefresh(workId);
-            if (saved.workId !== workId || saved.epoch !== reviewed.epoch + 1 || fresh.epoch !== saved.epoch || fresh.previousHash !== reviewed.currentHash || fresh.fromContractsVersion === reviewed.fromContractsVersion)
+            if (saved.workId !== workId || saved.epoch !== reviewed.epoch + 1 || fresh.epoch !== saved.epoch ||
+                fresh.previousHash !== reviewed.currentHash || fresh.fromContractsVersion === reviewed.fromContractsVersion)
                 throw new Error(t('criteria.changed'));
             sourceCurrent();
             host.notice(t('criteria.savedNotice', { work: workId, epoch: fresh.epoch, version: fresh.fromContractsVersion, hash: fresh.previousHash }));

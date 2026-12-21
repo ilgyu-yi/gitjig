@@ -4,14 +4,15 @@ import type { Controller } from '../controller/controller.js';
 import { commandMenuReservedKeys } from '../ui/command-key.js';
 import { existingDirectory, readObject } from './storage.js';
 const modifiers = ['ctrl', 'alt', 'shift', 'super'];
-const bases = new Set([...(Object.values(Key) as unknown[]).filter((value): value is string => typeof value === 'string').map(value => value.toLowerCase()), ...'abcdefghijklmnopqrstuvwxyz0123456789']);
+const bases = new Set([...(Object.values(Key) as unknown[]).filter((value): value is string => typeof value === 'string').map(value => value.toLowerCase()),
+...'abcdefghijklmnopqrstuvwxyz0123456789']);
 const keys = (value: string | string[] | undefined): string[] => value === undefined ? [] : Array.isArray(value) ? value : [value];
 function canonical(value: unknown): string {
     if (typeof value !== 'string' || value.length > 64)
         throw Error('Invalid key identifier');
     let rest = value.toLowerCase();
     const found = new Set<string>();
-    for (;;) {
+    for (; ;) {
         const modifier = modifiers.find(item => rest.startsWith(item + '+'));
         if (!modifier)
             break;
@@ -120,7 +121,9 @@ export class ApplicationKeybindings {
         }
         catch (error) {
             const reason = error instanceof Error && (error.message === completionCancelUnavailable ||
-                /^(Invalid key identifier|Repeated key modifier|Unknown key identifier|Too many keybinding entries|Unsupported or fixed keybinding action|A keybinding requires a string or array|Too many keys for one action|Confirmation and cancellation require a key|Key is reserved by a fixed host or account control|Selector key is reserved by the command menu|Key conflicts with another resolved action)$/u.test(error.message)) ? error.message : 'Invalid or unsafe keybindings file';
+                /^(Invalid key identifier|Repeated key modifier|Unknown key identifier|Too many keybinding entries|Unsupported or fixed keybinding action|A keybinding requires a string or array|Too many keys for one action|Confirmation and cancellation require a key|Key is reserved by a fixed host or account control|Selector key is reserved by the command menu|Key conflicts with another resolved action)$/u.test(error.message))
+                ? error.message
+                : 'Invalid or unsafe keybindings file';
             throw Error(`${reason}; repair ${this.file} and retry /reload or restart`);
         }
     }

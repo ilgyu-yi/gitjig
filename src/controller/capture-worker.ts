@@ -1,4 +1,7 @@
-import { captureNormalization, dependencyLinkNormalization, entryOrder, inDependencyTree, UnsupportedProjectLink, validateDependencyLinks, type DependencyLink } from './capture-links.js';
+import {
+    captureNormalization, dependencyLinkNormalization, entryOrder, inDependencyTree, UnsupportedProjectLink, validateDependencyLinks,
+    type DependencyLink
+} from './capture-links.js';
 import { parentPort, workerData } from 'node:worker_threads';
 import fs from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -89,7 +92,8 @@ async function scan(copy: boolean) {
                         await output.writeFile(chunk);
                 }
                 const after = await file.stat(), now = await fs.lstat(name);
-                if (after.size !== size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs || now.ino !== before.ino || now.dev !== before.dev)
+                if (after.size !== size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs || now.ino !== before.ino ||
+                    now.dev !== before.dev)
                     throw new Error(`source changed during capture: ${rel}`);
                 if (output && ((await output.stat()).mode & 0o777) !== effectiveMode)
                     throw new Error(`capture output mode changed: ${rel}`);
@@ -107,7 +111,10 @@ async function scan(copy: boolean) {
     directories.sort(entryOrder);
     dependencyLinks.sort(entryOrder);
     validateDependencyLinks(dependencyLinks, files, directories);
-    return { entries, bytes, files, directories, ...(dependencyLinks.length ? { dependencyLinks } : {}), normalization: dependencyLinks.length ? dependencyLinkNormalization : captureNormalization };
+    return {
+        entries, bytes, files, directories, ...(dependencyLinks.length ? { dependencyLinks } : {}),
+        normalization: dependencyLinks.length ? dependencyLinkNormalization : captureNormalization
+    };
 }
 parentPort!.once('message', async (message) => {
     if (message !== 'GO')
@@ -120,8 +127,10 @@ parentPort!.once('message', async (message) => {
         parentPort!.postMessage({ ok: true, manifest: { ...first, digest, passes: 2 } });
     }
     catch (error) {
-        parentPort!.postMessage({ ok: false, error: String(error),
-            ...error instanceof UnsupportedProjectLink ? { unsupportedLink: error.entry } : {} });
+        parentPort!.postMessage({
+            ok: false, error: String(error),
+            ...error instanceof UnsupportedProjectLink ? { unsupportedLink: error.entry } : {}
+        });
     }
     finally {
         parentPort!.close();

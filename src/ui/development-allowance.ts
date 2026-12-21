@@ -1,6 +1,6 @@
-import type {DevelopmentAllowanceView, DevelopmentPolicy} from '../controller/development-allowance.js';
-import {escapeDisplayControls} from './inspection-text.js';
-import type {UiLocale} from './i18n.js';
+import type { DevelopmentAllowanceView, DevelopmentPolicy } from '../controller/development-allowance.js';
+import { escapeDisplayControls } from './inspection-text.js';
+import type { UiLocale } from './i18n.js';
 
 export function developmentPolicyText(policy: DevelopmentPolicy, locale: UiLocale): string {
     return locale === 'ko'
@@ -14,7 +14,9 @@ function currentText(view: DevelopmentAllowanceView, ko: boolean): string {
         idle: ko ? '실행 중인 호스트 작업 없음' : 'No host execution is running',
         unconfirmed: ko ? '실행·정리 상태 확인 필요' : 'Execution or cleanup needs reconciliation',
     }[view.activity];
-    return `${ko ? '이 작업의 현재 실행: ' : 'This work’s current activity: '}${activity}\n${ko ? '현재 구현 후보: ' : 'Current candidate: '}${view.candidateVersion ? escapeDisplayControls(view.candidateVersion) : ko ? '없음' : 'none'}`;
+    return `${ko ? '이 작업의 현재 실행: ' : 'This work’s current activity: '}${activity}\n${ko ? '현재 구현 후보: ' : 'Current candidate: '}${view.candidateVersion
+        ? escapeDisplayControls(view.candidateVersion)
+        : ko ? '없음' : 'none'}`;
 }
 function counterText(view: DevelopmentAllowanceView, ko: boolean): string {
     if (!view.development || !view.repairs) return ko ? '기존 역할 호출 장부 유지' : 'Original role counters retained';
@@ -26,12 +28,12 @@ function counterText(view: DevelopmentAllowanceView, ko: boolean): string {
 /** Keep the original work picker usable; complete evidence stays in its existing review. */
 export function developmentAllowanceSummary(view: DevelopmentAllowanceView, locale: UiLocale): string {
     const ko = locale === 'ko', safe = (value: string) => escapeDisplayControls(value).slice(0, 240);
-    return [currentText(view,ko),counterText(view,ko),...(view.hold ? [safe(view.hold)] : []),
-        ...(view.diagnosis ? [(ko ? '보존된 진단: ' : 'Retained diagnosis: ') + safe(view.diagnosis.issues[0] ?? view.diagnosis.state)] : [])].join('\n');
+    return [currentText(view, ko), counterText(view, ko), ...(view.hold ? [safe(view.hold)] : []),
+    ...(view.diagnosis ? [(ko ? '보존된 진단: ' : 'Retained diagnosis: ') + safe(view.diagnosis.issues[0] ?? view.diagnosis.state)] : [])].join('\n');
 }
 /** Semantic owner units, with the original technical ledgers shown separately. */
 export function developmentAllowanceText(view: DevelopmentAllowanceView, workId: string, locale: UiLocale): string {
-    const ko = locale === 'ko', safe = (value: string) => escapeDisplayControls(value).slice(0, 8192),actual=currentText(view,ko);
+    const ko = locale === 'ko', safe = (value: string) => escapeDisplayControls(value).slice(0, 8192), actual = currentText(view, ko);
     if (view.format === 'legacy-role-allowance') return actual + '\n\n' + (ko
         ? `기존 작업의 사용량은 역할 호출 단위입니다. 과거 사용량을 개발 사이클로 환산하지 않습니다.\n정책 조회: /change allowance ${workId}`
         : `This legacy work counts role reservations. Historical usage is not converted into development cycles.\nReview policy: /change allowance ${workId}`);
@@ -43,7 +45,7 @@ export function developmentAllowanceText(view: DevelopmentAllowanceView, workId:
     return [
         actual,
         (ko ? '개발 사이클 상태: ' : 'Development episode: ') + status,
-        ...(view.development && view.repairs ? [counterText(view,ko)] : []),
+        ...(view.development && view.repairs ? [counterText(view, ko)] : []),
         ko ? '계획 → 구현 → 검사 → 독립 리뷰가 개발 1회입니다. 중간 재진입은 같은 사이클에 속합니다.'
             : 'One development episode covers planning, implementation, checks and independent review, including intermediate reentry.',
         ...(view.technicalReentries ? [ko
@@ -54,10 +56,12 @@ export function developmentAllowanceText(view: DevelopmentAllowanceView, workId:
         ...(view.hold ? [(ko ? '중단 원인: ' : 'Hold: ') + safe(view.hold)] : []),
         ...(view.diagnosis ? [(ko ? '보존된 호스트 진단: ' : 'Retained host diagnosis: ') +
             `${safe(view.diagnosis.runId)} · ${safe(view.diagnosis.failureKind)} · ${safe(view.diagnosis.state)} · cleanup=${safe(view.diagnosis.cleanup ?? 'unknown')}`,
-            ...(view.diagnosis.receiptId ? [(ko ? '검사 증거: ' : 'Check receipt: ') + safe(view.diagnosis.receiptId)] : []),
-            ...(view.diagnosis.findingIds.length ? [(ko ? '미해결 지적: ' : 'Pending findings: ') + view.diagnosis.findingIds.map(safe).join(', ')] : []),
-            ...view.diagnosis.issues.map(safe),
-            ...(view.diagnosis.omitted ? [ko ? `추가 ${view.diagnosis.omitted}건은 원본 작업에서 확인하세요.` : `Inspect ${view.diagnosis.omitted} additional records on the original work.`] : [])] : []),
+        ...(view.diagnosis.receiptId ? [(ko ? '검사 증거: ' : 'Check receipt: ') + safe(view.diagnosis.receiptId)] : []),
+        ...(view.diagnosis.findingIds.length ? [(ko ? '미해결 지적: ' : 'Pending findings: ') + view.diagnosis.findingIds.map(safe).join(', ')] : []),
+        ...view.diagnosis.issues.map(safe),
+        ...(view.diagnosis.omitted
+            ? [ko ? `추가 ${view.diagnosis.omitted}건은 원본 작업에서 확인하세요.` : `Inspect ${view.diagnosis.omitted} additional records on the original work.`]
+            : [])] : []),
         (ko ? '현재 실행·정산 및 원본 증거: ' : 'Current execution, settlement and original evidence: ') + `/work ${workId}`,
         (ko ? '정책 검토: ' : 'Review policy: ') + `/change allowance ${workId}`,
     ].join('\n');

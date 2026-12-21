@@ -14,13 +14,16 @@ export function producerEvidence(row: Record<string, unknown> | null | undefined
         const { materialAccounting, ...evidence } = data;
         return { ...row, data: evidence };
     }
-    if (view !== 'formatter-v4' && view !== 'formatter-v5' && view !== 'formatter-v7' && view !== 'formatter-v8' && view !== 'formatter-v9') throw Error('Unsupported producer evidence view');
+    if (view !== 'formatter-v4' && view !== 'formatter-v5' && view !== 'formatter-v7' && view !== 'formatter-v8' && view !== 'formatter-v9')
+        throw Error('Unsupported producer evidence view');
     // Reconstruct only known formatter cache versions. Keeping the original
     // string representation here is essential for exact legacy hash equality.
     const target = view === 'formatter-v4' ? 4 : view === 'formatter-v5' ? 5 : view === 'formatter-v7' ? 7 : view === 'formatter-v8' ? 8 : 9;
     const cache = data.materialAccounting as Record<string, unknown> | null | undefined;
     if (!cache || typeof cache !== 'object' || Array.isArray(cache) ||
-        !(cache.version === 10 || cache.version === 9 && target < 9 || cache.version === 8 && target < 8 || cache.version === 7 && target < 7 || cache.version === 5 && target === 4)) return row;
+        !(cache.version === 10 || cache.version === 9 && target < 9 || cache.version === 8 && target < 8 || cache.version === 7 && target < 7 ||
+            cache.version === 5 && target === 4))
+        return row;
     if (Object.keys(cache).sort().join(',') !== 'claimsDigest,historyIdentity,nativeSessionId,originalCheckpoint,producerDigest,version')
         throw Error('Unsupported historical accounting cache');
     return { ...row, data: JSON.stringify({ ...data, materialAccounting: { ...cache, version: target } }) };

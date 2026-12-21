@@ -6,6 +6,7 @@ import path from 'node:path';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
+import ts from 'typescript';
 import {freeze, materialize, matchesRetained, sameEffectiveCapture, sameCapturePayload, effective, hash} from '../../dist/controller/change-files.js';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
 
@@ -74,24 +75,45 @@ test('a capture payload stored in a locale order is the same payload', async t =
 });
 
 test('no new raw comparison of a fresh capture with a retained digest', async () => {
-    // Each allowed line compares two digests of the same capture, or uses the
-    // equivalence helpers. A new raw comparison needs a deliberate entry here.
-    const allowed = new Map([
-        ['change-files.ts', /receipt\.digest === retained\.hash/],
-        ['context-status.ts', /manifest\.digest !== comparison\.captureDigest/],
-        ['local-evidence.ts', /observation\.data\.input !== manifest\.digest/],
-        ['local-candidate.ts', /original\.manifest\.digest !== check\.capture/],
-        ['ordinary.ts', /retainedCaptureMatches/],
-        ['source-snapshot-proposals.ts', /manifestDigests\.base !== body\.input\.base\.manifest\.digest/],
-    ]);
-    const pattern = /\b(receipt|actual|materialized|manifest|copied|current)\b!?\.digest\s*[!=]==|[!=]==\s*[A-Za-z_.!]*\b(receipt|actual|materialized|manifest|copied)\b!?\.digest\b/;
-    const directory = path.join(repository, 'src/controller'), offenders = [];
+    // Each allowed comparison relates two digests of the same capture, or falls
+    // back to an equivalence helper in the same condition. A new raw
+    // comparison needs a deliberate entry here.
+    const allowed = [
+        {file: 'change-files.ts', comparison: /^receipt\.digest === retained\.hash$/},
+        {file: 'context-status.ts', comparison: /^manifest\.digest !== comparison\.captureDigest$/},
+        {file: 'local-evidence.ts', comparison: /^(observation\.data\.input|result\.captureRef) !== manifest\.digest$/},
+        {file: 'local-candidate.ts', comparison: /^original\.manifest\.digest !== check\.capture$/},
+        {file: 'ordinary.ts', comparison: /^manifest\.digest !== retry\.captureDigest$/, condition: /!this\.retainedCaptureMatches\(/},
+        {file: 'source-snapshot-proposals.ts', comparison: /^body\.projection\.manifestDigests\.(base|candidate) !== body\.input\.\1\.manifest\.digest$/},
+    ];
+    const freshDigest = /\b(receipt|actual|materialized|manifest|copied|current)\b!?\.digest$/;
+    const retainedDigest = /^[A-Za-z_.!]*\b(receipt|actual|materialized|manifest|copied)\b!?\.digest\b/;
+    const equality = new Set([ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken]);
+    // The whole condition a comparison belongs to: its chain of operators, parentheses and negations.
+    const condition = node => {
+        while (ts.isBinaryExpression(node.parent) || ts.isParenthesizedExpression(node.parent) || ts.isPrefixUnaryExpression(node.parent))
+            node = node.parent;
+        return node;
+    };
+    const directory = path.join(repository, 'src/controller'), offenders = [], used = new Set();
     for (const name of await fs.readdir(directory)) {
         if (!name.endsWith('.ts')) continue;
-        for (const [index, line] of (await fs.readFile(path.join(directory, name), 'utf8')).split('\n').entries())
-            if (pattern.test(line) && !allowed.get(name)?.test(line)) offenders.push(`${name}:${index + 1}`);
+        const tree = ts.createSourceFile(name, await fs.readFile(path.join(directory, name), 'utf8'), ts.ScriptTarget.Latest, true);
+        const text = node => node.getText(tree).replace(/\s+/g, ' ').trim();
+        const visit = node => {
+            if (ts.isBinaryExpression(node) && equality.has(node.operatorToken.kind) &&
+                (freshDigest.test(text(node.left)) || retainedDigest.test(text(node.right)))) {
+                const entry = allowed.find(allowance => allowance.file === name && allowance.comparison.test(text(node)) &&
+                    (!allowance.condition || allowance.condition.test(text(condition(node)))));
+                if (entry) used.add(entry);
+                else offenders.push(`${name}:${tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1}`);
+            }
+            ts.forEachChild(node, visit);
+        };
+        visit(tree);
     }
     assert.deepEqual(offenders, []);
+    assert.deepEqual(allowed.filter(allowance => !used.has(allowance)).map(allowance => allowance.file), [], 'Every allowance still matches a comparison');
 });
 
 test('a failed capture removes the partial copy it created and keeps its error', async t => {

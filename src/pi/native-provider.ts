@@ -22,7 +22,8 @@ export function selectedHeaders(options: Pick<ModelsSimpleStreamOptions, 'header
     const supplied = headerMap({ ...options?.headers }), transform = options?.transformHeaders;
     if (transform !== undefined && typeof transform !== 'function')
         throw headerRefusal();
-    return { headers: {}, transformHeaders: async (resolved: ProviderHeaders): Promise<ProviderHeaders> => {
+    return {
+        headers: {}, transformHeaders: async (resolved: ProviderHeaders): Promise<ProviderHeaders> => {
             const original = { ...resolved }, baseline = headerMap(original);
             for (const [name, value] of supplied)
                 if (!baseline.has(name) || baseline.get(name) !== value)
@@ -39,7 +40,8 @@ export function selectedHeaders(options: Pick<ModelsSimpleStreamOptions, 'header
                 if (!baseline.has(name) && !metadata.includes(name))
                     throw headerRefusal();
             return snapshot;
-        } };
+        }
+    };
 }
 function literalCredential(provider: string, authPath: string): string {
     let value: ReturnType<typeof readStoredCredential>;
@@ -67,8 +69,10 @@ export async function createOwnedPiProvider(provider: string, modelId: string, r
         credentials = new InMemoryCredentialStore();
         await credentials.modify(provider, async () => ({ type: 'api_key', key: selectedKey! }));
     }
-    const runtime = await ModelRuntime.create({ ...(credentials ? { credentials } : { authPath: profile.authPath }),
-        modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
+    const runtime = await ModelRuntime.create({
+        ...(credentials ? { credentials } : { authPath: profile.authPath }),
+        modelsPath: null, allowModelNetwork: false, refreshOnCreate: false
+    });
     // Static catalogue access does not start auth; install ownership before any refresh/session.
     const selected = runtime.getModel(provider, modelId);
     const identity = selected && Object.freeze({ api: selected.api, baseUrl: selected.baseUrl });

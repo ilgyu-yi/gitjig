@@ -6,7 +6,7 @@ import { availableWorkAllowance } from './work-recovery.js';
 import { projectProtection } from './protection.js';
 import type { ProjectProtectionBinding } from './protection-types.js';
 import { inspectCapturedInputSource } from './input-context.js';
-import {prepareInputQueue} from './input-queue.js';
+import { prepareInputQueue } from './input-queue.js';
 import { jsonSha256 } from '../shared/digest.js';
 
 function protectionAdvanced(store: Store, projectId: string, original?: ProjectProtectionBinding) {
@@ -42,7 +42,7 @@ export function inspectPendingInputs(store: Store, stateRoot: string, conversati
     const conversation = store.one('SELECT * FROM conversations WHERE id=?', conversationId);
     if (!conversation)
         throw Error('Unknown conversation');
-    const inputs = prepareInputQueue(store,conversationId).pending;
+    const inputs = prepareInputQueue(store, conversationId).pending;
     if (!inputs.length)
         return [];
     const state = store.one('SELECT * FROM conversation_state WHERE conversation=?', conversationId);
@@ -128,9 +128,12 @@ export function inspectPendingInputs(store: Store, stateRoot: string, conversati
             recoverableAdmission && safeRuns);
         // Withdrawing delivery to a closed role does not withdraw the direction
         // from its governed task. Source-fit and Native delivery are separate.
-        const roleLaunches = stateData.role && stateData.runId ? store.all('SELECT * FROM role_launches WHERE run=? AND work=? AND role=?', stateData.runId, input.work, stateData.role) : [];
+        const roleLaunches = stateData.role && stateData.runId
+            ? store.all('SELECT * FROM role_launches WHERE run=? AND work=? AND role=?', stateData.runId, input.work, stateData.role)
+            : [];
         const roleLaunch = roleLaunches.length === 1 ? roleLaunches[0] : null;
-        const direction = store.all("SELECT * FROM conversation_directions WHERE conversation=? AND json_extract(data,'$.inputId')=?", conversationId, input.id);
+        const direction = store.all("SELECT * FROM conversation_directions WHERE conversation=? AND json_extract(data,'$.inputId')=?",
+            conversationId, input.id);
         // This permits the first model binding only. The goal still owns any later admission.
         let goalFirstModelBinding = false;
         if (goal?.unstartedScope && ['READY', 'PAUSED', 'INTERRUPTED'].includes(goal.state) &&
@@ -157,7 +160,8 @@ export function inspectPendingInputs(store: Store, stateRoot: string, conversati
             state.resource === 'IDLE' && !state.archived && !stateData.lifecycle?.deleted && !goal && !busy &&
             reasons.every(reason => reason.startsWith('governed:' + work.id + ':')) &&
             input.state === 'QUEUED' && input.mode === 'idle' && input.generation === conversation.generation && runs.length === 0 &&
-            origin?.kind === 'owner-conversation-input' && origin.uid === process.getuid?.() && source.conversation === conversationId && source.raw === input.text &&
+            origin?.kind === 'owner-conversation-input' && origin.uid === process.getuid?.() && source.conversation === conversationId &&
+            source.raw === input.text &&
             !data.assignment && !data.goalId && direction.length === 1 && direction[0].source === input.source &&
             JSON.parse(direction[0].data).affectedWorkId === work.id &&
             workRuns.some(run => run.id === stateData.runId) && workRuns.every(run => runResourcesSettled(store, run)) &&
@@ -176,7 +180,9 @@ export function inspectPendingInputs(store: Store, stateRoot: string, conversati
             const currentOriginal = state.resource === 'UNKNOWN' && state.work === input.work && stateData.runId === lastRun.id &&
                 input.generation === conversation.generation && work?.project && work.project === conversation.project && work.source === input.source;
             if (lastRun.phase === 'INTERRUPTED') {
-                interruptedBoundary = heldRun.modelDispatchAttempted === true ? 'modelAttempt' : heldRun.nativeInputObserved === true ? 'sessionInput' : undefined;
+                interruptedBoundary = heldRun.modelDispatchAttempted === true
+                    ? 'modelAttempt'
+                    : heldRun.nativeInputObserved === true ? 'sessionInput' : undefined;
                 if (interruptedBoundary === 'sessionInput' && currentOriginal && runs.length === 1 && work.state === 'INTERRUPTED' &&
                     input.mode === 'idle' && work.generation === 1 &&
                     work.id === work.lineage && work.predecessor === null && workData.kind === 'ordinary-conversation' &&
@@ -207,12 +213,17 @@ export function inspectPendingInputs(store: Store, stateRoot: string, conversati
                     interruptedBoundary = 'captureChanged';
             }
         }
-        const diagnostic = lastRun ? store.one("SELECT data FROM observations WHERE run=? AND json_extract(data,'$.kind')='ordinary-response-unavailable' ORDER BY rowid DESC LIMIT 1", lastRun.id) : null;
+        const diagnostic = lastRun
+            ? store.one("SELECT data FROM observations WHERE run=? AND json_extract(data,'$.kind')='ordinary-response-unavailable' ORDER BY rowid DESC LIMIT 1",
+                lastRun.id)
+            : null;
         const observedFailure = diagnostic ? JSON.parse(diagnostic.data).error : undefined;
         const routeError = typeof data.routeError === 'string' && data.routeError ? data.routeError.slice(0, 4096) : undefined;
         const failure = typeof observedFailure === 'string' && observedFailure ? observedFailure.slice(0, 4096) : routeError;
-        const fingerprint = jsonSha256({ conversation, state, input, source, work, runs, reasons, goal, ownerResume, roleLaunch, direction,
-            workRuns, leases, busy, legacyHistory, interruptedBoundary, ...(waitDelivery ? { waitDelivery } : {}) });
+        const fingerprint = jsonSha256({
+            conversation, state, input, source, work, runs, reasons, goal, ownerResume, roleLaunch, direction,
+            workRuns, leases, busy, legacyHistory, interruptedBoundary, ...(waitDelivery ? { waitDelivery } : {})
+        });
         return {
             inputId: input.id as string,
             text: (source?.raw ?? input.text) as string | null,
@@ -235,7 +246,11 @@ export function inspectPendingInputs(store: Store, stateRoot: string, conversati
             interruptedBoundary,
             legacyHistory,
             fingerprint,
-            explanation: waitDelivery ? '' : roleWithdrawable ? 'Not dispatched to this closed role. You can withdraw this queued delivery; its original text and direction remain attached to the task for independent source-fit. Withdrawal does not resume the role, clear task obligations or undo activity. Continue the task from its owner.' : recoveryExplanation(eligible, interrupted, undispatched, holds),
+            explanation: waitDelivery
+                ? ''
+                : roleWithdrawable
+                    ? 'Not dispatched to this closed role. You can withdraw this queued delivery; its original text and direction remain attached to the task for independent source-fit. Withdrawal does not resume the role, clear task obligations or undo activity. Continue the task from its owner.'
+                    : recoveryExplanation(eligible, interrupted, undispatched, holds),
         };
     });
 }

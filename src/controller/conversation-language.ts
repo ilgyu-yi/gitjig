@@ -25,13 +25,17 @@ export function conversationLanguage(store: Store, conversation: string): Conver
     if (value === undefined)
         return { revision: 0, replyLanguage: null };
     try {
-        if (!value || value.version !== 1 || !Number.isSafeInteger(value.revision) || value.revision < 1 || canonicalReplyLanguage(value.replyLanguage) !== value.replyLanguage)
+        if (!value || value.version !== 1 || !Number.isSafeInteger(value.revision) || value.revision < 1 ||
+            canonicalReplyLanguage(value.replyLanguage) !== value.replyLanguage)
             throw Error();
         return { revision: value.revision, replyLanguage: value.replyLanguage };
     }
     catch {
         return {
-            revision: Number.isSafeInteger(value?.revision) && value.revision > 0 ? value.revision : 0, replyLanguage: null, diagnostic: 'Invalid saved reply language; use /language auto or /language LANGUAGE to repair before execution'
+            revision: Number.isSafeInteger(value?.revision) && value.revision > 0
+                ? value.revision
+                : 0,
+            replyLanguage: null, diagnostic: 'Invalid saved reply language; use /language auto or /language LANGUAGE to repair before execution'
         };
     }
 }

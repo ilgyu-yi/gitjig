@@ -144,7 +144,8 @@ export class ApplicationAccounts {
     }
     accountPresences(providers: readonly string[]): Record<string, boolean> {
         const inputs = this.inputs();
-        return Object.fromEntries([...new Set(providers)].map(provider => [provider, configuredCredentialType(inputs.config, inputs.credentials, provider) !== undefined]));
+        return Object.fromEntries([...new Set(providers)].map(provider => [provider,
+            configuredCredentialType(inputs.config, inputs.credentials, provider) !== undefined]));
     }
     /** Latest change to saved credentials or provider keys, used only to tell whether sign-in happened after an observed refusal.
      * File-level, so any provider's sign-in or a token refresh also counts; that only withholds a reconnect recommendation. */
@@ -172,7 +173,9 @@ export class ApplicationAccounts {
             this.controller.assertApplicationMutationAllowed();
             this.inputs();
             validate?.();
-            const models = new ApplicationModels(this.controller), choice = await models.choice(provider, model), sourceCurrent = await models.prepareChoiceGuard(choice);
+            const models = new ApplicationModels(this.controller),
+                choice = await models.choice(provider, model),
+                sourceCurrent = await models.prepareChoiceGuard(choice);
             const assertCurrent = () => {
                 sourceCurrent();
                 validate?.();
@@ -329,7 +332,9 @@ export class ApplicationAccounts {
                     // Exact private backup precedes the guarded atomic replacement. No catalogue/account startup is required.
                     writeObject(selected.file, kind === 'models' ? { providers: {} } : {}, assertCurrent);
                     return {
-                        file: selected.file, backup, scope: kind === 'models' ? 'Custom model endpoints, model definitions and embedded keys removed; built-in catalogue restored. Stored accounts and current model choice are kept.' : 'Stored account credentials removed. Model definitions and current model choice are kept; log in again before execution.'
+                        file: selected.file, backup, scope: kind === 'models'
+                            ? 'Custom model endpoints, model definitions and embedded keys removed; built-in catalogue restored. Stored accounts and current model choice are kept.'
+                            : 'Stored account credentials removed. Model definitions and current model choice are kept; log in again before execution.'
                     };
                 }, true)
             };
@@ -349,7 +354,9 @@ export class ApplicationAccounts {
         return this.changeAccount(provider, 'login', type, interaction);
     }
     logout(provider: string, signal?: AbortSignal): Promise<AccountResult> {
-        return this.changeAccount(provider, 'logout', undefined, signal ? { signal, prompt: async () => { throw Error('No logout prompt'); }, notify() { } } : undefined);
+        return this.changeAccount(provider, 'logout', undefined, signal
+            ? { signal, prompt: async () => { throw Error('No logout prompt'); }, notify() {} }
+            : undefined);
     }
     private changeAccount(provider: string, operation: 'login' | 'logout', type?: AuthType, interaction?: AuthInteraction): Promise<AccountResult> {
         return this.serial(async () => {
@@ -404,7 +411,9 @@ export class ApplicationAccounts {
                     synchronized = false;
                 }
                 else
-                    throw new Error(signal.aborted ? 'Account operation cancelled; original authentication and storage are settling' : 'Account operation failed; inspect application account state before retrying');
+                    throw new Error(signal.aborted
+                        ? 'Account operation cancelled; original authentication and storage are settling'
+                        : 'Account operation failed; inspect application account state before retrying');
             }
             finally {
                 await drain();

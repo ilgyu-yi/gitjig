@@ -24,7 +24,7 @@ export function capturePlanningRepair(input: unknown): PlanningRepairProfile {
     const value = input as PlanningRepairProfile | null;
     const identity = (v: unknown): v is string => typeof v === 'string' && !!v.trim() &&
         Buffer.byteLength(v) <= 32768 && Buffer.from(v).toString('utf8') === v;
-    if (!value || typeof value !== 'object' || Array.isArray(value) || ![1,2].includes(value.version) ||
+    if (!value || typeof value !== 'object' || Array.isArray(value) || ![1, 2].includes(value.version) ||
         Object.keys(value).sort().join(',') !== (value.version === 2 ? 'subjects,verification,version' : 'subjects,version') ||
         !Array.isArray(value.subjects) || value.subjects.length > 1024)
         throw Error('Original planning repair profile unavailable');

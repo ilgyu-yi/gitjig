@@ -1,4 +1,4 @@
-import {operationalDefaults} from '../app/operational-limits.js';
+import { operationalDefaults } from '../app/operational-limits.js';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { ensurePiSessionDirectory } from '../pi/host.js';
 import { nativeCheckpoint } from './history.js';
@@ -30,7 +30,8 @@ export async function runConversation(options: {
     const host = await initializePiHost({ stateRoot: options.stateRoot, artifactRoot: options.artifactRoot });
     const entry = () => controller.assertRunEntry(runId);
     const combined = (other?: AbortSignal) => other ? AbortSignal.any([signal, other]) : signal;
-    const ops: PiProjectOperations = { workspaceRoot: scope.workspaceRoot, validatePath: p => scope.validatePath(p),
+    const ops: PiProjectOperations = {
+        workspaceRoot: scope.workspaceRoot, validatePath: p => scope.validatePath(p),
         exec: async (command, cwd, opts) => {
             entry();
             const began = performance.now();
@@ -39,7 +40,8 @@ export async function runConversation(options: {
                     cwd, signal: combined(opts.signal), onData: opts.onData,
                     ...(opts.timeout === undefined ? {} : { timeoutMs: opts.timeout * 1000 }),
                 });
-                controller.observeOperation(runId, { kind: 'experiment', command, cwd, scratchInput: 'mutable-or-unknown', durationMs: performance.now() - began, ...observed });
+                controller.observeOperation(runId,
+                    { kind: 'experiment', command, cwd, scratchInput: 'mutable-or-unknown', durationMs: performance.now() - began, ...observed });
                 return { exitCode: observed.exitCode };
             }
             catch (error) {
@@ -59,18 +61,26 @@ export async function runConversation(options: {
         }, mkdir: async (p, s) => {
             entry();
             return scope.mkdir(p, combined(s));
-        } };
+        }
+    };
     const sessionManager = options.historyRef ? SessionManager.open(options.historyRef, await ensurePiSessionDirectory(host), scope.workspaceRoot) : undefined;
     if (sessionManager && sessionManager.getSessionId() !== options.sessionId)
         throw new Error('Retained native session identity changed');
-    const pi = await createPiSession({ host, operations: ops, model: options.model, systemPrompt: userConversationLanguage + ' This is a read-only investigation. Retain the owner request and uncertainty; do not invent consequential intent. Scratch experiments are allowed but do not verify the captured candidate. Implementation, review-ready and publication are unavailable until planning/challenge/adjudication.', maxReadBytes: operationalDefaults.readBytes, beforeModelRequest: async (manager) => {
+    const pi = await createPiSession({
+        host, operations: ops, model: options.model,
+        systemPrompt: userConversationLanguage + ' This is a read-only investigation. Retain the owner request and uncertainty; do not invent consequential intent. Scratch experiments are allowed but do not verify the captured candidate. Implementation, review-ready and publication are unavailable until planning/challenge/adjudication.',
+        maxReadBytes: operationalDefaults.readBytes, beforeModelRequest: async (manager) => {
             entry();
             const checkpoint = await nativeCheckpoint(manager.getSessionFile()!);
             const leafId = manager.getLeafId();
             if (!leafId)
                 throw new Error('Native request checkpoint leaf absent');
             controller.recordModelDispatch(runId, { ...checkpoint, leafId });
-        }, onModelDispatch: model => { entry(); controller.observeOperation(runId, { type: 'resolved-model', model }); }, ...(sessionManager ? { sessionManager } : {}) });
+        }, onModelDispatch: model => {
+            entry();
+            controller.observeOperation(runId, { type: 'resolved-model', model });
+        }, ...(sessionManager ? { sessionManager } : {})
+    });
     const limitations: string[] = [];
     let settled = false;
     const historyRef = pi.sessionManager.getSessionFile()!;
@@ -83,7 +93,13 @@ export async function runConversation(options: {
             const usable = jsonByteLength(event.result) <= 2 * 1024 * 1024;
             if (!usable)
                 limitations.push(`Native result ${event.toolCallId} unavailable: exceeds2MiB observation bound`);
-            controller.observeOperation(runId, { kind: 'native-event', type: event.type, historyRef, toolCallId: event.toolCallId, toolName: event.toolName, isError: event.isError, ...(usable ? { result: event.result } : { resultStatus: 'unavailable-over-limit', limitBytes: 2 * 1024 * 1024 }) });
+            controller.observeOperation(runId,
+                {
+                    kind: 'native-event', type: event.type, historyRef, toolCallId: event.toolCallId, toolName: event.toolName,
+                    isError: event.isError, ...(usable
+                        ? { result: event.result }
+                        : { resultStatus: 'unavailable-over-limit', limitBytes: 2 * 1024 * 1024 })
+                });
         }
         else if (event.type === 'agent_settled') {
             settled = true;

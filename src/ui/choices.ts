@@ -7,7 +7,8 @@ export interface UiChoiceHost<Value extends string = string> {
     choose(title: string, labels: string[]): Promise<string | undefined>;
 }
 /** Adapt legacy display-label callbacks without letting them invent or confuse action values. */
-export async function chooseUiItem<Value extends string>(host: UiChoiceHost<Value>, title: string, items: readonly UiChoice<Value>[], initialValue?: Value): Promise<Value | undefined> {
+export async function chooseUiItem<Value extends string>(host: UiChoiceHost<Value>, title: string, items: readonly UiChoice<Value>[],
+    initialValue?: Value): Promise<Value | undefined> {
     const choices = items.map(item => ({ ...item }));
     const values = choices.map(item => item.value);
     if (new Set(values).size !== choices.length)

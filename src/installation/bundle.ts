@@ -4,13 +4,23 @@ import { assertProductAssets } from './product-assets.js';
 import path from 'node:path';
 import { copyAssetTree, inventoryTree, assetIdentity, type Asset } from './tree.js';
 import { sha256 } from '../shared/digest.js';
-export const nodeProfile = { version: '24.22.0', platform: 'darwin', arch: 'arm64', sha256: 'b468fb9c67427c9d3aec07ee1105e63020923a631a9a2a00beb71a7ba3768bfd', licenseSha256: '5888dbb9a1d2b18f2c3e6c5f6af1b39de658372b402a0577b002777f14c62ace' } as const;
+export const nodeProfile = {
+    version: '24.22.0', platform: 'darwin', arch: 'arm64',
+    sha256: 'b468fb9c67427c9d3aec07ee1105e63020923a631a9a2a00beb71a7ba3768bfd',
+    licenseSha256: '5888dbb9a1d2b18f2c3e6c5f6af1b39de658372b402a0577b002777f14c62ace'
+} as const;
 export const requiredPayload = [
-    'package.json', 'package-lock.json', 'MISSION.md', 'PRINCIPLES.md', 'DESIGN.md', 'CONTRACTS.md', 'THIRD_PARTY_NOTICES.md', 'docs/README.md', 'docs/installation.md', 'docs/requirements.md', 'docs/capabilities.md', 'docs/providers.md', 'docs/usage.md', 'docs/startup.md', 'docs/runtime-image.md', 'docs/goals.md', 'docs/keybindings.md', 'docs/session-commands.md', 'docs/session-preferences.md', 'docs/file-context.md',
+    'package.json', 'package-lock.json', 'MISSION.md', 'PRINCIPLES.md', 'DESIGN.md', 'CONTRACTS.md', 'THIRD_PARTY_NOTICES.md', 'docs/README.md',
+    'docs/installation.md', 'docs/requirements.md', 'docs/capabilities.md', 'docs/providers.md', 'docs/usage.md', 'docs/startup.md',
+    'docs/runtime-image.md', 'docs/goals.md', 'docs/keybindings.md', 'docs/session-commands.md', 'docs/session-preferences.md',
+    'docs/file-context.md',
     'runtime/Dockerfile', 'runtime/Dockerfile.dockerignore', 'runtime/io-helper.mjs', 'runtime/setup.mjs',
-    'dist/cli/main.js', 'dist/installation/entry.js', 'dist/installation/cli.js', 'dist/installation/removal.js', 'dist/installation/child.js', 'dist/installation/loaded-health.js', 'dist/installation/handshake.js', 'dist/installation/migrate.js', 'dist/controller/capture-worker.js', 'dist/effects/git-process-child.js', 'dist/pi/session.js', 'dist/workflow/adapter.js',
+    'dist/cli/main.js', 'dist/installation/entry.js', 'dist/installation/cli.js', 'dist/installation/removal.js', 'dist/installation/child.js',
+    'dist/installation/loaded-health.js', 'dist/installation/handshake.js', 'dist/installation/migrate.js', 'dist/controller/capture-worker.js',
+    'dist/effects/git-process-child.js', 'dist/pi/session.js', 'dist/workflow/adapter.js',
     'node_modules/@earendil-works/pi-coding-agent/package.json', 'node_modules/@earendil-works/pi-coding-agent/dist/index.js',
-    'node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/dark.json', 'node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/light.json',
+    'node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/dark.json',
+    'node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/light.json',
 ] as const;
 export interface BundleManifest {
     format: 1;
@@ -56,9 +66,10 @@ export async function buildBundle(input: {
     if (!lock.equals(await fs.readFile(path.join(input.productionRoot, 'package-lock.json'))))
         throw Error('Production closure must use exact source lock');
     const productionLock = JSON.parse(await fs.readFile(path.join(input.productionRoot, 'node_modules/.package-lock.json'), 'utf8'));
-    if (productionLock.lockfileVersion !== 3 || !productionLock.packages || Object.entries(productionLock.packages).some(([name, value]) => name === 'node_modules/typescript' || (value as {
-        dev?: boolean;
-    }).dev === true))
+    if (productionLock.lockfileVersion !== 3 || !productionLock.packages ||
+        Object.entries(productionLock.packages).some(([name, value]) => name === 'node_modules/typescript' || (value as {
+            dev?: boolean;
+        }).dev === true))
         throw Error('Production closure contains development packages or unsupported lock');
     await fs.mkdir(input.destination, { mode: 0o700 });
     const payload = path.join(input.destination, 'payload'), bootstrap = path.join(input.destination, 'bootstrap');
@@ -130,7 +141,11 @@ fi
 exec "$root/bootstrap/node" "$root/payload/dist/installation/cli.js" "$@"
 `;
     await fs.writeFile(path.join(input.destination, 'install'), installer, { flag: 'wx', mode: 0o500 });
-    const manifest: BundleManifest = { format: 1, platform: nodeProfile, payloadId: assetIdentity(assets), assets, bootstrap: await inventoryTree(bootstrap), source: { lockSha256: sha256(lock), criteria }, installer: { path: 'install', sha256: sha256(Buffer.from(installer)), mode: 0o500 }, distribution };
+    const manifest: BundleManifest = {
+        format: 1, platform: nodeProfile, payloadId: assetIdentity(assets), assets,
+        bootstrap: await inventoryTree(bootstrap), source: { lockSha256: sha256(lock), criteria },
+        installer: { path: 'install', sha256: sha256(Buffer.from(installer)), mode: 0o500 }, distribution
+    };
     await fs.writeFile(path.join(input.destination, 'bundle.json'), JSON.stringify(manifest, null, 2) + '\n', { flag: 'wx', mode: 0o400 });
     return manifest;
 }

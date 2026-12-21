@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { SettingsManager } from '@earendil-works/pi-coding-agent';
 import type { Controller } from '../controller/controller.js';
-import {operationalLimitSettings} from './operational-limits.js';
+import { operationalLimitSettings } from './operational-limits.js';
 import { isRecord } from '../shared/values.js';
 type JsonObject = Record<string, unknown>;
 type Scope = 'global' | 'project';
@@ -25,7 +25,8 @@ interface ApplicationSettingsView {
     diagnostics: SettingsDiagnostic[];
     operationalDefaults: typeof operationalLimitSettings;
 }
-const text = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 1024 && !/[\u0000-\u001f\u007f]/u.test(value);
+const text = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 1024 &&
+    !/[\u0000-\u001f\u007f]/u.test(value);
 const boolean = (value: unknown) => typeof value === 'boolean';
 const oneOf = (...values: unknown[]) => (value: unknown) => values.includes(value);
 const integer = (min: number, max: number) => (value: unknown) => Number.isSafeInteger(value) && Number(value) >= min && Number(value) <= max;
@@ -90,7 +91,8 @@ export class ApplicationSettings {
         const assertWrite = () => { this.assertOwner(); assertCurrent?.(); };
         const root = projectId === undefined ? undefined : this.project(projectId);
         const trusted = root !== undefined && this.approved(projectId!, root);
-        return SettingsManager.fromStorage({ withLock: (scope, update) => {
+        return SettingsManager.fromStorage({
+            withLock: (scope, update) => {
                 this.assertOwner();
                 if (scope === 'project' && !trusted) {
                     if (update(undefined) !== undefined)
@@ -120,17 +122,24 @@ export class ApplicationSettings {
                 // Pi returns the complete admitted state. Omission removes a valid
                 // preference; only fields withheld from Pi survive independently.
                 writeObject(file, { ...unapplied, ...parsed }, assertWrite);
-            } }, { projectTrusted: trusted });
+            }
+        }, { projectTrusted: trusted });
     }
     inspect(projectId?: string): ApplicationSettingsView {
         this.diagnostics = [];
         const manager = this.manager(projectId);
         const global = manager.getGlobalSettings(), project = manager.getProjectSettings(), effective = manager.getSettings();
         const sources = Object.fromEntries(Object.keys(effective).map(key => [key, Object.hasOwn(project, key) ? 'project' : 'application']));
-        return { home: this.controller.applicationHome(), directory: this.directory,
+        return {
+            home: this.controller.applicationHome(), directory: this.directory,
             projectApproved: manager.isProjectTrusted(), global: { ...global }, project: { ...project }, effective: { ...effective }, sources,
             supportedPreferences: Object.keys(fields), operationalDefaults: operationalLimitSettings,
-            diagnostics: [...this.diagnostics, ...manager.drainErrors().map(error => ({ scope: error.scope, path: error.path ?? this.directory, reason: 'Settings unavailable; repair the configured file' }))] };
+            diagnostics: [...this.diagnostics,
+            ...manager.drainErrors().map(error => ({
+                scope: error.scope, path: error.path ?? this.directory,
+                reason: 'Settings unavailable; repair the configured file'
+            }))]
+        };
     }
     /** Bind a form to exact owned preference bytes and approved project source. */
     prepareEdit(projectId?: string) {

@@ -39,7 +39,8 @@ const exact = (left: unknown, right: unknown) => {
 export async function forkConversation(h: Host, input: ForkConversationInput) {
     input = structuredClone(input);
     if (!input || !['clone', 'fork'].includes(input.kind) || typeof input.conversationId !== 'string' ||
-        !Number.isSafeInteger(input.expectedGeneration) || input.expectedGeneration < 0 || !Number.isSafeInteger(input.expectedModelRevision) || input.expectedModelRevision < 0 ||
+        !Number.isSafeInteger(input.expectedGeneration) || input.expectedGeneration < 0 || !Number.isSafeInteger(input.expectedModelRevision) ||
+        input.expectedModelRevision < 0 ||
         input.kind === 'fork' && (typeof input.entryId !== 'string' || !input.entryId || input.entryId.length > 1024))
         throw new Error('Explicit fork source, generation, model revision and selection required');
     h.assertOpen();
@@ -47,8 +48,11 @@ export async function forkConversation(h: Host, input: ForkConversationInput) {
     h.assertTarget(cid);
     const snapshot = () => {
         h.assertOpen();
-        const view = h.interactions.inspect(cid), state = h.store.one('SELECT data FROM conversation_state WHERE conversation=?', cid), data = parse(state.data);
-        if (view.deleted || view.archived || !['IDLE', 'WAITING'].includes(view.state) || h.busy(cid) || h.interactions.getHandle(cid) || data.dialogs?.length ||
+        const view = h.interactions.inspect(cid),
+            state = h.store.one('SELECT data FROM conversation_state WHERE conversation=?', cid),
+            data = parse(state.data);
+        if (view.deleted || view.archived || !['IDLE', 'WAITING'].includes(view.state) || h.busy(cid) || h.interactions.getHandle(cid) ||
+            data.dialogs?.length ||
             ['closing', 'UNKNOWN'].includes(h.completed.inspect(cid).state))
             throw new Error('Fork requires a settled source producer and known cleanup');
         const producerReasons = lifecycleReasons(h.store, cid).filter(reason => /^(input:|run:|capacity:)/u.test(reason));
@@ -76,9 +80,11 @@ export async function forkConversation(h: Host, input: ForkConversationInput) {
         if (strict)
             ceiling.maxAssignments = 0;
         if (origin)
-            ceiling = { projectIds: ceiling.projectIds.filter((p: string) => origin.delegationCeiling.projectIds.includes(p)),
+            ceiling = {
+                projectIds: ceiling.projectIds.filter((p: string) => origin.delegationCeiling.projectIds.includes(p)),
                 maxAssignments: Math.min(ceiling.maxAssignments, origin.delegationCeiling.maxAssignments),
-                rootWorkId: origin.delegationCeiling.rootWorkId ?? binding!.family.delegationRootWorkId ?? ceiling.rootWorkId };
+                rootWorkId: origin.delegationCeiling.rootWorkId ?? binding!.family.delegationRootWorkId ?? ceiling.rootWorkId
+            };
         if (!Array.isArray(ceiling.projectIds) || ceiling.projectIds.length > 100 || new Set(ceiling.projectIds).size !== ceiling.projectIds.length ||
             ceiling.projectIds.some((p: unknown) => typeof p !== 'string' || !h.store.one('SELECT id FROM projects WHERE id=?', p)) ||
             !Number.isSafeInteger(ceiling.maxAssignments) || ceiling.maxAssignments < 0 || ceiling.maxAssignments > 100 ||
@@ -91,9 +97,11 @@ export async function forkConversation(h: Host, input: ForkConversationInput) {
         const continuation: ContextOrigin['continuation'] = origin?.continuation ?? (work ? {
             kind: h.store.one('SELECT work FROM change_state WHERE work=?', work.id) ? 'governed' : 'ordinary-source', workId: work.id,
         } : { kind: 'first-family-work' });
-        return { generation: view.generation, projectId: view.projectId, workId: view.workId, direction: view.directionRevision,
+        return {
+            generation: view.generation, projectId: view.projectId, workId: view.workId, direction: view.directionRevision,
             historyRef: view.historyRef, nativeId: view.nativeSessionId, data, choice, binding, origin, effects, ceiling, continuation,
-            work: work ? { id: work.id, epoch: work.epoch, state: work.state, lineage: work.lineage, data: workData } : null, assignment };
+            work: work ? { id: work.id, epoch: work.epoch, state: work.state, lineage: work.lineage, data: workData } : null, assignment
+        };
     };
     const captured = snapshot(), destination = randomUUID(), sourceEventId = randomUUID();
     h.reserve(cid);
@@ -119,9 +127,13 @@ export async function forkConversation(h: Host, input: ForkConversationInput) {
             const selectedLeaf = input.kind === 'fork' ? input.entryId : history.sessionManager.getLeafId();
             if (!selectedLeaf)
                 throw new Error('Fork selected native entry unavailable');
-            staged = await prepareNativeSeed({ stateRoot: h.state, cwd: history.cwd, kind: input.kind, destinationId: destination,
-                source: { conversationId: cid, generation: captured.generation, projectId: captured.projectId, modelRevision: captured.choice.revision,
-                    sessionId: captured.nativeId, historyRef: captured.historyRef, checkpoint, selectedLeaf } });
+            staged = await prepareNativeSeed({
+                stateRoot: h.state, cwd: history.cwd, kind: input.kind, destinationId: destination,
+                source: {
+                    conversationId: cid, generation: captured.generation, projectId: captured.projectId, modelRevision: captured.choice.revision,
+                    sessionId: captured.nativeId, historyRef: captured.historyRef, checkpoint, selectedLeaf
+                }
+            });
             exact(snapshot(), captured);
             exact(await nativeCheckpoint(captured.historyRef), checkpoint);
             exact(snapshot(), captured);
@@ -131,18 +143,32 @@ export async function forkConversation(h: Host, input: ForkConversationInput) {
         return h.store.tx(() => {
             exact(snapshot(), captured);
             const root = captured.binding?.root ?? cid;
-            const family: ContextFamily = captured.binding?.family ?? { version: 1, rootConversationId: root,
-                budgetAnchorWorkId: captured.workId, budgetLineage: captured.work?.lineage ?? null, delegationRootWorkId: captured.work ? captured.ceiling.rootWorkId : null };
-            const origin: ContextOrigin = { version: 1, kind: input.kind, familyRoot: root, sourceConversationId: cid,
+            const family: ContextFamily = captured.binding?.family ?? {
+                version: 1, rootConversationId: root,
+                budgetAnchorWorkId: captured.workId, budgetLineage: captured.work?.lineage ?? null,
+                delegationRootWorkId: captured.work ? captured.ceiling.rootWorkId : null
+            };
+            const origin: ContextOrigin = {
+                version: 1, kind: input.kind, familyRoot: root, sourceConversationId: cid,
                 sourceGeneration: captured.generation, sourceWorkId: captured.workId, sourceChoiceRevision: captured.choice.revision, sourceEventId,
-                effects: captured.effects, continuation: captured.continuation, delegationCeiling: captured.ceiling };
+                effects: captured.effects, continuation: captured.continuation, delegationCeiling: captured.ceiling
+            };
             if (!captured.binding)
-                h.store.run('UPDATE conversation_state SET data=? WHERE conversation=?', JSON.stringify({ ...captured.data, contextFamilyRoot: root, contextFamily: family }), cid);
+                h.store.run('UPDATE conversation_state SET data=? WHERE conversation=?',
+                    JSON.stringify({ ...captured.data, contextFamilyRoot: root, contextFamily: family }), cid);
             h.store.run('INSERT INTO conversations VALUES(?,?,?,0,?)', destination, captured.projectId, staged?.destination.historyRef ?? null, 'IDLE');
-            h.store.run('INSERT INTO conversation_state(conversation,native_id,data) VALUES(?,?,?)', destination, staged?.destination.sessionId ?? null, JSON.stringify({ ...(captured.data.language === undefined ? {} : { language: captured.data.language }), contextFamilyRoot: root, contextOrigin: origin, ...(staged ? { nativeSeed: staged } : {}) }));
+            h.store.run('INSERT INTO conversation_state(conversation,native_id,data) VALUES(?,?,?)', destination,
+                staged?.destination.sessionId ?? null, JSON.stringify({
+                    ...(captured.data.language === undefined
+                        ? {}
+                        : { language: captured.data.language }),
+                    contextFamilyRoot: root, contextOrigin: origin, ...(staged ? { nativeSeed: staged } : {})
+                }));
             h.store.run('INSERT INTO conversation_relations(child,parent) VALUES(?,?)', destination, cid);
             h.store.run('INSERT INTO conversation_views(conversation) VALUES(?)', destination);
-            h.store.run('INSERT INTO sources VALUES(?,?,?,?)', sourceEventId, destination, JSON.stringify({ kind: 'controller-context-' + input.kind, contextOrigin: origin }), 'Explicit host context continuation; no procedural standing copied');
+            h.store.run('INSERT INTO sources VALUES(?,?,?,?)', sourceEventId, destination,
+                JSON.stringify({ kind: 'controller-context-' + input.kind, contextOrigin: origin }),
+                'Explicit host context continuation; no procedural standing copied');
             writeConversationModelChoice(h.store, destination, captured.choice, 0);
             validatedContextOrigin(h.store, destination);
             return h.interactions.inspect(destination);

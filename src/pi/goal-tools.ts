@@ -22,23 +22,23 @@ export function createGoalTools(captured: PiGoalControls): ToolDefinition[] {
     });
     const result = (value: unknown) => ({
         content: [{
-                type: 'text' as const,
-                text: JSON.stringify(value)
-            }],
+            type: 'text' as const,
+            text: JSON.stringify(value)
+        }],
         details: {}
     });
     const tools: ToolDefinition[] = [{
-            name: 'goal_status',
-            label: 'Inspect current goal',
-            description: 'Read the exact current goal and pending findings. Goal state is not task/action authority.',
-            parameters: Type.Object({}, {
-                additionalProperties: false
-            }),
-            async execute(_id, _args, signal) {
-                signal?.throwIfAborted();
-                return result(captured.status());
-            }
-        }];
+        name: 'goal_status',
+        label: 'Inspect current goal',
+        description: 'Read the exact current goal and pending findings. Goal state is not task/action authority.',
+        parameters: Type.Object({}, {
+            additionalProperties: false
+        }),
+        async execute(_id, _args, signal) {
+            signal?.throwIfAborted();
+            return result(captured.status());
+        }
+    }];
     if (captured.progress)
         tools.push({
             name: 'goal_progress',
@@ -64,11 +64,11 @@ export function createGoalTools(captured: PiGoalControls): ToolDefinition[] {
             label: 'Record independent goal review',
             description: 'Assess the supplied frozen criteria and evidence, accounting for every pending finding ID. Finding criterion is the zero-based index in the frozen criteria array. Pass with findings is invalid. This verdict remains provisional until the exact review turn settles.',
             prepareArguments(args) {
-                const findings = (args as {findings?: unknown} | null)?.findings;
+                const findings = (args as { findings?: unknown } | null)?.findings;
                 if (Array.isArray(findings) && findings.length <= 32)
                     for (const finding of findings) assertNonFractionalInteger(finding?.criterion);
                 else if (findings && typeof findings === 'object' && !Array.isArray(findings))
-                    assertNonFractionalInteger((findings as {criterion?: unknown}).criterion);
+                    assertNonFractionalInteger((findings as { criterion?: unknown }).criterion);
                 return args;
             },
             parameters: Type.Object({

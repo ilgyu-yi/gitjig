@@ -29,13 +29,19 @@ export async function registerHostedTarget(host: Host, c: Controller, projectId:
         const newer: (string | undefined)[] = [];
         while (true) {
             host.guard();
-            const page = c.listRepositoryConfigurationTargets({ limit: 25, ...before ? { before } : {} }), labels = page.targets.map(row => row.state === 'RETAINED' ? `${'provider' in row.target ? row.target.provider : 'github'} · ${row.target.owner}/${row.target.repository} · ${row.targetId}` : `Unavailable repository identity · ${row.targetId}`);
+            const page = c.listRepositoryConfigurationTargets({ limit: 25, ...before ? { before } : {} }),
+                labels = page.targets.map(row => row.state === 'RETAINED'
+                    ? `${'provider' in row.target ? row.target.provider : 'github'} · ${row.target.owner}/${row.target.repository} · ${row.targetId}`
+                    : `Unavailable repository identity · ${row.targetId}`);
             if (!page.targets.length && !before) {
-                await host.show('Register repository identity first', 'Open /repo → Register repository to observe the intended GitHub repository and account. Then return here. No identity, credential or grant was created.');
+                await host.show('Register repository identity first',
+                    'Open /repo → Register repository to observe the intended GitHub repository and account. Then return here. No identity, credential or grant was created.');
                 host.guard();
                 return chooseRecoveryEntry(host, host.guard, [{ command: '/repo register', label: 'Register repository identity' }]);
             }
-            const selected = await host.choose('Registered repository identity · public GitHub only', [...labels, ...host.navigate ? ['Register repository identity · /repo register'] : [], ...page.nextCursor ? ['Older repositories'] : [], ...newer.length ? ['Newer repositories'] : [], 'Back']);
+            const selected = await host.choose('Registered repository identity · public GitHub only',
+                [...labels, ...host.navigate ? ['Register repository identity · /repo register'] : [],
+                ...page.nextCursor ? ['Older repositories'] : [], ...newer.length ? ['Newer repositories'] : [], 'Back']);
             host.guard();
             if (!selected || selected === 'Back')
                 return;
@@ -54,7 +60,8 @@ export async function registerHostedTarget(host: Host, c: Controller, projectId:
             if (!row)
                 throw Error('Unknown registered repository identity');
             if (row.state !== 'RETAINED' || 'provider' in row.target || row.target.visibility !== 'public') {
-                await host.show('Receiver registration unavailable', 'This form supports existing public GitHub repositories. Gitea, GitLab and private repository integration are not supported by this entry. Unavailable retained identities need inspection through /repo → Registered targets; register the intended supported identity through Register repository.');
+                await host.show('Receiver registration unavailable',
+                    'This form supports existing public GitHub repositories. Gitea, GitLab and private repository integration are not supported by this entry. Unavailable retained identities need inspection through /repo → Registered targets; register the intended supported identity through Register repository.');
                 host.guard();
                 continue;
             }
@@ -66,7 +73,14 @@ export async function registerHostedTarget(host: Host, c: Controller, projectId:
     };
     while (true) {
         host.guard();
-        const selected = await host.choose(fixedProject ? `GitHub branch receiver · fixed project ${projectId} · no grant` : 'GitHub branch receiver · staged fields; no grant', [...fixedProject ? [] : [`Project · ${staged.projectId || 'choose'}`], `Repository · ${repository ? repository.target.owner + '/' + repository.target.repository : 'choose registered identity'}`, `Branch ref · ${staged.ref || 'required'}`, `Pinned basis commit · ${staged.basisCommit || 'required'}`, `Publication paths · ${staged.publicationInventory.length}`, `Authorized delta paths · ${staged.authorizedDeltaPaths.length}`, 'Review registration', 'Back without registration']);
+        const selected = await host.choose(fixedProject
+            ? `GitHub branch receiver · fixed project ${projectId} · no grant`
+            : 'GitHub branch receiver · staged fields; no grant',
+            [...fixedProject ? [] : [`Project · ${staged.projectId || 'choose'}`], `Repository · ${repository
+                ? repository.target.owner + '/' + repository.target.repository
+                : 'choose registered identity'}`, `Branch ref · ${staged.ref || 'required'}`,
+            `Pinned basis commit · ${staged.basisCommit || 'required'}`, `Publication paths · ${staged.publicationInventory.length}`,
+            `Authorized delta paths · ${staged.authorizedDeltaPaths.length}`, 'Review registration', 'Back without registration']);
         host.guard();
         if (!selected || selected === 'Back without registration')
             return completed;
@@ -81,7 +95,12 @@ export async function registerHostedTarget(host: Host, c: Controller, projectId:
         }
         if (selected.startsWith('Project ·')) {
             if (fixedProject) throw Error('Result delivery keeps its original project');
-            const projects = c.listProjects(), labels = projects.map(p => p.id + ' · ' + p.sourceRoot), picked = await host.choose('Registered source project', [...labels, ...(!projects.length && host.navigate ? ['Select or register project · /project'] : []), 'Back']);
+            const projects = c.listProjects(),
+                labels = projects.map(p => p.id + ' · ' + p.sourceRoot),
+                picked = await host.choose('Registered source project', [...labels, ...(!projects.length && host.navigate
+                    ? ['Select or register project · /project']
+                    : []),
+                    'Back']);
             host.guard();
             if (!picked || picked === 'Back')
                 continue;
@@ -98,7 +117,10 @@ export async function registerHostedTarget(host: Host, c: Controller, projectId:
             staged.projectId = project.id;
             continue;
         }
-        const fields = [['Branch ref ·', 'ref', 'Existing receiver branch · full refs/heads/ path'], ['Pinned basis commit ·', 'basisCommit', 'Exact pinned basis object ID'], ['Publication paths ·', 'publicationInventory', 'Publication inventory'], ['Authorized delta paths ·', 'authorizedDeltaPaths', 'Authorized agent delta']] as const;
+        const fields = [['Branch ref ·', 'ref', 'Existing receiver branch · full refs/heads/ path'],
+        ['Pinned basis commit ·', 'basisCommit', 'Exact pinned basis object ID'],
+        ['Publication paths ·', 'publicationInventory', 'Publication inventory'],
+        ['Authorized delta paths ·', 'authorizedDeltaPaths', 'Authorized agent delta']] as const;
         const field = fields.find(([prefix]) => selected.startsWith(prefix));
         if (field) {
             const [, key, title] = field;
@@ -120,7 +142,15 @@ export async function registerHostedTarget(host: Host, c: Controller, projectId:
             host.guard();
             continue;
         }
-        const original = structuredClone(repository), request: RegisterHostedIntegrationTarget = { ...structuredClone(staged), repository: { owner: original.target.owner, repository: original.target.repository, repositoryId: original.target.repositoryId, repositoryNodeId: original.target.repositoryNodeId, visibility: original.target.visibility }, expectedUserId: original.target.actorUserId };
+        const original = structuredClone(repository),
+            request: RegisterHostedIntegrationTarget = {
+                ...structuredClone(staged),
+                repository: {
+                    owner: original.target.owner, repository: original.target.repository, repositoryId: original.target.repositoryId,
+                    repositoryNodeId: original.target.repositoryNodeId, visibility: original.target.visibility
+                },
+                expectedUserId: original.target.actorUserId
+            };
         try {
             hostedTarget(request);
             if (request.authorizedDeltaPaths.some(p => !request.publicationInventory.includes(p)))
@@ -141,9 +171,15 @@ export async function registerHostedTarget(host: Host, c: Controller, projectId:
                 throw Error('Original repository identity changed; reopen receiver registration');
         };
         fresh();
-        if (!await showExactReview(host, 'Review exact GitHub integration target', { scope: 'Read the public GitHub repository identity, existing branch and pinned ancestry through a private native Git client. Use the credential of the individual GitHub account selected for this receiver. This records an immutable observed receiver, not current write permission, a work/grant, preparation or send. Exact repeated registration preserves its original target; changed scope refuses replacement. Git and private credential inputs apply to this attempt without changing application settings.', registeredRepositoryId: original.targetId, project, request }, fresh, 'receiver observation', host.locale ?? 'en'))
+        if (!await showExactReview(host, 'Review exact GitHub integration target',
+            {
+                scope: 'Read the public GitHub repository identity, existing branch and pinned ancestry through a private native Git client. Use the credential of the individual GitHub account selected for this receiver. This records an immutable observed receiver, not current write permission, a work/grant, preparation or send. Exact repeated registration preserves its original target; changed scope refuses replacement. Git and private credential inputs apply to this attempt without changing application settings.',
+                registeredRepositoryId: original.targetId, project, request
+            },
+            fresh, 'receiver observation', host.locale ?? 'en'))
             continue;
-        const decision = await host.choose('Confirm GitHub integration target registration', ['Back without registering', 'Register this observed GitHub receiver']);
+        const decision = await host.choose('Confirm GitHub integration target registration',
+            ['Back without registering', 'Register this observed GitHub receiver']);
         fresh();
         if (!decision || decision === 'Back without registering')
             continue;
@@ -152,7 +188,8 @@ export async function registerHostedTarget(host: Host, c: Controller, projectId:
         const result = await host.register(request, fresh);
         host.guard();
         if (result) {
-            await host.show('GitHub integration target registered · no work or grant created', JSON.stringify(c.inspectIntegrationTarget(result.targetId), null, 2));
+            await host.show('GitHub integration target registered · no work or grant created',
+                JSON.stringify(c.inspectIntegrationTarget(result.targetId), null, 2));
             host.guard();
             return true;
         }

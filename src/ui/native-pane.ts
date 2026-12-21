@@ -12,7 +12,7 @@ type NativeHistory = Pick<SessionManager, 'buildSessionProjection' | 'getCwd' | 
 type UserMessage = Extract<AgentSession['messages'][number], { role: 'user' }>;
 type CustomMessage = Extract<AgentSession['messages'][number], { role: 'custom' }>;
 type NoticePresentation = ReturnType<typeof inspectCoordinationNoticePresentation>;
-type NoticeView = {content: string; noticeId: unknown; eventKey: unknown; summary: NoticePresentation};
+type NoticeView = { content: string; noticeId: unknown; eventKey: unknown; summary: NoticePresentation };
 type ScrollAnchor = { entryId: string | null; offset: number; followEnd: boolean };
 const timelineNotice = {
     'result-ready': 'notice.timelineResult',
@@ -49,7 +49,7 @@ export class NativePane {
     private renderedGroups: Container[] = [];
     private entryIds: (string | null)[] = [];
     private history: NativeHistory | undefined;
-    private inputViews = new WeakMap<object, {nativeText: string | undefined; view: NativeInputPresentation | undefined}>();
+    private inputViews = new WeakMap<object, { nativeText: string | undefined; view: NativeInputPresentation | undefined }>();
     private noticeViews = new WeakMap<CustomMessage, NoticeView>();
     private locale: UiLocale = 'en';
     constructor(readonly conversationId: string, private readonly tui: TUI, createEditor: (tui: TUI) => CustomEditor,
@@ -63,7 +63,11 @@ export class NativePane {
             if (!this.pendingScroll)
                 this.restoreScroll(this.scrollAnchor());
         };
-        this.layout = new VStack([{ component: this.status, basis: 'auto', shrink: 0 }, { component: this.recordedResultStatus, basis: 'auto', shrink: 0 }, { component: new DynamicBorder(), basis: 'auto', shrink: 0 }, { component: this.scroll, basis: 0, grow: 1, minSize: 1 }, { component: this.outgoing, basis: 'auto', shrink: 0 }, { component: this.entrySetup, basis: 'auto', shrink: 0 }, { component: this.activity, basis: 'auto', shrink: 0 }, { component: this.editor, basis: 'auto', shrink: 0 }]);
+        this.layout = new VStack([{ component: this.status, basis: 'auto', shrink: 0 },
+        { component: this.recordedResultStatus, basis: 'auto', shrink: 0 }, { component: new DynamicBorder(), basis: 'auto', shrink: 0 },
+        { component: this.scroll, basis: 0, grow: 1, minSize: 1 }, { component: this.outgoing, basis: 'auto', shrink: 0 },
+        { component: this.entrySetup, basis: 'auto', shrink: 0 }, { component: this.activity, basis: 'auto', shrink: 0 },
+        { component: this.editor, basis: 'auto', shrink: 0 }]);
         this.editor.onAction('app.tools.expand', () => {
             this.expanded = !this.expanded;
             this.savedToolExpansion.clear();
@@ -129,12 +133,12 @@ export class NativePane {
             messages.push(streaming);
         const toolEntries = new Map<AgentSession['messages'][number], string>();
         if (this.history && projection) {
-            for (const {sourceEntry, messages: projected} of projection.entries) {
+            for (const { sourceEntry, messages: projected } of projection.entries) {
                 if (sourceEntry.type === 'message' && sourceEntry.message.role === 'assistant' && projected[0] === sourceEntry.message)
                     toolEntries.set(sourceEntry.message, JSON.stringify([this.history.getSessionId(), sourceEntry.id]));
             }
         }
-        const inputs = new Map<UserMessage, string | {hostText: string}>();
+        const inputs = new Map<UserMessage, string | { hostText: string }>();
         if (this.nativeInput && this.history && projection) {
             const sessionId = this.history.getSessionId(), seen = new Set<UserMessage>();
             for (const { sourceEntry, messages: projected } of projection.entries) {
@@ -149,31 +153,36 @@ export class NativePane {
                 const text = typeof content === 'string' ? content : content?.length === 1 && content[0]?.type === 'text' ? content[0].text : undefined;
                 let input = this.inputViews.get(sourceEntry);
                 if (!input || input.nativeText !== text) {
-                    input = {nativeText: text, view: text === undefined ? undefined : this.nativeInput(sessionId, sourceEntry.id, text)};
+                    input = { nativeText: text, view: text === undefined ? undefined : this.nativeInput(sessionId, sourceEntry.id, text) };
                     this.inputViews.set(sourceEntry, input);
                 }
                 const view = input.view;
                 if (!view) continue;
-                if ('fileCount' in view) inputs.set(message, view.text + '\n' + uiText(this.locale, 'pane.capturedFiles', {count: view.fileCount}));
-                else inputs.set(message, {hostText: view.kind === 'goal-start' || view.kind === 'goal-author'
-                    ? uiText(this.locale, view.kind === 'goal-start' || view.ordinal === 1 ? 'pane.goalStarted' : 'pane.goalContinued', {objective: plainTerminalText(view.objective)})
-                    : view.failedOutcomes === 1 ? uiText(this.locale, 'pane.waitResumedFailure')
-                    : view.failedOutcomes ? uiText(this.locale, 'pane.waitResumedFailures', {count: view.failedOutcomes})
-                    : uiText(this.locale, 'pane.waitResumed')});
+                if ('fileCount' in view) inputs.set(message, view.text + '\n' + uiText(this.locale, 'pane.capturedFiles', { count: view.fileCount }));
+                else inputs.set(message, {
+                    hostText: view.kind === 'goal-start' || view.kind === 'goal-author'
+                        ? uiText(this.locale, view.kind === 'goal-start' || view.ordinal === 1
+                            ? 'pane.goalStarted'
+                            : 'pane.goalContinued',
+                            { objective: plainTerminalText(view.objective) })
+                        : view.failedOutcomes === 1 ? uiText(this.locale, 'pane.waitResumedFailure')
+                            : view.failedOutcomes ? uiText(this.locale, 'pane.waitResumedFailures', { count: view.failedOutcomes })
+                                : uiText(this.locale, 'pane.waitResumed')
+                });
             }
         }
         const rendered = nativeMessageGroups(messages, this.tui, this.history?.getCwd() ?? '', this.expanded, this.hideThinking,
             message => inputs.get(message), message => {
                 if (!this.coordinationNotice || message.customType !== coordinationNoticeType || typeof message.content !== 'string')
                     return;
-                const {noticeId, eventKey} = (message.details ?? {}) as Record<string, unknown>;
+                const { noticeId, eventKey } = (message.details ?? {}) as Record<string, unknown>;
                 let cached = this.noticeViews.get(message);
                 if (!cached || cached.content !== message.content || cached.noticeId !== noticeId || cached.eventKey !== eventKey) {
-                    cached = {content: message.content, noticeId, eventKey, summary: this.coordinationNotice(message.details, message.content)};
+                    cached = { content: message.content, noticeId, eventKey, summary: this.coordinationNotice(message.details, message.content) };
                     this.noticeViews.set(message, cached);
                 }
                 const notice = cached.summary;
-                return notice ? uiText(this.locale, timelineNotice[notice.kind], {id: notice.id.slice(-6)}) : undefined;
+                return notice ? uiText(this.locale, timelineNotice[notice.kind], { id: notice.id.slice(-6) }) : undefined;
             }, this.locale, this.toolExpansion, (message, ordinal) => {
                 const entry = toolEntries.get(message);
                 return entry === undefined ? undefined : `${entry}:${ordinal}`;
@@ -210,7 +219,10 @@ export class NativePane {
             }
             before += this.renderedGroups[i]!.render(width).length;
         }
-        this.scroll.scrollTo((found ? before : 0) + (found ? Math.min(Math.max(0, targetHeight - 1), Math.max(0, offset)) : Math.max(0, offset)), { disableFollow: true });
+        this.scroll.scrollTo((found ? before : 0) + (found
+            ? Math.min(Math.max(0, targetHeight - 1), Math.max(0, offset))
+            : Math.max(0, offset)),
+            { disableFollow: true });
     }
     /** Store an actual native entry ID and a rendered relative offset, not screen coordinates. */
     scrollAnchor(): ScrollAnchor {
@@ -231,5 +243,14 @@ export class NativePane {
         return { entryId: lastId, offset: 0, followEnd: this.scroll.isFollowingEnd };
     }
     detach(): void { this.unsubscribe?.(); this.unsubscribe = undefined; this.session = undefined; }
-    dispose(): void { this.activity.dispose(); this.detach(); this.history = undefined; this.renderedGroups = []; this.entryIds = []; this.savedToolExpansion.clear(); this.transientToolExpansion = new WeakMap(); this.body.clear(); }
+    dispose(): void {
+        this.activity.dispose();
+        this.detach();
+        this.history = undefined;
+        this.renderedGroups = [];
+        this.entryIds = [];
+        this.savedToolExpansion.clear();
+        this.transientToolExpansion = new WeakMap();
+        this.body.clear();
+    }
 }

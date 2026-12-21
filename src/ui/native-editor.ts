@@ -1,9 +1,13 @@
 import { CustomEditor, getSelectListTheme } from '@earendil-works/pi-coding-agent';
-import { KeybindingsManager, TUI_KEYBINDINGS, setKeybindings, getKeybindings, fuzzyFilter, type KeybindingDefinitions, type KeybindingsConfig, type TUI, type SlashCommand } from '@earendil-works/pi-tui';
+import {
+    KeybindingsManager, TUI_KEYBINDINGS, setKeybindings, getKeybindings, fuzzyFilter, type KeybindingDefinitions, type KeybindingsConfig,
+    type TUI, type SlashCommand
+} from '@earendil-works/pi-tui';
 import { reachableCompletionCancelKeys } from '../app/keybindings.js';
 import { commandNameKeys } from './command-input.js';
 import { displayKeys } from './command-key.js';
-export const nativeHostDefinitions: KeybindingDefinitions = { ...TUI_KEYBINDINGS,
+export const nativeHostDefinitions: KeybindingDefinitions = {
+    ...TUI_KEYBINDINGS,
     'app.interrupt': { defaultKeys: 'escape', description: 'Interrupt this response (fixed)' },
     'app.exit': { defaultKeys: 'ctrl+d', description: 'Leave with an empty editor (fixed)' },
     'app.tools.expand': { defaultKeys: 'ctrl+o', description: 'Expand tool results (fixed)' },
@@ -19,7 +23,8 @@ export function createNativeEditorFactory(config: KeybindingsConfig = {}) {
     const publicBindings = new NativeHostBindings(config);
     setKeybindings(publicBindings);
     const bindings = publicBindings as unknown as ConstructorParameters<typeof CustomEditor>[2];
-    return Object.assign((tui: TUI): CustomEditor => new CustomEditor(tui, { borderColor: text => text, selectList: getSelectListTheme() }, bindings), { bindings });
+    return Object.assign((tui: TUI): CustomEditor => new CustomEditor(tui, { borderColor: text => text, selectList: getSelectListTheme() }, bindings),
+        { bindings });
 }
 /** Confirm through Pi once, preserve its insertion, and report whether the host should submit.
  * Native submit stays disabled: draft ownership and execution admission belong to the host. */

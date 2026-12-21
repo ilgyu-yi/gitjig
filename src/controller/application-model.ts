@@ -71,7 +71,8 @@ const positive = (value: unknown): value is number => Number.isSafeInteger(value
 const keys = (value: Record<string, unknown>, expected: string[]) => Object.keys(value).length === expected.length && expected.every(key => Object.hasOwn(value, key));
 export function captureOrdinaryRoleBinding(value: unknown): OrdinaryRoleBinding {
     const fail = (): never => { throw Error('APPLICATION_MODEL_UNAVAILABLE: invalid ordinary role binding'); };
-    if (!isRecord(value) || !keys(value, ['version', 'revision', 'sourceRunId', 'conversationId', 'mode']) || value.version !== 1 || !positive(value.revision) || !isUuid(value.sourceRunId) || !isUuid(value.conversationId) || !isRecord(value.mode))
+    if (!isRecord(value) || !keys(value, ['version', 'revision', 'sourceRunId', 'conversationId', 'mode']) || value.version !== 1 ||
+        !positive(value.revision) || !isUuid(value.sourceRunId) || !isUuid(value.conversationId) || !isRecord(value.mode))
         return fail();
     const common = { version: 1 as const, revision: value.revision, sourceRunId: value.sourceRunId, conversationId: value.conversationId };
     if (value.mode.kind === 'application' && keys(value.mode, ['kind', 'baseline'])) {
@@ -119,8 +120,10 @@ export function subjectRoleModel(store: Store, workId: string): {
     const sourceData = JSON.parse(run.data), input = store.one('SELECT * FROM conversation_inputs WHERE id=?', sourceData.initialInputId ?? null);
     const source = input ? store.one('SELECT * FROM sources WHERE id=?', input.source) : undefined;
     if (sourceData.kind !== 'ordinary-conversation' || sourceData.conversation !== binding.conversationId ||
-        !sameJson(captureOrdinaryRoleBinding(sourceData.ordinaryRoleBinding), binding) || !sameJson(captureConversationMode(sourceData.conversationModelMode), mode) ||
-        !input || input.work !== work.id || input.conversation !== binding.conversationId || !positive(input.generation) || !source || source.conversation !== binding.conversationId || sourceData.raw !== input.text)
+        !sameJson(captureOrdinaryRoleBinding(sourceData.ordinaryRoleBinding), binding) ||
+        !sameJson(captureConversationMode(sourceData.conversationModelMode), mode) ||
+        !input || input.work !== work.id || input.conversation !== binding.conversationId || !positive(input.generation) || !source ||
+        source.conversation !== binding.conversationId || sourceData.raw !== input.text)
         return fail();
     let baseline: WorkModelBaseline | undefined, explicit: {
         provider: string;
@@ -136,8 +139,12 @@ export function subjectRoleModel(store: Store, workId: string): {
             return fail();
         explicit = { provider: mode.provider, modelId: mode.modelId };
     }
-    return { ...(baseline ? { baseline } : {}), ...(explicit ? { explicit } : {}), ordinary: binding,
-        fingerprint: JSON.stringify([work.id, work.project, work.source, work.state, work.epoch, work.generation, binding, run.id, run.epoch, run.generation, sourceData.initialInputId, input.id, input.source, input.generation, input.text, input.data, sourceData.inputContext, sourceData.modelIdentity, source]) };
+    return {
+        ...(baseline ? { baseline } : {}), ...(explicit ? { explicit } : {}), ordinary: binding,
+        fingerprint: JSON.stringify([work.id, work.project, work.source, work.state, work.epoch, work.generation, binding, run.id, run.epoch,
+        run.generation, sourceData.initialInputId, input.id, input.source, input.generation, input.text, input.data, sourceData.inputContext,
+        sourceData.modelIdentity, source])
+    };
 }
 /** Queued ordinary effects stay attached to the actual originating admission. */
 export function assertOrdinaryEffectSource(store: Store, workId: string, identity: {
@@ -150,12 +157,18 @@ export function assertOrdinaryEffectSource(store: Store, workId: string, identit
     const work = store.one('SELECT data FROM works WHERE id=?', workId);
     if (!work || JSON.parse(work.data).kind !== 'ordinary-conversation')
         return;
-    if (!isRecord(identity) || !isUuid(identity.runId) || !isUuid(identity.conversationId) || !isUuid(identity.initialInputId) || !positive(identity.generation))
+    if (!isRecord(identity) || !isUuid(identity.runId) || !isUuid(identity.conversationId) || !isUuid(identity.initialInputId) ||
+        !positive(identity.generation))
         throw Error('APPLICATION_MODEL_UNAVAILABLE: queued ordinary role identity missing');
-    const selected = subjectRoleModel(store, workId), run = store.one('SELECT * FROM runs WHERE id=?', identity.runId), data = run ? JSON.parse(run.data) : null;
+    const selected = subjectRoleModel(store, workId),
+        run = store.one('SELECT * FROM runs WHERE id=?', identity.runId),
+        data = run ? JSON.parse(run.data) : null;
     const input = data ? store.one('SELECT * FROM conversation_inputs WHERE id=?', data.initialInputId ?? null) : undefined;
-    if (identity.workId !== workId || !run || run.work !== workId || !input || input.generation !== identity.generation || input.work !== workId || input.conversation !== identity.conversationId || data?.conversation !== identity.conversationId || data.initialInputId !== identity.initialInputId ||
-        selected.ordinary && (selected.ordinary.sourceRunId !== identity.runId || selected.ordinary.conversationId !== identity.conversationId || !sameJson(captureOrdinaryRoleBinding(data.ordinaryRoleBinding), selected.ordinary)) ||
+    if (identity.workId !== workId || !run || run.work !== workId || !input || input.generation !== identity.generation || input.work !== workId ||
+        input.conversation !== identity.conversationId || data?.conversation !== identity.conversationId ||
+        data.initialInputId !== identity.initialInputId ||
+        selected.ordinary && (selected.ordinary.sourceRunId !== identity.runId || selected.ordinary.conversationId !== identity.conversationId ||
+            !sameJson(captureOrdinaryRoleBinding(data.ordinaryRoleBinding), selected.ordinary)) ||
         !selected.ordinary && Object.hasOwn(data ?? {}, 'ordinaryRoleBinding'))
         throw Error('APPLICATION_MODEL_UNAVAILABLE: queued ordinary role source changed');
 }
@@ -182,13 +195,16 @@ export function captureAssignmentModelBinding(value: unknown): {
         choiceRevision: number;
     };
 } {
-    if (!isRecord(value) || value.version !== 1 || !keys(value, Object.hasOwn(value, 'inheritedFrom') ? ['version', 'mode', 'inheritedFrom'] : ['version', 'mode']))
+    if (!isRecord(value) || value.version !== 1 || !keys(value, Object.hasOwn(value, 'inheritedFrom')
+        ? ['version', 'mode', 'inheritedFrom']
+        : ['version', 'mode']))
         throw Error('APPLICATION_MODEL_UNAVAILABLE: invalid assignment model binding');
     const mode = captureConversationMode(value.mode);
     if (!Object.hasOwn(value, 'inheritedFrom'))
         return { version: 1, mode };
     const source = value.inheritedFrom;
-    if (mode.kind !== 'application' || !isRecord(source) || !keys(source, ['conversationId', 'choiceRevision']) || typeof source.conversationId !== 'string' || !positive(source.choiceRevision))
+    if (mode.kind !== 'application' || !isRecord(source) || !keys(source, ['conversationId', 'choiceRevision']) ||
+        typeof source.conversationId !== 'string' || !positive(source.choiceRevision))
         throw Error('APPLICATION_MODEL_UNAVAILABLE: invalid assignment model origin');
     return { version: 1, mode, inheritedFrom: { conversationId: source.conversationId, choiceRevision: source.choiceRevision } };
 }
@@ -213,7 +229,8 @@ export function captureApplicationModelOperation(value: unknown): ApplicationMod
 }
 /** Finite desired choice only; never serialize a runtime recipe or credential into work data. */
 export function captureWorkModelBaseline(value: unknown): WorkModelBaseline {
-    if (!isRecord(value) || !keys(value, ['version', 'revision', 'choice', 'source']) || value.version !== 1 || !positive(value.revision) || !isRecord(value.choice) ||
+    if (!isRecord(value) || !keys(value, ['version', 'revision', 'choice', 'source']) || value.version !== 1 || !positive(value.revision) ||
+        !isRecord(value.choice) ||
         !keys(value.choice, ['kind', 'provider', 'modelId', 'thinkingLevel']) || !isRecord(value.source))
         throw Error('APPLICATION_MODEL_UNAVAILABLE: invalid work model baseline');
     const choice = validateModelChoice(value.choice as ModelChoiceInput);
@@ -221,8 +238,12 @@ export function captureWorkModelBaseline(value: unknown): WorkModelBaseline {
         throw Error('APPLICATION_MODEL_UNAVAILABLE: work baseline requires a managed desired choice');
     const source = value.source;
     if (source.kind === 'conversation' && keys(source, ['kind', 'conversationId', 'choiceRevision']) &&
-        typeof source.conversationId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(source.conversationId) && positive(source.choiceRevision))
-        return { version: 1, revision: value.revision, choice, source: { kind: source.kind, conversationId: source.conversationId, choiceRevision: source.choiceRevision } };
+        typeof source.conversationId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(source.conversationId) &&
+        positive(source.choiceRevision))
+        return {
+            version: 1, revision: value.revision, choice,
+            source: { kind: source.kind, conversationId: source.conversationId, choiceRevision: source.choiceRevision }
+        };
     if ((source.kind === 'explicit-app-entry' || source.kind === 'application-default') && keys(source, ['kind']))
         return { version: 1, revision: value.revision, choice, source: { kind: source.kind } };
     throw Error('APPLICATION_MODEL_UNAVAILABLE: invalid baseline attribution');

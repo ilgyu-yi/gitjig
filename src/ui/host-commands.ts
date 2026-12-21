@@ -48,17 +48,17 @@ export class HostCommandInputError extends Error {
     constructor(readonly issue: CommandInputIssue) {
         super(issue.kind === 'arguments' ? `/${issue.command} does not accept arguments`
             : issue.kind === 'multiline' ? 'Slash commands take one line'
-            : issue.kind === 'usage' ? 'Use ' + issue.syntax
-            : 'Unknown command');
+                : issue.kind === 'usage' ? 'Use ' + issue.syntax
+                    : 'Unknown command');
     }
 }
 
 export function commandInputNotice(issue: CommandInputIssue, locale: UiLocale, key: string): string {
     const message = issue.kind === 'arguments' ? uiText(locale, 'command.inputArguments', { command: '/' + issue.command })
         : issue.kind === 'multiline' ? uiText(locale, 'command.inputMultiline')
-        : issue.kind === 'usage' ? uiText(locale, 'command.inputUsage', { syntax: issue.syntax })
-        : issue.suggestion ? uiText(locale, 'command.inputSuggestion', { command: '/' + issue.suggestion })
-        : uiText(locale, 'command.inputUnknown');
+            : issue.kind === 'usage' ? uiText(locale, 'command.inputUsage', { syntax: issue.syntax })
+                : issue.suggestion ? uiText(locale, 'command.inputSuggestion', { command: '/' + issue.suggestion })
+                    : uiText(locale, 'command.inputUnknown');
     return [message, uiText(locale, 'command.inputSearch', { key }),
         ...(issue.kind === 'unknown' && !issue.suggestion ? [uiText(locale, 'command.inputLiteralSlash')] : [])].join(issue.kind === 'usage' ? '\n' : ' · ');
 }
@@ -123,10 +123,12 @@ export class HostCommands {
                 // Descriptions aid discovery without creating command aliases or argument completion.
                 if (!found && lines.length === 1 && column === (lines[line]?.length ?? 0) && match && match[1]) {
                     const described = fuzzyFilter([...commands], match[1], command => uiText(language, command.descriptionId));
-                    if (described.length) found = {prefix: text, items: described.map(command => ({
-                        value: command.name, label: command.name,
-                        description: uiText(language, command.descriptionId),
-                    }))};
+                    if (described.length) found = {
+                        prefix: text, items: described.map(command => ({
+                            value: command.name, label: command.name,
+                            description: uiText(language, command.descriptionId),
+                        }))
+                    };
                 }
                 if (!found || options.signal.aborted || locale() !== language)
                     return null;
@@ -179,8 +181,10 @@ export class HostCommands {
             if (command.acceptsArgument?.(argument) === false)
                 throw new HostCommandInputError({ kind: 'usage', syntax: '/' + command.name + ' ' + command.argumentHint });
         }
-        return { name: command.name, opensInspection: command.opensInspection?.(argument ?? '') === true,
-            run: async (target, context) => await command.run(argument ?? '', target, context) ?? 'completed' };
+        return {
+            name: command.name, opensInspection: command.opensInspection?.(argument ?? '') === true,
+            run: async (target, context) => await command.run(argument ?? '', target, context) ?? 'completed'
+        };
     }
     async execute(text: string, target: string, context?: HostCommandContext): Promise<'not-command' | HostCommandOutcome> {
         // The original resolved command and its literal argument also drive nested dispatch.
@@ -190,7 +194,8 @@ export class HostCommands {
 }
 /** Drain every owned command tail and settle interaction ownership before propagating failures. */
 export async function settleHostCommands(close: readonly (() => Promise<unknown>)[], settle: () => Promise<unknown>) {
-    const outcomes = await Promise.allSettled(close.map(end => Promise.resolve().then(end))), errors = outcomes.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
+    const outcomes = await Promise.allSettled(close.map(end => Promise.resolve().then(end))),
+        errors = outcomes.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
     try {
         await settle();
     }
@@ -200,5 +205,7 @@ export async function settleHostCommands(close: readonly (() => Promise<unknown>
     if (errors.length === 1)
         throw errors[0];
     if (errors.length > 1)
-        throw new AggregateError(errors, errors.map(error => error instanceof Error ? error.message + ('recovery' in error ? ' · ' + String(error.recovery) : '') : String(error)).join('\n'));
+        throw new AggregateError(errors, errors.map(error => error instanceof Error
+            ? error.message + ('recovery' in error ? ' · ' + String(error.recovery) : '')
+            : String(error)).join('\n'));
 }

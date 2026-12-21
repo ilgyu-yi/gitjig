@@ -18,9 +18,11 @@ export function ownedClaudeOutputEnvironment(environment: Readonly<NodeJS.Proces
  * limit. Assistant envelopes may repeat a message's provisional usage; do not
  * sum them. Absent observations do not prove that the native cap was enforced. */
 export function assertOwnedClaudeResponseOutput(message: unknown, limit: number): void {
-    const envelope = message as { type?: string; parent_tool_use_id?: unknown;
+    const envelope = message as {
+        type?: string; parent_tool_use_id?: unknown;
         message?: { usage?: { output_tokens?: unknown } };
-        event?: { type?: string; usage?: { output_tokens?: unknown } } } | null;
+        event?: { type?: string; usage?: { output_tokens?: unknown } }
+    } | null;
     if (!envelope || envelope.parent_tool_use_id != null) return;
     const count = envelope.type === 'assistant' ? envelope.message?.usage?.output_tokens :
         envelope.type === 'stream_event' && envelope.event?.type === 'message_delta' ? envelope.event.usage?.output_tokens : undefined;

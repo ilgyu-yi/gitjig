@@ -1,4 +1,7 @@
-import { createBashToolDefinition, createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition, DEFAULT_MAX_BYTES, type BashOperations, type ToolDefinition, } from "@earendil-works/pi-coding-agent";
+import {
+    createBashToolDefinition, createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition, DEFAULT_MAX_BYTES,
+    type BashOperations, type ToolDefinition,
+} from "@earendil-works/pi-coding-agent";
 import { resolve } from "node:path";
 import { Type } from "typebox";
 import type { PiProjectOperations } from "./operations.js";
@@ -20,7 +23,8 @@ function textOnly(bytes: Buffer, maxBytes: number): Buffer {
     return bytes;
 }
 export function projectBash(operations: PiProjectOperations, outerSignal?: AbortSignal, checkEnvironment?: () => void): BashOperations {
-    return { exec: (command, cwd, options) => {
+    return {
+        exec: (command, cwd, options) => {
             checkEnvironment?.();
             return operations.exec(command, operations.validatePath(cwd), {
                 onData: options.onData,
@@ -30,7 +34,8 @@ export function projectBash(operations: PiProjectOperations, outerSignal?: Abort
                 } : {}),
                 // Native Pi gathers host shell environment. Do not forward it to project code.
             });
-        } };
+        }
+    };
 }
 interface ProjectReadObservation {
     readonly toolCallId: string;
@@ -41,16 +46,19 @@ interface ProjectReadObservation {
 }
 /** Trusted synchronous host observer; never a project extension. */
 export type ProjectReadObserver = (observation: ProjectReadObservation) => unknown;
-export function createProjectTools(operations: PiProjectOperations, artifacts: PiArtifacts, maxReadBytes: number, admitHistoryArtifact?: (path: string) => Promise<void>, onProjectRead?: ProjectReadObserver, onEvidenceRead?: ProjectReadObserver): ToolDefinition[] {
+export function createProjectTools(operations: PiProjectOperations, artifacts: PiArtifacts, maxReadBytes: number,
+    admitHistoryArtifact?: (path: string) => Promise<void>, onProjectRead?: ProjectReadObserver, onEvidenceRead?: ProjectReadObserver): ToolDefinition[] {
     const cwd = operations.workspaceRoot;
     const execution = operations.executionContext && captureProjectExecutionContext(operations.executionContext);
     const checkEnvironment = () => artifacts.assertEnvironment(cwd);
     const bash = createBashToolDefinition(cwd, { operations: projectBash(operations, undefined, checkEnvironment), exposeSessionEnvironment: false });
     const bashFields = bash.parameters.properties;
     bash.parameters = Type.With(bash.parameters, {
-        properties: {...bashFields, timeout: Type.With(bashFields.timeout, {
-            description: "Timeout in seconds. Omit to use the project runtime's default command timeout.",
-        })},
+        properties: {
+            ...bashFields, timeout: Type.With(bashFields.timeout, {
+                description: "Timeout in seconds. Omit to use the project runtime's default command timeout.",
+            })
+        },
     });
     bash.description = "Execute a shell command in the captured project workspace. Returns bounded standard output and error; large output is retained as a registered tool-output artifact. An optional timeout is in seconds.";
     bash.promptSnippet = "Run shell commands in the captured project workspace using project-relative paths.";
@@ -76,10 +84,14 @@ export function createProjectTools(operations: PiProjectOperations, artifacts: P
     };
     const read = createReadToolDefinition(cwd, { autoResizeImages: false });
     read.description = `Read UTF-8 text through the owned project executor (maximum ${maxReadBytes} bytes, with Pi's native rendering limits). Binary and image inputs are unsupported. Registered native tool-output artifacts are readable within those limits; artifact lines beyond ${DEFAULT_MAX_BYTES} bytes are unsupported.`;
-    if (onEvidenceRead) read.description += ` This original role may also read its explicitly registered, content-bound input evidence. Follow the manifest's line ranges with consecutive offset and limit reads. Each rendered response has a ${DEFAULT_MAX_BYTES}-byte limit. If truncated, retry from the same offset with a smaller limit.`;
+    if (onEvidenceRead)
+        read.description += ` This original role may also read its explicitly registered, content-bound input evidence. Follow the manifest's line ranges with consecutive offset and limit reads. Each rendered response has a ${DEFAULT_MAX_BYTES}-byte limit. If truncated, retry from the same offset with a smaller limit.`;
     read.promptSnippet = "Read bounded UTF-8 text; binary/images are unsupported.";
     read.execute = async (id, input, signal, update, context) => {
-        const captured = { path: input.path, ...(input.offset === undefined ? {} : { offset: input.offset }), ...(input.limit === undefined ? {} : { limit: input.limit }) };
+        const captured = {
+            path: input.path, ...(input.offset === undefined ? {} : { offset: input.offset }),
+            ...(input.limit === undefined ? {} : { limit: input.limit })
+        };
         const observer = onProjectRead;
         let text: string | undefined;
         checkEnvironment();
@@ -92,7 +104,8 @@ export function createProjectTools(operations: PiProjectOperations, artifacts: P
                 throw new Error("Native path normalization changed the admitted read target");
             return selected;
         };
-        const tool = createReadToolDefinition(cwd, { autoResizeImages: false, operations: {
+        const tool = createReadToolDefinition(cwd, {
+            autoResizeImages: false, operations: {
                 access: async (path) => {
                     if (artifact) {
                         same(path);
@@ -104,7 +117,8 @@ export function createProjectTools(operations: PiProjectOperations, artifacts: P
                 detectImageMimeType: async () => null,
                 readFile: async (path) => {
                     const bytes = textOnly(artifact ? await artifacts.read(same(path)) :
-                        await operations.readFile(same(path), { maxBytes: maxReadBytes, ...(signal ? { signal } : {}) }), maxReadBytes);
+                        await operations.readFile(same(path), { maxBytes: maxReadBytes, ...(signal ? { signal } : {}) }),
+                        maxReadBytes);
                     if (artifact && firstOverlongReadLine(bytes.toString('utf8'), DEFAULT_MAX_BYTES) !== undefined) {
                         throw new Error("Helper artifact has a line beyond Pi's native read limit; host-artifact shell access is unsupported. Produce a bounded multiline result or inspect the retained local artifact as its owner.");
                     }
@@ -114,7 +128,8 @@ export function createProjectTools(operations: PiProjectOperations, artifacts: P
                         text = snapshot.toString("utf8");
                     return snapshot;
                 },
-            } });
+            }
+        });
         if (context && resolve(context.cwd) !== resolve(cwd))
             throw new Error("Tool context changed its owned workspace");
         const result = await tool.execute(id, { ...captured, path: selected }, signal, update, context);
@@ -139,10 +154,12 @@ export function createProjectTools(operations: PiProjectOperations, artifacts: P
         if (context && resolve(context.cwd) !== resolve(cwd))
             throw new Error("Tool context changed its owned workspace");
         const selected = operations.validatePath(resolve(cwd, input.path));
-        const tool = createWriteToolDefinition(cwd, { operations: {
+        const tool = createWriteToolDefinition(cwd, {
+            operations: {
                 mkdir: (path) => operations.mkdir(operations.validatePath(path), signal),
                 writeFile: (path, content) => operations.writeFile(operations.validatePath(path), content, signal),
-            } });
+            }
+        });
         return tool.execute(id, { ...input, path: selected }, signal, update, context);
     };
     const edit = createEditToolDefinition(cwd);
@@ -151,20 +168,23 @@ export function createProjectTools(operations: PiProjectOperations, artifacts: P
         if (context && resolve(context.cwd) !== resolve(cwd))
             throw new Error("Tool context changed its owned workspace");
         const selected = operations.validatePath(resolve(cwd, input.path));
-        const tool = createEditToolDefinition(cwd, { operations: {
+        const tool = createEditToolDefinition(cwd, {
+            operations: {
                 access: (path) => operations.access(operations.validatePath(path), "read-write", signal),
                 readFile: async (path) => textOnly(await operations.readFile(operations.validatePath(path), {
                     maxBytes: maxReadBytes, ...(signal ? { signal } : {}),
                 }), maxReadBytes),
                 writeFile: (path, content) => operations.writeFile(operations.validatePath(path), content, signal),
-            } });
+            }
+        });
         return tool.execute(id, { ...input, path: selected }, signal, update, context);
     };
     // SDK customTools erases each tool's schema/render generic at its registry
     // boundary. These native definitions retain their own validated schemas.
     for (const tool of [read, write, edit, bash]) {
         tool.description += " " + projectCoordinates;
-        if (execution) tool.description += ` Executor project access: ${execution.projectAccess}. Read-only project paths: ${JSON.stringify(execution.readOnlyPaths)}.`;
+        if (execution)
+            tool.description += ` Executor project access: ${execution.projectAccess}. Read-only project paths: ${JSON.stringify(execution.readOnlyPaths)}.`;
         tool.promptGuidelines = [...(tool.promptGuidelines ?? []), projectCoordinates];
     }
     return [read, write, edit, bash] as unknown as ToolDefinition[];

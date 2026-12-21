@@ -7,7 +7,7 @@ import { providerUsageLimit } from '../workflow/provider-failure.js';
 import { uiText, type UiLocale } from './i18n.js';
 
 export function rolePresentationLabel(view: Pick<ConversationView, 'role' | 'roleStage'>, locale: UiLocale): string | undefined {
-    const {role, roleStage} = view;
+    const { role, roleStage } = view;
     if (role === 'adjudicator' && roleStage === 'planning-adjudication')
         return uiText(locale, 'task.role.planningAdjudication');
     if (role === 'reviewer' && roleStage === 'consumer-control-proposal')
@@ -32,11 +32,15 @@ export function planningFailurePresentation(failure: PlanningFailureView | undef
     const title = uiText(locale, `planningFailure.${failure.role}`);
     if (failure.cause === 'tool-invocation-mismatch') {
         const reason = uiText(locale, 'planningFailure.toolInvocationMismatch');
-        return { title: `${title} · ${reason}`, summary: uiText(locale, 'planningFailure.summary', { stage: reason }),
-            details: uiText(locale, 'planningFailure.toolInvocationMismatchDetails') + '\n' + uiText(locale, 'planningFailure.details', { work }) };
+        return {
+            title: `${title} · ${reason}`, summary: uiText(locale, 'planningFailure.summary', { stage: reason }),
+            details: uiText(locale, 'planningFailure.toolInvocationMismatchDetails') + '\n' + uiText(locale, 'planningFailure.details', { work })
+        };
     }
-    return { title, summary: uiText(locale, 'planningFailure.summary', { stage: title }),
-        details: uiText(locale, 'planningFailure.details', { work }) };
+    return {
+        title, summary: uiText(locale, 'planningFailure.summary', { stage: title }),
+        details: uiText(locale, 'planningFailure.details', { work })
+    };
 }
 
 /** Shared recorded quota copy; callers preserve current ownership/hold precedence. */
@@ -52,21 +56,25 @@ export function recordedQuotaPresentation(resetsAt: number | null, work: string,
     }).format(new Date(resetsAt * 1000));
     const timing = reset ? uiText(locale, 'planningFailure.quotaReset', { reset }) : uiText(locale, 'planningFailure.quotaUnknownReset');
     const label = role && uiText(locale, `model.roleName.${role}`);
-    return {title: uiText(locale, 'planningFailure.quotaTitle'), summary: uiText(locale, 'planningFailure.quotaSummary'),
-        details: [...(label ? [uiText(locale, 'planningFailure.quotaRole', {role: label})] : []),
-            timing, uiText(locale, 'planningFailure.quotaDetails', { work })].join('\n')};
+    return {
+        title: uiText(locale, 'planningFailure.quotaTitle'), summary: uiText(locale, 'planningFailure.quotaSummary'),
+        details: [...(label ? [uiText(locale, 'planningFailure.quotaRole', { role: label })] : []),
+            timing, uiText(locale, 'planningFailure.quotaDetails', { work })].join('\n')
+    };
 }
 
 export function roleRequestLimitPresentation(failure: RoleRequestLimitView | undefined, work: string, locale: UiLocale) {
     const limit = roleRequestLimit(failure?.requestLimit);
     if (!limit) return;
     const stage = failure && rolePresentationLabel(failure, locale);
-    const counts = {used: limit.used, limit: limit.limit};
-    return {title: uiText(locale, 'roleRequestLimit.title'), summary: stage
-        ? uiText(locale, 'roleRequestLimit.stageSummary', {stage, ...counts})
-        : uiText(locale, 'roleRequestLimit.summary', counts),
-        details: (stage ? uiText(locale, 'roleRequestLimit.stageDetail', {stage}) + '\n' : '') +
-            uiText(locale, 'roleRequestLimit.details', {...counts, work})};
+    const counts = { used: limit.used, limit: limit.limit };
+    return {
+        title: uiText(locale, 'roleRequestLimit.title'), summary: stage
+            ? uiText(locale, 'roleRequestLimit.stageSummary', { stage, ...counts })
+            : uiText(locale, 'roleRequestLimit.summary', counts),
+        details: (stage ? uiText(locale, 'roleRequestLimit.stageDetail', { stage }) + '\n' : '') +
+            uiText(locale, 'roleRequestLimit.details', { ...counts, work })
+    };
 }
 
 export function producerFailurePresentation(
@@ -79,7 +87,7 @@ export function producerFailurePresentation(
     locale: UiLocale,
 ) {
     const { workId, roleRequestLimit, providerFailure, planningFailure } = recorded;
-    return roleRequestLimitPresentation(roleRequestLimit, workId, locale)
-        ?? providerFailurePresentation(providerFailure?.usageLimit, workId, locale)
-        ?? planningFailurePresentation(planningFailure, workId, locale);
+    return roleRequestLimitPresentation(roleRequestLimit, workId, locale) ??
+        providerFailurePresentation(providerFailure?.usageLimit, workId, locale) ??
+        planningFailurePresentation(planningFailure, workId, locale);
 }

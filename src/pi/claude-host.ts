@@ -71,8 +71,12 @@ interface ClaudeHostInput {
 export async function createOwnedClaudeHost(input: ClaudeHostInput): Promise<OwnedClaudeHost> {
     if (!input.environment || typeof input.environment !== 'object')
         throw new Error('Bridge requires an explicit native environment');
-    input = Object.freeze({ ...input, environment: Object.freeze(nativeClaudeEnvironment(input.environment)), executable: Object.freeze({ ...input.executable }) });
-    if (Object.keys(input).some(key => !['cwd', 'agentDir', 'executable', 'environment', 'nativeAccountHome'].includes(key)) || Object.keys(input.executable).some(key => !['file', 'sha256'].includes(key)) || configured || configuring)
+    input = Object.freeze({
+        ...input, environment: Object.freeze(nativeClaudeEnvironment(input.environment)),
+        executable: Object.freeze({ ...input.executable })
+    });
+    if (Object.keys(input).some(key => !['cwd', 'agentDir', 'executable', 'environment', 'nativeAccountHome'].includes(key)) ||
+        Object.keys(input.executable).some(key => !['file', 'sha256'].includes(key)) || configured || configuring)
         throw new Error('One fixed explicit bridge host is supported per process');
     configuring = true;
     try {
@@ -130,7 +134,8 @@ async function openOwnedClaudeHost(input: ClaudeHostInput): Promise<OwnedClaudeH
     const initialize = () => initializing ??= (async () => {
         const { createClaudeBridgeHost } = await import('@gitjig/pi-claude-bridge-host');
         assertOpen();
-        host = createClaudeBridgeHost({ cwd: input.cwd, env, pathToClaudeCodeExecutable: executable.file, settingSources: [],
+        host = createClaudeBridgeHost({
+            cwd: input.cwd, env, pathToClaudeCodeExecutable: executable.file, settingSources: [],
             reportDiagnostic: event => {
                 writeObject(resolve(input.agentDir, 'bridge-last-diagnostic.json'), { ...event }, () => {
                     assertOpen();
@@ -174,7 +179,8 @@ async function openOwnedClaudeHost(input: ClaudeHostInput): Promise<OwnedClaudeH
                 const limit = outputLimits.get(ownerSessionId);
                 if (limit === undefined) throw Error('BRIDGE_HOST_OUTPUT_LIMIT_UNAVAILABLE');
                 assertOwnedClaudeResponseOutput(message, limit);
-            } });
+            }
+        });
     })().catch(error => {
         if (!closed && !host) initializing = undefined;
         throw error;
@@ -191,11 +197,19 @@ async function openOwnedClaudeHost(input: ClaudeHostInput): Promise<OwnedClaudeH
     });
     let catalogue: Promise<readonly Model<Api>[]> | undefined;
     const registration = () => {
-        const original = host!.registration({askClaude: {enabled: false}, provider: {strictMcpConfig: true, autoMemoryEnabled: false}});
+        const original = host!.registration({ askClaude: { enabled: false }, provider: { strictMcpConfig: true, autoMemoryEnabled: false } });
         if (!original.provider.config.models?.length) throw Error('Original bridge models unavailable');
-        return { ...original, provider: { ...original.provider, config: { ...original.provider.config,
-            models: original.provider.config.models.map(model => ({ ...model,
-                maxTokens: ownedClaudeOutputLimit('maxTokens' in model ? model.maxTokens : undefined) })) } } };
+        return {
+            ...original, provider: {
+                ...original.provider, config: {
+                    ...original.provider.config,
+                    models: original.provider.config.models.map(model => ({
+                        ...model,
+                        maxTokens: ownedClaudeOutputLimit('maxTokens' in model ? model.maxTokens : undefined)
+                    }))
+                }
+            }
+        };
     };
     const models = (): Promise<readonly Model<Api>[]> => {
         assertOpen();
@@ -213,13 +227,17 @@ async function openOwnedClaudeHost(input: ClaudeHostInput): Promise<OwnedClaudeH
             let owner: ReturnType<typeof ownChatRuntime> | undefined;
             try {
                 assertOpen();
-                const runtime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsStore: new InMemoryModelsStore(),
-                    modelsPath: null, refreshOnCreate: false, allowModelNetwork: false });
-                owner = ownChatRuntime(runtime, { assertModel() { throw new Error('Catalogue cannot dispatch'); },
+                const runtime = await ModelRuntime.create({
+                    credentials: new InMemoryCredentialStore(), modelsStore: new InMemoryModelsStore(),
+                    modelsPath: null, refreshOnCreate: false, allowModelNetwork: false
+                });
+                owner = ownChatRuntime(runtime, {
+                    assertModel() { throw new Error('Catalogue cannot dispatch'); },
                     beforeAuth(target) {
                         if ((typeof target === 'string' ? target : target.provider) !== 'claude-bridge')
                             throw new Error('Foreign catalogue auth');
-                    } });
+                    }
+                });
                 runtime.registerProvider(declared.provider.name, declared.provider.config);
                 await owner.join();
                 assertOpen();
@@ -289,8 +307,10 @@ async function openOwnedClaudeHost(input: ClaudeHostInput): Promise<OwnedClaudeH
     const profile = Object.freeze({ kind: 'installed-claude-bridge' as const, cwd: input.cwd, agentDir: input.agentDir, executable });
     const issue = (modelId: string, thinkingLevel: ModelThinkingLevel, legacy = false): PiModelSelection => {
         const authority = Object.freeze({});
-        const selection = { provider: 'claude-bridge', modelId, bridgeProfile: profile,
-            ...(legacy ? {} : { bridgeThinkingLevel: thinkingLevel }) };
+        const selection = {
+            provider: 'claude-bridge', modelId, bridgeProfile: profile,
+            ...(legacy ? {} : { bridgeThinkingLevel: thinkingLevel })
+        };
         Object.defineProperty(selection, 'bridge', { value: result, enumerable: false });
         Object.defineProperty(selection, selectionAuthority, { value: authority, enumerable: false });
         const captured = Object.freeze(selection) as PiModelSelection;
@@ -342,7 +362,8 @@ async function openOwnedClaudeHost(input: ClaudeHostInput): Promise<OwnedClaudeH
                 const summaryScopes = new Set<{
                     close(): Promise<void>;
                 }>();
-                return { runtime: acquired.runtime, bindOwner: id => {
+                return {
+                    runtime: acquired.runtime, bindOwner: id => {
                         acquired.bindOwner(id); ownerId = id;
                         outputLimits.set(id, ownedClaudeOutputLimit(acquired.runtime.getModel(selection.provider, selection.modelId)?.maxTokens));
                     }, seal: () => {
@@ -388,7 +409,8 @@ async function openOwnedClaudeHost(input: ClaudeHostInput): Promise<OwnedClaudeH
                                 slots.delete(acquired);
                             }
                         }
-                    } };
+                    }
+                };
             }
             catch (error) {
                 if (slot) {
@@ -470,7 +492,8 @@ export function admitOwnedClaudeSelection(selection: PiModelSelection): PiModelS
         const supplied = selection.bridgeProfile, actual = expected.bridgeProfile!;
         if (!supplied || Object.keys(supplied).some(key => !['kind', 'cwd', 'agentDir', 'executable'].includes(key)) || !supplied.executable ||
             Object.keys(supplied.executable).some(key => !['file', 'sha256'].includes(key)) || supplied.kind !== actual.kind || supplied.cwd !== actual.cwd ||
-            supplied.agentDir !== actual.agentDir || supplied.executable.file !== actual.executable.file || supplied.executable.sha256 !== actual.executable.sha256)
+            supplied.agentDir !== actual.agentDir || supplied.executable.file !== actual.executable.file ||
+            supplied.executable.sha256 !== actual.executable.sha256)
             throw new Error('Bridge selector does not match admitted owner');
     }
     // Queue behavior is a finite envelope, not bridge authority. Preserve it

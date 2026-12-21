@@ -103,7 +103,9 @@ export function qualifyInitialInlineBaseSource(input: InitialBaseSourceInput) {
         cursor = end + '\nEND SOURCE\n'.length;
     }
     if (!targetSeen || cursor !== tail.length) return unavailable('complete original inline frame');
-    return Object.freeze({ version: 1 as const, workId: input.workId, baseVersion: base.id, baseHash: base.hash,
+    return Object.freeze({
+        version: 1 as const, workId: input.workId, baseVersion: base.id, baseHash: base.hash,
         sourceId: source.id, sourcePath: source.path, sourceSha256: source.sha256, bytes: files[0]!.size,
-        lineCount, originalLineCountDeclared, initialTextSha256: input.initialTextSha256 });
+        lineCount, originalLineCountDeclared, initialTextSha256: input.initialTextSha256
+    });
 }

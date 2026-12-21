@@ -18,12 +18,14 @@ export function changeCommandResult(command: string, result: unknown, details: b
     return {
         format: 'change-status-v1',
         ...status,
-        ...(verificationEvidence ? { verificationEvidence: {
-            availability: verificationEvidence.availability,
-            ...(verificationEvidence.digest ? { digest: verificationEvidence.digest } : {}),
-            ...(verificationEvidence.reason ? { reason: verificationEvidence.reason } : {}),
-            requirementCount: verificationEvidence.requirements.length,
-        } } : {}),
+        ...(verificationEvidence ? {
+            verificationEvidence: {
+                availability: verificationEvidence.availability,
+                ...(verificationEvidence.digest ? { digest: verificationEvidence.digest } : {}),
+                ...(verificationEvidence.reason ? { reason: verificationEvidence.reason } : {}),
+                requirementCount: verificationEvidence.requirements.length,
+            }
+        } : {}),
         detailsOmitted: true,
         recordCounts: {
             versions: versions.length, launches: launches.length, checks: checks.length,

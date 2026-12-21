@@ -50,7 +50,8 @@ export function legacyInputHistory(store: Store, stateRoot: string, conversation
             data.ordinaryRoleBinding?.version !== 1 || data.ordinaryRoleBinding.revision !== 1 ||
             data.ordinaryRoleBinding.sourceRunId !== run.id || data.ordinaryRoleBinding.conversationId !== conversation.id)
             return 'held';
-        const recorded = store.all("SELECT id FROM runs WHERE work=? OR json_extract(data,'$.conversation')=? OR json_extract(data,'$.historyRef')=? LIMIT 2", work.id, conversation.id, conversation.history);
+        const recorded = store.all("SELECT id FROM runs WHERE work=? OR json_extract(data,'$.conversation')=? OR json_extract(data,'$.historyRef')=? LIMIT 2",
+            work.id, conversation.id, conversation.history);
         const leases = store.all('SELECT work,epoch,state FROM capacity_leases WHERE run=? LIMIT 2', run.id);
         if (recorded.length !== 1 || recorded[0].id !== run.id || leases.length !== 1 || leases[0].work !== work.id ||
             leases[0].epoch !== run.epoch || leases[0].state !== 'RELEASED' || nativeBoundaryRecorded(store, run.id))

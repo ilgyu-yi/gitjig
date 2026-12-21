@@ -66,7 +66,9 @@ export async function writeOwnedJson(file: string, value: unknown) {
             await assertTemporary();
             await fs.unlink(temporary);
         } catch (cleanup) {
-            throw new AggregateError([...failures, cleanup], 'Unable to confirm cleanup of unfinished installation metadata at ' + temporary + '. ' + String(failures[0]) + ' · ' + String(cleanup), { cause: failures[0] });
+            throw new AggregateError([...failures, cleanup],
+                'Unable to confirm cleanup of unfinished installation metadata at ' + temporary + '. ' + String(failures[0]) + ' · ' + String(cleanup),
+                { cause: failures[0] });
         }
         if (failures.length === 1)
             throw failures[0];
@@ -84,12 +86,14 @@ export async function validateBundle(root: string): Promise<BundleManifest> {
     if (s.size > 16 * 1024 * 1024)
         throw Error('Bundle manifest byte limit exceeded');
     const manifest = JSON.parse(await fs.readFile(file, 'utf8')) as BundleManifest;
-    if (manifest.format !== 1 || manifest.platform?.platform !== process.platform || manifest.platform?.arch !== process.arch || manifest.platform?.version !== '24.22.0' || process.version !== 'v24.22.0')
+    if (manifest.format !== 1 || manifest.platform?.platform !== process.platform || manifest.platform?.arch !== process.arch ||
+        manifest.platform?.version !== '24.22.0' || process.version !== 'v24.22.0')
         throw Error('Unsupported bundle/runtime platform');
     const installer = path.join(root, 'install');
     await privateFile(installer);
     const installerStat = await fs.lstat(installer);
-    if (manifest.installer?.path !== 'install' || manifest.installer.mode !== 0o500 || (installerStat.mode & 0o777) !== manifest.installer.mode || sha256(await fs.readFile(installer)) !== manifest.installer.sha256)
+    if (manifest.installer?.path !== 'install' || manifest.installer.mode !== 0o500 || (installerStat.mode & 0o777) !== manifest.installer.mode ||
+        sha256(await fs.readFile(installer)) !== manifest.installer.sha256)
         throw Error('Owned offline installer differs');
     const actual = await inventoryTree(path.join(root, 'payload')), bootstrap = await inventoryTree(path.join(root, 'bootstrap'));
     if (!sameJson(manifest.platform, nodeProfile))
@@ -211,7 +215,7 @@ export async function stageBundleCandidate(input: StageBundleInput) {
         else {
             const staging = path.join(versions, '.stage-' + randomUUID());
             try {
-                await copyAssetTree(path.join(input.bundleRoot, 'payload'), staging, {destination: version, expectedIdentity: manifest.payloadId});
+                await copyAssetTree(path.join(input.bundleRoot, 'payload'), staging, { destination: version, expectedIdentity: manifest.payloadId });
             } catch (error) {
                 // A compound failure may include unresolved cleanup. Keep its original guidance.
                 const io = error as NodeJS.ErrnoException;
@@ -235,7 +239,10 @@ export async function stageBundleCandidate(input: StageBundleInput) {
                 throw e;
             await writeOwnedJson(manifestFile, manifest);
         }
-        const receipt = { installationHome: home, payloadId: manifest.payloadId, version, staged: true, active: false, nextAction: 'Run explicit activation with clone migration and loaded handshake; staged assets grant no live eligibility' };
+        const receipt = {
+            installationHome: home, payloadId: manifest.payloadId, version, staged: true, active: false,
+            nextAction: 'Run explicit activation with clone migration and loaded handshake; staged assets grant no live eligibility'
+        };
         return { receipt, manifest };
     }
     finally {

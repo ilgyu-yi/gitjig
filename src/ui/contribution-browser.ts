@@ -58,7 +58,10 @@ export async function browseContributions(host: Host, controller: Controller) {
                 if (!sameJson(controller.inspectContributions({ resourceId: row.resourceId }), original))
                     throw Error('Original contribution observations changed; inspect the retained resource again');
             };
-            const action = await host.choose(`Retained ${row.input.kind} #${row.input.number} · ${row.input.repository.owner}/${row.input.repository.repository}`, ['Inspect retained observations', ...host.refresh ? ['Refresh selected native observations · read requests'] : [], ...host.setParent ? ['Edit summary parent · local routing'] : [], 'Prepare local summary revision · no publication', 'Prepare publication from current local summary · no send', 'Back']);
+            const action = await host.choose(`Retained ${row.input.kind} #${row.input.number} · ${row.input.repository.owner}/${row.input.repository.repository}`,
+                ['Inspect retained observations', ...host.refresh ? ['Refresh selected native observations · read requests'] : [],
+                    ...host.setParent ? ['Edit summary parent · local routing'] : [], 'Prepare local summary revision · no publication',
+                    'Prepare publication from current local summary · no send', 'Back']);
             fresh();
             if (!action || action === 'Back')
                 break;
@@ -85,8 +88,11 @@ export async function browseContributions(host: Host, controller: Controller) {
                     const snapshot = JSON.stringify(original);
                     const phase = original.view?.phase;
                     const title = [
-                        uiText(locale, 'publication.summaryRetained', { repository: row.input.repository.owner + '/' + row.input.repository.repository, number: row.input.number }),
-                        phase === 'CONFIRMED' ? uiText(locale, 'publication.recordConfirmed') : phase ? integrationStatus({ phase }, locale) : uiText(locale, 'publication.recordUnavailable'),
+                        uiText(locale, 'publication.summaryRetained',
+                            { repository: row.input.repository.owner + '/' + row.input.repository.repository, number: row.input.number }),
+                        phase === 'CONFIRMED'
+                            ? uiText(locale, 'publication.recordConfirmed')
+                            : phase ? integrationStatus({ phase }, locale) : uiText(locale, 'publication.recordUnavailable'),
                         uiText(locale, 'publication.originalOperation', { id }),
                     ].join('\n');
                     const next = await chooseUiItem(host, title, [
@@ -114,14 +120,23 @@ export async function browseContributions(host: Host, controller: Controller) {
             }
             else if (action === 'Edit summary parent · local routing' && host.setParent) {
                 const link = original.parent, revision = link?.revision ?? 0;
-                if (!Number.isSafeInteger(revision) || revision < 0 || link && (revision < 1 || link.child !== row.resourceId || typeof link.parent !== 'string' && link.parent !== null || link.parent === ''))
+                if (!Number.isSafeInteger(revision) || revision < 0 ||
+                    link && (revision < 1 || link.child !== row.resourceId || typeof link.parent !== 'string' && link.parent !== null || link.parent === ''))
                     throw Error('Original summary link is unavailable; inspect its retained record before editing');
                 const all = controller.listTrackedResources().resources;
-                const candidates = all.filter(candidate => candidate.state === 'RETAINED' && candidate.resourceId !== row.resourceId && candidate.resourceId !== link?.parent && candidate.input.repository.repositoryId === row.input.repository.repositoryId && candidate.input.repository.repositoryNodeId === row.input.repository.repositoryNodeId);
-                const parentLabels = candidates.map(candidate => candidate.state === 'RETAINED' ? `${candidate.input.kind} #${candidate.input.number} · ${candidate.input.repository.owner}/${candidate.input.repository.repository} · ${candidate.resourceId}` : '');
+                const candidates = all.filter(candidate => candidate.state === 'RETAINED' && candidate.resourceId !== row.resourceId &&
+                    candidate.resourceId !== link?.parent && candidate.input.repository.repositoryId === row.input.repository.repositoryId &&
+                    candidate.input.repository.repositoryNodeId === row.input.repository.repositoryNodeId);
+                const parentLabels = candidates.map(candidate => candidate.state === 'RETAINED'
+                    ? `${candidate.input.kind} #${candidate.input.number} · ${candidate.input.repository.owner}/${candidate.input.repository.repository} · ${candidate.resourceId}`
+                    : '');
                 const current = link?.parent ? all.find(candidate => candidate.resourceId === link.parent) : undefined;
-                const currentLabel = !link?.parent ? 'none' : current?.state === 'RETAINED' ? `${current.input.kind} #${current.input.number} · ${current.resourceId}` : `unavailable · ${link.parent}`;
-                const remove = 'Remove current summary parent', picked = await host.choose(`Summary parent · current ${currentLabel} · revision ${revision} · local routing only`, [...parentLabels, ...link?.parent ? [remove] : [], 'Back']);
+                const currentLabel = !link?.parent
+                    ? 'none'
+                    : current?.state === 'RETAINED' ? `${current.input.kind} #${current.input.number} · ${current.resourceId}` : `unavailable · ${link.parent}`;
+                const remove = 'Remove current summary parent',
+                    picked = await host.choose(`Summary parent · current ${currentLabel} · revision ${revision} · local routing only`,
+                        [...parentLabels, ...link?.parent ? [remove] : [], 'Back']);
                 fresh();
                 if (!picked || picked === 'Back')
                     continue;

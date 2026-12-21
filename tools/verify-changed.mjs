@@ -497,7 +497,7 @@ const OWNERS=Object.freeze([
  {id:'installation-fixture-relocation',prefixes:['tests/installation/fixture-relocation.test.mjs'],groups:['fixtureRelocation']},
  {id:'installation-fixture-relocation',prefixes:['tests/installation/normal-installed-fixtures.mjs'],groups:['fixtureRelocation','install']},
  {id:'install',prefixes:['src/installation/','tests/installation/'],groups:['install']},
- {id:'feedback',prefixes:['tools/checkout-fixtures.mjs','tools/verify-changed.mjs','tests/developer/'],groups:['unit','integrated']},
+ {id:'feedback',prefixes:['tools/checkout-fixtures.mjs','tools/format.mjs','tools/verify-changed.mjs','tests/developer/'],groups:['unit','integrated']},
 ]);
 const CROSSCUT=new Set(['tests/workflow/current-verification-fixture.mjs','tests/controller/effect-fixture.mjs','tests/pi/provider-wire-fixture.mjs','tools/build.mjs','tsconfig.qualification.json','src/platform/qualification-types.ts','src/app/runtime-requirements.js','package.json','package-lock.json','LICENSE','tsconfig.json','MISSION.md','PRINCIPLES.md','DESIGN.md','CONTRACTS.md','src/controller/controller.ts','src/controller/change-core.ts','src/controller/criteria.ts','src/controller/types.ts','src/pi/index.ts']);
 function exclusion(file){

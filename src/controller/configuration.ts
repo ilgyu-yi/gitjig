@@ -8,11 +8,19 @@ import { hash } from './change-files.js';
 import { hostedOperationSignal } from '../platform/github-transport.js';
 import { loadCriteriaSync } from './criteria.js';
 import type { EffectHost } from './effects.js';
-import { parseRepositoryConfigurationProfile as parseConfigurationProfile, validateRepositoryConfigurationTarget as validateConfigurationTarget, nativeConfigurationTarget, legacyConfigurationSession, type ConfigurationSession as Session } from '../platform/configuration-session.js';
+import {
+    parseRepositoryConfigurationProfile as parseConfigurationProfile, validateRepositoryConfigurationTarget as validateConfigurationTarget,
+    nativeConfigurationTarget, legacyConfigurationSession, type ConfigurationSession as Session
+} from '../platform/configuration-session.js';
 import { openNativeConfigurationSession, createOwnedNativeConfigurationSession } from '../platform/repository-configuration.js';
 import { openGitHubConfigurationReader, createOwnedConfigurationFixture, createOwnedPublicOwnerConfigurationClient } from '../platform/github-configuration.js';
 import type { OwnedRulesetIdentity } from '../platform/github-configuration-types.js';
-import { isRepositoryGuidanceBranch, repositoryHasConfirmedForwardedTransmission, repositoryHasTransmissionToReconcile, repositoryHasUnsettledTransmission, repositoryPlanRequiresPrivateGitHubWrite, type RepositoryConfigurationCredential, type RegisterRepositoryConfigurationTarget, type PreviewRepositoryConfiguration, type RepositoryConfigurationView, type RepositoryConfigurationOperation, type RepositoryConfigurationAudit, type RepositoryConfigurationGuidance } from './configuration-types.js';
+import {
+    isRepositoryGuidanceBranch, repositoryHasConfirmedForwardedTransmission, repositoryHasTransmissionToReconcile,
+    repositoryHasUnsettledTransmission, repositoryPlanRequiresPrivateGitHubWrite, type RepositoryConfigurationCredential,
+    type RegisterRepositoryConfigurationTarget, type PreviewRepositoryConfiguration, type RepositoryConfigurationView,
+    type RepositoryConfigurationOperation, type RepositoryConfigurationAudit, type RepositoryConfigurationGuidance
+} from './configuration-types.js';
 import { sha256 } from '../shared/digest.js';
 const parse = (s: string) => JSON.parse(s);
 /** Owner-only finite configuration actions on the existing controller ledger. */
@@ -24,7 +32,7 @@ export class Configurations {
     private owned = new Set<Promise<unknown>>();
     private aborts = new Map<string, AbortController>();
     private closing = false;
-    constructor(private h: EffectHost) { }
+    constructor(private h: EffectHost) {}
     private get s() { return this.h.store; }
     private assertAdmission() {
         this.h.assertOpen();
@@ -32,14 +40,38 @@ export class Configurations {
         if (this.closing)
             throw Error('Configuration admission closing');
     }
-    configure(options: RepositoryConfigurationCredential) { this.assertAdmission(); this.nativeCredentials = structuredClone(options); this.nativeSessions.clear(); this.nativeFixtureOrigin = undefined; this.session = legacyConfigurationSession(openGitHubConfigurationReader(structuredClone(options))); }
+    configure(options: RepositoryConfigurationCredential) {
+        this.assertAdmission();
+        this.nativeCredentials = structuredClone(options);
+        this.nativeSessions.clear();
+        this.nativeFixtureOrigin = undefined;
+        this.session = legacyConfigurationSession(openGitHubConfigurationReader(structuredClone(options)));
+    }
     configureOwned(options: RepositoryConfigurationCredential & {
         origin: string;
-    }) { this.assertAdmission(); this.nativeCredentials = structuredClone(options); this.nativeSessions.clear(); this.nativeFixtureOrigin = options.origin; this.session = legacyConfigurationSession(createOwnedConfigurationFixture(structuredClone(options))); }
+    }) {
+        this.assertAdmission();
+        this.nativeCredentials = structuredClone(options);
+        this.nativeSessions.clear();
+        this.nativeFixtureOrigin = options.origin;
+        this.session = legacyConfigurationSession(createOwnedConfigurationFixture(structuredClone(options)));
+    }
     configureOwnedPublicOwner(options: RepositoryConfigurationCredential & {
         origin: string;
-    }) { this.assertAdmission(); this.nativeCredentials = null; this.nativeSessions.clear(); this.nativeFixtureOrigin = undefined; this.session = legacyConfigurationSession(createOwnedPublicOwnerConfigurationClient(structuredClone(options))); }
-    configureCreatedAcceptance(context: CreatedAcceptanceContext) { this.assertAdmission(); this.nativeCredentials = null; this.nativeSessions.clear(); this.nativeFixtureOrigin = undefined; this.session = legacyConfigurationSession(createdAcceptanceSession(context).configuration); }
+    }) {
+        this.assertAdmission();
+        this.nativeCredentials = null;
+        this.nativeSessions.clear();
+        this.nativeFixtureOrigin = undefined;
+        this.session = legacyConfigurationSession(createOwnedPublicOwnerConfigurationClient(structuredClone(options)));
+    }
+    configureCreatedAcceptance(context: CreatedAcceptanceContext) {
+        this.assertAdmission();
+        this.nativeCredentials = null;
+        this.nativeSessions.clear();
+        this.nativeFixtureOrigin = undefined;
+        this.session = legacyConfigurationSession(createdAcceptanceSession(context).configuration);
+    }
     private sessionFor(target: import('../platform/configuration-session.js').RepositoryTarget): Session | null {
         if (!nativeConfigurationTarget(target))
             return this.session;
@@ -49,7 +81,9 @@ export class Configurations {
         let session = this.nativeSessions.get(key);
         if (!session) {
             const options = { ...this.nativeCredentials, provider: target.provider, apiBase: target.apiBase };
-            session = this.nativeFixtureOrigin ? createOwnedNativeConfigurationSession(options, target, this.nativeFixtureOrigin) : openNativeConfigurationSession(options, target);
+            session = this.nativeFixtureOrigin
+                ? createOwnedNativeConfigurationSession(options, target, this.nativeFixtureOrigin)
+                : openNativeConfigurationSession(options, target);
             this.nativeSessions.set(key, session);
         }
         return session;
@@ -66,7 +100,11 @@ export class Configurations {
                 throw Error('Pending native repository setting write ' + row.id + '; reconcile its exact original intent before another write');
         }
     }
-    private own<T>(task: Promise<T>): Promise<T> { this.owned.add(task); void task.then(() => this.owned.delete(task), () => this.owned.delete(task)); return task; }
+    private own<T>(task: Promise<T>): Promise<T> {
+        this.owned.add(task);
+        void task.then(() => this.owned.delete(task), () => this.owned.delete(task));
+        return task;
+    }
     private target(id: string) {
         const row = this.s.one('SELECT * FROM effect_targets WHERE id=?', id);
         if (!row || !['github-configuration', 'native-repository-configuration'].includes(parse(row.data).kind) || row.project !== null)
@@ -86,8 +124,17 @@ export class Configurations {
             throw Error('Owner configuration work required');
         return w;
     }
-    private receipt(id: string, kind: string, data: unknown) { this.op(id); const receipt = randomUUID(); this.s.run('INSERT INTO effect_receipts VALUES(?,?,?,?)', receipt, id, 'configuration-' + kind, JSON.stringify(data)); return receipt; }
-    private patch(id: string, phase: RepositoryConfigurationView['phase'], values: Record<string, unknown>) { const row = this.op(id); this.s.run('UPDATE effect_operations SET phase=?,data=? WHERE id=?', phase, JSON.stringify({ ...row.data, ...values }), id); return this.view(id); }
+    private receipt(id: string, kind: string, data: unknown) {
+        this.op(id);
+        const receipt = randomUUID();
+        this.s.run('INSERT INTO effect_receipts VALUES(?,?,?,?)', receipt, id, 'configuration-' + kind, JSON.stringify(data));
+        return receipt;
+    }
+    private patch(id: string, phase: RepositoryConfigurationView['phase'], values: Record<string, unknown>) {
+        const row = this.op(id);
+        this.s.run('UPDATE effect_operations SET phase=?,data=? WHERE id=?', phase, JSON.stringify({ ...row.data, ...values }), id);
+        return this.view(id);
+    }
     register(input: RegisterRepositoryConfigurationTarget) {
         this.assertAdmission();
         const target = validateConfigurationTarget(input.target);
@@ -95,15 +142,28 @@ export class Configurations {
         if (prior)
             return { targetId: prior.id };
         const id = randomUUID();
-        this.s.run('INSERT INTO effect_targets VALUES(?,NULL,?)', id, JSON.stringify({ kind: nativeConfigurationTarget(target) ? 'native-repository-configuration' : 'github-configuration', target, ownerUid: process.getuid?.() ?? null }));
+        this.s.run('INSERT INTO effect_targets VALUES(?,NULL,?)', id, JSON.stringify({
+            kind: nativeConfigurationTarget(target)
+                ? 'native-repository-configuration'
+                : 'github-configuration',
+            target, ownerUid: process.getuid?.() ?? null
+        }));
         return { targetId: id };
     }
-    private descriptor(profile: unknown) { return { version: 'repository-configuration/v1', criteriaHash: loadCriteriaSync().hash, profileHash: hash(profile), prerequisites: ['actual-owner-source-and-exact-target-profile', 'fresh-same-session-account-action-operands', 'current-relevant-native-basis-and-supported-preservation', 'sealed-exact-step-payload-and-finite-scope', 'durable-once-only-step-intent-before-native-handoff'] }; }
+    private descriptor(profile: unknown) {
+        return {
+            version: 'repository-configuration/v1', criteriaHash: loadCriteriaSync().hash, profileHash: hash(profile),
+            prerequisites: ['actual-owner-source-and-exact-target-profile', 'fresh-same-session-account-action-operands',
+                'current-relevant-native-basis-and-supported-preservation', 'sealed-exact-step-payload-and-finite-scope',
+                'durable-once-only-step-intent-before-native-handoff']
+        };
+    }
     private createdIdentity(operationId: string, target: any): OwnedRulesetIdentity {
         const source = this.op(operationId);
         if (hash(source.data.target) !== hash(target))
             throw Error('Owned creation chain belongs to another canonical repository');
-        const candidates = source.data.steps.filter((j: any) => j.kind === 'create-ruleset' && j.state === 'CONFIRMED' && j.intent && j.creationHint && j.receiptIds.length);
+        const candidates = source.data.steps.filter((j: any) => j.kind === 'create-ruleset' && j.state === 'CONFIRMED' && j.intent &&
+            j.creationHint && j.receiptIds.length);
         if (candidates.length !== 1) {
             const accounted = accountedCreatedResource(this.s, operationId, target);
             if (accounted)
@@ -111,14 +171,21 @@ export class Configurations {
             throw Error('Actual retained confirmed or native-accounted ruleset creation chain required');
         }
         const j = candidates[0];
-        if (!this.s.all('SELECT data FROM effect_receipts WHERE operation=?', operationId).some(r => { const x = parse(r.data); return x.stepJournalId === j.journalId && x.result?.outcome === 'confirmed' && x.result?.creationHint?.id === j.creationHint.id && x.result?.creationHint?.nodeId === j.creationHint.nodeId; }))
+        if (!this.s.all('SELECT data FROM effect_receipts WHERE operation=?', operationId).some(r => {
+            const x = parse(r.data);
+            return x.stepJournalId === j.journalId && x.result?.outcome === 'confirmed' && x.result?.creationHint?.id === j.creationHint.id &&
+                x.result?.creationHint?.nodeId === j.creationHint.nodeId;
+        }))
             throw Error('Actual creation/readback receipt missing');
         return structuredClone(j.creationHint);
     }
     preview(input: PreviewRepositoryConfiguration): Promise<RepositoryConfigurationView> {
         this.assertAdmission();
         input.signal?.throwIfAborted();
-        const { signal, ...rest } = input, captured = structuredClone(rest), profile = parseConfigurationProfile(captured.profile), target = this.target(captured.targetId);
+        const { signal, ...rest } = input,
+            captured = structuredClone(rest),
+            profile = parseConfigurationProfile(captured.profile),
+            target = this.target(captured.targetId);
         validateConfigurationTarget(target.data.target);
         if (nativeConfigurationTarget(target.data.target) !== Object.hasOwn(profile, 'provider'))
             throw Error('Configuration profile/target provider families differ');
@@ -140,19 +207,43 @@ export class Configurations {
         }
         if (prior?.data.steps.some((j: any) => j.state === 'INVOKING' || j.state === 'UNKNOWN' && !this.forwardable(prior, j)))
             throw Error('Read-only original step reconciliation with unchanged before/intended facts required before revised preview');
-        const ownedId = captured.ownedCreationOperationId ?? prior?.data.ownedCreationOperationId ?? (prior?.data.steps.some((j: any) => j.kind === 'create-ruleset' && j.state === 'CONFIRMED') ? prior.id : null), ownedRuleset = ownedId ? this.createdIdentity(ownedId, target.data.target) : undefined;
-        const id = prior?.id ?? randomUUID(), wid = prior?.work ?? randomUUID(), revision = (prior?.data.revision ?? 0) + 1, source = randomUUID(), grant = prior?.grant_id ?? randomUUID(), descriptor = this.descriptor(profile);
+        const ownedId = captured.ownedCreationOperationId ?? prior?.data.ownedCreationOperationId ??
+            (prior?.data.steps.some((j: any) => j.kind === 'create-ruleset' && j.state === 'CONFIRMED')
+                ? prior.id
+                : null),
+            ownedRuleset = ownedId ? this.createdIdentity(ownedId, target.data.target) : undefined;
+        const id = prior?.id ?? randomUUID(),
+            wid = prior?.work ?? randomUUID(),
+            revision = (prior?.data.revision ?? 0) + 1,
+            source = randomUUID(),
+            grant = prior?.grant_id ?? randomUUID(),
+            descriptor = this.descriptor(profile);
         this.s.tx(() => {
-            this.s.run('INSERT INTO sources VALUES(?,?,?,?)', source, null, JSON.stringify({ kind: 'owner-repository-configuration', uid: process.getuid?.() ?? null, targetId: target.id, operationId: id, revision, ...(ownedId ? { ownedCreationOperationId: ownedId } : {}) }), JSON.stringify(profile));
+            this.s.run('INSERT INTO sources VALUES(?,?,?,?)', source, null,
+                JSON.stringify({
+                    kind: 'owner-repository-configuration', uid: process.getuid?.() ?? null, targetId: target.id, operationId: id,
+                    revision, ...(ownedId ? { ownedCreationOperationId: ownedId } : {})
+                }),
+                JSON.stringify(profile));
             if (!prior) {
-                this.s.run('INSERT INTO works VALUES(?,NULL,?,NULL,?,?,?,?,NULL,?)', wid, source, wid, 'ACTIVE', 1, 1, JSON.stringify({ kind: 'repository-configuration', operationId: id, raw: JSON.stringify(profile) }));
+                this.s.run('INSERT INTO works VALUES(?,NULL,?,NULL,?,?,?,?,NULL,?)', wid, source, wid, 'ACTIVE', 1, 1,
+                    JSON.stringify({ kind: 'repository-configuration', operationId: id, raw: JSON.stringify(profile) }));
                 for (const kind of ['execution', 'resolution'])
                     this.s.run('INSERT INTO budgets VALUES(?,?,8,0,0)', wid, kind);
             }
             const w = this.work(wid);
-            this.s.run('INSERT INTO requirements VALUES(?,?,?,?)', wid, revision, JSON.stringify(profile), JSON.stringify({ status: 'owner-exact-configuration', sourceId: source }));
-            const data = { kind: 'configuration', target: target.data.target, profile, source, revision, epoch: w.epoch, generation: w.generation, descriptor, ownedRuleset, ownedCreationOperationId: ownedId, revisions: prior?.data.revisions ?? [], steps: (prior?.data.steps ?? []).map((j: any) => j.state === 'UNKNOWN' ? { ...j, forwardRevision: revision } : j), blocked: [], activation: 'disabled', nextAction: 'Observe exact current target and preview retained profile' };
-            const grantData = { kind: 'configuration', scope: 'exact-owner-plan', ownerUid: process.getuid?.() ?? null, targetId: target.id, operationId: id, revision, profileHash: hash(profile), descriptorHash: hash(descriptor), rootEpoch: w.epoch, operationLimit: 1 };
+            this.s.run('INSERT INTO requirements VALUES(?,?,?,?)', wid, revision, JSON.stringify(profile),
+                JSON.stringify({ status: 'owner-exact-configuration', sourceId: source }));
+            const data = {
+                kind: 'configuration', target: target.data.target, profile, source, revision, epoch: w.epoch, generation: w.generation,
+                descriptor, ownedRuleset, ownedCreationOperationId: ownedId, revisions: prior?.data.revisions ?? [],
+                steps: (prior?.data.steps ?? []).map((j: any) => j.state === 'UNKNOWN' ? { ...j, forwardRevision: revision } : j), blocked: [],
+                activation: 'disabled', nextAction: 'Observe exact current target and preview retained profile'
+            };
+            const grantData = {
+                kind: 'configuration', scope: 'exact-owner-plan', ownerUid: process.getuid?.() ?? null, targetId: target.id,
+                operationId: id, revision, profileHash: hash(profile), descriptorHash: hash(descriptor), rootEpoch: w.epoch, operationLimit: 1
+            };
             if (prior) {
                 this.s.run('UPDATE effect_delegations SET epoch=epoch+1,data=? WHERE id=?', JSON.stringify(grantData), grant);
                 this.s.run('UPDATE effect_operations SET phase=?,data=? WHERE id=?', 'PREVIEWING', JSON.stringify(data), id);
@@ -168,22 +259,40 @@ export class Configurations {
     private async previewAdmitted(id: string, revision: number, signal?: AbortSignal): Promise<RepositoryConfigurationView> {
         try {
             return await this.run(id, 'preview', signal, async (session, combined, runId) => {
-                const op = this.op(id), plan = await session.previewConfiguration({ operationId: id, target: op.data.target, desired: op.data.profile, ...(op.data.ownedRuleset ? { ownedRuleset: op.data.ownedRuleset } : {}) }, combined)
-                    .finally(() => signal?.throwIfAborted());
+                const op = this.op(id),
+                    plan = await session.previewConfiguration({
+                        operationId: id, target: op.data.target, desired: op.data.profile,
+                        ...(op.data.ownedRuleset ? { ownedRuleset: op.data.ownedRuleset } : {})
+                    },
+                        combined)
+                        .finally(() => signal?.throwIfAborted());
                 this.assertEntry(id, revision, session, runId);
                 const actual = this.op(id);
                 if (plan.operationId !== id || hash(plan.target) !== hash(actual.data.target))
                     throw Error('Native configuration preview identity differs');
-                const revisionRecord = { revision, source: actual.data.source, plan: structuredClone(plan), planHash: hash(plan), descriptor: actual.data.descriptor };
-                const steps = plan.steps.map(step => ({ journalId: randomUUID(), revision, stepId: step.id, kind: step.kind, state: 'PENDING', intent: null, transportOutcome: null, observations: [], creationHint: null, receiptIds: [] }));
-                this.patch(id, 'PREVIEWED', { revisions: [...actual.data.revisions, revisionRecord], steps: [...actual.data.steps, ...steps], plan: structuredClone(plan), planHash: hash(plan), activation: session.activation, blocked: plan.manual, nextAction: plan.manual.length ? 'Manual/unsupported selected settings remain incomplete' : 'applyRepositoryConfiguration' });
+                const revisionRecord = {
+                    revision, source: actual.data.source, plan: structuredClone(plan), planHash: hash(plan),
+                    descriptor: actual.data.descriptor
+                };
+                const steps = plan.steps.map(step => ({
+                    journalId: randomUUID(), revision, stepId: step.id, kind: step.kind, state: 'PENDING',
+                    intent: null, transportOutcome: null, observations: [], creationHint: null, receiptIds: []
+                }));
+                this.patch(id, 'PREVIEWED',
+                    {
+                        revisions: [...actual.data.revisions, revisionRecord], steps: [...actual.data.steps, ...steps], plan: structuredClone(plan),
+                        planHash: hash(plan), activation: session.activation, blocked: plan.manual, nextAction: plan.manual.length
+                            ? 'Manual/unsupported selected settings remain incomplete'
+                            : 'applyRepositoryConfiguration'
+                    });
                 this.receipt(id, 'preview', { revision, planHash: hash(plan), native: plan.receipts });
                 return this.view(id);
             });
         }
         catch (error) {
             const op = this.op(id), cancelled = this.work(op.work).state === 'CANCELLED';
-            return this.patch(id, cancelled ? 'CANCELLED' : 'REFUSED', { blocked: [String(error)], nextAction: 'Inspect retained plan/work; explicit same-operation preview after fixing prerequisite' });
+            return this.patch(id, cancelled ? 'CANCELLED' : 'REFUSED',
+                { blocked: [String(error)], nextAction: 'Inspect retained plan/work; explicit same-operation preview after fixing prerequisite' });
         }
     }
     private async observeNoop(id: string, stage: 'audit' | 'reconcile', outer?: AbortSignal) {
@@ -192,7 +301,11 @@ export class Configurations {
         if (!op.data.plan || op.data.plan.steps.length)
             throw Error('Actual complete no-op preview plan required');
         return this.run(id, stage, outer, async (session, signal) => {
-            const fresh = await session.previewConfiguration({ operationId: id, target: op.data.target, desired: op.data.profile, ...(op.data.ownedRuleset ? { ownedRuleset: op.data.ownedRuleset } : {}) }, signal)
+            const fresh = await session.previewConfiguration({
+                operationId: id, target: op.data.target, desired: op.data.profile,
+                ...(op.data.ownedRuleset ? { ownedRuleset: op.data.ownedRuleset } : {})
+            },
+                signal)
                 .finally(() => outer?.throwIfAborted());
             this.pendingNativeWrite(id);
             if (this.sessionFor(op.data.target) !== session || this.op(id).data.revision !== op.data.revision)
@@ -207,13 +320,17 @@ export class Configurations {
         const revision = op.data.revisions.find((r: any) => r.revision === j.revision), step = revision?.plan.steps.find((s: any) => s.id === j.stepId);
         if (!step || j.observations.length !== step.fields.length)
             return false;
-        return step.fields.every((f: any) => { const actual = j.observations.find((o: any) => o.path === f.path); return actual && actual.state !== 'unknown' && (hash(actual.actual) === hash(f.before) || hash(actual.actual) === hash(f.intended)); });
+        return step.fields.every((f: any) => {
+            const actual = j.observations.find((o: any) => o.path === f.path);
+            return actual && actual.state !== 'unknown' && (hash(actual.actual) === hash(f.before) || hash(actual.actual) === hash(f.intended));
+        });
     }
     private journal(id: string, journalId: string, values: Record<string, unknown>) {
         const op = this.op(id);
         if (!op.data.steps.some((j: any) => j.journalId === journalId))
             throw Error('Exact owned configuration journal required');
-        this.s.run('UPDATE effect_operations SET data=? WHERE id=?', JSON.stringify({ ...op.data, steps: op.data.steps.map((j: any) => j.journalId === journalId ? { ...j, ...values } : j) }), id);
+        this.s.run('UPDATE effect_operations SET data=? WHERE id=?',
+            JSON.stringify({ ...op.data, steps: op.data.steps.map((j: any) => j.journalId === journalId ? { ...j, ...values } : j) }), id);
     }
     private nativeResource(id: string, journalId: string, resource: import('../platform/configuration-session.js').NativeProtectionResource | undefined) {
         if (!resource)
@@ -228,8 +345,13 @@ export class Configurations {
         this.journal(id, journalId, { nativeResource: structuredClone(resource) });
     }
     private currentPlan(id: string) {
-        const op = this.op(id), w = this.work(op.work), g = this.s.one('SELECT * FROM effect_delegations WHERE id=?', op.grant_id), gd = g ? parse(g.data) : null;
-        if (!op.data.plan || hash(op.data.plan) !== op.data.planHash || hash(op.data.descriptor) !== hash(this.descriptor(op.data.profile)) || !gd || gd.kind !== 'configuration' || g.root !== w.id || g.target !== op.target || gd.operationId !== id || gd.revision !== op.data.revision || gd.profileHash !== hash(op.data.profile) || gd.descriptorHash !== hash(op.data.descriptor) || gd.rootEpoch !== w.epoch)
+        const op = this.op(id),
+            w = this.work(op.work),
+            g = this.s.one('SELECT * FROM effect_delegations WHERE id=?', op.grant_id),
+            gd = g ? parse(g.data) : null;
+        if (!op.data.plan || hash(op.data.plan) !== op.data.planHash || hash(op.data.descriptor) !== hash(this.descriptor(op.data.profile)) || !gd ||
+            gd.kind !== 'configuration' || g.root !== w.id || g.target !== op.target || gd.operationId !== id || gd.revision !== op.data.revision ||
+            gd.profileHash !== hash(op.data.profile) || gd.descriptorHash !== hash(op.data.descriptor) || gd.rootEpoch !== w.epoch)
             throw Error('Current immutable configuration plan/source/grant/descriptor required');
         return op;
     }
@@ -258,7 +380,11 @@ export class Configurations {
             AND json_extract(data,'$.operationId')=? AND json_extract(data,'$.revision')=? END LIMIT 1`,
             work, owner.epoch, owner.generation, operation, revision);
     }
-    apply(input: RepositoryConfigurationOperation): Promise<RepositoryConfigurationView> { this.assertAdmission(); this.currentPlan(input.planId); return this.own(this.applyInner(input.planId, input.signal)); }
+    apply(input: RepositoryConfigurationOperation): Promise<RepositoryConfigurationView> {
+        this.assertAdmission();
+        this.currentPlan(input.planId);
+        return this.own(this.applyInner(input.planId, input.signal));
+    }
     private async applyInner(id: string, outer?: AbortSignal): Promise<RepositoryConfigurationView> {
         try {
             let op = this.currentPlan(id);
@@ -277,7 +403,11 @@ export class Configurations {
                 throw Error('HOSTED_CONFIGURATION_DISABLED: private GitHub settings are available for preview and branch-policy inspection. Writing settings requires a supported public personal repository.');
             if (!op.data.plan.steps.length) {
                 await this.run(id, 'confirm-noop', outer, async (session, signal, runId) => {
-                    const fresh = await session.previewConfiguration({ operationId: id, target: op.data.target, desired: op.data.profile, ...(op.data.ownedRuleset ? { ownedRuleset: op.data.ownedRuleset } : {}) }, signal);
+                    const fresh = await session.previewConfiguration({
+                        operationId: id, target: op.data.target, desired: op.data.profile,
+                        ...(op.data.ownedRuleset ? { ownedRuleset: op.data.ownedRuleset } : {})
+                    },
+                        signal);
                     this.assertEntry(id, op.data.revision, session, runId);
                     this.pendingNativeWrite(id);
                     if (fresh.steps.length || fresh.manual.length)
@@ -306,7 +436,8 @@ export class Configurations {
                     if (account.credentialSessionId !== session.credentialSessionId || account.native.state !== 'matched')
                         throw Error('Actual current same-credential account/action operands unavailable');
                     this.receipt(id, 'account', { stepJournalId: j.journalId, account });
-                    const handle = await session.prepareConfigurationStep({ plan: op.data.plan, stepId: step.id, revisionId: j.journalId }, signal), sealed = session.inspectPreparedConfigurationPayload(handle);
+                    const handle = await session.prepareConfigurationStep({ plan: op.data.plan, stepId: step.id, revisionId: j.journalId }, signal),
+                        sealed = session.inspectPreparedConfigurationPayload(handle);
                     if (sealed.sha256 !== step.payloadHash || sha256(sealed.jsonUtf8) !== step.payloadHash)
                         throw Error('Native prepared bytes differ from retained exact owner plan');
                     // COMMIT first. No await/caller hook exists between this compare/intent and native invoke.
@@ -320,7 +451,12 @@ export class Configurations {
                         const current = this.currentPlan(id), now = current.data.steps.find((x: any) => x.journalId === j.journalId);
                         if (now.state !== 'PENDING' || hash(current.data.plan) !== hash(op.data.plan))
                             throw Error('Step already invoked or plan changed');
-                        this.journal(id, j.journalId, { state: 'INVOKING', intent: { runId, revision, credentialSessionId: session.credentialSessionId, payloadHash: step.payloadHash, at: Date.now() }, transportOutcome: 'uncertain' });
+                        this.journal(id, j.journalId,
+                            {
+                                state: 'INVOKING',
+                                intent: { runId, revision, credentialSessionId: session.credentialSessionId, payloadHash: step.payloadHash, at: Date.now() },
+                                transportOutcome: 'uncertain'
+                            });
                         this.patch(id, 'APPLYING', { blocked: [], nextAction: 'Await exact owned step response/readback' });
                     });
                     let result;
@@ -335,8 +471,18 @@ export class Configurations {
                     }
                     const receipt = this.receipt(id, 'step-attempt', { stepJournalId: j.journalId, revision, result });
                     this.nativeResource(id, j.journalId, result.nativeResource);
-                    const matched = result.outcome === 'confirmed' && result.fieldObservations.length === step.fields.length && result.fieldObservations.every(f => f.state === 'matching');
-                    this.journal(id, j.journalId, { state: matched ? 'CONFIRMED' : result.handoff === 'not-started' ? 'REFUSED' : 'UNKNOWN', transportOutcome: result.handoff === 'not-started' ? 'not-started' : matched ? 'native-success' : 'uncertain', observations: result.fieldObservations, creationHint: result.creationHint, receiptIds: [...j.receiptIds, receipt] });
+                    const matched = result.outcome === 'confirmed' && result.fieldObservations.length === step.fields.length &&
+                        result.fieldObservations.every(f => f.state === 'matching');
+                    this.journal(id, j.journalId, {
+                        state: matched
+                            ? 'CONFIRMED'
+                            : result.handoff === 'not-started' ? 'REFUSED' : 'UNKNOWN',
+                        transportOutcome: result.handoff === 'not-started'
+                            ? 'not-started'
+                            : matched ? 'native-success' : 'uncertain',
+                        observations: result.fieldObservations, creationHint: result.creationHint,
+                        receiptIds: [...j.receiptIds, receipt]
+                    });
                     const current = this.op(id);
                     if (this.work(current.work).state === 'CANCELLED')
                         throw Error('Configuration work cancelled; retain actual outcomes without scheduling later writes');
@@ -354,8 +500,18 @@ export class Configurations {
             });
         }
         catch (error) {
-            const op = this.op(id), unknown = op.data.steps.some((j: any) => j.state === 'INVOKING' || j.state === 'UNKNOWN'), partial = op.data.steps.some((j: any) => j.state === 'CONFIRMED'), cancelled = this.work(op.work).state === 'CANCELLED';
-            return this.patch(id, unknown ? 'UNKNOWN' : cancelled ? 'CANCELLED' : partial ? 'PARTIAL' : 'REFUSED', { blocked: [String(error)], nextAction: unknown ? nativeConfigurationTarget(op.data.target) ? 'Read-only reconcile of the exact original intent; if values remain conflicting/unavailable, inspect the native UI/API with its administrator. No automatic replay or revised native preview is allowed until the original intent is reconciled.' : 'reconcileRepositoryConfiguration (read-only; no replay)' : 'Explicit same-operation revised preview after resolving prerequisite' });
+            const op = this.op(id),
+                unknown = op.data.steps.some((j: any) => j.state === 'INVOKING' || j.state === 'UNKNOWN'),
+                partial = op.data.steps.some((j: any) => j.state === 'CONFIRMED'),
+                cancelled = this.work(op.work).state === 'CANCELLED';
+            return this.patch(id, unknown ? 'UNKNOWN' : cancelled ? 'CANCELLED' : partial ? 'PARTIAL' : 'REFUSED',
+                {
+                    blocked: [String(error)], nextAction: unknown
+                        ? nativeConfigurationTarget(op.data.target)
+                            ? 'Read-only reconcile of the exact original intent; if values remain conflicting/unavailable, inspect the native UI/API with its administrator. No automatic replay or revised native preview is allowed until the original intent is reconciled.'
+                            : 'reconcileRepositoryConfiguration (read-only; no replay)'
+                        : 'Explicit same-operation revised preview after resolving prerequisite'
+                });
         }
     }
     private accountCreation(id: string, journalId: string, receiptId: string, runId: string): void {
@@ -371,7 +527,11 @@ export class Configurations {
             this.receipt(id, 'native-resource-accounted', proof);
         });
     }
-    reconcile(input: RepositoryConfigurationOperation): Promise<RepositoryConfigurationView> { this.assertAdmission(); this.op(input.planId); return this.own(this.reconcileInner(input.planId, input.signal)); }
+    reconcile(input: RepositoryConfigurationOperation): Promise<RepositoryConfigurationView> {
+        this.assertAdmission();
+        this.op(input.planId);
+        return this.own(this.reconcileInner(input.planId, input.signal));
+    }
     private async reconcileNoop(id: string, work: string, revision: number, outer?: AbortSignal) {
         outer?.throwIfAborted();
         const fresh = await this.observeNoop(id, 'reconcile', outer);
@@ -379,9 +539,17 @@ export class Configurations {
             throw Error('No-op reconciliation plan changed');
         const complete = !fresh.steps.length && !fresh.manual.length, cancelled = this.work(work).state === 'CANCELLED';
         if (complete && !cancelled && !this.canDeliverObservation(work, id, revision))
-            return this.patch(id, 'UNKNOWN', { blocked: ['Original configuration work or execution remains held'], nextAction: 'Inspect original work and execution settlement' });
+            return this.patch(id, 'UNKNOWN',
+                { blocked: ['Original configuration work or execution remains held'], nextAction: 'Inspect original work and execution settlement' });
         if (complete && !cancelled) this.s.run("UPDATE works SET state='DELIVERED' WHERE id=?", work);
-        return this.patch(id, complete && !cancelled ? 'CONFIRMED' : cancelled ? 'CANCELLED' : 'REFUSED', { blocked: complete ? [] : ['Current actual selected values differ or preservation is unavailable'], nextAction: complete ? 'auditRepositoryConfiguration' : 'Explicit same-operation revised preview' });
+        return this.patch(id, complete && !cancelled ? 'CONFIRMED' : cancelled ? 'CANCELLED' : 'REFUSED', {
+            blocked: complete
+                ? []
+                : ['Current actual selected values differ or preservation is unavailable'],
+            nextAction: complete
+                ? 'auditRepositoryConfiguration'
+                : 'Explicit same-operation revised preview'
+        });
     }
     private async reconcileInner(id: string, outer?: AbortSignal): Promise<RepositoryConfigurationView> {
         const op = this.op(id), noop = op.data.plan?.steps.length === 0;
@@ -391,13 +559,16 @@ export class Configurations {
             (step.state === 'INVOKING' || step.state === 'UNKNOWN' || !native && !noop && step.state === 'CONFIRMED'));
         if (native && op.data.plan && !noop && !journals.length) {
             const observed = op.data.steps.some((step: any) => step.revision === op.data.revision && step.intent);
-            const guidance = observed ? 'repo audit --plan ' + id + ' to observe current settings' : 'repo plan --plan ' + id + ' to inspect the retained preview';
+            const guidance = observed
+                ? 'repo audit --plan ' + id + ' to observe current settings'
+                : 'repo plan --plan ' + id + ' to inspect the retained preview';
             throw Error('No unresolved native configuration transmission. Use ' + guidance + '.');
         }
         try {
             outer?.throwIfAborted();
             if (!op.data.plan)
-                return this.patch(id, 'REFUSED', { blocked: ['Actual complete preview plan unavailable'], nextAction: 'Explicit same-operation preview with current observation' });
+                return this.patch(id, 'REFUSED',
+                    { blocked: ['Actual complete preview plan unavailable'], nextAction: 'Explicit same-operation preview with current observation' });
             if (noop && !hadTransmission)
                 return await this.reconcileNoop(id, op.work, op.data.revision, outer);
             for (const j of journals) {
@@ -407,14 +578,24 @@ export class Configurations {
                     throw Error('Actual original step plan revision missing');
                 let receiptId: string | undefined, reconciliationRun: string | undefined;
                 await this.run(id, 'reconcile', outer, async (session, signal, runId) => {
-                    const result = await session.reconcileConfigurationStep({ plan: revision.plan, stepId: j.stepId, ...(j.creationHint ? { creationHint: j.creationHint } : {}), ...(j.nativeResource ? { nativeResource: j.nativeResource } : {}) }, signal);
+                    const result = await session.reconcileConfigurationStep({
+                        plan: revision.plan, stepId: j.stepId,
+                        ...(j.creationHint ? { creationHint: j.creationHint } : {}),
+                        ...(j.nativeResource ? { nativeResource: j.nativeResource } : {})
+                    },
+                        signal);
                     outer?.throwIfAborted();
                     if (this.sessionFor(op.data.target) !== session)
                         throw Error('Configured credential changed during read-only reconciliation');
                     this.s.tx(() => {
                         const receipt = this.receipt(id, 'step-reconciliation', { stepJournalId: j.journalId, revision: j.revision, runId, result });
                         this.nativeResource(id, j.journalId, result.nativeResource);
-                        this.journal(id, j.journalId, { state: result.outcome === 'confirmed' ? 'CONFIRMED' : 'UNKNOWN', observations: result.fieldObservations, creationHint: result.creationHint ?? j.creationHint, reconciledAt: Date.now(), receiptIds: [...j.receiptIds, receipt] });
+                        this.journal(id, j.journalId,
+                            {
+                                state: result.outcome === 'confirmed' ? 'CONFIRMED' : 'UNKNOWN', observations: result.fieldObservations,
+                                creationHint: result.creationHint ?? j.creationHint, reconciledAt: Date.now(),
+                                receiptIds: [...j.receiptIds, receipt]
+                            });
                         receiptId = receipt;
                         reconciliationRun = runId;
                     });
@@ -430,18 +611,30 @@ export class Configurations {
             const active = steps.filter(step => step.revision === current.data.revision);
             const complete = !noop && !current.data.plan.manual.length && active.every(step => step.state === 'CONFIRMED');
             const cancelled = this.work(current.work).state === 'CANCELLED';
-            const phase = complete && !cancelled ? 'CONFIRMED' : steps.some(step => step.state === 'UNKNOWN' || step.state === 'INVOKING') ? 'UNKNOWN' : cancelled ? 'CANCELLED' : 'PARTIAL';
+            const phase = complete && !cancelled
+                ? 'CONFIRMED'
+                : steps.some(step => step.state === 'UNKNOWN' || step.state === 'INVOKING') ? 'UNKNOWN' : cancelled ? 'CANCELLED' : 'PARTIAL';
             const continueApply = phase === 'PARTIAL' && hadTransmission && this.workAvailable(current.work, id) && !current.data.plan.manual.length &&
                 active.some(step => step.state === 'PENDING') && active.every(step => step.state === 'PENDING' || step.state === 'CONFIRMED');
             if (phase === 'CONFIRMED' && !this.canDeliverObservation(current.work, id, current.data.revision))
-                return this.patch(id, 'UNKNOWN', { blocked: ['Original configuration work or execution remains held'], nextAction: 'Inspect original work and execution settlement' });
+                return this.patch(id, 'UNKNOWN',
+                    { blocked: ['Original configuration work or execution remains held'], nextAction: 'Inspect original work and execution settlement' });
             if (phase === 'CONFIRMED')
                 this.s.run("UPDATE works SET state='DELIVERED' WHERE id=?", current.work);
             const nextAction = complete ? 'auditRepositoryConfiguration' : continueApply ? 'applyRepositoryConfiguration' :
-                nativeConfigurationTarget(current.data.target) ? 'Inspect the original native intent and per-field observations with the administrator. Reconcile matching current values without replay; unchanged/conflicting or unavailable observations keep UNKNOWN and cannot be cleared by a revised native preview.' :
-                accountedCreatedResource(this.s, id, current.data.target) ? 'Native resource accounted; desired settings differ. Explicit NEW owner preview with ownedCreationOperationId / --owned-creation-operation targets this exact resource' :
-                'Explicit same-operation revised owner preview or manual recovery';
-            return this.patch(id, phase, { blocked: phase === 'CONFIRMED' || continueApply ? [] : ['Current intended settings not all observed matching; no old step replay'], nextAction });
+                nativeConfigurationTarget(current.data.target)
+                    ? 'Inspect the original native intent and per-field observations with the administrator. Reconcile matching current values without replay; unchanged/conflicting or unavailable observations keep UNKNOWN and cannot be cleared by a revised native preview.'
+                    :
+                    accountedCreatedResource(this.s, id, current.data.target)
+                        ? 'Native resource accounted; desired settings differ. Explicit NEW owner preview with ownedCreationOperationId / --owned-creation-operation targets this exact resource'
+                        :
+                        'Explicit same-operation revised owner preview or manual recovery';
+            return this.patch(id, phase, {
+                blocked: phase === 'CONFIRMED' || continueApply
+                    ? []
+                    : ['Current intended settings not all observed matching; no old step replay'],
+                nextAction
+            });
         }
         catch (error) {
             // A failed read-only reconciliation reports uncertainty only where a possible write exists.
@@ -450,9 +643,14 @@ export class Configurations {
             if (outer?.aborted && error === outer.reason) return this.view(id);
             if (noop && !repositoryHasTransmissionToReconcile(current.data.steps) &&
                 (hadTransmission || repositoryHasConfirmedForwardedTransmission(current.data.revision, current.data.steps)))
-                return this.patch(id, this.work(current.work).state === 'CANCELLED' ? 'CANCELLED' : 'REFUSED', { blocked: [String(error)], nextAction: 'auditRepositoryConfiguration' });
+                return this.patch(id, this.work(current.work).state === 'CANCELLED' ? 'CANCELLED' : 'REFUSED',
+                    { blocked: [String(error)], nextAction: 'auditRepositoryConfiguration' });
             const uncertain = current.phase === 'UNKNOWN' || current.data.steps.some((j: any) => j.state === 'INVOKING' || j.state === 'UNKNOWN');
-            return this.patch(id, uncertain ? 'UNKNOWN' : current.phase, { blocked: [String(error)], ...(uncertain ? { nextAction: 'Retain exact original steps; resolve read-only observation prerequisite' } : {}) });
+            return this.patch(id, uncertain ? 'UNKNOWN' : current.phase, {
+                blocked: [String(error)], ...(uncertain
+                    ? { nextAction: 'Retain exact original steps; resolve read-only observation prerequisite' }
+                    : {})
+            });
         }
     }
     audit(input: RepositoryConfigurationOperation): Promise<RepositoryConfigurationAudit> {
@@ -483,7 +681,12 @@ export class Configurations {
                     }
                     const revision = op.data.revisions.find((r: any) => r.revision === j.revision);
                     const result = await this.run(op.id, 'audit', callerSignal, async (session, signal) => {
-                        const result = await session.reconcileConfigurationStep({ plan: revision.plan, stepId: j.stepId, ...(j.creationHint ? { creationHint: j.creationHint } : {}), ...(j.nativeResource ? { nativeResource: j.nativeResource } : {}) }, signal)
+                        const result = await session.reconcileConfigurationStep({
+                            plan: revision.plan, stepId: j.stepId,
+                            ...(j.creationHint ? { creationHint: j.creationHint } : {}),
+                            ...(j.nativeResource ? { nativeResource: j.nativeResource } : {})
+                        },
+                            signal)
                             .finally(() => callerSignal?.throwIfAborted());
                         if (this.sessionFor(op.data.target) !== session)
                             throw Error('Configured credential changed during configuration audit');
@@ -523,7 +726,9 @@ export class Configurations {
         const target = this.target(targetId), session = this.sessionFor(target.data.target);
         if (!session)
             throw Error('Configure captured owner credential for actual guidance');
-        const key = 'guide-' + randomUUID(), abort = new AbortController(), signal = hostedOperationSignal(callerSignal ? AbortSignal.any([abort.signal,callerSignal]) : abort.signal);
+        const key = 'guide-' + randomUUID(),
+            abort = new AbortController(),
+            signal = hostedOperationSignal(callerSignal ? AbortSignal.any([abort.signal, callerSignal]) : abort.signal);
         this.aborts.set(key, abort);
         return this.own((async () => {
             try {
@@ -531,7 +736,11 @@ export class Configurations {
                     .finally(() => callerSignal?.throwIfAborted());
                 if (this.sessionFor(target.data.target) !== session || this.closing)
                     throw Error('Guidance credential/owner lifecycle changed');
-                return { targetId: target.id, branch, observation, limitations: ['Current visible native observations only; unsupported/hidden policies stay unknown', 'No server CAS or globally complete event coverage', 'Desired recommendations are not actual active enforcement'] };
+                return {
+                    targetId: target.id, branch, observation,
+                    limitations: ['Current visible native observations only; unsupported/hidden policies stay unknown',
+                        'No server CAS or globally complete event coverage', 'Desired recommendations are not actual active enforcement']
+                };
             }
             finally {
                 this.aborts.delete(key);
@@ -547,8 +756,17 @@ export class Configurations {
         this.assertWorkAvailable(w.id, id, currentRun);
     }
     inspect(id: string): RepositoryConfigurationView { this.h.assertOpen(); return this.view(id); }
-    private view(id: string): RepositoryConfigurationView { const op = this.op(id); return { planId: id, operationId: id, workId: op.work, targetId: op.target, revision: op.data.revision, phase: op.phase, plan: op.data.plan ?? null, steps: op.data.steps ?? [], receiptIds: this.s.all('SELECT id FROM effect_receipts WHERE operation=? ORDER BY rowid', id).map(r => r.id), activation: op.data.activation ?? 'disabled', blocked: op.data.blocked ?? [], nextAction: op.data.nextAction ?? '' }; }
-    private async run<T>(id: string, stage: string, outer: AbortSignal | undefined, body: (s: Session, signal: AbortSignal, runId: string) => Promise<T>): Promise<T> {
+    private view(id: string): RepositoryConfigurationView {
+        const op = this.op(id);
+        return {
+            planId: id, operationId: id, workId: op.work, targetId: op.target, revision: op.data.revision, phase: op.phase,
+            plan: op.data.plan ?? null, steps: op.data.steps ?? [],
+            receiptIds: this.s.all('SELECT id FROM effect_receipts WHERE operation=? ORDER BY rowid', id).map(r => r.id),
+            activation: op.data.activation ?? 'disabled', blocked: op.data.blocked ?? [], nextAction: op.data.nextAction ?? ''
+        };
+    }
+    private async run<T>(id: string, stage: string, outer: AbortSignal | undefined,
+        body: (s: Session, signal: AbortSignal, runId: string) => Promise<T>): Promise<T> {
         this.assertAdmission();
         const op = this.op(id), w = this.work(op.work), session = this.sessionFor(this.op(id).data.target);
         if (!session)
@@ -565,7 +783,9 @@ export class Configurations {
                 if (b.consumed + b.reserved >= b.lim)
                     throw Error('Retained configuration execution allowance exhausted');
                 this.s.run("UPDATE budgets SET reserved=reserved+1 WHERE lineage=? AND kind='execution'", w.lineage);
-                this.s.run('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)', run, w.id, w.epoch, w.generation, 'RUNNING', path.join(this.h.options.installationHome, 'state'), 'reserved', JSON.stringify({ kind: 'configuration-http', operationId: id, revision: op.data.revision, stage, controllerPid: process.pid }));
+                this.s.run('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)', run, w.id, w.epoch, w.generation, 'RUNNING',
+                    path.join(this.h.options.installationHome, 'state'), 'reserved',
+                    JSON.stringify({ kind: 'configuration-http', operationId: id, revision: op.data.revision, stage, controllerPid: process.pid }));
                 // Registration is the reservation's last step, so a busy refusal rolls the reservation back.
                 this.h.register(w.id, handle);
                 registered = true;
@@ -599,7 +819,11 @@ export class Configurations {
     }
     settleCancellation(id: string, data: { steps: readonly { state: string }[] }) {
         const uncertain = data.steps.some(step => step.state === 'INVOKING' || step.state === 'UNKNOWN');
-        this.patch(id, uncertain ? 'UNKNOWN' : 'CANCELLED', { blocked: ['Owner configuration work cancelled'], nextAction: uncertain ? 'Read-only exact possible effect reconciliation' : 'No later setting writes permitted' });
+        this.patch(id, uncertain ? 'UNKNOWN' : 'CANCELLED', {
+            blocked: ['Owner configuration work cancelled'], nextAction: uncertain
+                ? 'Read-only exact possible effect reconciliation'
+                : 'No later setting writes permitted'
+        });
     }
     recoverRun(run: any) {
         const op = this.op(parse(run.data).operationId);
@@ -610,12 +834,19 @@ export class Configurations {
             this.h.patchRun(run.id, 'INTERRUPTED', { cleanup: 'in-process-owner-restarted' });
             this.s.setWorkStateAt(run.work, 'INTERRUPTED', run.epoch, run.generation);
             // A step left UNKNOWN by an earlier lost response is as uncertain as one still INVOKING.
-            this.patch(op.id, op.data.steps.some((j: any) => j.state === 'INVOKING' || j.state === 'UNKNOWN') ? 'UNKNOWN' : 'REFUSED', { blocked: ['Owner process interrupted; inspect original operation before any write'], nextAction: 'Read-only exact operation reconciliation or same-operation preview' });
+            this.patch(op.id, op.data.steps.some((j: any) => j.state === 'INVOKING' || j.state === 'UNKNOWN')
+                ? 'UNKNOWN'
+                : 'REFUSED',
+                {
+                    blocked: ['Owner process interrupted; inspect original operation before any write'],
+                    nextAction: 'Read-only exact operation reconciliation or same-operation preview'
+                });
         });
     }
     recover() {
         for (const row of this.s.all("SELECT * FROM effect_operations WHERE CASE WHEN json_valid(data) THEN json_type(data)='object' AND (json_extract(data,'$.kind')='configuration' AND phase='APPLYING') ELSE 0 END"))
-            this.patch(row.id, 'UNKNOWN', { blocked: ['Possible configuration step handoff before restart'], nextAction: 'Reconcile original exact step; do not replay' });
+            this.patch(row.id, 'UNKNOWN',
+                { blocked: ['Possible configuration step handoff before restart'], nextAction: 'Reconcile original exact step; do not replay' });
     }
     async close() {
         this.closing = true;

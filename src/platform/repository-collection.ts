@@ -33,7 +33,9 @@ function validateContinuation(response: RepositoryResponse, current: URL) {
                 throw fail('Invalid native pagination URL');
             }
             const keys = [...url.searchParams.keys()];
-            if (url.origin !== current.origin || url.pathname !== current.pathname || url.username || url.password || url.hash || new Set(keys).size !== keys.length || keys.length !== [...current.searchParams.keys()].length || keys.some(k => !current.searchParams.has(k) || k !== 'page' && url.searchParams.get(k) !== current.searchParams.get(k)))
+            if (url.origin !== current.origin || url.pathname !== current.pathname || url.username || url.password || url.hash ||
+                new Set(keys).size !== keys.length || keys.length !== [...current.searchParams.keys()].length ||
+                keys.some(k => !current.searchParams.has(k) || k !== 'page' && url.searchParams.get(k) !== current.searchParams.get(k)))
                 throw fail('Native pagination changed endpoint or query scope');
             const target = url.searchParams.get('page');
             if (!target || !/^[1-9]\d*$/u.test(target) || !Number.isSafeInteger(Number(target)))
@@ -53,15 +55,17 @@ function validateContinuation(response: RepositoryResponse, current: URL) {
                 throw fail('Contradictory native page relation');
         }
     }
-    if (last !== null && (next !== null && last < next || response.nextPage === '' && last > page || response.data instanceof Array && response.data.length > 0 && last < page))
+    if (last !== null && (next !== null && last < next || response.nextPage === '' && last > page ||
+        response.data instanceof Array && response.data.length > 0 && last < page))
         throw fail('Contradictory native page total');
     return { next, last };
 }
 /** Native GitLab offset collection, sharing the caller's complete-operation budget. */
-export async function readGitLabCollection(get: (route: string) => Promise<RepositoryResponse>, base: URL, path: string, key: (row: Record<string, unknown>) => string, chargeItems: (count: number) => void) {
+export async function readGitLabCollection(get: (route: string) => Promise<RepositoryResponse>, base: URL, path: string,
+    key: (row: Record<string, unknown>) => string, chargeItems: (count: number) => void) {
     const result: Record<string, unknown>[] = [], seen = new Set<string>();
     let total: string | null = null;
-    for (let page = 1;; page++) {
+    for (let page = 1; ; page++) {
         const url = new URL(base.href + path);
         url.searchParams.set('per_page', '100');
         url.searchParams.set('page', String(page));

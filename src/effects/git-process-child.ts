@@ -37,7 +37,7 @@ const sanitize = (bytes: Buffer): Buffer => {
         value = value.split(literal).join('[REDACTED]');
     return Buffer.from(value);
 };
-let stopChild: () => void = () => { };
+let stopChild: () => void = () => {};
 process.on('disconnect', () => { disconnected = true; stopChild(); });
 process.on('message', value => {
     if (value && typeof value === 'object' && 'type' in value && value.type === 'cancel') {
@@ -107,16 +107,27 @@ try {
     const descriptorBytes = ownedFile(descriptorPath, 1024 * 1024);
     const d = JSON.parse(descriptorBytes.toString('utf8')) as Descriptor;
     const dir = fs.lstatSync(d.directory);
-    const parentGone = () => disconnected || !process.connected || Number(execFileSync('/bin/ps', ['-p', String(process.pid), '-o', 'ppid='], { env: { PATH: '/usr/bin:/bin', LANG: 'C' }, encoding: 'utf8', timeout: 1000 }).trim()) !== d.parentPid;
-    if (d.version !== 1 || !/^[-a-z0-9]+$/.test(d.commandId) || !dir.isDirectory() || dir.isSymbolicLink() || dir.uid !== process.getuid?.() || (dir.mode & 0o077) || fs.realpathSync(d.directory) !== d.directory || descriptorPath !== path.join(d.directory, 'descriptor.json'))
+    const parentGone = () => disconnected || !process.connected ||
+        Number(execFileSync('/bin/ps', ['-p', String(process.pid), '-o', 'ppid='],
+            { env: { PATH: '/usr/bin:/bin', LANG: 'C' }, encoding: 'utf8', timeout: 1000 }).trim()) !== d.parentPid;
+    if (d.version !== 1 || !/^[-a-z0-9]+$/.test(d.commandId) || !dir.isDirectory() || dir.isSymbolicLink() || dir.uid !== process.getuid?.() ||
+        (dir.mode & 0o077) || fs.realpathSync(d.directory) !== d.directory || descriptorPath !== path.join(d.directory, 'descriptor.json'))
         throw new Error('Invalid owned command descriptor');
-    if (!path.isAbsolute(d.binary) || (d.expectedBinary === undefined ? fs.realpathSync(d.binary) !== d.binary : path.resolve(d.binary) !== d.binary || d.binary.includes('\0')) || !Array.isArray(d.argv) || d.argv.some(v => typeof v !== 'string' || v.includes('\0')) || !Number.isSafeInteger(d.timeoutMs) || d.timeoutMs < 1 || d.timeoutMs > 120000 || !Number.isSafeInteger(d.maxStdout) || d.maxStdout < 1 || d.maxStdout > 512 * 1024 * 1024 + 1)
+    if (!path.isAbsolute(d.binary) || (d.expectedBinary === undefined
+        ? fs.realpathSync(d.binary) !== d.binary
+        : path.resolve(d.binary) !== d.binary || d.binary.includes('\0')) || !Array.isArray(d.argv) ||
+        d.argv.some(v => typeof v !== 'string' || v.includes('\0')) || !Number.isSafeInteger(d.timeoutMs) || d.timeoutMs < 1 ||
+        d.timeoutMs > 120000 || !Number.isSafeInteger(d.maxStdout) || d.maxStdout < 1 || d.maxStdout > 512 * 1024 * 1024 + 1)
         throw new Error('Unsupported supervisor command bounds');
     if (d.sourcePolicyOutput && (d.authProfile || !path.isAbsolute(d.sourcePolicyOutput.targetPath) ||
         !sameJson(d.argv.slice(-6), ['config', '--null', '--show-origin', '--show-scope', '--list', '--includes'])))
         throw Error('Unsupported source policy output profile');
-    const identity = { commandId: d.commandId, pid: process.pid, uid: process.getuid?.(), startIdentity: execFileSync('/bin/ps', ['-p', String(process.pid), '-o', 'lstart=', '-o', 'command='], { env: { PATH: '/usr/bin:/bin', LANG: 'C' }, encoding: 'utf8', timeout: 1000 }).trim(),
-        ...(d.expectedBinary === undefined ? {} : { descriptorSha256: sha256(descriptorBytes) }) };
+    const identity = {
+        commandId: d.commandId, pid: process.pid, uid: process.getuid?.(),
+        startIdentity: execFileSync('/bin/ps', ['-p', String(process.pid), '-o', 'lstart=', '-o', 'command='],
+            { env: { PATH: '/usr/bin:/bin', LANG: 'C' }, encoding: 'utf8', timeout: 1000 }).trim(),
+        ...(d.expectedBinary === undefined ? {} : { descriptorSha256: sha256(descriptorBytes) })
+    };
     atomic(d.directory, 'lifecycle.json', { ...identity, phase: 'HELPER_READY', gitPid: null });
     admitted = d;
     admittedIdentity = identity;
@@ -196,11 +207,25 @@ try {
             child?.stderr?.destroy();
         }
         const rawOut = Buffer.concat(stdout), rawErrors = Buffer.concat(stderr);
-        const bytes = d.sourcePolicyOutput ? Buffer.from(JSON.stringify(sourceConfigFacts(rawOut, d.sourcePolicyOutput.targetPath))) : d.authProfile ? sanitize(rawOut) : rawOut;
-        const errors = d.sourceDiagnostics || d.sourcePolicyOutput ? Buffer.from(JSON.stringify({ kind: 'source-policy-diagnostic/v1', bytes: rawErrors.length, sha256: sha256(rawErrors) })) : d.authProfile ? sanitize(rawErrors) : rawErrors;
+        const bytes = d.sourcePolicyOutput
+            ? Buffer.from(JSON.stringify(sourceConfigFacts(rawOut, d.sourcePolicyOutput.targetPath)))
+            : d.authProfile ? sanitize(rawOut) : rawOut;
+        const errors = d.sourceDiagnostics || d.sourcePolicyOutput
+            ? Buffer.from(JSON.stringify({ kind: 'source-policy-diagnostic/v1', bytes: rawErrors.length, sha256: sha256(rawErrors) }))
+            : d.authProfile ? sanitize(rawErrors) : rawErrors;
         writeBytes(path.join(d.directory, 'stdout.bin'), bytes);
         writeBytes(path.join(d.directory, 'stderr.bin'), errors);
-        atomic(d.directory, 'result.json', { identity, gitPid, gitStarted, cleanup, exitCode, stdout: bytes.subarray(0, d.excerptBytes).toString('utf8'), stderr: errors.toString('utf8'), stdoutBytes: d.authProfile || d.sourcePolicyOutput ? bytes.length : stdoutBytes, stdoutSha256: d.authProfile || d.sourcePolicyOutput ? sha256(bytes) : stdoutHash.digest('hex'), sanitizedAuthDiagnostics: !!d.authProfile, sanitizedPolicyDiagnostics: !!d.sourcePolicyOutput, stdoutExcerpted: bytes.length > d.excerptBytes, truncated, timedOut, aborted, settled, ...cleanupObservation ? { cleanupObservation } : {} });
+        atomic(d.directory, 'result.json',
+            {
+                identity, gitPid, gitStarted, cleanup, exitCode, stdout: bytes.subarray(0, d.excerptBytes).toString('utf8'),
+                stderr: errors.toString('utf8'), stdoutBytes: d.authProfile || d.sourcePolicyOutput ? bytes.length : stdoutBytes,
+                stdoutSha256: d.authProfile || d.sourcePolicyOutput
+                    ? sha256(bytes)
+                    : stdoutHash.digest('hex'),
+                sanitizedAuthDiagnostics: !!d.authProfile, sanitizedPolicyDiagnostics: !!d.sourcePolicyOutput,
+                stdoutExcerpted: bytes.length > d.excerptBytes, truncated, timedOut, aborted, settled,
+                ...cleanupObservation ? { cleanupObservation } : {}
+            });
         atomic(d.directory, 'terminal.json', { ...identity, gitPid, gitStarted, cleanup });
         if (process.connected)
             process.disconnect();
@@ -307,7 +332,7 @@ try {
                 }
                 finish(code, 'confirmed');
             });
-            child.stdin!.on('error', () => { });
+            child.stdin!.on('error', () => {});
             child.stdin!.end(input);
             if (parentGone() || cancelled)
                 stopChild();
@@ -320,7 +345,12 @@ catch (error) {
             const empty = Buffer.alloc(0), diagnostic = sanitize(Buffer.from(String(error))).toString('utf8');
             writeBytes(path.join(admitted.directory, 'stdout.bin'), empty);
             writeBytes(path.join(admitted.directory, 'stderr.bin'), Buffer.from(diagnostic));
-            atomic(admitted.directory, 'result.json', { identity: admittedIdentity, gitPid: null, gitStarted: false, cleanup: 'confirmed', exitCode: null, stdout: '', stderr: diagnostic, stdoutBytes: 0, stdoutSha256: sha256(empty), stdoutExcerpted: false, truncated: false, timedOut: false, aborted: true, settled: true });
+            atomic(admitted.directory, 'result.json',
+                {
+                    identity: admittedIdentity, gitPid: null, gitStarted: false, cleanup: 'confirmed', exitCode: null, stdout: '', stderr: diagnostic,
+                    stdoutBytes: 0, stdoutSha256: sha256(empty), stdoutExcerpted: false, truncated: false, timedOut: false, aborted: true,
+                    settled: true
+                });
             atomic(admitted.directory, 'terminal.json', { ...admittedIdentity, gitPid: null, gitStarted: false, cleanup: 'confirmed' });
         }
         catch { /* Missing exact receipt remains UNKNOWN, never inferred clean. */ }

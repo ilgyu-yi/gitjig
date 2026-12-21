@@ -8,8 +8,13 @@ const levels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 export async function editModelScope(host: EditorHost, initial: readonly string[], catalogue: readonly string[], override: boolean): Promise<string[] | undefined> {
     const staged = [...initial];
     while (true) {
-        const labels = staged.map((pattern, index) => `Remove ${index + 1} · ${pattern}`), add = 'Add catalogue model', pattern = 'Add Pi pattern', save = 'Save application cycling pool';
-        const selected = await host.choose(`Application model scope · ${staged.length ? staged.length + ' ordered patterns' : 'empty pool; no cycling models'}${override ? ' · approved project override remains effective' : ''}`, [...labels, add, pattern, save, 'Cancel']);
+        const labels = staged.map((pattern, index) => `Remove ${index + 1} · ${pattern}`),
+            add = 'Add catalogue model',
+            pattern = 'Add Pi pattern',
+            save = 'Save application cycling pool';
+        const selected = await host.choose(`Application model scope · ${staged.length
+            ? staged.length + ' ordered patterns'
+            : 'empty pool; no cycling models'}${override ? ' · approved project override remains effective' : ''}`, [...labels, add, pattern, save, 'Cancel']);
         host.assertCurrent();
         if (!selected || selected === 'Cancel')
             return;
@@ -39,7 +44,10 @@ export async function editModelScope(host: EditorHost, initial: readonly string[
             continue;
         const invalid = !value || value.length > 1024 || /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(value);
         if (invalid || staged.length >= 500) {
-            await host.choose(invalid ? 'Pattern not added · enter a nonempty single-line Pi pattern of at most 1024 characters' : 'Pattern not added · model scope is limited to 500 patterns; remove one first', ['Back to staged edits']);
+            await host.choose(invalid
+                ? 'Pattern not added · enter a nonempty single-line Pi pattern of at most 1024 characters'
+                : 'Pattern not added · model scope is limited to 500 patterns; remove one first',
+                ['Back to staged edits']);
             host.assertCurrent();
             continue;
         }
@@ -50,7 +58,8 @@ export async function editModelThinking(host: EditorHost, initial: Readonly<Reco
     const staged = { ...initial };
     while (true) {
         const entries = Object.entries(staged), labels = entries.map(([model, level]) => `${model} · requested ${level}`);
-        const selected = await host.choose(`Application per-model thinking${override ? ' · approved project override remains effective' : ''}`, [...labels, 'Add catalogue model', 'Save application thinking preferences', 'Cancel']);
+        const selected = await host.choose(`Application per-model thinking${override ? ' · approved project override remains effective' : ''}`,
+            [...labels, 'Add catalogue model', 'Save application thinking preferences', 'Cancel']);
         host.assertCurrent();
         if (!selected || selected === 'Cancel')
             return;

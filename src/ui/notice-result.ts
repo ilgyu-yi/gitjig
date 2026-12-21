@@ -39,8 +39,10 @@ export function recordedGovernedObservation(body: Record<string, unknown>, local
     const summary = record(body.recordedResult);
     const matchingSummary = summary?.workId === body.workId && summary.recordedPhase === body.phase ? summary : undefined;
     const settlementUnconfirmed = isGovernedSettlementUnconfirmed(body.state) || isGovernedSettlementUnconfirmed(matchingSummary?.state);
-    return { matchingSummary, settlementUnconfirmed,
-        outcome: recordedGovernedOutcome(body.phase, body.reviewReady, settlementUnconfirmed, locale) };
+    return {
+        matchingSummary, settlementUnconfirmed,
+        outcome: recordedGovernedOutcome(body.phase, body.reviewReady, settlementUnconfirmed, locale)
+    };
 }
 
 export function recordedOrdinaryOutcome(body: Record<string, unknown>, locale: UiLocale): string | undefined {
@@ -53,7 +55,7 @@ export function recordedOrdinaryOutcome(body: Record<string, unknown>, locale: U
         record(body.answer)?.state === 'unavailable' || record(body.coordinatorReport)?.state === 'unavailable');
     if (clean && contradictsDelivery) return uiText(locale, 'notice.outcomeUnavailable');
     return status === 'unavailable' && clean
-        ? uiText(locale, 'notice.responseUnavailable') : responseOutcome({status, cleanup: body.cleanup}, locale);
+        ? uiText(locale, 'notice.responseUnavailable') : responseOutcome({ status, cleanup: body.cleanup }, locale);
 }
 
 /** The summary describes the captured publication and links to existing inspection only. */
@@ -69,7 +71,7 @@ export function noticeResultPresentation(publication: PublishedNoticeResult, loc
         const governed = recordedGovernedObservation(body, locale);
         const ordinary = body.conversationId === publication.conversationId ? recordedOrdinaryOutcome(body, locale) : undefined;
         if (governed) {
-            const {matchingSummary, settlementUnconfirmed} = governed;
+            const { matchingSummary, settlementUnconfirmed } = governed;
             outcome = governed.outcome;
             const reset = matchingSummary?.providerUsageLimitReset;
             const affectedRole = providerUsageLimitRole(matchingSummary?.providerUsageLimitRole);
@@ -82,11 +84,13 @@ export function noticeResultPresentation(publication: PublishedNoticeResult, loc
                 reason = Array.isArray(blockers) ? blockers[0] : undefined;
             const pendingFindings = matchingSummary?.pendingFindings;
             if (typeof pendingFindings === 'number' && Number.isSafeInteger(pendingFindings) && pendingFindings > 0)
-                notes.push(uiText(locale, 'result.pendingFindings', {count:pendingFindings}));
+                notes.push(uiText(locale, 'result.pendingFindings', { count: pendingFindings }));
             const clarification = record(matchingSummary?.planningClarification), count = clarification?.questionCount;
             if (identity(clarification?.outputId) && typeof count === 'number' && Number.isSafeInteger(count) && count > 0) {
-                const key = clarification.stage === 'review' ? 'result.reviewClarification' : clarification.stage === 'source-fit' ? 'result.sourceFitClarification' : 'result.planningClarification';
-                notes.push(uiText(locale, key, {count}), uiText(locale, `${key}Source`, {id:clarification.outputId}));
+                const key = clarification.stage === 'review'
+                    ? 'result.reviewClarification'
+                    : clarification.stage === 'source-fit' ? 'result.sourceFitClarification' : 'result.planningClarification';
+                notes.push(uiText(locale, key, { count }), uiText(locale, `${key}Source`, { id: clarification.outputId }));
             }
             const recordedAction = summaryLine(matchingSummary?.nextAction ?? body.nextAction);
             const legacyScope = Array.isArray(blockers) && blockers.some(value =>
@@ -95,7 +99,7 @@ export function noticeResultPresentation(publication: PublishedNoticeResult, loc
             const guidance = settlementUnconfirmed || quota ? '' : legacyScope
                 ? changeNextAction(work, typeof recordedState === 'string' ? recordedState : 'ACTIVE', body.phase as string, recordedAction) : recordedAction;
             if (guidance)
-                notes.push(uiText(locale, 'result.recordedNextAction', {action: guidance}));
+                notes.push(uiText(locale, 'result.recordedNextAction', { action: guidance }));
         } else if (ordinary) {
             outcome = ordinary;
             reason = body.failure;
@@ -118,8 +122,9 @@ export function noticeResultPresentation(publication: PublishedNoticeResult, loc
         }
     }
     const diagnostic = summaryLine(typeof reason === 'string' ? changeBlockerText(reason) : reason);
-    if (diagnostic) notes.unshift(uiText(locale, 'notice.recordedReason', {reason: diagnostic}));
-    const text = [outcome, ...inspection, ...(continuation ? [continuation] : []), ...notes, '', uiText(locale, 'notice.resultIdentity', {id: publication.resultId}), '',
+    if (diagnostic) notes.unshift(uiText(locale, 'notice.recordedReason', { reason: diagnostic }));
+    const text = [outcome, ...inspection, ...(continuation ? [continuation] : []), ...notes, '',
+        uiText(locale, 'notice.resultIdentity', { id: publication.resultId }), '',
         uiText(locale, 'notice.rawDetails'), escapeJsonControls(JSON.stringify(publication.result, null, 2) ?? '')].join('\n');
-    return {text, command};
+    return { text, command };
 }

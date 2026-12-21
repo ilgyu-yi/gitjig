@@ -42,20 +42,29 @@ export function localEvidenceCommands(h: Host) {
             await h.show('Original source/index correspondence · not test adequacy or commit approval', localEvidenceText(result));
             return false;
         }
-        const recorded = await h.withMessageFile('Owned exact commit message file · LF and final LF · canonical absolute path', '', guard, async messageFile => {
-            const review = localCandidateReviewText({ projectId: h.projectId, workId: original.workId, runId: original.latestRun?.runId, resultId: original.result?.resultId, gitBinary, messageFile, scope: 'Records source/index, parent, message and original check correspondence. No stage, commit, hook, signing, push or review approval. Native Git makes the commit separately; audit it afterward.' });
-            if (!await showReviewAction(h, 'Review exact candidate recording', review, uiText(h.locale, 'localEvidence.openRecordingConfirmation')))
-                return;
-            guard();
-            const decision = await h.choose('Explicit candidate recording', ['Back without recording', 'Record exact candidate']);
-            guard();
-            if (!decision || decision === 'Back without recording')
-                return;
-            if (decision !== 'Record exact candidate')
-                throw Error('Unknown candidate recording action');
-            const result = await h.track(c.localCommitCandidate({ projectId: h.projectId, workId: original.workId, gitBinary, messageFile, signal: h.signal }, guard));
-            return { messageFile, result };
-        });
+        const recorded = await h.withMessageFile('Owned exact commit message file · LF and final LF · canonical absolute path', '', guard,
+            async messageFile => {
+                const review = localCandidateReviewText({
+                    projectId: h.projectId, workId: original.workId, runId: original.latestRun?.runId,
+                    resultId: original.result?.resultId, gitBinary, messageFile,
+                    scope: 'Records source/index, parent, message and original check correspondence. No stage, commit, hook, signing, push or review approval. Native Git makes the commit separately; audit it afterward.'
+                });
+                if (!await showReviewAction(h, 'Review exact candidate recording', review, uiText(h.locale, 'localEvidence.openRecordingConfirmation')))
+                    return;
+                guard();
+                const decision = await h.choose('Explicit candidate recording', ['Back without recording', 'Record exact candidate']);
+                guard();
+                if (!decision || decision === 'Back without recording')
+                    return;
+                if (decision !== 'Record exact candidate')
+                    throw Error('Unknown candidate recording action');
+                const result = await h.track(c.localCommitCandidate({
+                    projectId: h.projectId, workId: original.workId, gitBinary, messageFile,
+                    signal: h.signal
+                },
+                    guard));
+                return { messageFile, result };
+            });
         if (!recorded)
             return false;
         const { messageFile, result } = recorded;
@@ -65,10 +74,11 @@ export function localEvidenceCommands(h: Host) {
             guard();
             h.notice('Candidate retained · ' + id + ' · original check ' + original.workId);
             openActions = await showReviewAction(h, 'Exact candidate retained · commit separately with trusted native Git',
-                localCandidateText(result.candidate, {gitBinary, messageFile, receipt:result}), uiText(h.locale, 'localEvidence.openCandidateActions'));
+                localCandidateText(result.candidate, { gitBinary, messageFile, receipt: result }), uiText(h.locale, 'localEvidence.openCandidateActions'));
         }
         catch (error) {
-            const failure = Error('Candidate ' + id + ' was recorded for project ' + h.projectId + '. Reopen /local retained candidates; no commit was made.', { cause: error });
+            const failure = Error('Candidate ' + id + ' was recorded for project ' + h.projectId + '. Reopen /local retained candidates; no commit was made.',
+                { cause: error });
             Object.assign(failure, { workId: original.workId, candidateId: id });
             throw failure;
         }
@@ -85,7 +95,7 @@ export function localEvidenceCommands(h: Host) {
         const inspectOriginalCheck = async () => {
             let check: Awaited<ReturnType<Controller['inspectLocalCandidateCheck']>>;
             try {
-                check = await h.track(c.inspectLocalCandidateCheck({projectId: h.projectId, candidateId: id, signal: h.signal}, guard));
+                check = await h.track(c.inspectLocalCandidateCheck({ projectId: h.projectId, candidateId: id, signal: h.signal }, guard));
             } catch (error) {
                 if (error instanceof LocalCandidateReceiptUnavailable) throw error;
                 guard();
@@ -128,7 +138,10 @@ export function localEvidenceCommands(h: Host) {
             guardAudit();
             if (commitRef === undefined)
                 continue;
-            const review = localAuditReviewText({ projectId: h.projectId, candidateId: id, commitRef, gitBinary, scope: 'Compare immutable tree, message and parents with this exact retained receipt. MATCH does not establish current eligibility, test adequacy, independent review or repository approval. No native commit is amended or reset.' });
+            const review = localAuditReviewText({
+                projectId: h.projectId, candidateId: id, commitRef, gitBinary,
+                scope: 'Compare immutable tree, message and parents with this exact retained receipt. MATCH does not establish current eligibility, test adequacy, independent review or repository approval. No native commit is amended or reset.'
+            });
             const proceed = await showReviewAction(h, 'Review historical commit audit', review, uiText(h.locale, 'localEvidence.openAuditConfirmation'));
             guardAudit();
             if (!proceed)
@@ -160,10 +173,20 @@ export function localEvidenceCommands(h: Host) {
         let offset = 0;
         while (true) {
             h.guard();
-            const view = listLocalCandidates(c, h.projectId), records = [...view.candidates.map(record => ({ id: record.candidateId, fingerprint: record.fingerprint, label: 'Candidate · ' + record.createdAt + ' · ' + record.index.intendedBranch + ' · check ' + record.check.workId + ' · ' + record.candidateId, available: true as const })), ...view.unavailableRecords.map(record => ({ id: record.candidateId, fingerprint: null, label: 'Unavailable candidate · ' + record.candidateId, available: false as const }))];
+            const view = listLocalCandidates(c, h.projectId),
+                records = [...view.candidates.map(record => ({
+                    id: record.candidateId, fingerprint: record.fingerprint,
+                    label: 'Candidate · ' + record.createdAt + ' · ' + record.index.intendedBranch + ' · check ' + record.check.workId + ' · ' + record.candidateId,
+                    available: true as const
+                })),
+                ...view.unavailableRecords.map(record => ({
+                    id: record.candidateId, fingerprint: null,
+                    label: 'Unavailable candidate · ' + record.candidateId, available: false as const
+                }))];
             offset = Math.min(offset, Math.max(0, Math.floor((records.length - 1) / 25) * 25));
             const page = records.slice(offset, offset + 25), labels = page.map(r => r.label);
-            const selected = await h.choose('Retained candidates · ' + h.projectId + ' · history only', [...labels, ...offset + 25 < records.length ? ['Next candidates'] : [], ...offset > 0 ? ['Previous candidates'] : [], 'Back']);
+            const selected = await h.choose('Retained candidates · ' + h.projectId + ' · history only',
+                [...labels, ...offset + 25 < records.length ? ['Next candidates'] : [], ...offset > 0 ? ['Previous candidates'] : [], 'Back']);
             h.guard();
             if (!selected || selected === 'Back')
                 return;

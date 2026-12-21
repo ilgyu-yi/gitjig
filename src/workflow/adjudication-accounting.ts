@@ -11,7 +11,8 @@ export function captureCurrentPendingSubjects(references: DecisionReferences | u
     if (!references || references.version !== 3 || diagnostics === undefined) return;
     const refs = captureDecisionReferences(references), projection = diagnostics as { occurrences?: unknown } | null;
     if (refs.version !== 3) throw Error('Original current pending reference domain unavailable');
-    if (!projection || typeof projection !== 'object' || Array.isArray(projection) || !Array.isArray(projection.occurrences) || projection.occurrences.length > 64)
+    if (!projection || typeof projection !== 'object' || Array.isArray(projection) || !Array.isArray(projection.occurrences) ||
+        projection.occurrences.length > 64)
         throw Error('Original current pending diagnosis domain unavailable');
     const diagnosticIds = new Set(refs.diagnosisOccurrenceIds), pending = new Set(refs.pendingOrdinaryIndexes.map(index => refs.occurrenceIds[index]!));
     const seen = new Set<string>();
@@ -49,7 +50,7 @@ export function equivalenceAccounting(heads: ReadonlyMap<string, DispositionHead
         if (first?.disposition !== 'equivalent' || states.has(start)) continue;
         const path: string[] = [], seen = new Set<string>();
         let id = start, state: AccountingState;
-        for (;;) {
+        for (; ;) {
             if (states.has(id)) { state = states.get(id)!; break; }
             if (seen.has(id)) throw Error('Finding equivalence cycle remains unresolved');
             seen.add(id); path.push(id);
@@ -106,7 +107,8 @@ export function assertImplementationAccounting(result: RoleResult, references: D
     const retained = new Set(refs.retentionChoices.map(choice => choice.occurrenceId));
     for (const [index, decision] of (result.decisions ?? []).entries()) {
         if (synthetic.has(decision.occurrenceId) || !['upheld', 'equivalent'].includes(decision.disposition)) continue;
-        if (decision.resolution === 'repaired' || isVerificationPlanRepair(decision, planningRepair)) continue; // The host proves the current or pending repair.
+        if (decision.resolution === 'repaired' || isVerificationPlanRepair(decision, planningRepair))
+            continue; // The host proves the current or pending repair.
         if (!decision.implementation) throw Error(`decisions[${index}].implementation is required for an accepted ordinary upheld or equivalent finding`);
         if (decision.disposition === 'upheld' && blocking.has(decision.occurrenceId) && decision.implementation.kind !== 'assign-to-plan')
             throw Error(`decisions[${index}].implementation.kind must be assign-to-plan for an accepted upheld blocking finding unless it has a current repair. Supply the captured baselineVersion, applicable requirementIds and any baseSourceIds required by the tool schema`);

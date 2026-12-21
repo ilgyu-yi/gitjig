@@ -6,7 +6,10 @@ import { recordedResultSummary } from './change-result.js';
 import type { ChangeResultView } from './change-types.js';
 import { parseUniqueJson } from '../workflow/json.js';
 import { maximumTextBytes, operationalDefaults } from '../app/operational-limits.js';
-import { governedDetailBytes, governedChunkBytes, governedIndexBytes, governedPageBytes, isGovernedDetailReference, type GovernedDetailReference, type SingleDetailReference, type ChunkedDetailReference } from './governed-detail-format.js';
+import {
+    governedDetailBytes, governedChunkBytes, governedIndexBytes, governedPageBytes, isGovernedDetailReference, type GovernedDetailReference,
+    type SingleDetailReference, type ChunkedDetailReference
+} from './governed-detail-format.js';
 import { sha256, isSha256 } from '../shared/digest.js';
 import { jsonByteLength, sameJson } from '../shared/values.js';
 interface ArtifactReference { sha256: string; bytes: number; name: string }
@@ -17,7 +20,7 @@ interface DetailIndex {
     identity: ObservationIdentity;
     sha256: string;
     bytes: number;
-    chunks: {sha256: string; bytes: number}[];
+    chunks: { sha256: string; bytes: number }[];
 }
 const object = (value: unknown): Record<string, any> => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('Governed observation unavailable');
@@ -31,16 +34,19 @@ async function rootIdentity(home: string) {
         throw Error('Governed detail requires the original private artifact root');
     return `${stat.dev}:${stat.ino}`;
 }
-const exact = (value: Record<string, any>, keys: string[]) => Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value,key));
+const exact = (value: Record<string, any>, keys: string[]) => Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 function reference(value: unknown): GovernedDetailReference {
     const ref = object(value);
     if (!isGovernedDetailReference(ref))
         throw Error('Governed detail reference unavailable');
     return ref;
 }
-const singleArtifact = (ref: SingleDetailReference): ArtifactReference => ({...ref,name:'governed-detail-' + ref.sha256 + '.json'});
-const indexArtifact = (ref: ChunkedDetailReference): ArtifactReference => ({sha256:ref.indexSha256,bytes:ref.indexBytes,name:'governed-detail-index-' + ref.indexSha256 + '.json'});
-const chunkArtifact = (ref: {sha256:string;bytes:number}): ArtifactReference => ({...ref,name:'governed-detail-chunk-' + ref.sha256 + '.bin'});
+const singleArtifact = (ref: SingleDetailReference): ArtifactReference => ({ ...ref, name: 'governed-detail-' + ref.sha256 + '.json' });
+const indexArtifact = (ref: ChunkedDetailReference): ArtifactReference => ({
+    sha256: ref.indexSha256, bytes: ref.indexBytes,
+    name: 'governed-detail-index-' + ref.indexSha256 + '.json'
+});
+const chunkArtifact = (ref: { sha256: string; bytes: number }): ArtifactReference => ({ ...ref, name: 'governed-detail-chunk-' + ref.sha256 + '.bin' });
 /** Every operation is joined before the observed deadline is reported. */
 async function readArtifact(home: string, ref: ArtifactReference, validate: () => void, expectedRoot: string) {
     const check = artifactCheck(validate);
@@ -52,7 +58,8 @@ async function readArtifact(home: string, ref: ArtifactReference, validate: () =
     try {
         check();
         const stat = await handle.stat(); check();
-        if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid?.() || (stat.mode & 0o077) || stat.size !== ref.bytes) throw Error('Governed detail file identity unavailable');
+        if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid?.() || (stat.mode & 0o077) || stat.size !== ref.bytes)
+            throw Error('Governed detail file identity unavailable');
         const buffer = Buffer.alloc(ref.bytes + 1);
         let length = 0;
         while (length < buffer.length) {
@@ -62,7 +69,8 @@ async function readArtifact(home: string, ref: ArtifactReference, validate: () =
         }
         const bytes = buffer.subarray(0, length);
         const after = await handle.stat(); check();
-        if (after.dev !== stat.dev || after.ino !== stat.ino || after.size !== stat.size || bytes.length !== ref.bytes || sha256(bytes) !== ref.sha256 || await rootIdentity(home) !== root)
+        if (after.dev !== stat.dev || after.ino !== stat.ino || after.size !== stat.size || bytes.length !== ref.bytes ||
+            sha256(bytes) !== ref.sha256 || await rootIdentity(home) !== root)
             throw Error('Governed detail content changed');
         const current = await fs.lstat(file); check();
         if (current.dev !== stat.dev || current.ino !== stat.ino || current.isSymbolicLink()) throw Error('Governed detail path changed');
@@ -75,23 +83,24 @@ function artifactCheck(validate: () => void) {
     return () => { validate(); if (performance.now() > deadline) throw Error('Governed detail artifact IO budget exceeded'); };
 }
 function identity(value: Record<string, any>): ObservationIdentity {
-    if (typeof value.workId !== 'string' || !Number.isSafeInteger(value.epoch) || value.epoch < 1 || typeof value.phase !== 'string' || typeof value.reviewReady !== 'boolean')
+    if (typeof value.workId !== 'string' || !Number.isSafeInteger(value.epoch) || value.epoch < 1 || typeof value.phase !== 'string' ||
+        typeof value.reviewReady !== 'boolean')
         throw Error('Governed observation identity unavailable');
-    return {workId:value.workId,epoch:value.epoch,phase:value.phase,reviewReady:value.reviewReady};
+    return { workId: value.workId, epoch: value.epoch, phase: value.phase, reviewReady: value.reviewReady };
 }
 async function readIndex(home: string, ref: ChunkedDetailReference, check: () => void, root: string): Promise<DetailIndex> {
-    const bytes = await readArtifact(home,indexArtifact(ref),check,root);
-    const index = object(parseUniqueJson(new TextDecoder('utf-8',{fatal:true}).decode(bytes)));
-    if (!exact(index,['version','identity','sha256','bytes','chunks']) || index.version !== 2 ||
+    const bytes = await readArtifact(home, indexArtifact(ref), check, root);
+    const index = object(parseUniqueJson(new TextDecoder('utf-8', { fatal: true }).decode(bytes)));
+    if (!exact(index, ['version', 'identity', 'sha256', 'bytes', 'chunks']) || index.version !== 2 ||
         index.sha256 !== ref.sha256 || index.bytes !== ref.bytes || !Array.isArray(index.chunks) ||
-        index.chunks.length !== Math.ceil(ref.bytes/governedChunkBytes) ||
-        !exact(object(index.identity),['workId','epoch','phase','reviewReady'])) throw Error('Governed detail index unavailable');
+        index.chunks.length !== Math.ceil(ref.bytes / governedChunkBytes) ||
+        !exact(object(index.identity), ['workId', 'epoch', 'phase', 'reviewReady'])) throw Error('Governed detail index unavailable');
     identity(index.identity);
     let total = 0;
-    for (let i=0;i<index.chunks.length;i++) {
+    for (let i = 0; i < index.chunks.length; i++) {
         const chunk = object(index.chunks[i]);
-        const expected = Math.min(governedChunkBytes,ref.bytes-total);
-        if (!exact(chunk,['sha256','bytes']) || !isSha256(chunk.sha256) || chunk.bytes !== expected)
+        const expected = Math.min(governedChunkBytes, ref.bytes - total);
+        if (!exact(chunk, ['sha256', 'bytes']) || !isSha256(chunk.sha256) || chunk.bytes !== expected)
             throw Error('Governed detail chunk roster unavailable');
         total += chunk.bytes;
     }
@@ -128,23 +137,23 @@ export async function readGovernedDetail(home: string, value: unknown, validate:
 export async function readGovernedDetailWindow(home: string, value: unknown, cursor: number, validate: () => void = () => {}) {
     const ref = reference(value), check = validate;
     if (!Number.isSafeInteger(cursor) || cursor < 0 || cursor >= ref.bytes) throw Error('Governed detail fingerprint or UTF-8 cursor mismatch');
-    check();const root = await rootIdentity(home);check();
+    check(); const root = await rootIdentity(home); check();
     if (ref.kind === 'governed-work-detail/v1') {
-        const bytes = await readArtifact(home,singleArtifact(ref),check,root);
-        const full = object(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes))); check();
-        if (await rootIdentity(home) !== root) throw Error('Governed detail artifact root changed');check();
-        return {identity:identity(full),bytes,offset:cursor};
+        const bytes = await readArtifact(home, singleArtifact(ref), check, root);
+        const full = object(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))); check();
+        if (await rootIdentity(home) !== root) throw Error('Governed detail artifact root changed'); check();
+        return { identity: identity(full), bytes, offset: cursor };
     }
-    const index = await readIndex(home,ref,check,root), ordinal = Math.floor(cursor/governedChunkBytes);
-    const first = await readArtifact(home,chunkArtifact(index.chunks[ordinal]!),check,root);
-    const offset = cursor-ordinal*governedChunkBytes;
-    const bytes = offset + governedPageBytes >= first.length && ordinal+1 < index.chunks.length
-        ? Buffer.concat([first,await readArtifact(home,chunkArtifact(index.chunks[ordinal+1]!),check,root)]) : first;
-    if (await rootIdentity(home) !== root) throw Error('Governed detail artifact root changed');check();
-    return {identity:index.identity,bytes,offset};
+    const index = await readIndex(home, ref, check, root), ordinal = Math.floor(cursor / governedChunkBytes);
+    const first = await readArtifact(home, chunkArtifact(index.chunks[ordinal]!), check, root);
+    const offset = cursor - ordinal * governedChunkBytes;
+    const bytes = offset + governedPageBytes >= first.length && ordinal + 1 < index.chunks.length
+        ? Buffer.concat([first, await readArtifact(home, chunkArtifact(index.chunks[ordinal + 1]!), check, root)]) : first;
+    if (await rootIdentity(home) !== root) throw Error('Governed detail artifact root changed'); check();
+    return { identity: index.identity, bytes, offset };
 }
 
-function encodeDetailArchive(content: Buffer, subject: ObservationIdentity): {detailRef: GovernedDetailReference; artifacts: DetailArtifact[]} {
+function encodeDetailArchive(content: Buffer, subject: ObservationIdentity): { detailRef: GovernedDetailReference; artifacts: DetailArtifact[] } {
     const whole = { sha256: sha256(content), bytes: content.length };
     if (whole.bytes <= governedDetailBytes) {
         const detailRef: SingleDetailReference = { kind: 'governed-work-detail/v1', ...whole };
@@ -186,30 +195,32 @@ function trimObservationList(entries: unknown[], excessBytes: number): number {
 function compactObservation(full: Record<string, any>, subject: ObservationIdentity, detailRef: GovernedDetailReference) {
     const compact = {
         kind: 'governed-work-observation/v1', ...subject,
-        ...(full.recordedResult === undefined ? {} : {recordedResult: recordedResultSummary(full.recordedResult as ChangeResultView)}),
+        ...(full.recordedResult === undefined ? {} : { recordedResult: recordedResultSummary(full.recordedResult as ChangeResultView) }),
         ownerActivation: full.ownerActivation ?? null, state: full.state ?? null,
         baseVersion: full.baseVersion ?? null, candidateVersion: full.candidateVersion ?? null,
         planVersion: full.planVersion ?? null, verificationVersion: full.verificationVersion ?? null,
         selectedVersions: Object.fromEntries(['baseVersion', 'candidateVersion', 'planVersion', 'verificationVersion'].map(key => {
             const version = Array.isArray(full.versions) ? full.versions.find((entry: any) => entry.id === full[key]) : null;
-            return [key, version ? {id: version.id, hash: version.hash} : null];
+            return [key, version ? { id: version.id, hash: version.hash } : null];
         })),
         execution: full.execution ?? null, resolution: full.resolution ?? null,
         blocked: Array.isArray(full.blocked) ? [...full.blocked] : [], nextAction: full.nextAction ?? '',
-        omitted: {blocked: 0, nextAction: 0, checkIds: 0, reviewLaunchIds: 0},
-        selectedEvidence: {selectionIdsDigest: full.selectedEvidence?.selectionIdsDigest ?? null,
+        omitted: { blocked: 0, nextAction: 0, checkIds: 0, reviewLaunchIds: 0 },
+        selectedEvidence: {
+            selectionIdsDigest: full.selectedEvidence?.selectionIdsDigest ?? null,
             sourceImpactsDigest: full.selectedEvidence?.sourceImpactsDigest ?? null,
-            ...(full.selectedEvidence?.verificationStrategyDigest ? {verificationStrategyDigest: full.selectedEvidence.verificationStrategyDigest} : {}),
-            checkIds: [...(full.selectedEvidence?.checkIds ?? [])], reviewLaunchIds: [...(full.selectedEvidence?.reviewLaunchIds ?? [])]},
-        ...(full.assignmentHold ? {assignmentHold: full.assignmentHold} : {}),
+            ...(full.selectedEvidence?.verificationStrategyDigest ? { verificationStrategyDigest: full.selectedEvidence.verificationStrategyDigest } : {}),
+            checkIds: [...(full.selectedEvidence?.checkIds ?? [])], reviewLaunchIds: [...(full.selectedEvidence?.reviewLaunchIds ?? [])]
+        },
+        ...(full.assignmentHold ? { assignmentHold: full.assignmentHold } : {}),
         counts: Object.fromEntries(['versions', 'launches', 'checks', 'occurrences', 'dispositions'].map(key => [key, Array.isArray(full[key]) ? full[key].length : 0])),
         detailRef,
-        detailRead: {detail: detailRef.kind, fingerprint: detailRef.sha256, cursor: 0},
+        detailRead: { detail: detailRef.kind, fingerprint: detailRef.sha256, cursor: 0 },
         detailInstruction: 'Use recordedResult for the recorded outcome. If a specific necessary fact is missing, read exact detail with this resultId and detailRead. Leave unestablished facts open.',
     };
     const excessBytes = () => jsonByteLength(compact) - 8 * 1024;
     if (excessBytes() <= 0) return compact;
-    if (jsonByteLength(compact.nextAction) > 1024) {compact.nextAction = null; compact.omitted.nextAction = 1;}
+    if (jsonByteLength(compact.nextAction) > 1024) { compact.nextAction = null; compact.omitted.nextAction = 1; }
     const optionalEntries = [
         ['blocked', compact.blocked],
         ['checkIds', compact.selectedEvidence.checkIds],
@@ -220,7 +231,7 @@ function compactObservation(full: Record<string, any>, subject: ObservationIdent
         if (excess <= 0) return compact;
         compact.omitted[key] = trimObservationList(entries, excess);
     }
-    if (excessBytes() > 0) {compact.nextAction = null; compact.omitted.nextAction = 1;}
+    if (excessBytes() > 0) { compact.nextAction = null; compact.omitted.nextAction = 1; }
     if (excessBytes() > 0) throw Error('Compact governed identity envelope unavailable');
     return compact;
 }

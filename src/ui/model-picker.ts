@@ -37,25 +37,27 @@ export async function pickApplicationModel(host: UiChoiceHost & {
     const canScope = selectableRoute && scoped.length < ranked.length;
     let allProviders = false;
     const caption = t('model.catalogue', { title });
-    const current = t('model.route.current', {model: conversationModelReference(choice, host.externalModel) ?? t('value.unselected')});
+    const current = t('model.route.current', { model: conversationModelReference(choice, host.externalModel) ?? t('value.unselected') });
     while (true) {
         guard();
         const fullView = canScope && allProviders;
         const shown = canScope && !allProviders ? scoped : ranked;
         const models = shown.map(model => {
             const reference = model.provider + '/' + model.id;
-            const account = model.provider === 'claude-bridge' ? t('model.route.bridgeListedUnchecked') : directModelAccount(model.provider, accounts, t).status;
+            const account = model.provider === 'claude-bridge'
+                ? t('model.route.bridgeListedUnchecked')
+                : directModelAccount(model.provider, accounts, t).status;
             const mark = isRecommended(model) ? ' · ' + t('model.recommended') : '';
             return { value: 'model:' + reference, label: host.chooseItems ? reference + mark + ' · ' + account : reference };
         });
         models.splice(1, 0,
-            ...canScope && !allProviders ? [{value:'all',label:t('model.allProviders')}] : [],
-            ...host.show ? [{value:'diagnostic',label:diagnostic}] : []);
+            ...canScope && !allProviders ? [{ value: 'all', label: t('model.allProviders') }] : [],
+            ...host.show ? [{ value: 'diagnostic', label: diagnostic }] : []);
         const context = canScope ? t(fullView ? 'model.allProvidersHint' : 'model.configuredHint') :
             !selectableRoute && host.chooseItems ? t(preferred.size ? 'model.route.noListedModels' : 'model.route.noConnectedAccounts') : '';
         const heading = [caption, current, context].filter(Boolean).join('\n');
         const items = [
-            ...fullView ? [{value:'back',label:t('model.backToConfigured')}] : [],
+            ...fullView ? [{ value: 'back', label: t('model.backToConfigured') }] : [],
             ...models,
             { value: 'cancel', label: t('runtime.cancel') },
         ];

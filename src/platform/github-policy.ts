@@ -2,7 +2,10 @@ import { hostedOperationSignal, nativeJsonTransport, type NativeJsonTransport, t
 import { GitHubReadClient } from './github-read-client.js';
 import { fixedClassicTransport, type ClassicObservation } from './github-classic.js';
 import { createNativeCapabilityObserver, createNativeRepositoryWriterObserver, type CapabilityTarget, type CapabilityObservation } from './github-capability.js';
-import { normalizePolicyRule, normalizePolicySet, policyCanonical, policyHash, policyId, policyObject, policySetKey, policyText, type NativePolicyRule, type NativePolicySet } from './github-policy-schema.js';
+import {
+    normalizePolicyRule, normalizePolicySet, policyCanonical, policyHash, policyId, policyObject, policySetKey, policyText,
+    type NativePolicyRule, type NativePolicySet
+} from './github-policy-schema.js';
 export interface PolicyRequest {
     expectedUserId: number;
     target: CapabilityTarget;
@@ -81,7 +84,8 @@ function segment(value: string): string {
     return encodeURIComponent(value);
 }
 function branch(value: string): string {
-    if (!value || value.length > 1024 || /[\x00-\x20\x7f~^:?*\[\\]/.test(value) || value.startsWith('/') || value.endsWith('/') || value.includes('..') || value.includes('@{') || value.split('/').some(p => !p || p.startsWith('.') || p.endsWith('.') || p.endsWith('.lock')))
+    if (!value || value.length > 1024 || /[\x00-\x20\x7f~^:?*\[\\]/.test(value) || value.startsWith('/') || value.endsWith('/') ||
+        value.includes('..') || value.includes('@{') || value.split('/').some(p => !p || p.startsWith('.') || p.endsWith('.') || p.endsWith('.lock')))
         throw Error('Unsupported literal policy branch');
     return encodeURIComponent(value);
 }
@@ -90,8 +94,14 @@ function commit(value: string) {
         throw Error('Expected exact native commit identity');
 }
 export function policyReadLimits(input?: Partial<ReadLimits>): ReadLimits {
-    const result: ReadLimits = { requestTimeoutMs: 10000, responseBytes: 1024 * 1024, pages: 100, collectionBytes: 8 * 1024 * 1024, collectionItems: 10000, ...input };
-    const maxima: ReadLimits = { requestTimeoutMs: 120000, responseBytes: 16 * 1024 * 1024, pages: 1000, collectionBytes: 64 * 1024 * 1024, collectionItems: 100000 };
+    const result: ReadLimits = {
+        requestTimeoutMs: 10000, responseBytes: 1024 * 1024, pages: 100, collectionBytes: 8 * 1024 * 1024,
+        collectionItems: 10000, ...input
+    };
+    const maxima: ReadLimits = {
+        requestTimeoutMs: 120000, responseBytes: 16 * 1024 * 1024, pages: 1000, collectionBytes: 64 * 1024 * 1024,
+        collectionItems: 100000
+    };
     if (Object.keys(result).some(key => !Object.hasOwn(maxima, key)))
         throw Error('Unsupported policy read limit');
     for (const key of Object.keys(maxima) as (keyof ReadLimits)[])
@@ -129,7 +139,8 @@ export function createNativePublicMergePolicyObserver(start: NativeJsonTransport
     return new PolicyReader(start, policyReadLimits(limits), true, 'merge-pull-request');
 }
 class PolicyReader {
-    constructor(private readonly native: NativeJsonTransport, private readonly limits: ReadLimits, private readonly normalPublic = false, private readonly normalAction: 'existing-ref-forward' | 'merge-pull-request' = 'existing-ref-forward') { }
+    constructor(private readonly native: NativeJsonTransport, private readonly limits: ReadLimits, private readonly normalPublic = false,
+        private readonly normalAction: 'existing-ref-forward' | 'merge-pull-request' = 'existing-ref-forward') {}
     async observeTargetPolicy(input: PolicyRequest, callerSignal?: AbortSignal): Promise<HostedPolicyObservation> {
         const captured = structuredClone(input);
         segment(captured.target.owner);
@@ -159,8 +170,12 @@ class PolicyReader {
             requests++;
             const requestSignal = requestedSignal && requestedSignal !== signal ? AbortSignal.any([signal, requestedSignal]) : signal;
             const native = this.native(url, request, requestSignal);
-            return { handoff: native.handoff, response: native.response.then(response => {
-                    receipts.push({ route: url.pathname + url.search, method: request.method, status: response.status, bodyHash: response.bodyHash, bodyBytes: response.bodyBytes, requestId: response.requestId });
+            return {
+                handoff: native.handoff, response: native.response.then(response => {
+                    receipts.push({
+                        route: url.pathname + url.search, method: request.method, status: response.status, bodyHash: response.bodyHash,
+                        bodyBytes: response.bodyBytes, requestId: response.requestId
+                    });
                     bytes += response.bodyBytes;
                     items += arrayItems(response.data);
                     if (bytes > this.limits.collectionBytes || items > this.limits.collectionItems) {
@@ -170,15 +185,42 @@ class PolicyReader {
                     if (url.pathname === repoPath && response.status === 200)
                         latestRepo = response.data;
                     return response;
-                }) };
+                })
+            };
         };
         const read = (url: URL, requestedSignal?: AbortSignal) => bounded(url, { method: 'GET' }, requestedSignal).response;
         const client = new GitHubReadClient(origin, read, this.limits, fixedClassicTransport(origin, bounded));
         const cap = (this.normalPublic ? createNativeRepositoryWriterObserver : createNativeCapabilityObserver)(read, this.limits.requestTimeoutMs);
         const repoPath = `/repos/${segment(captured.target.owner)}/${segment(captured.target.repository)}`;
-        const capRequest = { expectedUserId: captured.expectedUserId, target: captured.target, action: this.normalPublic ? this.normalAction : 'create-comment' as const };
+        const capRequest = {
+            expectedUserId: captured.expectedUserId, target: captured.target,
+            action: this.normalPublic ? this.normalAction : 'create-comment' as const
+        };
         const noRoute = (condition: string): PolicyRoute => ({ visiblePolicyFit: 'unknown', state: 'unknown', conditions: [condition] });
-        const output = (ordinary: PolicyRoute, override: PolicyRoute, completeVisibleInputs: boolean, fingerprint: string | null, conditions: string[]): HostedPolicyObservation => ({ ...(this.normalPublic && completeVisibleInputs ? { normalVisibility: { profile: 'public-personal-owner-no-classic/v1' as const, fingerprintVersion: 'hosted-authority-fingerprint/v1' as const, state: 'matched' as const } } : {}), activation: 'disabled', profile: 'personal-nonfork-visible-branch-policy/v1', completeVisibleInputs, request: captured, capability, fingerprint, sets: before?.sets ?? [], applicableSetKeys: before?.applicable ?? [], classic: { visibility: 'not-established', matchedRuleIds: before?.classic.matchedRuleIds ?? [], completeVisibleConnections: before?.classic.completeVisibleConnections ?? false, ...(before?.classic.viewerCanAdminister === undefined ? {} : { viewerCanAdminister: before.classic.viewerCanAdminister }), ...(before?.classic.directRuleId === undefined ? {} : { directRuleId: before.classic.directRuleId }) }, ordinary, override, receipts, requests, bytes, items, conditions });
+        const output = (ordinary: PolicyRoute, override: PolicyRoute, completeVisibleInputs: boolean, fingerprint: string | null,
+            conditions: string[]): HostedPolicyObservation => ({
+                ...(this.normalPublic && completeVisibleInputs
+                    ? {
+                        normalVisibility: {
+                            profile: 'public-personal-owner-no-classic/v1' as const,
+                            fingerprintVersion: 'hosted-authority-fingerprint/v1' as const, state: 'matched' as const
+                        }
+                    }
+                    : {}),
+                activation: 'disabled', profile: 'personal-nonfork-visible-branch-policy/v1', completeVisibleInputs, request: captured,
+                capability, fingerprint, sets: before?.sets ?? [], applicableSetKeys: before?.applicable ?? [],
+                classic: {
+                    visibility: 'not-established', matchedRuleIds: before?.classic.matchedRuleIds ?? [],
+                    completeVisibleConnections: before?.classic.completeVisibleConnections ?? false,
+                    ...(before?.classic.viewerCanAdminister === undefined
+                        ? {}
+                        : { viewerCanAdminister: before.classic.viewerCanAdminister }),
+                    ...(before?.classic.directRuleId === undefined
+                        ? {}
+                        : { directRuleId: before.classic.directRuleId })
+                },
+                ordinary, override, receipts, requests, bytes, items, conditions
+            });
         const get = async (route: string) => {
             const result = await read(new URL(route, origin), signal);
             if (result.status !== 200)
@@ -188,13 +230,18 @@ class PolicyReader {
         const ref = async (name: string, expected: string) => {
             const r = policyObject(await get(repoPath + '/git/ref/heads/' + branch(name))), value = policyObject(r.object);
             const url = new URL(policyText(r.url));
-            if (r.ref !== 'refs/heads/' + name || value.type !== 'commit' || value.sha !== expected || url.origin !== origin || url.username || url.password || url.search || url.hash || decodeURIComponent(url.pathname) !== `${repoPath}/git/refs/heads/${name}`)
+            if (r.ref !== 'refs/heads/' + name || value.type !== 'commit' || value.sha !== expected || url.origin !== origin || url.username ||
+                url.password || url.search || url.hash || decodeURIComponent(url.pathname) !== `${repoPath}/git/refs/heads/${name}`)
                 throw Error('Policy target/head commit identity differs');
             return { id: policyText(r.node_id), commit: expected };
         };
         const collect = async (): Promise<Collection> => {
-            const base = await ref(captured.branch, captured.expectedBase), head = captured.referencedHead ? await ref(captured.referencedHead.branch, captured.referencedHead.expectedCommit) : null;
-            const list = await client.repositoryRulesets(captured.target.owner, captured.target.repository, signal), metadata = new Map<string, Record<string, unknown>>(), sets: NativePolicySet[] = [];
+            const base = await ref(captured.branch, captured.expectedBase), head = captured.referencedHead
+                ? await ref(captured.referencedHead.branch, captured.referencedHead.expectedCommit)
+                : null;
+            const list = await client.repositoryRulesets(captured.target.owner, captured.target.repository, signal),
+                metadata = new Map<string, Record<string, unknown>>(),
+                sets: NativePolicySet[] = [];
             for (const raw of list.items) {
                 const row = policyObject(raw), key = policyCanonical([row.source_type, row.source, policyId(row.id)]);
                 if (metadata.has(key))
@@ -222,9 +269,14 @@ class PolicyReader {
                 }
                 sets.push(detail);
             }
-            const effective = await client.branchRules(captured.target.owner, captured.target.repository, captured.branch, signal), joined = new Map<string, string[]>();
+            const effective = await client.branchRules(captured.target.owner, captured.target.repository, captured.branch, signal),
+                joined = new Map<string, string[]>();
             for (const raw of effective.items) {
-                const r = policyObject(raw), sourceType = policyText(r.ruleset_source_type), source = policyText(r.ruleset_source), id = policyId(r.ruleset_id), key = policyCanonical([sourceType, source, id]);
+                const r = policyObject(raw),
+                    sourceType = policyText(r.ruleset_source_type),
+                    source = policyText(r.ruleset_source),
+                    id = policyId(r.ruleset_id),
+                    key = policyCanonical([sourceType, source, id]);
                 const set = sets.find(value => policySetKey(value) === key);
                 if (!set || set.enforcement !== 'active' || (set.target !== 'branch' && set.target !== 'push'))
                     throw Error('Effective rule has no matching active full source set');
@@ -248,7 +300,8 @@ class PolicyReader {
                 if (set.target === 'push' || rows)
                     applicable.push(key);
             }
-            const classic = await client.classicTargetProtection(captured.target.owner, captured.target.repository, captured.branch, captured.target.repositoryNodeId, signal);
+            const classic = await client.classicTargetProtection(captured.target.owner, captured.target.repository, captured.branch,
+                captured.target.repositoryNodeId, signal);
             if (this.normalPublic && (classic.viewerCanAdminister !== true || classic.directRuleId !== null || classic.matchedRuleIds.length))
                 throw Error('Normal landing requires actual GraphQL admin and complete direct-null/no-classic agreement');
             if (this.normalPublic && sets.some(set => set.sourceType !== 'Repository'))
@@ -256,14 +309,17 @@ class PolicyReader {
             if (classic.target.oid !== captured.expectedBase)
                 throw Error('Classic comparison target differs from expected B');
             const rest = await client.branchProtection(captured.target.owner, captured.target.repository, captured.branch, signal);
-            if (![200, 404].includes(rest.status) || (rest.status === 200 && !classic.matchedRuleIds.length) || (rest.status === 404 && classic.matchedRuleIds.length))
+            if (![200, 404].includes(rest.status) || (rest.status === 200 && !classic.matchedRuleIds.length) ||
+                (rest.status === 404 && classic.matchedRuleIds.length))
                 throw Error('Classic REST/visible matching observations unavailable or inconsistent');
             return { base, head, sets: sets.sort((a, b) => policySetKey(a).localeCompare(policySetKey(b))), applicable: applicable.sort(), classic };
         };
         try {
             capability = await cap.observePublicationCapability(capRequest, signal);
             if (capability.state !== 'matched')
-                return output(noRoute('Actual native User/account/granted-scope operands unavailable'), noRoute('Actual native User/account/granted-scope operands unavailable'), false, null, [...capability.conditions, ...(budgetFailure ? [budgetFailure] : [])]);
+                return output(noRoute('Actual native User/account/granted-scope operands unavailable'),
+                    noRoute('Actual native User/account/granted-scope operands unavailable'), false, null,
+                    [...capability.conditions, ...(budgetFailure ? [budgetFailure] : [])]);
             if (policyObject(latestRepo).fork !== false)
                 throw Error('Initial landing profile requires explicit native nonfork repository; fork inheritance coverage unavailable');
             if (this.normalPublic && (captured.target.visibility !== 'public' || policyObject(latestRepo).private !== false))
@@ -305,7 +361,8 @@ class PolicyReader {
                     } else {
                         const branchResponse = await client.branch(owner, repository, captured.branch, signal);
                         const nativeBranch = policyObject(branchResponse.data);
-                        if (branchResponse.status !== 200 || nativeBranch.name !== captured.branch || policyObject(nativeBranch.commit).sha !== captured.expectedBase ||
+                        if (branchResponse.status !== 200 || nativeBranch.name !== captured.branch ||
+                            policyObject(nativeBranch.commit).sha !== captured.expectedBase ||
                             nativeBranch.protected !== false || effective.size)
                             throw Error('Shared branch publication requires the exact unprotected ref with no active branch rules');
                     }
@@ -316,15 +373,20 @@ class PolicyReader {
                 assertMergeMethod();
                 const first = await collectShared();
                 const afterCap = await cap.observePublicationCapability(capRequest, signal);
-                if (afterCap.state !== 'matched' || afterCap.profile !== capability.profile || afterCap.credentialInstanceId !== capability.credentialInstanceId ||
+                if (afterCap.state !== 'matched' || afterCap.profile !== capability.profile ||
+                    afterCap.credentialInstanceId !== capability.credentialInstanceId ||
                     policyCanonical(afterCap.grantedScopes) !== policyCanonical(capability.grantedScopes))
                     throw Error('Shared repository account or grants changed during observation');
                 assertMergeMethod();
                 if (policyCanonical(first) !== policyCanonical(await collectShared()))
                     throw Error('Observed shared repository ref or rules changed');
-                const fingerprint = policyHash({ profile: 'public-repository-writer/v1', request: captured, grantedScopes: capability.grantedScopes, policy: first });
+                const fingerprint = policyHash({
+                    profile: 'public-repository-writer/v1', request: captured, grantedScopes: capability.grantedScopes,
+                    policy: first
+                });
                 return {
-                    ...output({ visiblePolicyFit: 'matched', state: 'unknown', conditions: [] }, noRoute('Shared repository evidence grants no override'), true, fingerprint,
+                    ...output({ visiblePolicyFit: 'matched', state: 'unknown', conditions: [] },
+                        noRoute('Shared repository evidence grants no override'), true, fingerprint,
                         ['Observed shared repository write access and effective rules for the exact ref']),
                     profile: 'public-repository-writer/v1',
                     normalVisibility: { profile: 'public-repository-writer/v1', fingerprintVersion: 'hosted-authority-fingerprint/v1', state: 'matched' },
@@ -333,10 +395,19 @@ class PolicyReader {
             }
             before = await collect();
             const afterCap = await cap.observePublicationCapability(capRequest, signal);
-            if (afterCap.state !== 'matched' || afterCap.profile !== capability.profile || afterCap.credentialInstanceId !== capability.credentialInstanceId || policyCanonical(afterCap.grantedScopes) !== policyCanonical(capability.grantedScopes) || policyObject(latestRepo).fork !== false)
+            if (afterCap.state !== 'matched' || afterCap.profile !== capability.profile ||
+                afterCap.credentialInstanceId !== capability.credentialInstanceId ||
+                policyCanonical(afterCap.grantedScopes) !== policyCanonical(capability.grantedScopes) || policyObject(latestRepo).fork !== false)
                 throw Error('Native User/grants/visibility/fork state changed during policy observation');
             const after = await collect();
-            const signature = (c: Collection) => ({ base: c.base, head: c.head, sets: c.sets, applicable: c.applicable, classic: { rules: c.classic.rules, target: c.classic.target, ...(this.normalPublic ? { admin: c.classic.viewerCanAdminister, direct: c.classic.directRuleId } : {}) } });
+            const signature = (c: Collection) => ({
+                base: c.base, head: c.head, sets: c.sets, applicable: c.applicable,
+                classic: {
+                    rules: c.classic.rules, target: c.classic.target, ...(this.normalPublic
+                        ? { admin: c.classic.viewerCanAdminister, direct: c.classic.directRuleId }
+                        : {})
+                }
+            });
             if (policyCanonical(signature(before)) !== policyCanonical(signature(after)))
                 throw Error('Observed policy/identity/base/head drift requires a fresh bounded observation');
             const applicable = before.sets.filter(set => before!.applicable.includes(policySetKey(set)));
@@ -364,12 +435,32 @@ class PolicyReader {
                     }
                 }
                 const visiblePolicyFit = blockers.length ? 'blocked' : unknowns.length ? 'unknown' : 'matched';
-                return { visiblePolicyFit, state: blockers.length ? 'blocked' : 'unknown', conditions: [...blockers, ...unknowns, this.normalPublic ? 'Bounded native public-owner policy observation is separate from current Controller standing and actual server decision' : 'Classic visibility/absence profile and real native action acceptance remain unestablished; activation disabled', ...(override ? ['Explicit owner override delegation/current intrinsic procedure remain core obligations'] : ['Forward-only B ancestry/expected-old lease and current intrinsic procedure remain core obligations'])] };
+                return {
+                    visiblePolicyFit, state: blockers.length ? 'blocked' : 'unknown', conditions: [...blockers, ...unknowns, this.normalPublic
+                        ? 'Bounded native public-owner policy observation is separate from current Controller standing and actual server decision'
+                        : 'Classic visibility/absence profile and real native action acceptance remain unestablished; activation disabled',
+                    ...(override
+                        ? ['Explicit owner override delegation/current intrinsic procedure remain core obligations']
+                        : ['Forward-only B ancestry/expected-old lease and current intrinsic procedure remain core obligations'])]
+                };
             };
-            return output(route(false), route(true), true, policyHash({ ...(this.normalPublic ? { version: 'hosted-authority-fingerprint/v1', profile: 'public-personal-owner-no-classic/v1' } : {}), request: captured, nativeUser: capability.observedUserId, grantedScopes: capability.grantedScopes, policy: signature(before) }), [this.normalPublic ? 'Bounded public-owner native visibility profile is not universal visibility, permanent token authority or an effect permit' : 'Complete visible bounded inputs are not full visibility, token Contents-write or an effect permit', 'Best-current native observation only: expected-old B does not lease external policy/permissions or a separate PR head', 'No server policy CAS, native PR closure, self-account platform approval, or production activation is claimed']);
+            return output(route(false), route(true), true, policyHash({
+                ...(this.normalPublic
+                    ? { version: 'hosted-authority-fingerprint/v1', profile: 'public-personal-owner-no-classic/v1' }
+                    : {}),
+                request: captured, nativeUser: capability.observedUserId, grantedScopes: capability.grantedScopes, policy: signature(before)
+            }),
+                [this.normalPublic
+                    ? 'Bounded public-owner native visibility profile is not universal visibility, permanent token authority or an effect permit'
+                    : 'Complete visible bounded inputs are not full visibility, token Contents-write or an effect permit',
+                    'Best-current native observation only: expected-old B does not lease external policy/permissions or a separate PR head',
+                    'No server policy CAS, native PR closure, self-account platform approval, or production activation is claimed']);
         }
         catch (error) {
-            return output(noRoute('Required complete native policy input unavailable'), noRoute('Required complete native policy input unavailable'), false, null, [budgetFailure ?? (error instanceof Error ? error.message : 'Native policy observation unavailable')]);
+            return output(noRoute('Required complete native policy input unavailable'), noRoute('Required complete native policy input unavailable'),
+                false, null, [budgetFailure ?? (error instanceof Error
+                    ? error.message
+                    : 'Native policy observation unavailable')]);
         }
     }
 }

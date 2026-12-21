@@ -4,11 +4,13 @@ import { isRecord } from '../shared/values.js';
 export async function inspectGitHubRepository(client: GitHubReadClient, owner: string, name: string, branch?: string, signal?: AbortSignal) {
     const user = await client.authenticatedUser(signal);
     const repo = await client.repository(owner, name, signal);
-    if (user.status !== 200 || !isRecord(user.data) || !Number.isSafeInteger(user.data.id) || Number(user.data.id) < 1 || typeof user.data.login !== 'string' || user.data.type !== 'User') {
+    if (user.status !== 200 || !isRecord(user.data) || !Number.isSafeInteger(user.data.id) || Number(user.data.id) < 1 ||
+        typeof user.data.login !== 'string' || user.data.type !== 'User') {
         throw Error('Supported authenticated GitHub User identity unavailable');
     }
     if (repo.status !== 200 || !isRecord(repo.data) || !Number.isSafeInteger(repo.data.id) || Number(repo.data.id) < 1 ||
-        typeof repo.data.full_name !== 'string' || repo.data.full_name.toLowerCase() !== `${owner}/${name}`.toLowerCase() || typeof repo.data.default_branch !== 'string') {
+        typeof repo.data.full_name !== 'string' || repo.data.full_name.toLowerCase() !== `${owner}/${name}`.toLowerCase() ||
+        typeof repo.data.default_branch !== 'string') {
         throw Error('Canonical GitHub repository identity unavailable');
     }
     const selected = branch ?? repo.data.default_branch;

@@ -47,7 +47,9 @@ export function captureWaitDirection(store: Store, actor: NativeIdentity, revisi
             throw Error('WAIT needs exact same-run consumed owner input');
         seen.add(binding.inputId);
         const captured = object(input.data).context;
-        if (captured ? jsonSha256(captured) !== jsonSha256(origin.context) || jsonSha256(captured) !== jsonSha256(route.context) : source.raw !== input.text || origin.context || route.context)
+        if (captured
+            ? jsonSha256(captured) !== jsonSha256(origin.context) || jsonSha256(captured) !== jsonSha256(route.context)
+            : source.raw !== input.text || origin.context || route.context)
             throw Error('WAIT consumed input source correspondence changed');
         const evidence = [direction, input, source, route];
         bytes += jsonByteLength(evidence);

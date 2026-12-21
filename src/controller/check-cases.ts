@@ -35,7 +35,7 @@ export function baselineAssertionsMatch(check: Pick<CheckSpec, 'assertions' | 'b
 }
 
 export const caseDescriptor = buildCaseDescriptor;
-type OutputContractProblem = {kind: 'assertion-roster-size' | 'assertion-missing' | 'assertion-unexpected' | 'case-roster-size' | 'case-missing' | 'case-unexpected' | 'case-input-digest'; id?: string};
+type OutputContractProblem = { kind: 'assertion-roster-size' | 'assertion-missing' | 'assertion-unexpected' | 'case-roster-size' | 'case-missing' | 'case-unexpected' | 'case-input-digest'; id?: string };
 export type CheckOutputProblemCounts = Partial<Record<OutputContractProblem['kind'], number>>;
 function caseBindings(descriptor: ReturnType<typeof caseDescriptor>, output: CheckOutput | null) {
     const actual = output?.cases ?? [], expected = descriptor.cases;
@@ -126,7 +126,10 @@ export function changedCaseIds(before: CheckSpec, after: CheckSpec): string[] {
         return next.map(c => c.id); // Explicit legacy coverage adoption, never receipt promotion.
     if (old.length !== next.length)
         throw new Error('Case amendment preserves ordered roster');
-    const stable = (c: NonNullable<CheckSpec['cases']>[number]) => ({ id: c.id, kind: c.kind, guaranteeIds: c.guaranteeIds, consumerPaths: c.consumerPaths, fixturePaths: c.input.fixturePaths });
+    const stable = (c: NonNullable<CheckSpec['cases']>[number]) => ({
+        id: c.id, kind: c.kind, guaranteeIds: c.guaranteeIds,
+        consumerPaths: c.consumerPaths, fixturePaths: c.input.fixturePaths
+    });
     return old.flatMap((c, i) => {
         const n = next[i]!;
         if (hash(stable(c)) !== hash(stable(n)))

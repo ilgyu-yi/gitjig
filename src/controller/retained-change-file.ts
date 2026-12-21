@@ -11,7 +11,7 @@ const fileBytes = 64 * 1024;
 const fileLines = 1024;
 type CapturedFile = Manifest['files'][number];
 export type RetainedChangeFileSide = { kind: 'absent' | 'directory' } | { kind: 'link'; target: string } |
-    { kind: 'file'; mode: number; bytes: number };
+{ kind: 'file'; mode: number; bytes: number };
 export interface RetainedChangeFileRequest {
     workId: string;
     baseVersion: string;
@@ -104,9 +104,9 @@ export async function readRetainedChangeFile(store: Store, home: string, input: 
         return { base: version(input.baseVersion, 'base'), candidate: version(input.candidateVersion, 'candidate') };
     };
     const original = selected(), relative = input.path;
-    const {before, after, difference} = verifiedResultDelta(
-        {hash:original.base.hash,data:JSON.parse(original.base.data)},
-        {hash:original.candidate.hash,data:JSON.parse(original.candidate.data)},
+    const { before, after, difference } = verifiedResultDelta(
+        { hash: original.base.hash, data: JSON.parse(original.base.data) },
+        { hash: original.candidate.hash, data: JSON.parse(original.candidate.data) },
     );
     const fileChange = difference.files.find(entry => entry.path === relative);
     if (!fileChange && !difference.dependencyLinks?.some(entry => entry.path === relative) &&

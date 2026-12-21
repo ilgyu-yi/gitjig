@@ -8,12 +8,15 @@ import { translator, type UiLocale } from './i18n.js';
 type GitObservation = Awaited<ReturnType<typeof inspectLocalGit>>;
 function changes(rows: GitObservation['changes'], locale: UiLocale = 'en'): string {
     const t = translator(locale);
-    const changeName = (status: string) => ({ M: t('localGit.modified'), A: t('localGit.added'), D: t('localGit.deleted'), R: t('localGit.renamed'), C: t('localGit.copied'), T: t('localGit.typeChanged'), U: t('localGit.unmerged') })[status] ?? status;
+    const changeName = (status: string) => ({
+        M: t('localGit.modified'), A: t('localGit.added'), D: t('localGit.deleted'), R: t('localGit.renamed'),
+        C: t('localGit.copied'), T: t('localGit.typeChanged'), U: t('localGit.unmerged')
+    })[status] ?? status;
     if (!rows.length) return t('localGit.noChanges');
     return summarizeRows(rows.map(row => {
         const states = row.kind === 'untracked' ? [t('localGit.untracked')] : row.kind === 'unmerged' ? [t('localGit.conflict')] : [
-            ...(row.index !== '.' ? [t('localGit.staged', {change: changeName(row.index)})] : []),
-            ...(row.worktree !== '.' ? [t('localGit.unstaged', {change: changeName(row.worktree)})] : []),
+            ...(row.index !== '.' ? [t('localGit.staged', { change: changeName(row.index) })] : []),
+            ...(row.worktree !== '.' ? [t('localGit.unstaged', { change: changeName(row.worktree) })] : []),
         ];
         return `${states.join(' · ')}: ${quoteIdentity(row.path)}${row.originalPath === undefined ? '' : ' ← ' + quoteIdentity(row.originalPath)}`;
     }));
@@ -24,16 +27,19 @@ export function localGitSummary(value: GitObservation, locale: UiLocale = 'en'):
     const branch = value.branch === '(detached)' ? t('localGit.detached') : quoteIdentity(value.branch);
     return appendObservation([
         t('localGit.title'),
-        t('localGit.project', {project: quoteIdentity(value.projectId)}),
-        t('localGit.branch', {branch}) + (value.head === '(initial)' ? t('localGit.initial') : ''),
-        t('localGit.upstream', {upstream: value.upstream === null ? t('localGit.none') : quoteIdentity(value.upstream) + t('localGit.localOnly')}),
+        t('localGit.project', { project: quoteIdentity(value.projectId) }),
+        t('localGit.branch', { branch }) + (value.head === '(initial)' ? t('localGit.initial') : ''),
+        t('localGit.upstream', { upstream: value.upstream === null ? t('localGit.none') : quoteIdentity(value.upstream) + t('localGit.localOnly') }),
         '', changes(value.changes, locale), '',
         t(value.changes.length ? 'localGit.nextChanges' : 'localGit.nextClean'),
         t('localGit.scope'),
         '', t('localGit.recent'),
-        value.commits.length ? summarizeRows(value.commits.map(commit => `${commit.commit} · ${quoteIdentity(commit.subject, 1024)} · ${quoteIdentity(commit.author, 512)}`), 4000) : t('localGit.noCommits'),
-        '', t('localGit.source', {source: quoteIdentity(value.sourceRoot)}),
-        t('localGit.observed', {at: value.observedAt}),
+        value.commits.length
+            ? summarizeRows(value.commits.map(commit => `${commit.commit} · ${quoteIdentity(commit.subject, 1024)} · ${quoteIdentity(commit.author, 512)}`),
+                4000)
+            : t('localGit.noCommits'),
+        '', t('localGit.source', { source: quoteIdentity(value.sourceRoot) }),
+        t('localGit.observed', { at: value.observedAt }),
     ].join('\n'), value);
 }
 
@@ -43,7 +49,9 @@ export function localConventionsSummary(value: ReturnType<ApplicationLocalConven
         rules ? 'Local conventions are saved · revision ' + value.revision : 'Local conventions are not configured (NOT_CONFIGURED).',
         'Project: ' + quoteIdentity(value.projectId), '',
         ...(rules ? [
-            'Protected branch names: ' + (rules.protectedBranches.length ? summarizeRows(rules.protectedBranches.map(name => quoteIdentity(name)), 4000) : 'none'),
+            'Protected branch names: ' + (rules.protectedBranches.length
+                ? summarizeRows(rules.protectedBranches.map(name => quoteIdentity(name)), 4000)
+                : 'none'),
             'Allowed branch prefixes: ' + (rules.branchPrefixes.length ? summarizeRows(rules.branchPrefixes.map(name => quoteIdentity(name)), 4000) : 'any'),
             'Allowed commit types: ' + (rules.commitTypes.length ? summarizeRows(rules.commitTypes.map(name => quoteIdentity(name)), 4000) : 'any'),
             'Maximum subject length: ' + rules.subjectMaxLength + ' characters',
@@ -61,9 +69,14 @@ const ruleNames: Record<string, string> = {
 };
 export function localPreparationSummary(value: Awaited<ReturnType<typeof prepareLocalChange>>): string {
     return appendObservation([
-        value.status === 'PASS' ? 'Preparation passed (PASS) · configured rules only.' : value.status === 'FAIL' ? 'Preparation needs changes (FAIL).' : 'Preparation is unavailable (UNAVAILABLE).',
+        value.status === 'PASS'
+            ? 'Preparation passed (PASS) · configured rules only.'
+            : value.status === 'FAIL' ? 'Preparation needs changes (FAIL).' : 'Preparation is unavailable (UNAVAILABLE).',
         'Project: ' + quoteIdentity(value.policy.projectId) + ' · conventions revision ' + value.policy.revision, '',
-        ...value.checks.map(check => `${check.status === 'PASS' ? 'Passed' : check.status === 'FAIL' ? 'Failed' : 'Unavailable'} · ${ruleNames[check.rule] ?? check.rule}${check.status === 'PASS' ? '' : ': ' + check.reason}`), '',
+        ...value.checks.map(check => `${check.status === 'PASS'
+            ? 'Passed'
+            : check.status === 'FAIL' ? 'Failed' : 'Unavailable'} · ${ruleNames[check.rule] ?? check.rule}${check.status === 'PASS' ? '' : ': ' + check.reason}`),
+        '',
         'Next: ' + value.nextAction,
         ...('observation' in value && value.observation ? ['', 'Branch: ' + quoteIdentity(value.observation.branch), changes(value.observation.changes)] : []),
         'No check, hook or commit ran. This is not test evidence, review or commit approval. Your private message body is not displayed.',

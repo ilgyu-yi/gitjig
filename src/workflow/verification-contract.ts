@@ -28,17 +28,24 @@ export function buildCaseDescriptor(check: CheckSpec, target: {
         located.set(path, file);
         return { path, sha256: file.sha256, executable: file.effectiveMode & 0o111 };
     });
-    return { version: 1, runId, candidateDigest: target.hash, boundVersions, checkBinding, cases: (check.cases ?? []).map(declaration => {
-        const operands = { declaration, consumerFiles: files(declaration.consumerPaths), fixtureFiles: files(declaration.input.fixturePaths) };
-        return { ...operands, id: declaration.id, inputDigest: jsonSha256({ version: 1, runId, candidateDigest: target.hash, boundVersions, checkBinding, operands }) };
-    }) };
+    return {
+        version: 1, runId, candidateDigest: target.hash, boundVersions, checkBinding, cases: (check.cases ?? []).map(declaration => {
+            const operands = { declaration, consumerFiles: files(declaration.consumerPaths), fixtureFiles: files(declaration.input.fixturePaths) };
+            return {
+                ...operands, id: declaration.id,
+                inputDigest: jsonSha256({ version: 1, runId, candidateDigest: target.hash, boundVersions, checkBinding, operands })
+            };
+        })
+    };
 }
 export function buildAssertionRoster(check: CheckSpec, descriptor: ReturnType<typeof buildCaseDescriptor>) {
     const { runId, candidateDigest, boundVersions, checkBinding } = descriptor;
     if (jsonSha256(check) !== checkBinding)
         throw Error('Assertion roster does not match the check binding');
-    return { version: 1, runId, candidateDigest, boundVersions: structuredClone(boundVersions), checkBinding,
-        caseDescriptorHash: jsonSha256(descriptor), assertionIds: [...check.assertions] };
+    return {
+        version: 1, runId, candidateDigest, boundVersions: structuredClone(boundVersions), checkBinding,
+        caseDescriptorHash: jsonSha256(descriptor), assertionIds: [...check.assertions]
+    };
 }
 export const verificationCommandContract = Object.freeze({
     descriptorPath: '/input/verification-cases.json',

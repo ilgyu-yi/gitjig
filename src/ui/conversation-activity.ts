@@ -24,9 +24,11 @@ export function shellOutcome(result: unknown): {
         !['delivered', 'interrupted', 'cancelled', 'waiting', 'unavailable'].includes(result.status))
         return { message: 'Shell outcome unavailable · inspect error details', completed: false };
     const clean = hasCleanCleanup(result.cleanup);
-    return { completed: result.status === 'delivered' && clean,
+    return {
+        completed: result.status === 'delivered' && clean,
         message: !clean ? `Shell command needs attention · cleanup: ${result.cleanup}` : result.status === 'delivered' ?
-            'Shell command finished · inspect its output' : `Shell command ${result.status} · draft kept` };
+            'Shell command finished · inspect its output' : `Shell command ${result.status} · draft kept`
+    };
 }
 export type RequestPreparationStatus = 'activity.preparing' | 'activity.queued' | 'activity.finishing' |
     `input.stage.${'source' | 'model' | 'context' | 'received' | 'routing'}`;
@@ -175,7 +177,9 @@ export class ConversationActivity extends Text {
             this.preparation = undefined;
         }
     }
-    private get active(): boolean { return this.state !== 'UNKNOWN' && (!!this.options.preparing || !!this.options.operation || ['QUEUED', 'RUNNING', 'SETTLING'].includes(this.state)); }
+    private get active(): boolean {
+        return this.state !== 'UNKNOWN' && (!!this.options.preparing || !!this.options.operation || ['QUEUED', 'RUNNING', 'SETTLING'].includes(this.state));
+    }
     observe(event: AgentSessionEvent): boolean {
         const { phase, toolName, retry } = this;
         if (event.type === 'turn_start') {
@@ -300,15 +304,20 @@ export class ConversationActivity extends Text {
         const idleEntry = this.state === 'IDLE' && !busy && !this.options.cancelling && !this.options.cancellingSend &&
             !this.options.inputNeeded && !this.options.error && !this.options.pending;
         const entryHint = idleEntry && this.options.context && this.options.entryAction === 'message' && this.ownsComposer
-            ? this.options.setupNeeded ? this.options.setupHandoff ? uiText(this.locale, 'activity.setupShort', {submit: submitKeyLabel()}) : undefined
-                : uiText(this.locale, 'activity.ready', {submit: submitKeyLabel()}) : undefined;
+            ? this.options.setupNeeded ? this.options.setupHandoff ? uiText(this.locale, 'activity.setupShort', { submit: submitKeyLabel() }) : undefined
+                : uiText(this.locale, 'activity.ready', { submit: submitKeyLabel() }) : undefined;
         const outcome = this.options.outcome;
         const wrapAction = idleEntry && !this.options.context && this.ownsComposer &&
             (this.options.setupNeeded ? this.options.setupHandoff : !outcome ||
                 outcome.status === 'delivered' && hasCleanCleanup(outcome.cleanup) && this.options.entryAction === 'message');
-        const primary = chrome(busy ? 'active' : this.state === 'UNKNOWN' || this.state === 'WAITING' && (this.options.waitAttention || this.options.inputNeeded || this.options.error) ? 'attention' : 'secondary', text);
+        const primary = chrome(busy
+            ? 'active'
+            : this.state === 'UNKNOWN' || this.state === 'WAITING' && (this.options.waitAttention || this.options.inputNeeded || this.options.error)
+                ? 'attention'
+                : 'secondary',
+            text);
         this.setText([wrapAction ? primary : truncateToWidth(primary, width, '…'),
-            ...(entryHint ? [chrome('secondary', entryHint)] : [])].join('\n'));
+        ...(entryHint ? [chrome('secondary', entryHint)] : [])].join('\n'));
         return super.render(width);
     }
     private stop(): void {

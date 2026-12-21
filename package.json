@@ -12,7 +12,8 @@
   },
   "scripts": {
     "build": "node tools/build.mjs",
-    "check": "tsc -p tsconfig.json --noEmit",
+    "check": "tsc -p tsconfig.json --noEmit && node tools/format.mjs --check",
+    "format": "node tools/format.mjs",
     "doctor": "node dist/cli/main.js doctor",
     "test:pi": "npm run build && node --test --test-concurrency=1 tests/pi/session.test.mjs tests/pi/request-boundary.test.mjs tests/pi/coordination-mcp-schema.test.mjs tests/pi/coordination-integer-guards.test.mjs tests/pi/conversation-result-pages.test.mjs tests/pi/conversation-result-sdk.test.mjs tests/pi/provider-schema.test.mjs tests/pi/bridge-selected-executable.test.mjs tests/pi/bridge-tool-admission.test.mjs tests/pi/bridge-permission-coherence.test.mjs tests/pi/bridge-thinking.test.mjs tests/pi/bridge-builtin-policy.test.mjs tests/pi/bridge-native-preflight.test.mjs tests/pi/bridge-owned-context.test.mjs tests/pi/claude-catalogue.test.mjs tests/pi/claude-output-policy.test.mjs tests/pi/claude-diagnostics.test.mjs tests/pi/claude-context.test.mjs tests/pi/claude-mcp-transport.test.mjs tests/pi/bridge-language-tail.test.mjs tests/pi/native-oauth.test.mjs tests/pi/owned-runtime.test.mjs tests/pi/owned-runtime-bridge.test.mjs tests/pi/provider-codecs.test.mjs tests/pi/builtin-provider-profiles.test.mjs tests/pi/owned-runtime-auxiliary.test.mjs tests/pi/native-owner-current-sdk.test.mjs tests/pi/native-owner-current-death.test.mjs tests/pi/native-owner-retention.test.mjs",
     "test:providers": "npm run build && node --test --test-concurrency=1 tests/app/sol-routing.test.mjs tests/pi/owned-runtime.test.mjs tests/pi/native-oauth.test.mjs tests/pi/builtin-provider-profiles.test.mjs tests/pi/owned-runtime-bridge.test.mjs tests/pi/owned-runtime-auxiliary.test.mjs tests/controller/builtin-provider-ordinary.test.mjs",

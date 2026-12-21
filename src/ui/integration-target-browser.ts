@@ -32,17 +32,20 @@ export async function browseIntegrationTargets(host: Host, c: Controller, projec
         if (projectId === null) throw Error('Result delivery requires its original project');
         const original = host;
         const guard = () => { original.guard(); result.assertCurrent(); };
-        host = { ...original, guard,
+        host = {
+            ...original, guard,
             register: (request, fresh) => {
                 guard();
                 if (request.projectId !== projectId) throw Error('Result delivery must keep its original project');
                 return original.register(request, fresh);
             },
-            ...(original.registerHosted ? { registerHosted: (request, fresh) => {
-                guard();
-                if (request.projectId !== projectId) throw Error('Result delivery must keep its original project');
-                return original.registerHosted!(request, fresh);
-            } } : {}),
+            ...(original.registerHosted ? {
+                registerHosted: (request, fresh) => {
+                    guard();
+                    if (request.projectId !== projectId) throw Error('Result delivery must keep its original project');
+                    return original.registerHosted!(request, fresh);
+                }
+            } : {}),
             ...(original.first ? { first: { ...original.first, guard: () => { guard(); original.first!.guard(); } } } : {}),
         };
     }
@@ -51,7 +54,10 @@ export async function browseIntegrationTargets(host: Host, c: Controller, projec
     const t = translator(locale);
     const newer: (string | undefined)[] = [];
     const register = async () => {
-        const staged: RegisterLocalTarget = { projectId: projectId ?? '', path: '', ref: 'refs/heads/main', basisCommit: '', publicationInventory: [], authorizedDeltaPaths: [] };
+        const staged: RegisterLocalTarget = {
+            projectId: projectId ?? '', path: '', ref: 'refs/heads/main', basisCommit: '',
+            publicationInventory: [], authorizedDeltaPaths: []
+        };
         const fields = [
             ['path', 'integration.localPath', 'integration.localPathInput'],
             ['ref', 'integration.localRef', 'integration.localRefInput'],
@@ -62,7 +68,9 @@ export async function browseIntegrationTargets(host: Host, c: Controller, projec
         while (true) {
             host.guard();
             const selected = await chooseUiItem(host, result ? t('integration.localFixed', { project: projectId! }) : t('integration.localStaged'), [
-                ...result ? [] : [{ value: 'project', label: t('integration.localProject', { value: staged.projectId || t('integration.localChooseProject') }) }],
+                ...result
+                    ? []
+                    : [{ value: 'project', label: t('integration.localProject', { value: staged.projectId || t('integration.localChooseProject') }) }],
                 ...fields.map(([value, label]) => {
                     const entry = staged[value];
                     return { value, label: t(label, { value: typeof entry === 'string' ? entry || t('integration.localRequired') : entry.length }) };
@@ -161,7 +169,9 @@ export async function browseIntegrationTargets(host: Host, c: Controller, projec
                 value: 'target:' + row.targetId,
                 label: row.state === 'RETAINED'
                     ? `${result ? receiverIdentity(row) : row.family + ' · ' + row.projectId} · ${JSON.stringify(row.ref)} · ${row.targetId}`
-                    : result ? t('integration.receiverListUnavailable', { id: quoteIdentity(row.targetId) }) : `Unavailable integration target · ${row.targetId}`,
+                    : result
+                        ? t('integration.receiverListUnavailable', { id: quoteIdentity(row.targetId) })
+                        : `Unavailable integration target · ${row.targetId}`,
             })),
             { value: 'local', label: result ? t('integration.receiverRegisterLocal') : 'Register local bare receiver' },
             ...host.registerHosted ? [{ value: 'hosted', label: result ? t('integration.receiverRegisterHosted') : 'Register GitHub branch receiver' }] : [],
@@ -217,15 +227,16 @@ export async function browseIntegrationTargets(host: Host, c: Controller, projec
             ? current.state === 'RETAINED'
                 ? uiText(locale, 'integration.receiverActions', { receiver: receiverIdentity(current), ref: quoteIdentity(current.ref), id: current.targetId })
                 : uiText(locale, 'integration.receiverUnavailable', { id: current.targetId })
-            : 'Original integration target · actions', [
-            ...result ? [back] : [],
-            { value: 'inspect', label: result ? uiText(locale, 'integration.receiverInspect') : 'Inspect observed identity' },
-            ...current.state === 'RETAINED' ? [
-                { value: 'delegate', label: result ? uiText(locale, 'integration.receiverDelegate') : 'Delegate ordinary integration to owner work' },
-                ...host.first ? [{ value: 'continue', label: result ? uiText(locale, continuation) : 'Prepare first integration for owner work' }] : [],
-            ] : [],
-            ...result ? [] : [back],
-        ]);
+            : 'Original integration target · actions',
+            [
+                ...result ? [back] : [],
+                { value: 'inspect', label: result ? uiText(locale, 'integration.receiverInspect') : 'Inspect observed identity' },
+                ...current.state === 'RETAINED' ? [
+                    { value: 'delegate', label: result ? uiText(locale, 'integration.receiverDelegate') : 'Delegate ordinary integration to owner work' },
+                    ...host.first ? [{ value: 'continue', label: result ? uiText(locale, continuation) : 'Prepare first integration for owner work' }] : [],
+                ] : [],
+                ...result ? [] : [back],
+            ]);
         host.guard();
         if (!sameJson(c.inspectIntegrationTarget(row.targetId), current))
             throw Error('Original target changed; refresh its list');
@@ -254,10 +265,15 @@ export async function browseIntegrationTargets(host: Host, c: Controller, projec
         }
         if (action !== 'inspect')
             throw Error('Unknown integration target action');
-        await showExactInspection(host, 'Original integration target · observed identity only', { scope: 'Historical target registration, not refreshed permission, a grant, a prepared change or a send. Unknown/malformed targets stay retained. Hosted registration and work/delegation/preparation have their separate entries.', target: current }, () => {
-            host.guard();
-            if (!sameJson(c.inspectIntegrationTarget(row.targetId), current))
-                throw Error('Original target changed; refresh its list');
-        }, 'no native request', host.locale ?? 'en');
+        await showExactInspection(host, 'Original integration target · observed identity only',
+            {
+                scope: 'Historical target registration, not refreshed permission, a grant, a prepared change or a send. Unknown/malformed targets stay retained. Hosted registration and work/delegation/preparation have their separate entries.',
+                target: current
+            },
+            () => {
+                host.guard();
+                if (!sameJson(c.inspectIntegrationTarget(row.targetId), current))
+                    throw Error('Original target changed; refresh its list');
+            }, 'no native request', host.locale ?? 'en');
     }
 }

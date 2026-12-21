@@ -29,7 +29,11 @@ async function main(args: readonly string[]) {
         throw Error('Required --bundle');
     if (['recover', 'remove'].includes(command) && bundleRoot)
         throw Error('This operation accepts only --home');
-    const result = command === 'stage' ? await stageBundle({ installationHome: home, bundleRoot: bundleRoot! }) : command === 'activate' ? await activateBundle({ installationHome: home, bundleRoot: bundleRoot! }) : command === 'recover' ? await recoverActivation(home) : await removeInstallation(home);
+    const result = command === 'stage'
+        ? await stageBundle({ installationHome: home, bundleRoot: bundleRoot! })
+        : command === 'activate'
+            ? await activateBundle({ installationHome: home, bundleRoot: bundleRoot! })
+            : command === 'recover' ? await recoverActivation(home) : await removeInstallation(home);
     console.log(JSON.stringify(result, null, 2));
 }
 const args = process.argv.slice(2);

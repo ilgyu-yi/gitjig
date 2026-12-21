@@ -23,10 +23,12 @@ export function sourcePublicationReader(input: {
     const sections = {
         product: projection.product.map(e => {
             const entry = projected.get(e.path), file = candidate.files.get(e.path);
-            return { ...e, disposition: entry ? 'published' : 'deleted',
+            return {
+                ...e, disposition: entry ? 'published' : 'deleted',
                 ...(entry ? { objectId: entry.objectId, mode: entry.mode, size: entry.size } : {}),
                 ...(file ? { sha256: file.sha256 } : {}),
-                content: !entry ? 'deleted' : file && !file.opaque ? 'text' : 'opaque' };
+                content: !entry ? 'deleted' : file && !file.opaque ? 'text' : 'opaque'
+            };
         }),
         'whole-file': projection.wholeFileAdditions,
         // This is the original complete execution/publication difference roster,
@@ -68,19 +70,26 @@ export function sourcePublicationReader(input: {
                 entries.push(structuredClone(row)); bytes += size; index++;
             }
             check();
-            return { section: request.section, cursor, total: rows.length, entries, nextCursor: index < rows.length ? index : null,
-                meaning: request.section === 'omissions' ? 'execution-to-published differences' : request.section === 'whole-file' ? 'entire candidate files, including preexisting untracked contents' : 'published product and deletions' };
+            return {
+                section: request.section, cursor, total: rows.length, entries, nextCursor: index < rows.length ? index : null,
+                meaning: request.section === 'omissions'
+                    ? 'execution-to-published differences'
+                    : request.section === 'whole-file' ? 'entire candidate files, including preexisting untracked contents' : 'published product and deletions'
+            };
         },
         readFile(request: { path: string; offset?: number }) {
             const captured = structuredClone(request);
             return track(async () => {
                 if (!captured || Object.keys(captured).some(k => !['path', 'offset'].includes(k)) || typeof captured.path !== 'string' ||
-                    administration(captured.path) || !products.has(captured.path) || !projected.has(captured.path)) throw Error('Exact published candidate file required');
+                    administration(captured.path) || !products.has(captured.path) || !projected.has(captured.path))
+                    throw Error('Exact published candidate file required');
                 const file = candidate.files.get(captured.path), entry = projected.get(captured.path)!;
                 if (!file || file.opaque) throw Error('Original published text unavailable; inspect retained metadata');
                 const blob = blobs.get(file.path);
-                if (!blob || blob.sha256 !== file.sha256 || blob.objectId !== entry.objectId || blob.size !== file.size || blob.effectiveMode !== file.effectiveMode ||
-                    entry.size !== file.size || (entry.mode === '100755') !== !!(file.effectiveMode & 0o111)) throw Error('Published candidate representation differs');
+                if (!blob || blob.sha256 !== file.sha256 || blob.objectId !== entry.objectId || blob.size !== file.size ||
+                    blob.effectiveMode !== file.effectiveMode ||
+                    entry.size !== file.size || (entry.mode === '100755') !== !!(file.effectiveMode & 0o111))
+                    throw Error('Published candidate representation differs');
                 const offset = captured.offset ?? 0;
                 if (!Number.isSafeInteger(offset) || offset < 0 || offset > file.size) throw Error('Exact bounded UTF-8 byte offset required');
                 fileMetadata(file.path); check();
@@ -104,8 +113,10 @@ export function sourcePublicationReader(input: {
                     const bytes = buffer.subarray(0, end);
                     const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
                     if (sourceStat(await handle.stat()) !== file.identity) throw Error('Original publication file changed during read');
-                    result = { path: file.path, offset, bytes: end, totalBytes: file.size, sha256: file.sha256,
-                        windowSha256: sha256(bytes), text, nextOffset: offset + end < file.size ? offset + end : null };
+                    result = {
+                        path: file.path, offset, bytes: end, totalBytes: file.size, sha256: file.sha256,
+                        windowSha256: sha256(bytes), text, nextOffset: offset + end < file.size ? offset + end : null
+                    };
                 } finally { await handle.close(); }
                 // Close itself awaited; no result survives a stale scope or path swap.
                 fileMetadata(file.path); check(); return result;

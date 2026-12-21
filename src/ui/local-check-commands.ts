@@ -43,7 +43,8 @@ export function localCheckCommands(h: Host) {
     const annotate = (error: unknown) => {
         if (!originalWork)
             return error;
-        const failure = Error('Local check outcome belongs to original work ' + originalWork + '. Reopen /local retained checks or /work ' + originalWork + '. ' + (error instanceof Error ? error.message : 'Operation unavailable'), { cause: error });
+        const failure = Error('Local check outcome belongs to original work ' + originalWork + '. Reopen /local retained checks or /work ' + originalWork + '. ' + (error instanceof Error ? error.message : 'Operation unavailable'),
+            { cause: error });
         Object.assign(failure, { workId: originalWork });
         if (error && typeof error === 'object')
             for (const key of ['code', 'runId', 'recovery'] as const)
@@ -86,7 +87,8 @@ export function localCheckCommands(h: Host) {
                 original.command === command;
             const applicable = !!h.evidence && sameAttempt && offersLocalCheckEvidence(original);
             const evidenceAvailable = applicable && h.hasSource();
-            if (!await showReviewAction(h, t('localCheck.result.title'), localCheckResultText(result, command, locale, { evidenceAvailable }), t('localCheck.openActions')))
+            if (!await showReviewAction(h, t('localCheck.result.title'), localCheckResultText(result, command, locale, { evidenceAvailable }),
+                t('localCheck.openActions')))
                 return returnToTools;
             fresh();
             const canReviewAnother = sameAttempt && original.latestRun?.runId === result.runId &&
@@ -187,7 +189,11 @@ export function localCheckCommands(h: Host) {
         while (true) {
             guard();
             const { command, directory } = checkDraft;
-            const review = localCheckReviewText({ projectId: h.projectId, command, cwd: '/' + directory, nextAttemptRuntime: JSON.parse(profile), executionAllowance: initialWorkAllowance, scope: 'New independent owner check, not agent procedure or commit approval. /scratch cannot establish source correspondence. Project code executes only in the configured restricted runtime.' });
+            const review = localCheckReviewText({
+                projectId: h.projectId, command, cwd: '/' + directory, nextAttemptRuntime: JSON.parse(profile),
+                executionAllowance: initialWorkAllowance,
+                scope: 'New independent owner check, not agent procedure or commit approval. /scratch cannot establish source correspondence. Project code executes only in the configured restricted runtime.'
+            });
             if (!await showReviewAction(h, 'Review new independent local check', review, uiText(locale, 'localCheck.openConfirmation')))
                 return false;
             guard();
@@ -206,7 +212,8 @@ export function localCheckCommands(h: Host) {
                 continue;
             }
             h.notice('Running isolated local check · ' + h.projectId + ' · /' + directory + ' · no model turn');
-            const outcome = await perform((signal, admit) => c.startOwnerLocalCheck({ projectId: h.projectId, command, cwd: directory, signal }, admit), command, guard);
+            const outcome = await perform((signal, admit) => c.startOwnerLocalCheck({ projectId: h.projectId, command, cwd: directory, signal }, admit),
+                command, guard);
             if (outcome !== false) {
                 checkDraft.command = '';
                 checkDraft.directory = 'work';
@@ -304,7 +311,8 @@ export function localCheckCommands(h: Host) {
                 continue;
             }
             if (choice === 'history') {
-                await h.show(t('localCheck.history.title'), localCheckHistoryText(original, c.options.runtimeProfile ?? null, locale, applicable && h.hasSource()));
+                await h.show(t('localCheck.history.title'),
+                    localCheckHistoryText(original, c.options.runtimeProfile ?? null, locale, applicable && h.hasSource()));
                 guard();
                 continue;
             }
@@ -313,7 +321,8 @@ export function localCheckCommands(h: Host) {
                 const run = work.runs.find((value): value is { id: string; data: { kind: 'command-observation'; raw: string } } => {
                     if (!value || typeof value !== 'object' || !('id' in value) || value.id !== original.result?.runId || !('data' in value)) return false;
                     const data = value.data;
-                    return !!data && typeof data === 'object' && 'kind' in data && data.kind === 'command-observation' && 'raw' in data && typeof data.raw === 'string';
+                    return !!data && typeof data === 'object' && 'kind' in data && data.kind === 'command-observation' && 'raw' in data &&
+                        typeof data.raw === 'string';
                 });
                 if (!result || result.kind !== 'command-observation' || result.workId !== id || result.runId !== original.result?.runId ||
                     !run ||
@@ -342,7 +351,12 @@ export function localCheckCommands(h: Host) {
                     throw Error('Active runtime changed; reopen local check review');
             };
             guardResume();
-            const review = localCheckReviewText({ workId: id, projectId: original.projectId, command: original.command, cwd: '/' + original.cwd, epoch: original.epoch, state: original.state, allowance: original.allowance, previousRuntime: original.latestRun?.runtime ?? null, nextAttemptRuntime: JSON.parse(profile), scope: 'Same original work, command and cwd. Consumed allowance remains spent; this action creates a new bounded attempt, not a replacement work or an agent approval.' });
+            const review = localCheckReviewText({
+                workId: id, projectId: original.projectId, command: original.command, cwd: '/' + original.cwd,
+                epoch: original.epoch, state: original.state, allowance: original.allowance, previousRuntime: original.latestRun?.runtime ?? null,
+                nextAttemptRuntime: JSON.parse(profile),
+                scope: 'Same original work, command and cwd. Consumed allowance remains spent; this action creates a new bounded attempt, not a replacement work or an agent approval.'
+            });
             if (!await showReviewAction(h, 'Review original local check continuation', review, uiText(h.locale ?? 'en', 'localCheck.openConfirmation')))
                 continue;
             guardResume();
@@ -354,7 +368,9 @@ export function localCheckCommands(h: Host) {
             if (decision !== label)
                 throw Error('Unknown original continuation action');
             originalWork = id;
-            const outcome = await perform((signal, admit) => c.resumeOwnerLocalCheck({ expected: original, resumeCancelled: original.state === 'CANCELLED', signal }, admit), original.command, guardResume);
+            const outcome = await perform((signal, admit) => c.resumeOwnerLocalCheck({ expected: original, resumeCancelled: original.state === 'CANCELLED', signal },
+                admit),
+                original.command, guardResume);
             if (typeof outcome === 'object') {
                 if (outcome.reviewWorkId !== id) throw Error('Original check identity changed');
                 continue;

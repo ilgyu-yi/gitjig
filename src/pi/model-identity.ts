@@ -34,7 +34,9 @@ export function modelConfigurationIdentity(model: PiModelSelection) {
         // Full private config/model integrity hashes do not enter run evidence.
         ...(model.managed ? { managed: model.managed.evidence, thinkingLevel: model.managed.thinkingLevel } : {}),
         ...(model.bridgeProfile ? { bridgeProfile: model.bridgeProfile } : {}),
-        ...(model.bridge ? model.bridgeThinkingLevel === undefined ? { thinkingLevelSource: 'original-sdk-default' } : { thinkingLevel: model.bridgeThinkingLevel } : {}),
+        ...(model.bridge
+            ? model.bridgeThinkingLevel === undefined ? { thinkingLevelSource: 'original-sdk-default' } : { thinkingLevel: model.bridgeThinkingLevel }
+            : {}),
         native: model.native ? {
             kind: model.native.kind, authPath: model.native.authPath, projectRoots: model.native.projectRoots,
             ...(model.native.kind === 'pi-stored' ? {

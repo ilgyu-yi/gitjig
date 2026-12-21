@@ -25,11 +25,11 @@ type Placeholders<S extends string> = S extends `${string}{${infer Name}}${infer
 type MessageValues<K extends MessageId> = [
     Placeholders<typeof en[K]>
 ] extends [
-    never
-] ? [
-] : [
-    Record<Placeholders<typeof en[K]>, string | number>
-];
+        never
+    ] ? [
+    ] : [
+        Record<Placeholders<typeof en[K]>, string | number>
+    ];
 export function uiText<K extends MessageId>(locale: UiLocale, id: K, ...values: MessageValues<K>): string {
     const args = values[0] as Record<string, string | number> | undefined;
     return (locale === 'ko' ? ko[id] : en[id]).replace(/\{(\w+)\}/gu, (_match, name: string) => {

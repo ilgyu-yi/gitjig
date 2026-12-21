@@ -28,9 +28,16 @@ export async function browseMergeTargets(host: Host, controller: Controller) {
         while (true) {
             host.guard();
             const page = controller.listIntegrationTargets({ limit: 25, ...cursor ? { before: cursor } : {} });
-            const rows = page.targets.filter(row => row.state === 'RETAINED' && row.family === 'github-existing-ref' && row.configuration.repository.visibility === 'public');
-            const labels = rows.map(row => row.state === 'RETAINED' ? `${row.projectId} · ${row.configuration.repository.owner}/${row.configuration.repository.repository} · ${JSON.stringify(row.ref)} · ${row.targetId}` : row.targetId);
-            const picked = await host.choose('Registered public GitHub source branches · observations only', [...labels, ...(!rows.length && !cursor && host.navigate ? ['Open source branch targets and registration · /repo integration-targets'] : []), ...page.nextCursor ? ['Older source targets'] : [], ...previous.length ? ['Newer source targets'] : [], 'Back']);
+            const rows = page.targets.filter(row => row.state === 'RETAINED' && row.family === 'github-existing-ref' &&
+                row.configuration.repository.visibility === 'public');
+            const labels = rows.map(row => row.state === 'RETAINED'
+                ? `${row.projectId} · ${row.configuration.repository.owner}/${row.configuration.repository.repository} · ${JSON.stringify(row.ref)} · ${row.targetId}`
+                : row.targetId);
+            const picked = await host.choose('Registered public GitHub source branches · observations only', [...labels, ...(!rows.length &&
+                !cursor && host.navigate
+                ? ['Open source branch targets and registration · /repo integration-targets']
+                : []),
+            ...page.nextCursor ? ['Older source targets'] : [], ...previous.length ? ['Newer source targets'] : [], 'Back']);
             host.guard();
             if (!picked || picked === 'Back')
                 return;
@@ -92,9 +99,18 @@ export async function browseMergeTargets(host: Host, controller: Controller) {
                 if (source.state !== 'RETAINED' || source.family !== 'github-existing-ref')
                     throw Error('Original supported source branch unavailable');
                 const repository = source.configuration.repository;
-                const rows = controller.listTrackedResources().resources.filter(row => row.state === 'RETAINED' && row.input.kind === 'pull-request' && row.merged === false && row.input.repository.owner === repository.owner && row.input.repository.repository === repository.repository && row.input.repository.repositoryId === repository.repositoryId && row.input.repository.repositoryNodeId === repository.repositoryNodeId);
-                const labels = rows.map(row => row.state === 'RETAINED' ? `${row.input.repository.owner}/${row.input.repository.repository} #${row.input.number} · ${row.resourceId}` : row.resourceId);
-                const selected = await host.choose('Existing tracked unmerged PR · track it under /repo first if missing', [...labels, ...(!rows.length && host.navigate ? ['Track an existing pull request · /repo targets'] : []), 'Back']);
+                const rows = controller.listTrackedResources().resources.filter(row => row.state === 'RETAINED' &&
+                    row.input.kind === 'pull-request' && row.merged === false && row.input.repository.owner === repository.owner &&
+                    row.input.repository.repository === repository.repository && row.input.repository.repositoryId === repository.repositoryId &&
+                    row.input.repository.repositoryNodeId === repository.repositoryNodeId);
+                const labels = rows.map(row => row.state === 'RETAINED'
+                    ? `${row.input.repository.owner}/${row.input.repository.repository} #${row.input.number} · ${row.resourceId}`
+                    : row.resourceId);
+                const selected = await host.choose('Existing tracked unmerged PR · track it under /repo first if missing',
+                    [...labels, ...(!rows.length && host.navigate
+                        ? ['Track an existing pull request · /repo targets']
+                        : []),
+                        'Back']);
                 host.guard();
                 if (!selected || selected === 'Back')
                     continue;
@@ -123,7 +139,8 @@ export async function browseMergeTargets(host: Host, controller: Controller) {
             if (picked !== 'Review registration')
                 throw Error('Unknown merge target field');
             if (!staged.sourceBranchTargetId || !staged.resourceId) {
-                await host.show('Complete the target fields', 'Choose both an existing source branch target and its tracked PR. Registration grants no merge authority.');
+                await host.show('Complete the target fields',
+                    'Choose both an existing source branch target and its tracked PR. Registration grants no merge authority.');
                 host.guard();
                 continue;
             }
@@ -131,11 +148,14 @@ export async function browseMergeTargets(host: Host, controller: Controller) {
                 mergeBranchName(staged.baseRef);
             }
             catch {
-                await host.show('Destination branch needs attention', 'Enter one literal Git branch name such as main; patterns, whitespace and ref expressions are unavailable. Your staged fields are retained.');
+                await host.show('Destination branch needs attention',
+                    'Enter one literal Git branch name such as main; patterns, whitespace and ref expressions are unavailable. Your staged fields are retained.');
                 host.guard();
                 continue;
             }
-            const request = structuredClone(staged), source = controller.inspectIntegrationTarget(request.sourceBranchTargetId), resource = controller.listTrackedResources().resources.find(row => row.resourceId === request.resourceId);
+            const request = structuredClone(staged),
+                source = controller.inspectIntegrationTarget(request.sourceBranchTargetId),
+                resource = controller.listTrackedResources().resources.find(row => row.resourceId === request.resourceId);
             if (source.state !== 'RETAINED' || !resource || resource.state !== 'RETAINED')
                 throw Error('Original registration identities unavailable; select them again');
             const context = controller.inspectMergeRegistration(request);
@@ -147,7 +167,10 @@ export async function browseMergeTargets(host: Host, controller: Controller) {
             if (!await showExactReview(host, 'Review existing PR merge target', {
                 project: context.project,
                 sourceBranch: { targetId: request.sourceBranchTargetId, branch: context.identity.headRef },
-                pullRequest: { resourceId: request.resourceId, repository: context.identity.target, number: context.identity.pullNumber, id: context.identity.pullId, nodeId: context.identity.pullNodeId },
+                pullRequest: {
+                    resourceId: request.resourceId, repository: context.identity.target, number: context.identity.pullNumber,
+                    id: context.identity.pullId, nodeId: context.identity.pullNodeId
+                },
                 destinationBranch: context.identity.baseRef,
                 expectedNativeAccountId: context.identity.expectedUserId,
                 scope: 'Read current native PR/account identity and retain its target observation only. No work, grant, procedure standing, merge eligibility, branch write or merge send. Current CI, approvals and exact candidate are checked during a separate read-only handoff review. Exact duplicate registration retains its original target ID; changed identity/ref scope cannot replace it.',
@@ -172,8 +195,12 @@ export async function browseMergeTargets(host: Host, controller: Controller) {
     while (true) {
         host.guard();
         const page = controller.listMergeTargets({ limit: 25, ...before ? { before } : {} });
-        const labels = page.targets.map(row => row.state === 'RETAINED' ? `${row.projectId} · ${row.configuration.identity.target.owner}/${row.configuration.identity.target.repository} #${row.configuration.identity.pullNumber} → ${JSON.stringify(row.configuration.identity.baseRef)} · ${row.targetId}` : `Unavailable retained PR target · ${row.targetId}`);
-        const picked = await host.choose('PR merge targets · retained identities, no current eligibility', [...labels, 'Register existing PR merge target', ...page.nextCursor ? ['Older PR targets'] : [], ...newer.length ? ['Newer PR targets'] : [], 'Refresh target list', 'Back']);
+        const labels = page.targets.map(row => row.state === 'RETAINED'
+            ? `${row.projectId} · ${row.configuration.identity.target.owner}/${row.configuration.identity.target.repository} #${row.configuration.identity.pullNumber} → ${JSON.stringify(row.configuration.identity.baseRef)} · ${row.targetId}`
+            : `Unavailable retained PR target · ${row.targetId}`);
+        const picked = await host.choose('PR merge targets · retained identities, no current eligibility',
+            [...labels, 'Register existing PR merge target', ...page.nextCursor ? ['Older PR targets'] : [],
+            ...newer.length ? ['Newer PR targets'] : [], 'Refresh target list', 'Back']);
         host.guard();
         if (!picked || picked === 'Back')
             return completed;
@@ -208,7 +235,8 @@ export async function browseMergeTargets(host: Host, controller: Controller) {
         fresh();
         await showExactInspection(host, 'Retained PR target · identity only', current, fresh, 'no request, grant or send', host.locale ?? 'en');
         if (current.state === 'RETAINED') {
-            const action = await host.choose('Original PR target · separate owner authority', ['Back', 'Delegate ordinary PR merge to owner work', ...host.prepare ? ['Prepare first PR merge'] : []]);
+            const action = await host.choose('Original PR target · separate owner authority',
+                ['Back', 'Delegate ordinary PR merge to owner work', ...host.prepare ? ['Prepare first PR merge'] : []]);
             fresh();
             if (!action || action === 'Back')
                 continue;

@@ -25,8 +25,10 @@ const profile = (context: Record<string, unknown>, role: Role) => {
     }
     return role === 'adjudicator' && context.stage === 'planning-adjudication' ? 1 : undefined;
 };
-const replace = (row: Record<string, unknown>, from: string, to: string, value: unknown) => ({ ...row,
-    data: Object.fromEntries(Object.entries(row.data as Record<string, unknown>).map(([key, item]) => key === from ? [to, value] : [key, item])) });
+const replace = (row: Record<string, unknown>, from: string, to: string, value: unknown) => ({
+    ...row,
+    data: Object.fromEntries(Object.entries(row.data as Record<string, unknown>).map(([key, item]) => key === from ? [to, value] : [key, item]))
+});
 
 /** Visit only declared positions. Unknown fields and dictionary contents stay opaque. */
 function valueSlots(body: unknown, visit: (parent: Record<string, unknown> | unknown[], key: string | number, text: boolean) => void): void {
@@ -40,7 +42,9 @@ function valueSlots(body: unknown, visit: (parent: Record<string, unknown> | unk
     }
 }
 const slotValue = (parent: Record<string, unknown> | unknown[], key: string | number): unknown => (parent as Record<string | number, unknown>)[key];
-const setSlot = (parent: Record<string, unknown> | unknown[], key: string | number, value: unknown): void => { (parent as Record<string | number, unknown>)[key] = value; };
+const setSlot = (parent: Record<string, unknown> | unknown[], key: string | number, value: unknown): void => {
+    (parent as Record<string | number, unknown>)[key] = value;
+};
 const reserved = (value: unknown) => isRecord(value) && Object.hasOwn(value, 'valueRef');
 
 function shareValues(bodies: unknown[]): { bodies: unknown[]; values: unknown[] } | undefined {
@@ -81,7 +85,9 @@ function valueExpansion(bodies: unknown[], values: unknown[]) {
     const indexOf = (value: unknown, text: boolean): number | undefined => {
         if (!reserved(value)) return;
         const ref = (value as Record<string, unknown>).valueRef;
-        if (Object.keys(value as object).length !== 1 || typeof ref !== 'number' || !Number.isSafeInteger(ref) || ref < 0 || ref >= values.length || (text && typeof values[ref] !== 'string')) return invalid();
+        if (Object.keys(value as object).length !== 1 || typeof ref !== 'number' || !Number.isSafeInteger(ref) || ref < 0 || ref >= values.length ||
+            (text && typeof values[ref] !== 'string'))
+            return invalid();
         used.add(ref);
         return ref;
     };
@@ -94,14 +100,16 @@ function valueExpansion(bodies: unknown[], values: unknown[]) {
         return length;
     });
     if (used.size !== values.length) return invalid();
-    return { lengths, expand: (body: unknown) => {
-        const decoded: unknown = JSON.parse(JSON.stringify(body));
-        valueSlots(decoded, (parent, key, text) => {
-            const index = indexOf(slotValue(parent, key), text);
-            if (index !== undefined) setSlot(parent, key, JSON.parse(literals[index]!));
-        });
-        return JSON.stringify(decoded);
-    } };
+    return {
+        lengths, expand: (body: unknown) => {
+            const decoded: unknown = JSON.parse(JSON.stringify(body));
+            valueSlots(decoded, (parent, key, text) => {
+                const index = indexOf(slotValue(parent, key), text);
+                if (index !== undefined) setSlot(parent, key, JSON.parse(literals[index]!));
+            });
+            return JSON.stringify(decoded);
+        }
+    };
 }
 
 /** Wire presentation only. Canonical bundles, rows and input-scope receipts stay literal. */
@@ -146,7 +154,8 @@ export function restoreFindingBodies(context: Record<string, unknown>, role: Rol
     const version = profile(context, role);
     if (!version || version === 5 || version === 6 || jsonByteLength(context) > limit) return invalid();
     const declaration = context.findingBodyEncoding;
-    if (!isRecord(declaration) || Object.keys(declaration).length !== (sharesValues(version) ? 4 : 3) || declaration.version !== version || declaration.meaning !== encodedMeaning(version) ||
+    if (!isRecord(declaration) || Object.keys(declaration).length !== (sharesValues(version) ? 4 : 3) || declaration.version !== version ||
+        declaration.meaning !== encodedMeaning(version) ||
         !Array.isArray(declaration.bodies) || !declaration.bodies.length || !Array.isArray(context.occurrences)) return invalid();
     const literals = declaration.bodies.map(body => JSON.stringify(body));
     if (literals.some(text => text === undefined) || new Set(literals).size !== literals.length) return invalid();
@@ -170,8 +179,10 @@ export function restoreFindingBodies(context: Record<string, unknown>, role: Rol
     if (used.size !== literals.length) return invalid();
     const canonical = expansion ? declaration.bodies.map(expansion.expand) : literals;
     if (new Set(canonical).size !== canonical.length) return invalid();
-    return { ...literalContext, occurrences: context.occurrences.map(row => Object.hasOwn(row.data, 'findingBodyIndex')
-        ? replace(row, 'findingBodyIndex', 'finding', JSON.parse(canonical[row.data.findingBodyIndex]!)) : structuredClone(row)) };
+    return {
+        ...literalContext, occurrences: context.occurrences.map(row => Object.hasOwn(row.data, 'findingBodyIndex')
+            ? replace(row, 'findingBodyIndex', 'finding', JSON.parse(canonical[row.data.findingBodyIndex]!)) : structuredClone(row))
+    };
 }
 
 /** Private canonical field binding for explicitly versioned receivers; never a verdict. */
@@ -179,5 +190,5 @@ export function findingBodyFootprint(context: Record<string, unknown>, role: Rol
     const version = profile(context, role);
     if (version !== 2 && version !== 3 && version !== 4 && version !== 5 && version !== 6) return;
     if (!Array.isArray(context.occurrences) || jsonByteLength(context) > limit) return invalid();
-    return jsonSha256({input:context.findingBodyInput,occurrences:context.occurrences});
+    return jsonSha256({ input: context.findingBodyInput, occurrences: context.occurrences });
 }

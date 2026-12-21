@@ -150,7 +150,9 @@ function nativeFixedJsonTransport(token: string, limits: ReadLimits, allowed: re
                         }
                         finish(undefined, {
                             status: response.statusCode ?? 0, data, bodyHash: sha256(bytes),
-                            bodyBytes: bytes.length, requestId: typeof response.headers['x-github-request-id'] === 'string' ? response.headers['x-github-request-id'] : null,
+                            bodyBytes: bytes.length, requestId: typeof response.headers['x-github-request-id'] === 'string'
+                                ? response.headers['x-github-request-id']
+                                : null,
                             link: typeof response.headers.link === 'string' ? response.headers.link : null, visibility,
                         });
                     });

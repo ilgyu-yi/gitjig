@@ -30,8 +30,10 @@ export function projectHistoricalCensus<T extends {
         }
         return { ...producer, initialView };
     });
-    const indexed = { ...canonical, semantics: canonical.semantics + guidance,
-        censusEncoding: { version: 1, indexBase: 0, occurrenceIdDictionary: dictionary }, producers };
+    const indexed = {
+        ...canonical, semantics: canonical.semantics + guidance,
+        censusEncoding: { version: 1, indexBase: 0, occurrenceIdDictionary: dictionary }, producers
+    };
     const sourceSets: unknown[][] = [], sourcePositions = new Map<string, number>();
     const sharedSources = producers.map(producer => {
         const initialView = { ...producer.initialView }, sources = initialView.sources;
@@ -46,8 +48,10 @@ export function projectHistoricalCensus<T extends {
         delete initialView.sources;
         return { ...producer, initialView };
     });
-    const combined = { ...indexed, semantics: indexed.semantics + sourceGuidance,
-        censusEncoding: { ...indexed.censusEncoding, sourceSets }, producers: sharedSources };
+    const combined = {
+        ...indexed, semantics: indexed.semantics + sourceGuidance,
+        censusEncoding: { ...indexed.censusEncoding, sourceSets }, producers: sharedSources
+    };
     const indexedBytes = Buffer.byteLength(JSON.stringify(indexed), 'utf8');
     const selected = Buffer.byteLength(JSON.stringify(combined), 'utf8') < indexedBytes ? combined : indexed;
     return Buffer.byteLength(JSON.stringify(selected), 'utf8') < originalBytes ? selected : canonical;

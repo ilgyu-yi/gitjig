@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import {performance} from 'node:perf_hooks';
+import { performance } from 'node:perf_hooks';
 
 export interface WorkspaceLimits { maxBytes: number; maxEntries: number }
 
@@ -34,7 +34,7 @@ export class ScopeStorageMonitor {
         await this.current;
     }
     private async checkFreeSpace() {
-        const volume = await fs.statfs(this.root, {bigint:true});
+        const volume = await fs.statfs(this.root, { bigint: true });
         if (volume.bavail * volume.bsize < BigInt(this.freeFloor))
             throw Error('SCOPE_DISK_LIMIT: staging volume is below its free-space floor');
     }

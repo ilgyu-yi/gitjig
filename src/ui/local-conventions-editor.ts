@@ -5,13 +5,15 @@ interface Forms {
     guard(): void;
     notice(text: string): void;
 }
-const fields = [['protectedBranches', 'Protected branch names'], ['branchPrefixes', 'Allowed branch prefixes'], ['commitTypes', 'Allowed commit types'], ['subjectMaxLength', 'Maximum subject code points'], ['requireBody', 'Require message body']] as const;
+const fields = [['protectedBranches', 'Protected branch names'], ['branchPrefixes', 'Allowed branch prefixes'],
+['commitTypes', 'Allowed commit types'], ['subjectMaxLength', 'Maximum subject code points'], ['requireBody', 'Require message body']] as const;
 /** Pure staged values. Only the caller's explicit Save writes revision-bound configuration. */
 export async function editLocalConventions(forms: Forms, initial: LocalConventions, revision: number) {
     const staged = structuredClone(initial);
     while (true) {
         forms.guard();
-        const labels = fields.map(([key, label]) => label + ' · ' + JSON.stringify(staged[key])), choice = await forms.choose('Local conventions · staged only · revision ' + revision, [...labels, 'Save staged conventions', 'Cancel editing']);
+        const labels = fields.map(([key, label]) => label + ' · ' + JSON.stringify(staged[key])),
+            choice = await forms.choose('Local conventions · staged only · revision ' + revision, [...labels, 'Save staged conventions', 'Cancel editing']);
         forms.guard();
         if (!choice || choice === 'Cancel editing')
             return;
@@ -44,7 +46,9 @@ export async function editLocalConventions(forms: Forms, initial: LocalConventio
         }
         const list = [...staged[key]];
         while (true) {
-            const rows = list.map((value, index) => 'Remove ' + index + ' · ' + value), picked = await forms.choose(label + ' · exact literals · empty means no restriction', [...rows, 'Add literal', 'Use staged list', 'Cancel list']);
+            const rows = list.map((value, index) => 'Remove ' + index + ' · ' + value),
+                picked = await forms.choose(label + ' · exact literals · empty means no restriction',
+                    [...rows, 'Add literal', 'Use staged list', 'Cancel list']);
             forms.guard();
             if (!picked || picked === 'Cancel list')
                 break;

@@ -62,13 +62,15 @@ function inputStatus(input: RetainedInput, continuation?: InterruptedContinuatio
 }
 
 export function inputCommands(host: RetainedInputHost): HostCommand[] {
-    return [{ name: 'inputs', descriptionId: 'command.description.inputs',
-        run: (_argument, target, context) => reviewConversationInputs(host, target, {context}) }];
+    return [{
+        name: 'inputs', descriptionId: 'command.description.inputs',
+        run: (_argument, target, context) => reviewConversationInputs(host, target, { context })
+    }];
 }
 
 export async function reviewConversationInputs(host: RetainedInputHost, target: string, {
     context, submittedFeedback, originalInput, blockedDraft = false,
-}: {context?: HostCommandContext | undefined; submittedFeedback?: RetainedInput; originalInput?: RetainedInput; blockedDraft?: boolean} = {}): Promise<HostCommandOutcome> {
+}: { context?: HostCommandContext | undefined; submittedFeedback?: RetainedInput; originalInput?: RetainedInput; blockedDraft?: boolean } = {}): Promise<HostCommandOutcome> {
     const currentLocale = () => host.locale?.(target) ?? 'en';
     const locale = currentLocale();
     const t = translator(locale);
@@ -199,18 +201,18 @@ export async function reviewConversationInputs(host: RetainedInputHost, target: 
         const workRoutes = input.blockingWorkIds.map(id => '/work ' + id);
         const next = input.queuedGoalContinuation ? t(input.exhaustedGoalWorkId ? 'input.goalAllowanceNext' : 'input.goalResumeNext') :
             exhaustedWork ? t('input.recoveryAllowanceNext') :
-            runtimeChanged ? t('input.recoveryBinding.runtimeNext') : needsRuntime() ? t('input.recoveryRuntimeNext') :
-            needsModel() ? t('input.recoveryModelNext') :
-            focusedRepair ? t('input.recoveryRuntimeRepairNext', { action: t(focusedRepair.action.label) }) :
-            input.waitDelivery ? t('input.recoveryWaitDeliveryNext') :
-            canContinue ? t('input.recoveryPreDispatchNext') : feedback ? t('input.recoveryFeedbackNext') :
-            input.legacyHistory === 'held' ? t('input.recoveryLegacyHeldNext') :
-            input.legacyHistory && input.eligible ? t('input.recoveryLegacyNext') :
-            input.interruptedBoundary ? t(`input.recoveryAbrupt.${input.interruptedBoundary}`) :
-            input.eligible ? t(input.interrupted ? 'input.recoveryInterruptedNext' : 'input.recoveryRetryNext') :
-            workRoutes.length ? t('input.recoveryBlockers', { routes: workRoutes.map(quoteText).join(' · ') }) :
-            originalWork ? t('input.recoveryInspectOriginalNext') :
-            t('input.recoveryInspectNext');
+                runtimeChanged ? t('input.recoveryBinding.runtimeNext') : needsRuntime() ? t('input.recoveryRuntimeNext') :
+                    needsModel() ? t('input.recoveryModelNext') :
+                        focusedRepair ? t('input.recoveryRuntimeRepairNext', { action: t(focusedRepair.action.label) }) :
+                            input.waitDelivery ? t('input.recoveryWaitDeliveryNext') :
+                                canContinue ? t('input.recoveryPreDispatchNext') : feedback ? t('input.recoveryFeedbackNext') :
+                                    input.legacyHistory === 'held' ? t('input.recoveryLegacyHeldNext') :
+                                        input.legacyHistory && input.eligible ? t('input.recoveryLegacyNext') :
+                                            input.interruptedBoundary ? t(`input.recoveryAbrupt.${input.interruptedBoundary}`) :
+                                                input.eligible ? t(input.interrupted ? 'input.recoveryInterruptedNext' : 'input.recoveryRetryNext') :
+                                                    workRoutes.length ? t('input.recoveryBlockers', { routes: workRoutes.map(quoteText).join(' · ') }) :
+                                                        originalWork ? t('input.recoveryInspectOriginalNext') :
+                                                            t('input.recoveryInspectNext');
         const text = [
             t(inputStatus(input, continuation)),
             ...(input.lastInterruption ? [
@@ -223,10 +225,12 @@ export async function reviewConversationInputs(host: RetainedInputHost, target: 
             `${t('input.recoveryDiagnostic')}\n${diagnostic ? quoteText(inputDeliveryDiagnostic(diagnostic, locale)) : t('input.recoveryNoFailure')}`,
             `${t('input.recoveryRequest')}\n${input.text === null ? '—' : quoteText(input.text)}`,
             ...(previousFailure ? [`${t('input.recoveryPreviousFailure')}\n${quoteText(previousFailure)}`] : []),
-            `${t('input.recoveryDetails')}\n${canContinue || scopeChanged || input.queuedGoalContinuation ? '' : quoteText(input.explanation) + '\n'}${t('input.recoveryReference', {
-                input: quoteText(input.inputId), work: input.workId ? quoteText(input.workId) : '—',
-                run: input.runId ? quoteText(input.runId) : '—',
-            })}`,
+            `${t('input.recoveryDetails')}\n${canContinue || scopeChanged || input.queuedGoalContinuation
+                ? ''
+                : quoteText(input.explanation) + '\n'}${t('input.recoveryReference', {
+                    input: quoteText(input.inputId), work: input.workId ? quoteText(input.workId) : '—',
+                    run: input.runId ? quoteText(input.runId) : '—',
+                })}`,
         ].join('\n\n');
         const finish = directWork ? t('input.recoveryInspectOriginal') :
             openActions || input.blockingWorkIds.length ? t('input.recoveryOpenActions') : undefined;
@@ -277,10 +281,14 @@ export async function reviewConversationInputs(host: RetainedInputHost, target: 
         const nextAction = repair ? t('requestSetup.openRuntime') : firstModel ? t('input.recoveryChooseModel') : retry;
         const repairLabel = !repair && focusedRepair ? t(focusedRepair.action.label) : undefined;
         const title = t(exhaustedWork ? 'input.recoveryAllowanceRequired' : runtimeChanged ? 'input.recoveryBinding.runtime'
-            : repair ? 'input.recoveryRuntimeRequired' : firstModel ? 'input.recoveryModelRequired' : feedback ? 'input.feedbackTitle' : 'input.recoveryChoose');
+            : repair
+                ? 'input.recoveryRuntimeRequired'
+                : firstModel ? 'input.recoveryModelRequired' : feedback ? 'input.feedbackTitle' : 'input.recoveryChoose');
         const canWithdraw = !continuation && input.withdrawEligible !== false;
         const inspectAttempt = t(exhaustedWork ? 'input.recoveryReviewAllowance' : 'input.recoveryInspectOriginal');
-        const action = await host.choose(title, [noChanges, ...(attemptedWork ? [inspectAttempt] : []), ...(repairLabel ? [repairLabel] : []), ...(canRetry || repair ? [nextAction] : []), ...(canWithdraw ? [withdraw] : [])]);
+        const action = await host.choose(title,
+            [noChanges, ...(attemptedWork ? [inspectAttempt] : []), ...(repairLabel ? [repairLabel] : []),
+                ...(canRetry || repair ? [nextAction] : []), ...(canWithdraw ? [withdraw] : [])]);
         const observed = continuation && action && action !== noChanges
             ? await refreshReview() : { input: fresh(), continuation };
         if (observed.input.exhaustedRetryWorkId !== input.exhaustedRetryWorkId ||
@@ -361,7 +369,10 @@ export async function reviewConversationInputs(host: RetainedInputHost, target: 
         }
         if (action === withdraw) {
             const feedbackGeneration = feedback ? host.controller.inspectConversation(target).generation : undefined;
-            const receipt = host.controller.recoverConversationInput({ conversationId: target, inputId: input.inputId, expectedContext: input.fingerprint, action: 'withdraw' });
+            const receipt = host.controller.recoverConversationInput({
+                conversationId: target, inputId: input.inputId,
+                expectedContext: input.fingerprint, action: 'withdraw'
+            });
             if (feedback) {
                 const work = receipt.workId!;
                 const assertFeedbackFocus = () => {

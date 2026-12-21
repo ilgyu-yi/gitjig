@@ -3,8 +3,10 @@ import type { StreamOptions } from '@earendil-works/pi-ai';
 const capabilities = Object.freeze({
     'openai-codex': Object.freeze({ credentialType: 'oauth', apis: Object.freeze(['openai-codex-responses']), metadataHeaders: Object.freeze([] as string[]) }),
     openai: Object.freeze({ credentialType: 'api_key', apis: Object.freeze(['openai-responses']), metadataHeaders: Object.freeze([] as string[]) }),
-    openrouter: Object.freeze({ credentialType: 'api_key', apis: Object.freeze(['openai-completions']),
-        metadataHeaders: Object.freeze(['http-referer', 'x-openrouter-title', 'x-openrouter-categories']) }),
+    openrouter: Object.freeze({
+        credentialType: 'api_key', apis: Object.freeze(['openai-completions']),
+        metadataHeaders: Object.freeze(['http-referer', 'x-openrouter-title', 'x-openrouter-categories'])
+    }),
 });
 const protocols: Readonly<Record<string, Readonly<Pick<StreamOptions, 'transport' | 'maxRetries'>>>> = Object.freeze({
     'openai-codex-responses': Object.freeze({ transport: 'sse', maxRetries: 0 }),

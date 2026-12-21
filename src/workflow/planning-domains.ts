@@ -95,9 +95,11 @@ export function presentPlanningDomains(role: Role, context: Record<string, unkno
     if ((version ?? 0) < 7) return context;
     const profile = context.planningVerificationProfile as Record<string, unknown>;
     if (Object.hasOwn(context, 'requirementsView')) unavailable();
-    const presented = { ...mapDiagnosticPointers(mapCurrentPlans(role, context, 'requirements', 'verificationRequirements'), true),
+    const presented = {
+        ...mapDiagnosticPointers(mapCurrentPlans(role, context, 'requirements', 'verificationRequirements'), true),
         planningVerificationProfile: { ...profile, baseline: rename(profile.baseline, baselineNames) },
-        requirementsView: requirementsView(planVersion) };
+        requirementsView: requirementsView(planVersion)
+    };
     return reference ? mapPlannerPlanReference(presented, false) : presented;
 }
 
@@ -114,9 +116,13 @@ export function restorePlanningDomains(role: Role, context: Record<string, unkno
     if (!isRecord(profile) || profile.version !== capturedVersion) unavailable();
     if (!sameJson(context.requirementsView, requirementsView(planVersion))) unavailable();
     const { requirementsView: _view, ...withoutView } = reference ? mapPlannerPlanReference(context, true) : context;
-    const restored = { ...mapDiagnosticPointers(mapCurrentPlans(role, withoutView, 'verificationRequirements', 'requirements'), false),
-        planningVerificationProfile: { ...profile, baseline: rename(profile.baseline,
-            Object.fromEntries(Object.entries(baselineNames).map(([key, value]) => [value, key]))) } };
+    const restored = {
+        ...mapDiagnosticPointers(mapCurrentPlans(role, withoutView, 'verificationRequirements', 'requirements'), false),
+        planningVerificationProfile: {
+            ...profile, baseline: rename(profile.baseline,
+                Object.fromEntries(Object.entries(baselineNames).map(([key, value]) => [value, key])))
+        }
+    };
     planningVerificationProfile(role, restored);
     return restored;
 }
@@ -130,14 +136,20 @@ export function planningDomainFootprint(role: Role, context: Record<string, unkn
     const fields = currentPlans(role).map(path => {
         const parent = path.length === 1 ? context : context[path[0]];
         const key = path.at(-1)!;
-        return { path, present: isRecord(parent) && Object.hasOwn(parent, key),
-            ...(isRecord(parent) && Object.hasOwn(parent, key) ? { value: parent[key] } : {}) };
+        return {
+            path, present: isRecord(parent) && Object.hasOwn(parent, key),
+            ...(isRecord(parent) && Object.hasOwn(parent, key) ? { value: parent[key] } : {})
+        };
     });
-    const bytes = JSON.stringify({ version, profile: context.planningVerificationProfile, rootRequirementsHash,
-        ...(reference ? {plannerPlanReference: reference} : {}),
+    const bytes = JSON.stringify({
+        version, profile: context.planningVerificationProfile, rootRequirementsHash,
+        ...(reference ? { plannerPlanReference: reference } : {}),
         requirementsView: requirementsView(planVersion), fields,
-        diagnostics: { present: Object.hasOwn(context, 'currentProposalDiagnostics'),
-            ...(Object.hasOwn(context, 'currentProposalDiagnostics') ? { value: context.currentProposalDiagnostics } : {}) } });
+        diagnostics: {
+            present: Object.hasOwn(context, 'currentProposalDiagnostics'),
+            ...(Object.hasOwn(context, 'currentProposalDiagnostics') ? { value: context.currentProposalDiagnostics } : {})
+        }
+    });
     if (Buffer.byteLength(bytes) > 2 * 1024 * 1024) unavailable();
     return sha256(bytes);
 }

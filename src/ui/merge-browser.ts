@@ -21,8 +21,8 @@ function mergeRecordedState(view: MergeView, locale: UiLocale) {
         ? uiText(locale, 'merge.record.confirmed', { commit: view.mergedCommit ?? uiText(locale, 'value.none') })
         : view.phase === 'REFUSED' && view.transportOutcome === null && view.sourceAdvanceRequired
             ? uiText(locale, view.successorOperationId ? 'merge.record.sourceAdvanceHistory' : 'merge.record.sourceAdvance')
-        : view.phase === 'RESERVED' && view.ownerHandoff
-            ? uiText(locale, 'merge.record.awaitOwner') : integrationStatus(view, locale);
+            : view.phase === 'RESERVED' && view.ownerHandoff
+                ? uiText(locale, 'merge.record.awaitOwner') : integrationStatus(view, locale);
 }
 export function mergeRecordedFacts(view: MergeView, locale: UiLocale): string[] {
     const transport = integrationTransportText(view.transportOutcome, locale);
@@ -31,7 +31,7 @@ export function mergeRecordedFacts(view: MergeView, locale: UiLocale): string[] 
         mergeRecordedState(view, locale),
         ...(view.phase === 'REFUSED' && view.transportOutcome === null && view.sourceAdvanceRequired
             ? [view.successorOperationId
-                ? uiText(locale, 'merge.record.sourceAdvanceSuccessor', {id:view.successorOperationId})
+                ? uiText(locale, 'merge.record.sourceAdvanceSuccessor', { id: view.successorOperationId })
                 : uiText(locale, 'merge.record.sourceAdvanceGuide')] : []),
         uiText(locale, 'integration.field.transport') + ' · ' + (refusal && view.rejectionStatus !== undefined
             ? uiText(locale, 'merge.record.rejectionStatus', { outcome: transport, status: view.rejectionStatus }) : transport),
@@ -64,17 +64,20 @@ export async function browseMerges(host: Host, controller: Controller, initialOp
         host.guard();
         const initial = initialOperationId;
         if (!pinned) initialOperationId = undefined;
-        const page = initial ? { operations: [controller.inspectRetainedMerge(initial)], nextCursor: null } : controller.listMerges({ limit: 25, ...before ? { before } : {}, ...workId ? {workId} : {} });
+        const page = initial
+            ? { operations: [controller.inspectRetainedMerge(initial)], nextCursor: null }
+            : controller.listMerges({ limit: 25, ...before ? { before } : {}, ...workId ? { workId } : {} });
         const catalogue = page.operations.map(row => ({
             value: 'operation:' + row.operationId,
             label: row.state === 'RETAINED'
                 ? [row.repository.owner + '/' + row.repository.repository + ' #' + row.pullNumber, mergeRecordedState(row.view, locale),
-                    quoteIdentity(row.baseRef), row.operationId].join(' · ')
+                quoteIdentity(row.baseRef), row.operationId].join(' · ')
                 : uiText(locale, 'merge.record.unavailableRow', { id: row.operationId }),
         }));
         const action = initial ? catalogue[0]?.value : await chooseUiItem(host,
             uiText(locale, 'merge.record.list') + (catalogue.length ? '' : ' · ' + uiText(locale, 'merge.record.listEmpty')) +
-                (workId ? '\n' + uiText(locale,'merge.record.workScope',{id:workId}) : ''), [
+            (workId ? '\n' + uiText(locale, 'merge.record.workScope', { id: workId }) : ''),
+            [
                 ...catalogue,
                 ...(page.nextCursor ? [{ value: 'older', label: uiText(locale, 'merge.record.older') }] : []),
                 ...(newer.length ? [{ value: 'newer', label: uiText(locale, 'merge.record.newer') }] : []),
@@ -173,7 +176,9 @@ export async function browseMerges(host: Host, controller: Controller, initialOp
                     uiText(locale, 'merge.record.handoffHead', { ref: quoteIdentity(headRef), commit: headCommit }),
                     uiText(locale, 'merge.record.handoffTree', { tree }),
                     original.view.successorOperationId ? uiText(locale, 'merge.record.handoffSuccessor', { id: original.view.successorOperationId }) :
-                        uiText(locale, confirmed ? 'merge.record.handoffObserved' : phase === 'RESERVED' ? 'merge.record.handoffGuide' : 'merge.record.handoffHeld'),
+                        uiText(locale, confirmed
+                            ? 'merge.record.handoffObserved'
+                            : phase === 'RESERVED' ? 'merge.record.handoffGuide' : 'merge.record.handoffHeld'),
                 ].join('\n\n'));
                 current();
                 continue;
@@ -196,7 +201,8 @@ export async function browseMerges(host: Host, controller: Controller, initialOp
                 continue;
             }
             if ((recovery === 'renew' || recovery === 'reauthorize') && host.input && host.reauthorize) {
-                const outcome = await recoverMergeAuthority({ ...host, input: host.input, reauthorize: host.reauthorize }, controller, original.operationId, recovery);
+                const outcome = await recoverMergeAuthority({ ...host, input: host.input, reauthorize: host.reauthorize }, controller,
+                    original.operationId, recovery);
                 if (typeof outcome === 'string' && outcome !== 'cancelled')
                     return outcome;
                 if (outcome === true) {
@@ -210,7 +216,9 @@ export async function browseMerges(host: Host, controller: Controller, initialOp
             const mode = recovery === 'read' || recovery === 'prepare' ? recovery : null;
             if (!mode)
                 throw Error('Unknown original PR merge recovery action');
-            const inspect = () => mode === 'read' ? controller.inspectMergeReconciliation(original.operationId) : controller.inspectRetainedMergePreparation(original.operationId);
+            const inspect = () => mode === 'read'
+                ? controller.inspectMergeReconciliation(original.operationId)
+                : controller.inspectRetainedMergePreparation(original.operationId);
             const context = inspect(), fresh = () => {
                 host.guard();
                 if (inspect().fingerprint !== context.fingerprint)
@@ -234,7 +242,9 @@ export async function browseMerges(host: Host, controller: Controller, initialOp
                 current();
                 continue;
             }
-            const back = mode === 'read' ? 'Back without reading' : 'Back without preparation', confirm = mode === 'read' ? 'Read this original PR merge' : 'Prepare this same original PR merge';
+            const back = mode === 'read' ? 'Back without reading' : 'Back without preparation', confirm = mode === 'read'
+                ? 'Read this original PR merge'
+                : 'Prepare this same original PR merge';
             const decision = await host.choose(mode === 'read' ? 'Confirm original PR merge read' : 'Confirm original PR merge preparation', [back, confirm]);
             fresh();
             if (!decision || decision === back) {
@@ -254,7 +264,8 @@ export async function browseMerges(host: Host, controller: Controller, initialOp
                     refreshOriginal();
                 const result = interrupted ? original.view : outcome;
                 completed = true;
-                if (result.operationId !== original.operationId || result.workId !== original.view.workId || result.targetId !== original.view.targetId || result.headCommit !== original.view.headCommit)
+                if (result.operationId !== original.operationId || result.workId !== original.view.workId ||
+                    result.targetId !== original.view.targetId || result.headCommit !== original.view.headCommit)
                     throw Error('Original PR merge outcome does not match its reviewed record');
                 const title = interrupted ? 'merge.outcome.readInterrupted' : `merge.outcome.${mode}` as const;
                 await host.show(uiText(locale, title),

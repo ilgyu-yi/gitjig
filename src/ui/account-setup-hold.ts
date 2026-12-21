@@ -7,34 +7,34 @@ import { translator, type UiLocale } from './i18n.js';
 type AccountSetupController = Pick<Controller, 'inspectApplicationMutationBlocker' | 'inspectConversation' | 'conversationGoal'>;
 type MutationBlocker = NonNullable<ReturnType<Controller['inspectApplicationMutationBlocker']>>;
 type HeldConversation = {
-    blocker: Extract<MutationBlocker, {kind: 'conversation'}>;
+    blocker: Extract<MutationBlocker, { kind: 'conversation' }>;
     identity: string;
     goal: Pick<NonNullable<ReturnType<Controller['conversationGoal']>>, 'goalId' | 'revision' | 'state'> | undefined;
 };
 export type AccountSetupHold =
-    | {kind: 'eligible'}
-    | {kind: 'unavailable'}
-    | ({kind: 'blocked'} & (HeldConversation | {blocker: Exclude<MutationBlocker, {kind: 'conversation'}>}));
+    | { kind: 'eligible' }
+    | { kind: 'unavailable' }
+    | ({ kind: 'blocked' } & (HeldConversation | { blocker: Exclude<MutationBlocker, { kind: 'conversation' }> }));
 
 /** Read current account configuration authority without preparing an authentication operation. */
 export function inspectAccountSetupHold(controller: AccountSetupController): AccountSetupHold {
     try {
         const blocker = controller.inspectApplicationMutationBlocker();
-        if (!blocker) return {kind: 'eligible'};
-        if (blocker.kind !== 'conversation') return {kind: 'blocked', blocker: {...blocker}};
+        if (!blocker) return { kind: 'eligible' };
+        if (blocker.kind !== 'conversation') return { kind: 'blocked', blocker: { ...blocker } };
         const view = controller.inspectConversation(blocker.conversationId);
         if (view.archived || view.deleted || view.conversationId !== blocker.conversationId ||
             view.generation !== blocker.generation || view.directionRevision !== blocker.directionRevision ||
             view.projectId !== blocker.projectId || view.workId !== blocker.workId)
-            return {kind: 'unavailable'};
+            return { kind: 'unavailable' };
         const goal = controller.conversationGoal(blocker.conversationId);
         return {
-            kind: 'blocked', blocker: {...blocker}, identity: conversationDisplayIdentity(view),
+            kind: 'blocked', blocker: { ...blocker }, identity: conversationDisplayIdentity(view),
             goal: goal && !['COMPLETED', 'CANCELLED'].includes(goal.state)
-                ? {goalId: goal.goalId, revision: goal.revision, state: goal.state} : undefined,
+                ? { goalId: goal.goalId, revision: goal.revision, state: goal.state } : undefined,
         };
     } catch {
-        return {kind: 'unavailable'};
+        return { kind: 'unavailable' };
     }
 }
 
@@ -47,7 +47,7 @@ export function accountSetupHoldGuidance(hold: AccountSetupHold, locale: UiLocal
     const ordinary = `delegated.accountBlocker.${hold.blocker.next}` as const;
     const issue = !goalRecovery(hold) ? ordinary : !goalSetup ? 'account.holdGoal' :
         hold.blocker.next === 'readiness' ? 'account.holdGoalSetup' : ordinary;
-    return [title, t(issue, {conversation: hold.identity})];
+    return [title, t(issue, { conversation: hold.identity })];
 }
 
 function goalRecovery(hold: HeldConversation): boolean {
@@ -79,15 +79,15 @@ export async function reviewAccountSetupHold(host: AccountSetupHoldHost, origina
         const goalSetup = !!host.goalSetup && !foreign;
         const command = !conversation || foreign ? undefined :
             next === 'reclaim' || next === 'role-reclaim' ? '/reclaim' :
-            !goalSetup && goalRecovery(conversation) ? '/goal' :
-            next === 'inputs' ? '/inputs' : goalSetup ? undefined : '/ready';
+                !goalSetup && goalRecovery(conversation) ? '/goal' :
+                    next === 'inputs' ? '/inputs' : goalSetup ? undefined : '/ready';
         const label = foreign ? t('delegated.openAccountBlocker') :
             command === '/reclaim' ? '/reclaim' : command === '/goal' ? t('error.goal') :
-            command === '/inputs' ? t('error.inputs') : command === '/ready' ? t('error.ready') : undefined;
+                command === '/inputs' ? t('error.inputs') : command === '/ready' ? t('error.ready') : undefined;
         const action = await chooseUiItem(host, accountSetupHoldGuidance(hold, locale, goalSetup).join('\n'), [
-            {value: 'back', label: t('input.recoveryBack')},
-            ...(hold.kind === 'unavailable' ? [{value: 'refresh', label: t('error.refreshProjectRecovery')}] : []),
-            ...(label ? [{value: 'open', label}] : []),
+            { value: 'back', label: t('input.recoveryBack') },
+            ...(hold.kind === 'unavailable' ? [{ value: 'refresh', label: t('error.refreshProjectRecovery') }] : []),
+            ...(label ? [{ value: 'open', label }] : []),
         ]);
         if (!action || action === 'back') return true;
         host.assertSource();

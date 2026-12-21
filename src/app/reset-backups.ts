@@ -3,7 +3,10 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { writeOwnedJson } from '../installation/transaction.js';
 import { resetRecoveryCommand } from '../installation/reset-recovery-command.js';
-import { assertPrivateResetDirectory, backupDeletionPendingName, readResetMetadata, removeOwnedTree, resetRootIdentity, validResetPlan, withResetOwner, withResetRecovery, type RootIdentity } from './reset.js';
+import {
+    assertPrivateResetDirectory, backupDeletionPendingName, readResetMetadata, removeOwnedTree, resetRootIdentity, validResetPlan,
+    withResetOwner, withResetRecovery, type RootIdentity
+} from './reset.js';
 import { jsonSha256, sha256 } from '../shared/digest.js';
 import { isUuid } from '../shared/values.js';
 
@@ -52,7 +55,11 @@ export async function listResetBackups(home: string, { includeReceiptTime = fals
             }
         }
         const pendingFile = path.join(home, backupDeletionPendingName);
-        return { home, backupDirectory: parent, backups, held, ...(await exists(pendingFile) ? { pendingDeletion: { recovery: resetRecoveryCommand(home, 'backup-recover') } } : {}) };
+        return {
+            home, backupDirectory: parent, backups, held, ...(await exists(pendingFile)
+                ? { pendingDeletion: { recovery: resetRecoveryCommand(home, 'backup-recover') } }
+                : {})
+        };
     });
 }
 interface Deletion {
@@ -143,8 +150,10 @@ export async function deleteResetBackup(home: string, backupId: string, fingerpr
         const stageParent = path.join(home, 'reset-deletions');
         if (!await exists(stageParent)) await fs.mkdir(stageParent, { mode: 0o700 });
         await assertPrivateResetDirectory(stageParent);
-        const pending = deletion({ format: 'gitjig-reset-backup-deletion-1', home, backupId, transactionId: randomUUID(), identity: current.identity,
-            homeIdentity: await resetRootIdentity(home), receiptHash: current.receiptHash, fingerprint, phase: 'moving' });
+        const pending = deletion({
+            format: 'gitjig-reset-backup-deletion-1', home, backupId, transactionId: randomUUID(), identity: current.identity,
+            homeIdentity: await resetRootIdentity(home), receiptHash: current.receiptHash, fingerprint, phase: 'moving'
+        });
         return withPendingDeletion(home, pending, async () => {
             await writeOwnedJson(path.join(home, backupDeletionPendingName), pending);
             return finishDeletion(home, pending);

@@ -1,12 +1,18 @@
-import {maximumReadBytes} from '../app/operational-limits.js';
-import { assertNativeResponseSchema, assertNativeResponseInput, freezeStructuredOutput, structuredOutputContext, structuredOutputMetadataKey, roleSubmissionToolName, type StructuredOutputIntent } from './structured-output.js';
+import { maximumReadBytes } from '../app/operational-limits.js';
+import {
+    assertNativeResponseSchema, assertNativeResponseInput, freezeStructuredOutput, structuredOutputContext, structuredOutputMetadataKey,
+    roleSubmissionToolName, type StructuredOutputIntent
+} from './structured-output.js';
 import { assertModelContextBudget } from './context-budget.js';
 import { captureProviderDefinition } from './model-identity.js';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/compat';
 import { clampThinkingLevel, getCurrentTools, getCurrentSystemMessage } from '@earendil-works/pi-ai';
 import { createNativeProviderActivityReporter, type NativeProviderActivity } from './native-provider-activity.js';
 import { isAbsolute, join, resolve } from "node:path";
-import { createAgentSession, ModelRuntime, SessionManager, SettingsManager, type ProviderConfig, type ResourceLoader, type AgentSession, type AgentBeforeSettleEvent, } from "@earendil-works/pi-coding-agent";
+import {
+    createAgentSession, ModelRuntime, SessionManager, SettingsManager, type ProviderConfig, type ResourceLoader, type AgentSession,
+    type AgentBeforeSettleEvent,
+} from "@earendil-works/pi-coding-agent";
 import { assertPiHost, assertOwnedStateFile, assertPiHistoryPath, ensurePiSessionDirectory, inside, PiArtifacts, type PiHostEnvironment } from "./host.js";
 import { createOwnedPiProvider } from './native-provider.js';
 import { createOwnedResources, inlineExtension } from './resources.js';
@@ -128,8 +134,12 @@ export async function createPiSession(options: CreatePiSessionOptions): Promise<
     if (completionFeedback !== undefined && typeof completionFeedback !== 'function')
         throw Error('Role completion feedback requires its original synchronous owner');
     const inputEvidence = options.inputEvidence;
-    if (inputEvidence && (!budgetOwner || !Array.isArray(inputEvidence.artifacts) || typeof inputEvidence.onRead !== 'function')) throw Error('Input evidence requires its captured governed role owner and observer');
-    const evidence = inputEvidence && Object.freeze({ artifacts: Object.freeze(inputEvidence.artifacts.map(a => Object.freeze({ path: a.path, sha256: a.sha256, bytes: a.bytes }))), onRead: inputEvidence.onRead });
+    if (inputEvidence && (!budgetOwner || !Array.isArray(inputEvidence.artifacts) || typeof inputEvidence.onRead !== 'function'))
+        throw Error('Input evidence requires its captured governed role owner and observer');
+    const evidence = inputEvidence && Object.freeze({
+        artifacts: Object.freeze(inputEvidence.artifacts.map(a => Object.freeze({ path: a.path, sha256: a.sha256, bytes: a.bytes }))),
+        onRead: inputEvidence.onRead
+    });
     if (budgetOwner !== undefined && typeof beforeModelRequest !== "function")
         throw new Error("Role context budget requires the original request checkpoint");
     const structuredOwner = budgetOwner?.structuredOutput;
@@ -173,8 +183,12 @@ export async function createPiSession(options: CreatePiSessionOptions): Promise<
             throw new Error("Independent goal review is read-only; exec/write are unavailable");
     };
     const operations: PiProjectOperations = {
-        ...(originalOperations.executionContext ? { executionContext: captureProjectExecutionContext({ ...originalOperations.executionContext,
-            projectAccess: options.readOnly ? 'read-only' : originalOperations.executionContext.projectAccess }) } : {}),
+        ...(originalOperations.executionContext ? {
+            executionContext: captureProjectExecutionContext({
+                ...originalOperations.executionContext,
+                projectAccess: options.readOnly ? 'read-only' : originalOperations.executionContext.projectAccess
+            })
+        } : {}),
         workspaceRoot: originalOperations.workspaceRoot,
         validatePath: path => { assertExecution(); return originalOperations.validatePath(path); },
         exec: (command, cwd, request) => { assertExecution(); assertWrite(); return ownAction(originalOperations.exec(command, cwd, request)); },
@@ -188,7 +202,13 @@ export async function createPiSession(options: CreatePiSessionOptions): Promise<
         writeFile: (path, content, signal) => { assertExecution(); assertWrite(); return ownAction(originalOperations.writeFile(path, content, signal)); },
         mkdir: (path, signal) => { assertExecution(); assertWrite(); return ownAction(originalOperations.mkdir(path, signal)); },
     };
-    const guardedCoordination = options.coordination ? Object.fromEntries(Object.entries(options.coordination).map(([key, value]) => [key, typeof value === 'function' ? (...args: unknown[]) => { assertExecution(); const result: unknown = Reflect.apply(value, options.coordination, args); return result instanceof Promise ? ownAction(result) : result; } : value])) as PiCoordination : undefined;
+    const guardedCoordination = options.coordination
+        ? Object.fromEntries(Object.entries(options.coordination).map(([key, value]) => [key, typeof value === 'function' ? (...args: unknown[]) => {
+            assertExecution();
+            const result: unknown = Reflect.apply(value, options.coordination, args);
+            return result instanceof Promise ? ownAction(result) : result;
+        } : value])) as PiCoordination
+        : undefined;
     // Snapshot host configuration before the first asynchronous admission. Trusted
     // callback functions retain identity; their JSON configuration cannot drift.
     const sessionPreferences = captureSessionPreferences(options.model.sessionPreferences);
@@ -208,7 +228,10 @@ export async function createPiSession(options: CreatePiSessionOptions): Promise<
         model = admitOwnedClaudeSelection(model);
     }
     let waitPending = false;
-    const coordinationTools = [...(guardedCoordination ? createCoordinationTools(guardedCoordination, () => { waitPending = true; }) : []), ...(options.goal ? createGoalTools(options.goal) : [])];
+    const coordinationTools = [...(guardedCoordination
+        ? createCoordinationTools(guardedCoordination, () => { waitPending = true; })
+        : []),
+    ...(options.goal ? createGoalTools(options.goal) : [])];
     const supportsWait = coordinationTools.some(tool => tool.name === 'conversation_wait');
     if (!operations || !isAbsolute(operations.workspaceRoot) ||
         ["validatePath", "exec", "readFile", "access", "writeFile", "mkdir"].some(key => typeof operations[key as keyof PiProjectOperations] !== "function")) {
@@ -324,12 +347,15 @@ export async function createPiSession(options: CreatePiSessionOptions): Promise<
         const selectedModel = modelRuntime.getModel(model.provider, model.modelId);
         if (!selectedModel)
             throw new Error("Explicit model is unavailable; no model fallback is allowed");
-        const settingsManager = SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false },
+        const settingsManager = SettingsManager.inMemory({
+            compaction: { enabled: false }, retry: { enabled: false },
             ...sessionPreferences,
-            ...(model.managed ? { enableInstallTelemetry: false } : {}) });
+            ...(model.managed ? { enableInstallTelemetry: false } : {})
+        });
         resources = createOwnedResources([
             ...(bridgeSession ? [inlineExtension('claude-bridge', bridgeSession.handlers)] : []),
-            inlineExtension('project-bash', new Map([['user_bash', [async () => ({operations: projectBash(operations, undefined, () => assertPiHost(host, cwd))})]]])),
+            inlineExtension('project-bash',
+                new Map([['user_bash', [async () => ({ operations: projectBash(operations, undefined, () => assertPiHost(host, cwd)) })]]])),
             ...(completionFeedback ? [inlineExtension('role-completion', new Map([['agent_before_settle', [async value => {
                 const event = value as AgentBeforeSettleEvent;
                 assertExecution(); budgetEntry!();
@@ -345,11 +371,15 @@ export async function createPiSession(options: CreatePiSessionOptions): Promise<
                 if (typeof feedback !== 'string' || !feedback || Buffer.byteLength(feedback) > 16384)
                     throw Error('Role completion feedback exceeds its bounded text profile');
                 // Pi computes continuation eligibility after appending this context.
-                return {entries:[{type:'custom_message' as const, customType:'gitjig.source-scope-feedback',
-                    content:feedback, display:false}], continue:true};
+                return {
+                    entries: [{
+                        type: 'custom_message' as const, customType: 'gitjig.source-scope-feedback',
+                        content: feedback, display: false
+                    }], continue: true
+                };
             }]]]))] : []),
         ], options.systemPrompt);
-        const {resourceLoader} = resources;
+        const { resourceLoader } = resources;
         const sessionDir = await ensurePiSessionDirectory(host);
         const sessionManager = options.sessionManager ?? SessionManager.create(cwd, sessionDir);
         if (resolve(sessionManager.getCwd()) !== resolve(cwd) || !sessionManager.getSessionFile() ||
@@ -382,27 +412,33 @@ export async function createPiSession(options: CreatePiSessionOptions): Promise<
                 return ownAction(execute.apply(tool, args));
             };
         }
-        const submissionTools = structuredIntent?.version === 3 ? [{name:roleSubmissionToolName,label:'Submit role result',
-            description:'Submit the complete assigned RoleOutput. Correct validation errors within this original query; success is provisional until original query completion and cleanup.',
-            parameters:structuredIntent.schema,
-            ...(checkSubmission ? {prepareArguments: (args: unknown) => {
-                assertExecution();budgetEntry!();
-                checkSubmission.call(structuredOwner,args);
-                return args;
-            }} : {}),
+        const submissionTools = structuredIntent?.version === 3 ? [{
+            name: roleSubmissionToolName, label: 'Submit role result',
+            description: 'Submit the complete assigned RoleOutput. Correct validation errors within this original query; success is provisional until original query completion and cleanup.',
+            parameters: structuredIntent.schema,
+            ...(checkSubmission ? {
+                prepareArguments: (args: unknown) => {
+                    assertExecution(); budgetEntry!();
+                    checkSubmission.call(structuredOwner, args);
+                    return args;
+                }
+            } : {}),
             execute: (id: string, args: unknown, signal: AbortSignal | undefined) => {
-                signal?.throwIfAborted();assertExecution();budgetEntry!();
-                return ownAction(Promise.resolve().then(async()=>{
-                    signal?.throwIfAborted();assertExecution();budgetEntry!();
-                    const text = await submitStructured!.call(structuredOwner,id,args,sessionManager,signal);
-                    signal?.throwIfAborted();assertExecution();budgetEntry!();
+                signal?.throwIfAborted(); assertExecution(); budgetEntry!();
+                return ownAction(Promise.resolve().then(async () => {
+                    signal?.throwIfAborted(); assertExecution(); budgetEntry!();
+                    const text = await submitStructured!.call(structuredOwner, id, args, sessionManager, signal);
+                    signal?.throwIfAborted(); assertExecution(); budgetEntry!();
                     if (typeof text !== 'string' || Buffer.byteLength(text) > 16384) throw Error('Role submission receipt unavailable');
-                    return {content:[{type:'text' as const,text}],details:{provisional:true}};
+                    return { content: [{ type: 'text' as const, text }], details: { provisional: true } };
                 }));
-            }}] : [];
+            }
+        }] : [];
         const { session } = await createAgentSession({
-            cwd, agentDir: host.stateRoot, modelRuntime, ...(selectedModel ? { model: selectedModel } : {}), thinkingLevel: model.managed?.thinkingLevel ?? model.bridgeThinkingLevel ?? 'off',
-            settingsManager, resourceLoader, sessionManager, noTools: "all", tools: [...admittedTools.map(tool => tool.name), ...coordinationTools.map(tool => tool.name), ...submissionTools.map(tool=>tool.name)],
+            cwd, agentDir: host.stateRoot, modelRuntime, ...(selectedModel ? { model: selectedModel } : {}), thinkingLevel: model.managed?.thinkingLevel ??
+                model.bridgeThinkingLevel ?? 'off',
+            settingsManager, resourceLoader, sessionManager, noTools: "all",
+            tools: [...admittedTools.map(tool => tool.name), ...coordinationTools.map(tool => tool.name), ...submissionTools.map(tool => tool.name)],
             customTools: [...admittedTools, ...coordinationTools, ...submissionTools],
         });
         nativeSession = session;
@@ -439,11 +475,15 @@ export async function createPiSession(options: CreatePiSessionOptions): Promise<
                     assertExecution();
                     if (options.requestLanguagePolicy) {
                         const context = update?.context ?? request.context, policy = options.requestLanguagePolicy();
-                        const sections = context.messages.filter(message => message.role === 'system').flatMap(message => message.sections && Object.hasOwn(message.sections, 'gitjig-language') ? [message.sections['gitjig-language']] : []);
+                        const sections = context.messages.filter(message => message.role === 'system').flatMap(message => message.sections && Object.hasOwn(message.sections, 'gitjig-language')
+                            ? [message.sections['gitjig-language']]
+                            : []);
                         if (sections.at(-1) !== policy)
                             return {
                                 ...update, context: {
-                                    ...context, messages: [...context.messages, { role: 'system' as const, content: '', sections: { 'gitjig-language': policy }, timestamp: Date.now() }]
+                                    ...context,
+                                    messages: [...context.messages,
+                                    { role: 'system' as const, content: '', sections: { 'gitjig-language': policy }, timestamp: Date.now() }]
                                 }
                             };
                     }
@@ -464,7 +504,8 @@ export async function createPiSession(options: CreatePiSessionOptions): Promise<
                 }
                 const observeActivity = providerActivityReporter!.begin();
                 const observer = requestOptions?.onProviderStreamEvent;
-                return stream.call(session.agent, selected, context, { ...requestOptions,
+                return stream.call(session.agent, selected, context, {
+                    ...requestOptions,
                     onProviderStreamEvent: async (data, dispatched) => {
                         const deliverActivity = observeActivity(data);
                         if (observer) await observer.call(requestOptions, data, dispatched);
@@ -488,12 +529,14 @@ export async function createPiSession(options: CreatePiSessionOptions): Promise<
                         !sameJson(requestOptions.metadata[structuredOutputMetadataKey], structuredIntent))
                         throw new Error('Conflicting original structured role intent');
                     if (structuredIntent?.version === 2 || structuredIntent?.version === 3) {
-                        assertNativeResponseInput(context,structuredIntent);
-                        assertNativeResponseInput({messages:sessionManager.getBranch().filter(entry=>entry.type === 'message').map(entry=>entry.message)},structuredIntent);
+                        assertNativeResponseInput(context, structuredIntent);
+                        assertNativeResponseInput({ messages: sessionManager.getBranch().filter(entry => entry.type === 'message').map(entry => entry.message) },
+                            structuredIntent);
                     }
                     const current = [selected.provider, selected.id, selected.api, selected.baseUrl, selected.contextWindow, selected.maxTokens];
                     if (current.some((value, index) => value !== identity[index]))
-                        throw new ModelContextBudgetError('MODEL_CONTEXT_UNAVAILABLE', 'The selected request model changed during admission; review the original task before retrying.');
+                        throw new ModelContextBudgetError('MODEL_CONTEXT_UNAVAILABLE',
+                            'The selected request model changed during admission; review the original task before retrying.');
                 };
                 return ownAction(Promise.resolve().then(async () => {
                     try {
@@ -510,16 +553,22 @@ export async function createPiSession(options: CreatePiSessionOptions): Promise<
                     catch (error) {
                         // Host refusal is an error stream, never a provider response or success.
                         const stream = createAssistantMessageEventStream(), reason = signal?.aborted ? 'aborted' as const : 'error' as const;
-                        const message = { role: 'assistant' as const, content: [], api: selected.api, provider: selected.provider, model: selected.id,
-                            usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-                            stopReason: reason, errorMessage: `HOST_CONTEXT_GUARD:${String(error)}`, timestamp: Date.now() };
+                        const message = {
+                            role: 'assistant' as const, content: [], api: selected.api, provider: selected.provider, model: selected.id,
+                            usage: {
+                                input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+                                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+                            },
+                            stopReason: reason, errorMessage: `HOST_CONTEXT_GUARD:${String(error)}`, timestamp: Date.now()
+                        };
                         stream.push({ type: 'error', reason, error: message });
                         stream.end(message);
                         return stream;
                     }
                     // Once dispatch begins, preserve the original provider's result or failure.
                     const observer = requestOptions?.onProviderStreamEvent;
-                    const providerOptions = structuredIntent ? { ...requestOptions,
+                    const providerOptions = structuredIntent ? {
+                        ...requestOptions,
                         metadata: { ...requestOptions?.metadata, [structuredOutputMetadataKey]: structuredIntent },
                         onProviderStreamEvent: async (data: unknown, dispatched: Parameters<NonNullable<typeof observer>>[1]) => {
                             const captured = structuredClone(data);
@@ -554,7 +603,10 @@ export async function createPiSession(options: CreatePiSessionOptions): Promise<
                 return value && typeof value.then === 'function' ? ownAction(value) : value;
             };
         };
-        for (const key of ['prompt', 'steer', 'followUp', 'sendCustomMessage', 'sendUserMessage', 'executeBash', 'recordBashResult', 'compact', 'navigateTree', 'setModel', 'cycleModel', 'setThinkingLevel', 'cycleThinkingLevel', 'setScopedModels', 'setActiveToolsByName', 'setSteeringMode', 'setFollowUpMode', 'setAutoCompactionEnabled', 'setAutoRetryEnabled', 'setCacheWarmingMode', 'refreshContext', 'reload', 'bindExtensions', 'setSessionName', 'exportToHtml', 'exportToJsonl', 'summarizeForBugReport'])
+        for (const key of ['prompt', 'steer', 'followUp', 'sendCustomMessage', 'sendUserMessage', 'executeBash', 'recordBashResult', 'compact',
+            'navigateTree', 'setModel', 'cycleModel', 'setThinkingLevel', 'cycleThinkingLevel', 'setScopedModels', 'setActiveToolsByName',
+            'setSteeringMode', 'setFollowUpMode', 'setAutoCompactionEnabled', 'setAutoRetryEnabled', 'setCacheWarmingMode', 'refreshContext',
+            'reload', 'bindExtensions', 'setSessionName', 'exportToHtml', 'exportToJsonl', 'summarizeForBugReport'])
             guardCommand(session, key);
         for (const key of ['prompt', 'continue', 'steer', 'followUp'])
             guardCommand(session.agent, key);
@@ -565,10 +617,12 @@ export async function createPiSession(options: CreatePiSessionOptions): Promise<
             if (observeRequest) {
                 const [selected, context] = args, tools = getCurrentTools(context.messages);
                 const policy = getCurrentSystemMessage(context.messages)?.sections?.['gitjig-language'];
-                observeRequest({kind:'ordinary-request-prepared', boundary:'pi-dispatch-context', ordinal:++requestOrdinal,
-                    provider:selected.provider, modelId:selected.id, api:selected.api,
-                    tools:tools.map(tool=>({name:tool.name, schemaSha256:jsonSha256(tool.parameters)})),
-                    languagePolicySha256:typeof policy === 'string' ? jsonSha256(policy) : null});
+                observeRequest({
+                    kind: 'ordinary-request-prepared', boundary: 'pi-dispatch-context', ordinal: ++requestOrdinal,
+                    provider: selected.provider, modelId: selected.id, api: selected.api,
+                    tools: tools.map(tool => ({ name: tool.name, schemaSha256: jsonSha256(tool.parameters) })),
+                    languagePolicySha256: typeof policy === 'string' ? jsonSha256(policy) : null
+                });
             }
             return streamFunction(...args);
         };
@@ -640,16 +694,22 @@ export async function createPiSession(options: CreatePiSessionOptions): Promise<
                         // Public StreamFn requires a terminal error stream rather than a
                         // rejection. This is a host admission failure, not a provider receipt.
                         const stream = createAssistantMessageEventStream(), reason = requestSignal.aborted ? 'aborted' as const : 'error' as const;
-                        const message = { role: 'assistant' as const, content: [], api: selected.api, provider: selected.provider, model: selected.id,
-                            usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-                            stopReason: reason, errorMessage: `HOST_COMPACTION_GUARD:${String(error)}`, timestamp: Date.now() };
+                        const message = {
+                            role: 'assistant' as const, content: [], api: selected.api, provider: selected.provider, model: selected.id,
+                            usage: {
+                                input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+                                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+                            },
+                            stopReason: reason, errorMessage: `HOST_COMPACTION_GUARD:${String(error)}`, timestamp: Date.now()
+                        };
                         stream.push({ type: 'error', reason, error: message });
                         stream.end(message);
                         return stream;
                     }
                 };
                 try {
-                    return await session.compact([instructions, internalResultLanguage, 'Retain the human conversation language and explicit reply-language preferences in the English summary so later human-facing replies can preserve them.'].filter(Boolean).join('\n\n'));
+                    return await session.compact([instructions, internalResultLanguage,
+                        'Retain the human conversation language and explicit reply-language preferences in the English summary so later human-facing replies can preserve them.'].filter(Boolean).join('\n\n'));
                 }
                 finally {
                     session.agent.streamFunction = restoreStream;
@@ -671,7 +731,13 @@ export async function createPiSession(options: CreatePiSessionOptions): Promise<
                 assertWrite();
                 assertExecution();
                 assertPiHost(host, cwd);
-                const result = await session.executeBash(command, bashOptions?.onChunk, { operations: projectBash(operations, signal, () => assertPiHost(host, cwd)), ...(bashOptions?.excludeFromContext === undefined ? {} : { excludeFromContext: bashOptions.excludeFromContext }), ...(bashOptions?.id === undefined ? {} : { id: bashOptions.id }) });
+                const result = await session.executeBash(command, bashOptions?.onChunk,
+                    {
+                        operations: projectBash(operations, signal, () => assertPiHost(host, cwd)), ...(bashOptions?.excludeFromContext === undefined
+                            ? {}
+                            : { excludeFromContext: bashOptions.excludeFromContext }),
+                        ...(bashOptions?.id === undefined ? {} : { id: bashOptions.id })
+                    });
                 if (result.fullOutputPath)
                     await artifacts.admit(result.fullOutputPath);
                 return result;

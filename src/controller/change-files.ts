@@ -10,13 +10,20 @@ import { sha256 } from '../shared/digest.js';
 import { jsonByteLength } from '../shared/values.js';
 export const hash = (value: unknown) => sha256(typeof value === 'string' ? value : JSON.stringify(value));
 export function effective(manifest: Manifest) {
-    return { files: manifest.files.map(f => ({ path: f.path, sha256: f.sha256, executable: f.effectiveMode & 0o111 })), directories: manifest.directories.map(d => d.path), ...(manifest.dependencyLinks?.length ? { dependencyLinks: manifest.dependencyLinks } : {}) };
+    return {
+        files: manifest.files.map(f => ({ path: f.path, sha256: f.sha256, executable: f.effectiveMode & 0o111 })),
+        directories: manifest.directories.map(d => d.path), ...(manifest.dependencyLinks?.length
+            ? { dependencyLinks: manifest.dependencyLinks }
+            : {})
+    };
 }
 /** The effective form with every list in capture (byte) order, whatever order the manifest was stored in. */
 function canonicalEffective(manifest: Manifest) {
     const value = effective(manifest);
-    return { ...value, files: [...value.files].sort(entryOrder), directories: [...value.directories].sort(pathOrder),
-        ...(value.dependencyLinks ? { dependencyLinks: [...value.dependencyLinks].sort(entryOrder) } : {}) };
+    return {
+        ...value, files: [...value.files].sort(entryOrder), directories: [...value.directories].sort(pathOrder),
+        ...(value.dependencyLinks ? { dependencyLinks: [...value.dependencyLinks].sort(entryOrder) } : {})
+    };
 }
 /** Two captures of the same tree, even when one was stored in an older locale-dependent order. */
 export function sameEffectiveCapture(a: Manifest, b: Manifest) {
@@ -24,8 +31,10 @@ export function sameEffectiveCapture(a: Manifest, b: Manifest) {
 }
 /** The full capture payload (manifest.digest) in capture order. */
 function canonicalPayload(manifest: Manifest) {
-    return { entries: manifest.entries, bytes: manifest.bytes, files: [...manifest.files].sort(entryOrder), directories: [...manifest.directories].sort(entryOrder),
-        ...(manifest.dependencyLinks ? { dependencyLinks: [...manifest.dependencyLinks].sort(entryOrder) } : {}), normalization: manifest.normalization };
+    return {
+        entries: manifest.entries, bytes: manifest.bytes, files: [...manifest.files].sort(entryOrder), directories: [...manifest.directories].sort(entryOrder),
+        ...(manifest.dependencyLinks ? { dependencyLinks: [...manifest.dependencyLinks].sort(entryOrder) } : {}), normalization: manifest.normalization
+    };
 }
 /** Same capture payload (manifest.digest identity) regardless of stored order. */
 export function sameCapturePayload(a: Manifest, b: Manifest) {
@@ -58,7 +67,8 @@ export async function freeze(source: string, target: string, profile: CapturePro
     }
 }
 /** `expected` is the retained version: its digest, and its manifest when the stored order may predate byte order. */
-export async function materialize(source: string, target: string, profile: CaptureProfile, expected: string | { hash: string; manifest?: Manifest | undefined }, signal?: AbortSignal) {
+export async function materialize(source: string, target: string, profile: CaptureProfile,
+    expected: string | { hash: string; manifest?: Manifest | undefined }, signal?: AbortSignal) {
     const receipt = await freeze(source, target, profile, signal);
     if (!matchesRetained(receipt, typeof expected === 'string' ? { hash: expected } : expected))
         throw new Error('materialized effective input mismatch');
@@ -78,9 +88,16 @@ export function delta(before: Manifest, after: Manifest) {
         changes.push({ path, before: null, after: current.sha256, beforeExec: 0, afterExec: current.effectiveMode & 0o111 });
     // Stored deltas use UTF-16 path order. Unchanged paths need no sorting.
     changes.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
-    const beforeLinks = new Map((before.dependencyLinks ?? []).map(link => [link.path, link.target])), afterLinks = new Map((after.dependencyLinks ?? []).map(link => [link.path, link.target]));
-    const dependencyLinks = [...new Set([...beforeLinks.keys(), ...afterLinks.keys()])].sort().filter(name => beforeLinks.get(name) !== afterLinks.get(name)).map(name => ({ path: name, before: beforeLinks.get(name) ?? null, after: afterLinks.get(name) ?? null }));
-    return { files: changes, ...(dependencyLinks.length ? { dependencyLinks } : {}), directories: { before: before.directories.map(d => d.path), after: after.directories.map(d => d.path) } };
+    const beforeLinks = new Map((before.dependencyLinks ?? []).map(link => [link.path, link.target])),
+        afterLinks = new Map((after.dependencyLinks ?? []).map(link => [link.path, link.target]));
+    const dependencyLinks = [...new Set([...beforeLinks.keys(), ...afterLinks.keys()])].sort().filter(name => beforeLinks.get(name) !== afterLinks.get(name)).map(name => ({
+        path: name,
+        before: beforeLinks.get(name) ?? null, after: afterLinks.get(name) ?? null
+    }));
+    return {
+        files: changes, ...(dependencyLinks.length ? { dependencyLinks } : {}),
+        directories: { before: before.directories.map(d => d.path), after: after.directories.map(d => d.path) }
+    };
 }
 export async function sources(version: {
     id: string;
