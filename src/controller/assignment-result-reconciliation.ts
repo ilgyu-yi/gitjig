@@ -1,15 +1,15 @@
 import { matchesPublishedOwnerHandoff, readConfirmedOwnerHandoff, readPendingOwnerHandoff } from './merge-handoff.js';
 import { effectAssignmentProfiles } from './effect-assignment-provenance.js';
 import { sameNativeIdentity } from './native-identity.js';
-import { createHash } from 'node:crypto';
 import type { Store } from './store.js';
-import { coordinationBytes, inspectConversationResult } from './conversation-results.js';
+import { inspectConversationResult } from './conversation-results.js';
 import { inspectAssignedWorkObligations } from './assigned-work-provenance.js';
 import { nativeInputRecoveryRequired, runResourceColumns, runResourcesSettled } from './completed-resources.js';
 import { interruptedGovernedAssignment } from './assignment-interruption.js';
 import { unallocatedProducerSql } from './capacity-settlement.js';
+import { jsonSha256 } from '../shared/digest.js';
+import { coordinationBytes } from './coordination-limits.js';
 
-const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 function object(raw: unknown, limit = coordinationBytes): any {
     if (typeof raw !== 'string' || Buffer.byteLength(raw) > limit) throw Error('Unbounded assignment result correspondence');
@@ -96,12 +96,12 @@ export function reconcileCompletedAssignmentResults(store: Store, conversationId
                     if (!reviewed || reviewed.work !== work.id || metadata.reviewedAssignmentId !== data.reviewedAssignmentId) continue;
                 }
             }
-            const expectedId = 'result-' + hash([assignment.target, ['structured', assignment.id, raw]]);
+            const expectedId = 'result-' + jsonSha256([assignment.target, ['structured', assignment.id, raw]]);
             if (data.resultId !== undefined && data.resultId !== expectedId) continue;
             const publication = inspectConversationResult(store, expectedId);
             if (publication.assignmentId !== assignment.id || publication.conversationId !== assignment.target ||
                 publication.workId !== work.id || publication.projectId !== work.project ||
-                publication.publicationHash !== hash(raw) || hash(publication.result) !== hash(raw) ||
+                publication.publicationHash !== jsonSha256(raw) || jsonSha256(publication.result) !== jsonSha256(raw) ||
                 !Array.isArray(publication.audience) || !publication.audience.some((recipient: any) =>
                     recipient.conversationId === conversationId && recipient.rootWorkId === cd.delegation.rootWorkId &&
                     recipient.projectId === work.project)) continue;

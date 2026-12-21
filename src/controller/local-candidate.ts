@@ -1,6 +1,6 @@
 import { statSync, lstatSync, readdirSync, constants, openSync, writeFileSync, fsyncSync, closeSync } from 'node:fs';
 import { join } from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { isUtf8 } from 'node:buffer';
 import type { Controller } from './controller.js';
 import { ControllerError } from './types.js';
@@ -10,7 +10,8 @@ import { parseUniqueJson } from '../workflow/json.js';
 import { LocalMessageInputUnavailable, matchesLocalMessage, messageSnapshot, prepareLocalChange } from './local-preparation.js';
 import { inspectLocalEvidence, localEvidenceBinding, originalLocalEvidence, type LocalEvidenceSource } from './local-evidence.js';
 import { inspectLocalGit, localRoster } from './local-git.js';
-const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+import { isSha256, jsonSha256, sha256 } from '../shared/digest.js';
+import { isUuidV4, sameJson } from '../shared/values.js';
 const candidateRecovery = 'Inspect the exact retained candidate and original local check. Reprepare and rerun applicable checks for changed input. Native commits are retained; audit never amends, resets, commits or grants authority.';
 const unavailable = (message: string) => new ControllerError('LOCAL_CANDIDATE_UNAVAILABLE', message, candidateRecovery);
 export class LocalCandidateReceiptUnavailable extends ControllerError {
@@ -57,13 +58,10 @@ export interface Candidate {
     };
 }
 const identity = (file: string, privateMode = false) => { directory(file, privateMode); const st = statSync(file, { bigint: true }); return { device: st.dev.toString(), inode: st.ino.toString() }; };
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-const uuid = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(v);
-const sha = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{64}$/u.test(v);
 function keys(v: unknown, list: string[]): v is Record<string, unknown> { return !!v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === list.length && list.every(k => Object.hasOwn(v, k)); }
 function validIdentity(v: unknown) { return keys(v, ['device', 'inode']) && [v.device, v.inode].every(x => typeof x === 'string' && /^\d+$/u.test(x)); }
 function validate(value: unknown): Candidate {
-    if (!keys(value, ['version', 'id', 'projectId', 'createdAt', 'home', 'source', 'index', 'messageSha256', 'policy', 'check']) || value.version !== 1 || !uuid(value.id) || typeof value.projectId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/u.test(value.projectId) || typeof value.createdAt !== 'string' || !Number.isFinite(Date.parse(value.createdAt)) || !sha(value.messageSha256))
+    if (!keys(value, ['version', 'id', 'projectId', 'createdAt', 'home', 'source', 'index', 'messageSha256', 'policy', 'check']) || value.version !== 1 || !isUuidV4(value.id) || typeof value.projectId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/u.test(value.projectId) || typeof value.createdAt !== 'string' || !Number.isFinite(Date.parse(value.createdAt)) || !isSha256(value.messageSha256))
         throw unavailable('Malformed retained candidate identity');
     for (const name of ['home', 'source']) {
         const root = value[name];
@@ -71,12 +69,12 @@ function validate(value: unknown): Candidate {
             throw unavailable('Malformed retained candidate root');
     }
     const index = value.index;
-    if (!keys(index, ['objectFormat', 'roster', 'parent', 'intendedBranch']) || !['sha1', 'sha256'].includes(String(index.objectFormat)) || typeof index.intendedBranch !== 'string' || !index.intendedBranch || index.intendedBranch === '(detached)' || !(index.parent === null || typeof index.parent === 'string' && new RegExp('^[a-f0-9]{' + (index.objectFormat === 'sha1' ? 40 : 64) + '}$', 'u').test(index.parent)) || !keys(index.roster, ['sha256', 'entries', 'directories']) || !sha(index.roster.sha256) || ![index.roster.entries, index.roster.directories].every(n => Number.isSafeInteger(n) && Number(n) >= 0))
+    if (!keys(index, ['objectFormat', 'roster', 'parent', 'intendedBranch']) || !['sha1', 'sha256'].includes(String(index.objectFormat)) || typeof index.intendedBranch !== 'string' || !index.intendedBranch || index.intendedBranch === '(detached)' || !(index.parent === null || typeof index.parent === 'string' && new RegExp('^[a-f0-9]{' + (index.objectFormat === 'sha1' ? 40 : 64) + '}$', 'u').test(index.parent)) || !keys(index.roster, ['sha256', 'entries', 'directories']) || !isSha256(index.roster.sha256) || ![index.roster.entries, index.roster.directories].every(n => Number.isSafeInteger(n) && Number(n) >= 0))
         throw unavailable('Malformed retained full-tree roster');
     const policy = value.policy, check = value.check;
-    if (!keys(policy, ['revision', 'hash', 'rules']) || !Number.isSafeInteger(policy.revision) || Number(policy.revision) < 1 || !sha(policy.hash) || !same(validateLocalConventions(policy.rules), policy.rules) || hash(policy.rules) !== policy.hash)
+    if (!keys(policy, ['revision', 'hash', 'rules']) || !Number.isSafeInteger(policy.revision) || Number(policy.revision) < 1 || !isSha256(policy.hash) || !sameJson(validateLocalConventions(policy.rules), policy.rules) || jsonSha256(policy.rules) !== policy.hash)
         throw unavailable('Malformed retained convention snapshot');
-    if (!keys(check, ['workId', 'runId', 'resultId', 'observationId', 'capture', 'binding']) || !['workId', 'runId', 'resultId', 'observationId'].every(k => typeof check[k] === 'string' && check[k] && String(check[k]).length <= 200) || !sha(check.capture) || !sha(check.binding))
+    if (!keys(check, ['workId', 'runId', 'resultId', 'observationId', 'capture', 'binding']) || !['workId', 'runId', 'resultId', 'observationId'].every(k => typeof check[k] === 'string' && check[k] && String(check[k]).length <= 200) || !isSha256(check.capture) || !isSha256(check.binding))
         throw unavailable('Malformed retained original check binding');
     return value as unknown as Candidate;
 }
@@ -96,7 +94,7 @@ function readCandidate(file: string) {
     return {bytes, record: validate(value)};
 }
 function load(controller: Controller, id: string, projectId: string) {
-    if (!uuid(id))
+    if (!isUuidV4(id))
         throw unavailable('Select an exact retained candidate UUID');
     let store: ReturnType<typeof storage>, file: string;
     let raw: Buffer, record: Candidate;
@@ -111,7 +109,7 @@ function load(controller: Controller, id: string, projectId: string) {
     const assertCurrent = () => {
         store.owner();
         const project = controller.listProjects().find(p => p.id === projectId);
-        if (record.id !== id || record.projectId !== projectId || record.home.path !== store.home || !same(record.home.identity, identity(store.home, true)) || !project || project.sourceRoot !== record.source.path)
+        if (record.id !== id || record.projectId !== projectId || record.home.path !== store.home || !sameJson(record.home.identity, identity(store.home, true)) || !project || project.sourceRoot !== record.source.path)
             throw new LocalCandidateReceiptUnavailable('Candidate belongs to another home, project or registered source path');
         let later: Buffer | undefined;
         try {
@@ -123,7 +121,7 @@ function load(controller: Controller, id: string, projectId: string) {
             throw new LocalCandidateReceiptUnavailable('Retained candidate changed or disappeared while it was open');
     };
     const hasSource = () => {
-        try { return same(record.source.identity, identity(record.source.path)); }
+        try { return sameJson(record.source.identity, identity(record.source.path)); }
         catch { return false; }
     };
     const assertSourceCurrent = () => {
@@ -131,7 +129,7 @@ function load(controller: Controller, id: string, projectId: string) {
         if (!hasSource()) throw unavailable('Original candidate source directory identity changed or is unavailable');
     };
     assertCurrent();
-    return { record, assertCurrent, hasSource, assertSourceCurrent, fingerprint: createHash('sha256').update(raw).digest('hex') };
+    return { record, assertCurrent, hasSource, assertSourceCurrent, fingerprint: sha256(raw) };
 }
 /** Native human Git makes the commit; this entry only retains precommit correspondence. */
 export async function createLocalCandidate(input: {
@@ -162,7 +160,7 @@ export async function createLocalCandidate(input: {
     store.owner();
     policy.assertCurrent();
     originalLocalEvidence(input.read());
-    if (!same(homeIdentity, identity(store.home, true)) || !same(sourceIdentity, identity(policy.project.sourceRoot)) || !matchesLocalMessage(input.messageFile, message.bytes) || localEvidenceBinding(input.read()) !== evidence.provenanceHash || prepared.observation?.head !== git.head || prepared.observation?.branch !== git.branch || git.head !== evidence.index.head || git.branch !== evidence.index.branch || git.index!.fingerprint !== evidence.index.fingerprint)
+    if (!sameJson(homeIdentity, identity(store.home, true)) || !sameJson(sourceIdentity, identity(policy.project.sourceRoot)) || !matchesLocalMessage(input.messageFile, message.bytes) || localEvidenceBinding(input.read()) !== evidence.provenanceHash || prepared.observation?.head !== git.head || prepared.observation?.branch !== git.branch || git.head !== evidence.index.head || git.branch !== evidence.index.branch || git.index!.fingerprint !== evidence.index.fingerprint)
         throw unavailable('Message, rules, source, index, HEAD or original evidence changed during candidate preparation');
     const record: Candidate = { version: 1, id: randomUUID(), projectId: input.projectId, createdAt: new Date().toISOString(), home: { path: store.home, identity: homeIdentity }, source: { path: policy.project.sourceRoot, identity: sourceIdentity },
         index: { objectFormat: git.index!.objectFormat, roster: evidence.index.roster, parent: git.head === '(initial)' ? null : git.head, intendedBranch: git.branch }, messageSha256: message.digest,
@@ -182,7 +180,7 @@ export async function createLocalCandidate(input: {
     finally {
         closeSync(fd);
     }
-    return { status: 'RECORDED', candidate: record, fingerprint: createHash('sha256').update(encoded).digest('hex'), scope: 'Historical preparation receipt, not a locked reservation, review, test-adequacy judgment, commit approval or repository authority.', nextAction: 'Review the intended staged diff and commit separately with trusted Git: git commit --cleanup=verbatim -F MESSAGE_FILE. Then run local audit with this candidate ID and an explicit commit reference. Hooks, signing and their effects belong to native Git.' };
+    return { status: 'RECORDED', candidate: record, fingerprint: sha256(encoded), scope: 'Historical preparation receipt, not a locked reservation, review, test-adequacy judgment, commit approval or repository authority.', nextAction: 'Review the intended staged diff and commit separately with trusted Git: git commit --cleanup=verbatim -F MESSAGE_FILE. Then run local audit with this candidate ID and an explicit commit reference. Hooks, signing and their effects belong to native Git.' };
 }
 /** Audit immutable commit content against one retained receipt; later work is not current acceptance. */
 function boundCandidateCheck(source: LocalEvidenceSource, check: Candidate['check']) {
@@ -227,7 +225,7 @@ export async function auditLocalCommit(input: {
     if (localEvidenceBinding(now) !== record.check.binding)
         throw unavailable('Original command evidence changed during historical audit');
     const expectedParents = record.index.parent ? [record.index.parent] : [];
-    const checks = { objectFormat: commit.objectFormat === record.index.objectFormat, wholeTree: same(commit.roster, record.index.roster), message: commit.messageSha256 === record.messageSha256, parents: same(commit.parents, expectedParents) };
+    const checks = { objectFormat: commit.objectFormat === record.index.objectFormat, wholeTree: sameJson(commit.roster, record.index.roster), message: commit.messageSha256 === record.messageSha256, parents: sameJson(commit.parents, expectedParents) };
     let currentPolicy: unknown;
     try {
         const view = new ApplicationLocalConventions(input.controller).inspect(input.projectId);
@@ -243,7 +241,7 @@ export async function auditLocalCommit(input: {
         limitations: [...git.limitations, 'Original full capture includes ignored/untracked files and Git metadata as execution context; matching does not claim the committed tree alone reproduces the check.', 'Native Git performs hooks, signing and commit updates outside this observation. No native commit is rolled back or amended by a mismatch.'],
         nextAction: Object.values(checks).every(Boolean) ? 'Keep this correspondence with concise human review/check history; assess test adequacy and actual repository rules separately.' : 'Inspect the mismatched tree, message or parent. Review native hook/cleanup effects and run applicable checks for the actual intended candidate; retain this commit and original historical evidence.' };
 }
-export interface LocalCandidateSummary {
+interface LocalCandidateSummary {
     candidateId: string;
     fingerprint: string;
     createdAt: string;
@@ -265,7 +263,7 @@ export function listLocalCandidates(controller: Controller, projectId: string) {
             return { projectId, candidates: [], unavailableRecords: [], scope: 'No retained candidates; inspection created no storage or work.', nextAction: 'Record an exact candidate only after applicable current check evidence.' };
         throw error;
     }
-    const store = storage(controller), names = readdirSync(store.folder).filter(name => name.endsWith('.json') && uuid(name.slice(0, -5))).sort();
+    const store = storage(controller), names = readdirSync(store.folder).filter(name => name.endsWith('.json') && isUuidV4(name.slice(0, -5))).sort();
     if (names.length > 1000)
         throw unavailable('Retained candidate listing exceeds 1000 records; inspect known IDs and archive owned old receipts before retrying');
     const candidates: LocalCandidateSummary[] = [], unavailableRecords: {

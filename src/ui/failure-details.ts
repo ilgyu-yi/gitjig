@@ -121,7 +121,7 @@ export function conversationStartupFailure(failure: NonNullable<ReturnType<Contr
     });
     return { ...display, code: 'RUNTIME_HELPER_UNAVAILABLE', recoveryRoute: 'runtime-image' };
 }
-export function captureLinkFailure(result: Pick<ConversationTurnResult, 'workId' | 'runId' | 'failure'>, entry: string, locale: UiLocale): FailurePresentation {
+function captureLinkFailure(result: Pick<ConversationTurnResult, 'workId' | 'runId' | 'failure'>, entry: string, locale: UiLocale): FailurePresentation {
     return failurePresentation({
         code: 'CAPTURE_UNSUPPORTED_LINK',
         message: uiText(locale, 'error.captureLink', { entry: quoteText(entry) }) + (result.failure ? '\n\n' + result.failure : ''),

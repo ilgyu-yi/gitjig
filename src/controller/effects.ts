@@ -43,6 +43,7 @@ import type { SourceSnapshotActions, SourceSnapshotDispatch } from './source-sna
 import type { NativeGitClient } from '../effects/native-git.js';
 import { sourceAttemptReason } from './source-snapshot-execution.js';
 import { privateDirectory, inside } from './ownership.js';
+import { boundedSqlText } from './sql-bounds.js';
 const parse = (value: string) => JSON.parse(value);
 export interface EffectHost {
     store: Store;
@@ -849,15 +850,15 @@ export class Effects {
         evidence: CurrentEvidence;
         current: () => void;
     }) {
-        const row = (sql: string, ...args: any[]) => this.s.one(sql, ...args), bounded = (column: string, max: number) => `CASE WHEN length(CAST(${column} AS BLOB))<=${max} THEN ${column} ELSE NULL END`;
+        const row = (sql: string, ...args: any[]) => this.s.one(sql, ...args);
         const inspect = () => {
             c.current();
-            const raw = row(`SELECT id,work,target,grant_id,phase,${bounded('data', 1048576)} AS data FROM effect_operations WHERE id=?`, id), old = this.op(id), data = old.data, grant = this.grant(old.work, old.target), subject = this.work(old.work), root = this.work(c.actor.workId), rootData = parse(root.data);
-            const reviewed = row(`SELECT id,source_conversation,target,work,state,${bounded('data', 65536)} AS data FROM conversation_assignments WHERE id=?`, c.reviewedAssignmentId), alias = row(`SELECT id,source_conversation,target,work,state,${bounded('data', 65536)} AS data FROM conversation_assignments WHERE id=?`, data.assignmentId);
+            const raw = row(`SELECT id,work,target,grant_id,phase,${boundedSqlText('data', 1048576)} AS data FROM effect_operations WHERE id=?`, id), old = this.op(id), data = old.data, grant = this.grant(old.work, old.target), subject = this.work(old.work), root = this.work(c.actor.workId), rootData = parse(root.data);
+            const reviewed = row(`SELECT id,source_conversation,target,work,state,${boundedSqlText('data', 65536)} AS data FROM conversation_assignments WHERE id=?`, c.reviewedAssignmentId), alias = row(`SELECT id,source_conversation,target,work,state,${boundedSqlText('data', 65536)} AS data FROM conversation_assignments WHERE id=?`, data.assignmentId);
             if (!raw?.data || !reviewed?.data || !alias?.data)
                 throw Error('Original bounded integration, task or alias unavailable');
-            const rdata = parse(reviewed.data), adata = parse(alias.data), recovery = rdata.authorityRecovery ? row(`SELECT ${bounded('raw', 131072)} AS raw FROM sources WHERE id=?`, rdata.authorityRecovery.sourceId) : null, event = recovery?.raw ? parse(recovery.raw) : null, prior = typeof event?.previous?.data === 'string' ? parse(event.previous.data) : null;
-            const cancellation = typeof adata.cancellationSource === 'string' ? row(`SELECT ${bounded('origin', 65536)} AS origin FROM sources WHERE id=?`, adata.cancellationSource) : null, dependencies = this.s.all(`SELECT id,waiting,target,assignment,state,${bounded('data', 65536)} AS data FROM conversation_dependencies WHERE assignment=? LIMIT 2`, alias.id), view = row('SELECT work FROM conversation_state WHERE conversation=?', alias.target), rootView = row(`SELECT work,resource,${bounded('data', 65536)} AS data FROM conversation_state WHERE conversation=?`, c.actor.conversationId);
+            const rdata = parse(reviewed.data), adata = parse(alias.data), recovery = rdata.authorityRecovery ? row(`SELECT ${boundedSqlText('raw', 131072)} AS raw FROM sources WHERE id=?`, rdata.authorityRecovery.sourceId) : null, event = recovery?.raw ? parse(recovery.raw) : null, prior = typeof event?.previous?.data === 'string' ? parse(event.previous.data) : null;
+            const cancellation = typeof adata.cancellationSource === 'string' ? row(`SELECT ${boundedSqlText('origin', 65536)} AS origin FROM sources WHERE id=?`, adata.cancellationSource) : null, dependencies = this.s.all(`SELECT id,waiting,target,assignment,state,${boundedSqlText('data', 65536)} AS data FROM conversation_dependencies WHERE assignment=? LIMIT 2`, alias.id), view = row('SELECT work FROM conversation_state WHERE conversation=?', alias.target), rootView = row(`SELECT work,resource,${boundedSqlText('data', 65536)} AS data FROM conversation_state WHERE conversation=?`, c.actor.conversationId);
             const history = integrationGrantHistory(this.s, { ...grant, data: JSON.stringify(grant.data) }), receipts = row('SELECT COUNT(*) AS count,COALESCE(SUM(length(CAST(data AS BLOB))),0) AS bytes FROM effect_receipts WHERE operation=?', id), authority = effectiveAssignmentAuthority(this.s, reviewed.id);
             if (old.phase !== 'REFUSED' || data.reviewedAssignmentId !== reviewed.id || !data.origin || Object.hasOwn(data, 'subjectContextFingerprint') || ['dispatchRun', 'confirmed'].some(key => Object.hasOwn(data, key)) || row("SELECT id FROM effect_receipts WHERE operation=? AND kind IN ('send','native-preflight','readback','reconciliation') LIMIT 1", id) || this.inspectInternal(id).transportOutcome !== null || this.hasActiveWork(old.work))
                 throw Error('Only a definitely-unsent refused original native integration can be reauthorized; inspect or reconcile it');

@@ -1,7 +1,6 @@
 import { inspectCapturedInputSource } from './input-context.js';
-import { createHash } from 'node:crypto';
 import type { Store } from './store.js';
-import { coordinationBytes, coordinatorReportRequiredFailure, ordinaryResponseTimeoutFailure, ordinaryResponseTimeoutEvidence, inspectConversationResult, inspectConversationRequestFailure } from './conversation-results.js';
+import { coordinatorReportRequiredFailure, ordinaryResponseTimeoutFailure, ordinaryResponseTimeoutEvidence, inspectConversationResult, inspectConversationRequestFailure } from './conversation-results.js';
 import { sameNativeIdentity } from './native-identity.js';
 import { inspectAssignedWorkObligations } from './assigned-work-provenance.js';
 import { isWorkSettlementUnconfirmed } from './work-recovery.js';
@@ -11,8 +10,9 @@ import { readWaitAttempts } from './wait-input.js';
 import { acceptedWaitDirection } from './wait-direction.js';
 import { originalWaitRun, recoveredRoleRun, runSettlementRows } from './run-census.js';
 import { parseUniqueJson } from '../workflow/json.js';
+import { jsonSha256 } from '../shared/digest.js';
+import { coordinationBytes } from './coordination-limits.js';
 
-const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const clean = (value: unknown) => ['removed', 'not-allocated', 'unbound'].includes(value as string);
 const object = (value: unknown, maximum = 1048576): Record<string, any> => {
     if (typeof value !== 'string' || Buffer.byteLength(value) > maximum) throw Error('Bounded WAIT provenance unavailable');
@@ -20,20 +20,20 @@ const object = (value: unknown, maximum = 1048576): Record<string, any> => {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw Error('WAIT provenance unavailable');
     return parsed;
 };
-export type OriginalFailedWaitOutcome = { state: 'held' | 'pending' } | {
+type OriginalFailedWaitOutcome = { state: 'held' | 'pending' } | {
     state: 'deliverable'; assignmentId: string; resultId: string; conversationId: string; workId: string; outcome: 'UNAVAILABLE';
     historicalDiagnostic?: {observationEpoch: number; currentMetadataEpoch: number; criteriaRefreshSourceId: string; meaning: string};
 };
 
 const waitBinding = (state: any) => {
     const data = object(state.data);
-    return hash({work: state.work, direction: state.direction, runId: data.runId, sourceIdentity: data.sourceIdentity,
+    return jsonSha256({work: state.work, direction: state.direction, runId: data.runId, sourceIdentity: data.sourceIdentity,
         continuationAuthorized: data.continuationAuthorized, waitHandles: data.waitHandles});
 };
 function runSet(s: Store, work: string) {
     const rows = s.all('SELECT * FROM runs WHERE work=? ORDER BY rowid LIMIT 1025', work);
     if (!rows.length || rows.length > 1024) throw Error('Original diagnostic run census unavailable');
-    return hash(rows);
+    return jsonSha256(rows);
 }
 /** Called only inside the final guarded owner refresh transaction, before changing epoch. */
 export function captureCriteriaRefreshFailure(s: Store, workId: string, toEpoch: number, toHash: string, fromContractsVersion: string) {
@@ -99,7 +99,7 @@ function ordinaryTerminalDiagnostic(s: Store, assignment: any, a: any, work: any
         if (!ordinaryResponseTimeoutEvidence(s,run.id,rd,input.id,raw.responseTimeout)) return false;
         const timeout = {limitMs:raw.responseTimeout.limitMs};
         return !['ordinaryAnswerHash', 'ordinaryAnswerEntryId'].some(key => Object.hasOwn(rd, key)) &&
-            hash(raw) === hash({conversationId:assignment.target,workId:work.id,runId:run.id,status:'unavailable',
+            jsonSha256(raw) === jsonSha256({conversationId:assignment.target,workId:work.id,runId:run.id,status:'unavailable',
                 cleanup:rd.cleanup,failure:ordinaryResponseTimeoutFailure,responseTimeout:timeout});
     }
     if (rd.outcome !== 'delivered' || Object.hasOwn(rd, 'ordinaryResponseTimeout') ||
@@ -107,7 +107,7 @@ function ordinaryTerminalDiagnostic(s: Store, assignment: any, a: any, work: any
         typeof rd.ordinaryAnswerEntryId !== 'string' || !rd.ordinaryAnswerEntryId) return false;
     const expected = {conversationId: assignment.target, workId: work.id, runId: run.id, status: 'unavailable',
         cleanup: rd.cleanup, failure: coordinatorReportRequiredFailure};
-    return hash(raw) === hash(expected);
+    return jsonSha256(raw) === jsonSha256(expected);
 }
 
 /** A host admission refusal has no hidden human/report body to authenticate. */
@@ -123,7 +123,7 @@ function ordinaryRequestLimit(s: Store, assignment: any, a: any, work: any, raw:
         !cp || cp.sessionId !== rd.nativeSessionId || typeof cp.leafId !== 'string' || !cp.leafId ||
         !Number.isSafeInteger(cp.bytes) || cp.bytes < 1 || cp.bytes > 32 * 1024 * 1024 ||
         typeof cp.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(cp.sha256)) return false;
-    return hash(raw) === hash({conversationId: assignment.target, workId: work.id, runId: view.runId,
+    return jsonSha256(raw) === jsonSha256({conversationId: assignment.target, workId: work.id, runId: view.runId,
         status: 'unavailable', cleanup: view.cleanup, ...(view.failure ? {failure: view.failure} : {}), requestLimit: {limit: view.limit}});
 }
 
@@ -165,7 +165,7 @@ function recoveredHistoricalDiagnostic(s: Store, work: any, launch: any, launche
         const dispatch = native.checkpoint && exact(native.checkpoint), collected = proof.checkpoint;
         if (rd.cleanup !== 'removed' || typeof native.historyRef !== 'string' || !native.historyRef.startsWith('/') ||
             typeof native.sessionId !== 'string' || !native.sessionId || !valid(dispatch) || !valid(collected) ||
-            collected.bytes < dispatch.bytes || collected.bytes === dispatch.bytes && hash(collected) !== hash(dispatch)) return;
+            collected.bytes < dispatch.bytes || collected.bytes === dispatch.bytes && jsonSha256(collected) !== jsonSha256(dispatch)) return;
     } else return;
     return run.id;
 }
@@ -242,7 +242,7 @@ export function originalFailedWaitOutcome(s: Store, conversationId: string, assi
             return { state: 'held' };
         if (ordinary ? !(ordinaryTerminalDiagnostic(s, assignment, a, work, target, targetState, raw) || ordinaryRequestLimit(s, assignment, a, work, raw)) :
             raw.runId || raw.reviewReady !== false || typeof raw.phase !== 'string' || ['REVIEW_READY', 'CANCELLED', 'UNKNOWN'].includes(raw.phase)) return { state: 'held' };
-        const expected = 'result-' + hash([assignment.target, ordinary ? ['ordinary-run', raw.runId] : ['structured', assignmentId, raw]]);
+        const expected = 'result-' + jsonSha256([assignment.target, ordinary ? ['ordinary-run', raw.runId] : ['structured', assignmentId, raw]]);
         let historicalDiagnostic: Extract<OriginalFailedWaitOutcome, {state: 'deliverable'}>['historicalDiagnostic'];
         if (!ordinary && raw.epoch !== work.epoch) {
             if (!retainedCriteriaFailure(s, work, assignment, state, raw, expected)) return { state: 'held' };
@@ -256,8 +256,8 @@ export function originalFailedWaitOutcome(s: Store, conversationId: string, assi
         if (!storedPublication || storedPublication.id !== expected || storedPublication.conversation !== assignment.target || storedPublication.work !== work.id) return { state: 'held' };
         const publication = inspectConversationResult(s, expected, { identity: actor, delegation });
         if (publication.assignmentId !== assignmentId || publication.conversationId !== assignment.target || publication.workId !== work.id || publication.projectId !== work.project ||
-            hash(publication.result) !== hash(raw) || (ordinary ? publication.version !== 2 ||
-                typeof publication.publicationHash !== 'string' || !/^[a-f0-9]{64}$/.test(publication.publicationHash) : publication.publicationHash !== hash(raw))) return { state: 'held' };
+            jsonSha256(publication.result) !== jsonSha256(raw) || (ordinary ? publication.version !== 2 ||
+                typeof publication.publicationHash !== 'string' || !/^[a-f0-9]{64}$/.test(publication.publicationHash) : publication.publicationHash !== jsonSha256(raw))) return { state: 'held' };
         let pending = !['IDLE', 'WAITING'].includes(targetState.resource);
         const runs = runSettlementRows(s, work.id);
         if (!runs.length || runs.length > 1024) return { state: 'held' };
@@ -295,7 +295,7 @@ export function originalFailedWaitOutcome(s: Store, conversationId: string, assi
     catch { return { state: 'held' }; }
 }
 
-export interface OrdinaryWaitDiagnosticFence {
+interface OrdinaryWaitDiagnosticFence {
     kind: 'ordinary-missing-report-wait/v1' | 'ordinary-failed-wait/v2' | 'ordinary-failed-wait/v3';
     assignmentIds: string[];
     requestLimitAssignmentIds?: string[];
@@ -341,7 +341,7 @@ export function ordinaryWaitDiagnosticDigest(s: Store, conversation: string, act
         return data.result?.responseTimeout === undefined ? original : [...original,
             rows("SELECT * FROM observations WHERE run=? AND CASE WHEN json_valid(data) THEN json_extract(data,'$.kind')='ordinary-response-timeout' ELSE 0 END ORDER BY rowid", data.result.runId)];
     });
-    if (requestLimitIds === undefined) return hash([root, pending, children]); // Preserve the legacy receipt recipe exactly.
+    if (requestLimitIds === undefined) return jsonSha256([root, pending, children]); // Preserve the legacy receipt recipe exactly.
     if (!requestLimitIds.length || requestLimitIds.length > ids.length || new Set(requestLimitIds).size !== requestLimitIds.length ||
         requestLimitIds.some(id => !ids.includes(id))) throw Error('Original request-limit diagnostic roster unavailable');
     const capEvidence = ids.map(id => {
@@ -358,7 +358,7 @@ export function ordinaryWaitDiagnosticDigest(s: Store, conversation: string, act
         const {relatedWorkIds: _links, relatedWorkIncomplete: _incomplete, ...original} = view;
         return bounded([id, 'request-limit', original, markers]);
     });
-    return hash([root, pending, children, capEvidence]);
+    return jsonSha256([root, pending, children, capEvidence]);
 }
 export function ordinaryWaitDiagnosticInputDigest(s: Store, inputId: string, normalize?: {admittedGeneration?: number; supersedingRevision?: number}) {
     const input = s.one('SELECT * FROM conversation_inputs WHERE id=?', inputId);
@@ -374,7 +374,7 @@ export function ordinaryWaitDiagnosticInputDigest(s: Store, inputId: string, nor
         delete data.newRevision;
         original = {...original, state: 'QUEUED', data: JSON.stringify(data)};
     }
-    return hash([original, s.one('SELECT * FROM sources WHERE id=?', input.source), directions[0]]);
+    return jsonSha256([original, s.one('SELECT * FROM sources WHERE id=?', input.source), directions[0]]);
 }
 /** Reused on fresh resolution, stale queued receipt retries and inside reservation. */
 export function assertOrdinaryWaitDiagnosticCurrent(s: Store, conversation: string, selectedInputId?: string) {

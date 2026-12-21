@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { DecisionReferences, Disposition, PlanProposal, Role } from './types.js';
+import { jsonSha256 } from '../shared/digest.js';
 
 interface PlanningRepairSubject {
     readonly occurrenceId: string;
@@ -13,7 +13,7 @@ export type PlanningRepairProfile =
 
 /** Compare the selected canonical plan with authenticated repair subjects. */
 export function changedPlanningRepairHash(plan: PlanProposal, decisions: readonly Disposition[]): string {
-    const digest = createHash('sha256').update(JSON.stringify(plan)).digest('hex');
+    const digest = jsonSha256(plan);
     if (decisions.some(decision => decision.repair?.proposalHash === digest))
         throw Error('Plan repair requires a changed accepted plan. An unchanged accepted proposal cannot be its repair.');
     return digest;

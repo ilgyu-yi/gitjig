@@ -1,12 +1,12 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { writeOwnedJson } from '../installation/transaction.js';
 import { resetRecoveryCommand } from '../installation/reset-recovery-command.js';
 import { assertPrivateResetDirectory, backupDeletionPendingName, readResetMetadata, removeOwnedTree, resetRootIdentity, validResetPlan, withResetOwner, withResetRecovery, type RootIdentity } from './reset.js';
+import { jsonSha256, sha256 } from '../shared/digest.js';
+import { isUuid } from '../shared/values.js';
 
-const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const uuid = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(value);
 async function exists(file: string) {
     try { await fs.lstat(file); return true; }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
@@ -20,22 +20,22 @@ async function noActiveReset(home: string) {
         throw Error('Finish the interrupted application reset before deleting backups');
 }
 async function inspectBackup(home: string, backupId: string, selectedRoot = path.join(home, 'reset-backups', backupId)) {
-    if (!uuid(backupId)) throw Error('Choose an exact retained reset backup ID');
+    if (!isUuid(backupId)) throw Error('Choose an exact retained reset backup ID');
     const root = selectedRoot, parent = path.dirname(root);
     await assertPrivateResetDirectory(parent);
     await assertPrivateResetDirectory(root);
     const identity = await resetRootIdentity(root);
     let receiptHash = '', receiptModifiedAt: string | null = null;
     const receipt = await readResetMetadata(path.join(root, 'reset-receipt.json'), (bytes, modifiedAt) => {
-        receiptHash = createHash('sha256').update(bytes).digest('hex');
+        receiptHash = sha256(bytes);
         if (Number.isFinite(modifiedAt.getTime())) receiptModifiedAt = modifiedAt.toISOString();
     });
     const { complete, ...manifest } = receipt;
     if (complete !== true || receipt.backup !== backupId || receipt.home !== home ||
         !validResetPlan(manifest as Parameters<typeof validResetPlan>[0], home) ||
-        (receipt.format === 4 || receipt.format === 5) && (receipt.disposition !== 'backup' || digest(receipt.stagingIdentity) !== digest(identity)))
+        (receipt.format === 4 || receipt.format === 5) && (receipt.disposition !== 'backup' || jsonSha256(receipt.stagingIdentity) !== jsonSha256(identity)))
         throw Error('Backup has no matching completed reset receipt; inspect its original reset');
-    const fingerprint = digest({ home, backupId, identity, receiptHash });
+    const fingerprint = jsonSha256({ home, backupId, identity, receiptHash });
     return { backupId, scope: receipt.scope as 'settings' | 'all', paths: receipt.paths as string[], fingerprint, receiptModifiedAt, identity, receiptHash };
 }
 export async function listResetBackups(home: string, { includeReceiptTime = false } = {}) {
@@ -44,7 +44,7 @@ export async function listResetBackups(home: string, { includeReceiptTime = fals
         if (await exists(parent)) {
             await assertPrivateResetDirectory(parent);
             for (const id of (await fs.readdir(parent)).sort()) {
-                if (!uuid(id)) continue;
+                if (!isUuid(id)) continue;
                 try {
                     const { identity: _identity, receiptHash: _receiptHash, receiptModifiedAt, ...backup } = await inspectBackup(home, id);
                     backups.push({ ...backup, ...(includeReceiptTime ? { receiptModifiedAt } : {}) });
@@ -68,14 +68,14 @@ interface Deletion {
     manifestDigest: string;
 }
 function deletion(value: Omit<Deletion, 'manifestDigest'>): Deletion {
-    return { ...value, manifestDigest: digest(value) };
+    return { ...value, manifestDigest: jsonSha256(value) };
 }
 function validDeletion(home: string, pending: Deletion): boolean {
     if (!pending) return false;
     const { manifestDigest, ...body } = pending;
-    return pending.format === 'gitjig-reset-backup-deletion-1' && pending.home === home && uuid(pending.backupId) && uuid(pending.transactionId) &&
-        ['moving', 'deleting'].includes(pending.phase) && digest(body) === manifestDigest &&
-        pending.fingerprint === digest({ home, backupId: pending.backupId, identity: pending.identity, receiptHash: pending.receiptHash });
+    return pending.format === 'gitjig-reset-backup-deletion-1' && pending.home === home && isUuid(pending.backupId) && isUuid(pending.transactionId) &&
+        ['moving', 'deleting'].includes(pending.phase) && jsonSha256(body) === manifestDigest &&
+        pending.fingerprint === jsonSha256({ home, backupId: pending.backupId, identity: pending.identity, receiptHash: pending.receiptHash });
 }
 function markDeleting(pending: Deletion): Deletion {
     const { manifestDigest: _manifestDigest, ...body } = pending;
@@ -90,7 +90,7 @@ function withPendingDeletion<T>(home: string, pending: Deletion, attempt: () => 
 }
 async function finishDeletion(home: string, pending: Deletion) {
     await noActiveReset(home);
-    if (digest(await resetRootIdentity(home)) !== digest(pending.homeIdentity))
+    if (jsonSha256(await resetRootIdentity(home)) !== jsonSha256(pending.homeIdentity))
         throw Error('Backup deletion home changed; retain its pending intent');
     const sourceParent = path.join(home, 'reset-backups'), source = path.join(sourceParent, pending.backupId);
     const stageParent = path.join(home, 'reset-deletions'), stage = path.join(stageParent, pending.transactionId);
@@ -105,7 +105,7 @@ async function finishDeletion(home: string, pending: Deletion) {
             await sync(sourceParent);
             await sync(stageParent);
         }
-        if (!await exists(stage) || digest(await resetRootIdentity(stage)) !== digest(pending.identity))
+        if (!await exists(stage) || jsonSha256(await resetRootIdentity(stage)) !== jsonSha256(pending.identity))
             throw Error('Original backup deletion staging is unavailable');
         if ((await inspectBackup(home, pending.backupId, stage)).fingerprint !== pending.fingerprint)
             throw Error('Reviewed reset backup receipt changed before deletion');
@@ -114,7 +114,7 @@ async function finishDeletion(home: string, pending: Deletion) {
     }
     const currentContext = async () => {
         await noActiveReset(home);
-        if (digest(await resetRootIdentity(home)) !== digest(pending.homeIdentity))
+        if (jsonSha256(await resetRootIdentity(home)) !== jsonSha256(pending.homeIdentity))
             throw Error('Backup deletion home changed; retain its pending intent');
         await assertPrivateResetDirectory(sourceParent);
         await assertPrivateResetDirectory(stageParent);
@@ -122,7 +122,7 @@ async function finishDeletion(home: string, pending: Deletion) {
     };
     await currentContext();
     if (await exists(stage)) {
-        if (digest(await resetRootIdentity(stage)) !== digest(pending.identity))
+        if (jsonSha256(await resetRootIdentity(stage)) !== jsonSha256(pending.identity))
             throw Error('Backup deletion staging changed; no deletion performed');
         await removeOwnedTree(stage);
         await sync(stageParent);

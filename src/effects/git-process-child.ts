@@ -7,6 +7,7 @@ import { performance } from 'node:perf_hooks';
 import { assertNativeGitBinaryMetadata } from './native-initialized.js';
 import { sourceConfigFacts } from './source-policy.js';
 import type { NativeGitFileMetadata } from './types.js';
+import { sha256 } from '../shared/digest.js';
 interface Descriptor {
     version: 1;
     authProfile?: 'fd4-config-env-v1';
@@ -26,7 +27,6 @@ interface Descriptor {
     inputBytes: number;
     inputSha256: string;
 }
-const sha = (value: Buffer) => createHash('sha256').update(value).digest('hex');
 let disconnected = !process.connected, cancelled = false, stopping = false;
 let authStream: fs.ReadStream | undefined;
 let secretLiterals: string[] = [];
@@ -115,7 +115,7 @@ try {
         JSON.stringify(d.argv.slice(-6)) !== JSON.stringify(['config', '--null', '--show-origin', '--show-scope', '--list', '--includes'])))
         throw Error('Unsupported source policy output profile');
     const identity = { commandId: d.commandId, pid: process.pid, uid: process.getuid?.(), startIdentity: execFileSync('/bin/ps', ['-p', String(process.pid), '-o', 'lstart=', '-o', 'command='], { env: { PATH: '/usr/bin:/bin', LANG: 'C' }, encoding: 'utf8', timeout: 1000 }).trim(),
-        ...(d.expectedBinary === undefined ? {} : { descriptorSha256: sha(descriptorBytes) }) };
+        ...(d.expectedBinary === undefined ? {} : { descriptorSha256: sha256(descriptorBytes) }) };
     atomic(d.directory, 'lifecycle.json', { ...identity, phase: 'HELPER_READY', gitPid: null });
     admitted = d;
     admittedIdentity = identity;
@@ -196,10 +196,10 @@ try {
         }
         const rawOut = Buffer.concat(stdout), rawErrors = Buffer.concat(stderr);
         const bytes = d.sourcePolicyOutput ? Buffer.from(JSON.stringify(sourceConfigFacts(rawOut, d.sourcePolicyOutput.targetPath))) : d.authProfile ? sanitize(rawOut) : rawOut;
-        const errors = d.sourceDiagnostics || d.sourcePolicyOutput ? Buffer.from(JSON.stringify({ kind: 'source-policy-diagnostic/v1', bytes: rawErrors.length, sha256: sha(rawErrors) })) : d.authProfile ? sanitize(rawErrors) : rawErrors;
+        const errors = d.sourceDiagnostics || d.sourcePolicyOutput ? Buffer.from(JSON.stringify({ kind: 'source-policy-diagnostic/v1', bytes: rawErrors.length, sha256: sha256(rawErrors) })) : d.authProfile ? sanitize(rawErrors) : rawErrors;
         writeBytes(path.join(d.directory, 'stdout.bin'), bytes);
         writeBytes(path.join(d.directory, 'stderr.bin'), errors);
-        atomic(d.directory, 'result.json', { identity, gitPid, gitStarted, cleanup, exitCode, stdout: bytes.subarray(0, d.excerptBytes).toString('utf8'), stderr: errors.toString('utf8'), stdoutBytes: d.authProfile || d.sourcePolicyOutput ? bytes.length : stdoutBytes, stdoutSha256: d.authProfile || d.sourcePolicyOutput ? sha(bytes) : stdoutHash.digest('hex'), sanitizedAuthDiagnostics: !!d.authProfile, sanitizedPolicyDiagnostics: !!d.sourcePolicyOutput, stdoutExcerpted: bytes.length > d.excerptBytes, truncated, timedOut, aborted, settled, ...cleanupObservation ? { cleanupObservation } : {} });
+        atomic(d.directory, 'result.json', { identity, gitPid, gitStarted, cleanup, exitCode, stdout: bytes.subarray(0, d.excerptBytes).toString('utf8'), stderr: errors.toString('utf8'), stdoutBytes: d.authProfile || d.sourcePolicyOutput ? bytes.length : stdoutBytes, stdoutSha256: d.authProfile || d.sourcePolicyOutput ? sha256(bytes) : stdoutHash.digest('hex'), sanitizedAuthDiagnostics: !!d.authProfile, sanitizedPolicyDiagnostics: !!d.sourcePolicyOutput, stdoutExcerpted: bytes.length > d.excerptBytes, truncated, timedOut, aborted, settled, ...cleanupObservation ? { cleanupObservation } : {} });
         atomic(d.directory, 'terminal.json', { ...identity, gitPid, gitStarted, cleanup });
         if (process.connected)
             process.disconnect();
@@ -236,7 +236,7 @@ try {
     }
     else {
         const input = ownedFile(path.join(d.directory, 'stdin.bin'), d.maxStdout > d.inputBytes ? d.maxStdout : d.inputBytes);
-        if (input.length !== d.inputBytes || sha(input) !== d.inputSha256)
+        if (input.length !== d.inputBytes || sha256(input) !== d.inputSha256)
             throw new Error('Command stdin changed');
         // Parent lifeline is IPC fd3; Git receives ONLY these three explicit
         // streams and cannot retain the lifeline through a native descendant.
@@ -319,7 +319,7 @@ catch (error) {
             const empty = Buffer.alloc(0), diagnostic = sanitize(Buffer.from(String(error))).toString('utf8');
             writeBytes(path.join(admitted.directory, 'stdout.bin'), empty);
             writeBytes(path.join(admitted.directory, 'stderr.bin'), Buffer.from(diagnostic));
-            atomic(admitted.directory, 'result.json', { identity: admittedIdentity, gitPid: null, gitStarted: false, cleanup: 'confirmed', exitCode: null, stdout: '', stderr: diagnostic, stdoutBytes: 0, stdoutSha256: sha(empty), stdoutExcerpted: false, truncated: false, timedOut: false, aborted: true, settled: true });
+            atomic(admitted.directory, 'result.json', { identity: admittedIdentity, gitPid: null, gitStarted: false, cleanup: 'confirmed', exitCode: null, stdout: '', stderr: diagnostic, stdoutBytes: 0, stdoutSha256: sha256(empty), stdoutExcerpted: false, truncated: false, timedOut: false, aborted: true, settled: true });
             atomic(admitted.directory, 'terminal.json', { ...admittedIdentity, gitPid: null, gitStarted: false, cleanup: 'confirmed' });
         }
         catch { /* Missing exact receipt remains UNKNOWN, never inferred clean. */ }

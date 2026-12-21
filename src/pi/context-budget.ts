@@ -1,5 +1,4 @@
 import { ModelContextBudgetError, type ModelContextBudget } from './context-budget-error.js';
-export { ModelContextBudgetError, modelContextFailureCode, type ModelContextBudget, type ModelContextFailureCode } from './context-budget-error.js';
 import { normalizeContext, type Api, type Context, type Model } from '@earendil-works/pi-ai';
 import { estimateContextTokens, estimateMessageTokens } from '@earendil-works/pi-ai/utils/estimate';
 import type { ProviderConfig } from '@earendil-works/pi-coding-agent';

@@ -20,7 +20,7 @@ export interface PlanningFailureView {
     role: 'planner' | 'challenger' | 'adjudicator';
     launchId: string;
 }
-export interface PlanningClarificationView {
+interface PlanningClarificationView {
     /** Absent for planning; the later independent judgment that asked the owner otherwise. */
     stage?: 'review' | 'source-fit';
     outputId: string;
@@ -41,7 +41,7 @@ export interface ProviderFailureView {
     usageLimit: ProviderUsageLimit;
 }
 /** Read-only projection of the exact current failed predicate. */
-export interface ScopeFailureView {
+interface ScopeFailureView {
     evidenceId: string;
     requirementId: string;
     allowedChangePaths: { entries: string[]; omitted: number };
@@ -172,7 +172,7 @@ export interface ChangeView {
 export type DriveChangeOptions = ChangeOperation & {
     maximumSteps?: number;
 };
-export interface ChangeSummary {
+interface ChangeSummary {
     workId: string;
     projectId: string;
     state: string;

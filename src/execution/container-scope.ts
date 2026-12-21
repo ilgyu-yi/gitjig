@@ -3,14 +3,14 @@ import {ScopeStorageMonitor, type WorkspaceLimits} from './scope-storage.js';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { randomUUID, createHash } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import { captureProjectExecutionContext, type ProjectExecutionContext } from './project-context.js';
 import { dockerEnvironment } from './docker-environment.js';
 import { classifyCreateRejection, MissingDockerContextError, validCreateRejectionEvidence, type CreateRejectionEvidence } from './create-rejection.js';
 import { runtimeDefaults, maximumRuntimeOutputBytes, finiteRuntimeNumber as finite, resolveRuntimeProfile, trustedDockerBinary, trustedDockerConfiguration, type RuntimeProfile } from './runtime-profile.js';
-export { trustedDockerBinary, trustedDockerConfiguration, validateRuntimeProfile } from './runtime-profile.js';
-export interface ScopeConfig extends RuntimeProfile {
+import { sha256 } from '../shared/digest.js';
+interface ScopeConfig extends RuntimeProfile {
     workRoot: string;
     stateRoot: string;
     workId: string;
@@ -21,13 +21,13 @@ export interface ScopeConfig extends RuntimeProfile {
     readOnlyWork?: boolean;
     storageLimits?: Partial<WorkspaceLimits>;
 }
-export interface ExecutionResult {
+interface ExecutionResult {
     stdout: string;
     stderr: string;
     exitCode: number;
     termination?: 'timeout' | 'aborted' | 'output-limit';
 }
-export interface CleanupResult {
+interface CleanupResult {
     state: 'removed' | 'quarantined';
     containerId: string;
     reason?: string;
@@ -64,7 +64,7 @@ async function journalWrite(file: string, value: unknown, exclusive = false) {
     finally {
         await directory.close();
     }
-    return createHash('sha256').update(text).digest('hex');
+    return sha256(text);
 }
 /** Host-only recovery after separately validating original run/observation provenance. */
 export async function settleRejectedScopeCreate(journal: string, expectedRaw: string, evidence: CreateRejectionEvidence, validate?: () => void): Promise<CleanupResult & {
@@ -124,7 +124,6 @@ type DaemonObservation = {
     state: 'unavailable' | 'changed';
     reason: string;
 };
-const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const scopeHash = (value: {
     context: string;
     dockerConfigDirectory?: string;
@@ -132,7 +131,7 @@ const scopeHash = (value: {
     nonce: string;
     workId: string;
     runId: string;
-}) => digest(JSON.stringify([value.context, value.dockerConfigDirectory ?? null, value.id, value.nonce, value.workId, value.runId]));
+}) => sha256(JSON.stringify([value.context, value.dockerConfigDirectory ?? null, value.id, value.nonce, value.workId, value.runId]));
 const daemonId = (value: unknown): value is string => typeof value === 'string' && /^[!-~]{1,256}$/.test(value);
 async function routeIdentity(binary: string, directory: string): Promise<string[]> {
     return Promise.all([binary, directory].map(async (file) => {
@@ -210,7 +209,7 @@ async function absentKnownScope(saved: Record<string, any>, binding: CreationBin
     if (after.state !== 'observed' || after.id !== binding.daemonId || JSON.stringify(after.routeIdentity) !== JSON.stringify(before.routeIdentity))
         return undefined;
     return { version: 1, kind: 'known-container-absent', containerId: saved.id, daemonId: binding.daemonId, client: binary,
-        inventoryCount: ids.length, inventoryHash: digest(listed.stdout), observedAt: Date.now() };
+        inventoryCount: ids.length, inventoryHash: sha256(listed.stdout), observedAt: Date.now() };
 }
 /** A native transport cannot report a settled result while its owned group survives. */
 type NativeCleanupUnknown = {
@@ -235,7 +234,7 @@ class NativeExecutableNotStartedError extends Error {
         super(original.message, { cause: original });
         this.admission = {
             version: 1, kind: 'native-executable-not-started', binary,
-            argumentsSha256: digest(JSON.stringify(args)),
+            argumentsSha256: sha256(JSON.stringify(args)),
             error: { code: original.code, errno: original.errno, syscall: original.syscall, path: original.path, message: original.message },
             observed: { spawn: false, pid: null, closed: true, outputBytes: 0 },
         } as const;

@@ -5,9 +5,10 @@ import { readRolePromptAdmission } from '../workflow/role-prompt-admission.js';
 import { parseUniqueJson } from '../workflow/json.js';
 import { readSelectedRoleOutput } from './history.js';
 import { parseRoleOutput } from '../workflow/protocol.js';
-import { exposureIssues, hashText } from '../workflow/exposure.js';
+import { exposureIssues } from '../workflow/exposure.js';
 import type { InputBundle, SourceExposure } from '../workflow/types.js';
 import { hash } from './change-files.js';
+import { sha256 } from '../shared/digest.js';
 export const REVIEW_EVIDENCE_LIMITS = Object.freeze({ rawBytes: 128 * 1024, serializedBytes: 256 * 1024, references: 64, scopeRanges: 4096 });
 export function reviewEvidenceHold(reason: string): never {
     throw new Error(`SELECTED_REVIEW_EVIDENCE_UNAVAILABLE: ${reason}; restore the exact current selected reviewer/native record or perform an explicitly authorized fresh review; no evidence omitted`);
@@ -71,14 +72,14 @@ function projectSelectedReviewInner(input: {
         const source = bundle.sources.find(s => s.id === exposure.sourceId);
         requireEvidence(source && exposure.launchId === launch.id && exposure.version === source.version && exposure.side === source.side && exposure.path === source.path && exposure.sourceSha256 === source.sha256 && ['prompt', 'read'].includes(exposure.producer), 'foreign exposure/source');
         const lines = source!.content.split('\n');
-        requireEvidence(Number.isSafeInteger(exposure.startLine) && Number.isSafeInteger(exposure.endLine) && exposure.startLine >= 1 && exposure.endLine >= exposure.startLine && exposure.endLine <= lines.length && hashText(lines.slice(exposure.startLine - 1, exposure.endLine).join('\n')) === exposure.rangeSha256, 'exposure range differs');
+        requireEvidence(Number.isSafeInteger(exposure.startLine) && Number.isSafeInteger(exposure.endLine) && exposure.startLine >= 1 && exposure.endLine >= exposure.startLine && exposure.endLine <= lines.length && sha256(lines.slice(exposure.startLine - 1, exposure.endLine).join('\n')) === exposure.rangeSha256, 'exposure range differs');
     }
     requireEvidence(exposureIssues(assessedScope, bundle.requiredScope, bundle, exposures).length === 0, 'assessed/required scope unsupported');
     return { reviewKey: input.reviewKey, purpose: input.purpose, requiredPaths: input.requiredPaths,
         launchId: launch.id, runId: run.id, outputId: output.id, epoch: input.epoch, generation: input.generation, inputVersions: input.versions,
         validation: { launchStatus: launch.status, outputStatus: output.status, terminal: metadata.terminal, rawFinalTruncated: metadata.rawFinalTruncated, omittedFindingCount: metadata.omittedFindingCount, issues: metadata.issues },
         native: { sessionId: rd.nativeSessionId, checkpoint: { sessionId: checkpoint.sessionId, leafId: checkpoint.leafId, bytes: checkpoint.bytes, sha256: checkpoint.sha256 }, selectedEntryId: metadata.nativeEntryId, proof: 'Original nativeEntries validated owned run checkpoint/session and exact selected native final; no private history path exposed' },
-        raw, rawSha256: hashText(raw), rawUtf8Bytes: Buffer.byteLength(raw), requiredScope: bundle.requiredScope, assessedScope, exposures: exposures.map(e => ({ launchId: e.launchId, sourceId: e.sourceId, version: e.version, side: e.side, path: e.path, startLine: e.startLine, endLine: e.endLine, sourceSha256: e.sourceSha256, rangeSha256: e.rangeSha256, producer: e.producer, ...(e.toolCallId === undefined ? {} : { toolCallId: e.toolCallId }) })) };
+        raw, rawSha256: sha256(raw), rawUtf8Bytes: Buffer.byteLength(raw), requiredScope: bundle.requiredScope, assessedScope, exposures: exposures.map(e => ({ launchId: e.launchId, sourceId: e.sourceId, version: e.version, side: e.side, path: e.path, startLine: e.startLine, endLine: e.endLine, sourceSha256: e.sourceSha256, rangeSha256: e.rangeSha256, producer: e.producer, ...(e.toolCallId === undefined ? {} : { toolCallId: e.toolCallId }) })) };
 }
 export function projectSelectedReview(input: Parameters<typeof projectSelectedReviewInner>[0]) {
     try {

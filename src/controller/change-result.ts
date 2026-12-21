@@ -2,20 +2,20 @@ import {validateManifest} from './capture.js';
 import {delta, effective, hash} from './change-files.js';
 import type {ChangeResultView} from './change-types.js';
 import {providerUsageLimit, providerUsageLimitRole} from '../workflow/provider-failure.js';
+import {isRecord} from '../shared/values.js';
 
 /** Recorded process/report facts are independent of coverage, verdict and repair eligibility.
  * Never infer a process start from cancellation, or a failure's cause from stderr.
  */
 export function recordedCheckProduction(data: unknown): NonNullable<ChangeResultView['checks']['entries'][number]['production']> {
-    const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
-    const actual = object(data) && object(data.actual) ? data.actual : undefined;
+    const actual = isRecord(data) && isRecord(data.actual) ? data.actual : undefined;
     const termination = actual?.termination;
     const knownTermination = termination === 'timeout' || termination === 'aborted' || termination === 'output-limit';
     const knownExit = actual && Number.isSafeInteger(actual.exitCode);
-    const parsed = object(data) && object(data.parsed) ? data.parsed : undefined;
+    const parsed = isRecord(data) && isRecord(data.parsed) ? data.parsed : undefined;
     const issues = parsed?.issues;
     const report = Array.isArray(issues) && issues.every(issue => typeof issue === 'string')
-        ? issues.length && parsed?.value === null ? 'rejected' : !issues.length && object(parsed?.value) ? 'accepted' : 'unknown'
+        ? issues.length && parsed?.value === null ? 'rejected' : !issues.length && isRecord(parsed?.value) ? 'accepted' : 'unknown'
         : 'unknown';
     return {exitCode: knownExit ? actual.exitCode as number : null,
         termination: knownTermination ? termination : null, report};
@@ -107,7 +107,7 @@ export function verifiedResultDelta(base: {hash: string; data: Record<string, an
 }
 
 /** The result roster uses retained metadata and does not read artifact contents. */
-export function recordedResultChanges(base: {hash: string; data: Record<string, any>}, candidate: {hash: string; data: Record<string, any>}): ChangeResultView['changes'] {
+function recordedResultChanges(base: {hash: string; data: Record<string, any>}, candidate: {hash: string; data: Record<string, any>}): ChangeResultView['changes'] {
     const {difference} = verifiedResultDelta(base, candidate);
     const entries: ChangeResultView['changes']['entries'] = difference.files.map(file => ({
         path: file.path,

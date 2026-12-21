@@ -1,10 +1,9 @@
 import {maximumReadBytes} from '../app/operational-limits.js';
 import { assertNativeResponseSchema, assertNativeResponseInput, freezeStructuredOutput, structuredOutputContext, structuredOutputMetadataKey, roleSubmissionToolName, type StructuredOutputIntent } from './structured-output.js';
-import { assertModelContextBudget, ModelContextBudgetError } from './context-budget.js';
+import { assertModelContextBudget } from './context-budget.js';
 import { captureProviderDefinition } from './model-identity.js';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/compat';
 import { clampThinkingLevel, getCurrentTools, getCurrentSystemMessage } from '@earendil-works/pi-ai';
-import { createHash } from 'node:crypto';
 import { createNativeProviderActivityReporter, type NativeProviderActivity } from './native-provider-activity.js';
 import { isAbsolute, join, resolve } from "node:path";
 import { createAgentSession, ModelRuntime, SessionManager, SettingsManager, type ProviderConfig, type ResourceLoader, type AgentSession, type AgentBeforeSettleEvent, } from "@earendil-works/pi-coding-agent";
@@ -566,11 +565,10 @@ export async function createPiSession(options: CreatePiSessionOptions): Promise<
             if (observeRequest) {
                 const [selected, context] = args, tools = getCurrentTools(context.messages);
                 const policy = getCurrentSystemMessage(context.messages)?.sections?.['gitjig-language'];
-                const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
                 observeRequest({kind:'ordinary-request-prepared', boundary:'pi-dispatch-context', ordinal:++requestOrdinal,
                     provider:selected.provider, modelId:selected.id, api:selected.api,
-                    tools:tools.map(tool=>({name:tool.name, schemaSha256:digest(tool.parameters)})),
-                    languagePolicySha256:typeof policy === 'string' ? digest(policy) : null});
+                    tools:tools.map(tool=>({name:tool.name, schemaSha256:jsonSha256(tool.parameters)})),
+                    languagePolicySha256:typeof policy === 'string' ? jsonSha256(policy) : null});
             }
             return streamFunction(...args);
         };
@@ -691,3 +689,5 @@ export async function createPiSession(options: CreatePiSessionOptions): Promise<
     }
 }
 import { realpath } from "node:fs/promises";
+import { ModelContextBudgetError } from './context-budget-error.js';
+import { jsonSha256 } from '../shared/digest.js';

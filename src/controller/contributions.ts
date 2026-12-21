@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Store } from './store.js';
 import { openContributionReader, createOwnedContributionReader, validateContributionResource, type ContributionReader, type ContributionResource, type ContributionReadOptions } from '../platform/github-contributions.js';
-const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
+import { jsonSha256 } from '../shared/digest.js';
 const parse = (v: string) => JSON.parse(v);
 /** Compare only native identity/version operands; arrival time is never a version. */
 function selectionConflict(kind: string, old: any, next: any): string | null {
@@ -9,7 +9,7 @@ function selectionConflict(kind: string, old: any, next: any): string | null {
         const a = Date.parse(old.observedUpdatedAt), b = Date.parse(next.observedUpdatedAt);
         if (!Number.isFinite(a) || !Number.isFinite(b))
             return 'native intent ordering unavailable';
-        if (b < a || b === a && hash([old.title, old.body]) !== hash([next.title, next.body]))
+        if (b < a || b === a && jsonSha256([old.title, old.body]) !== jsonSha256([next.title, next.body]))
             return 'older/equal-conflicting native intent version';
         return null;
     }
@@ -19,7 +19,7 @@ function selectionConflict(kind: string, old: any, next: any): string | null {
             return 'known native IDs absent; list ordering/deletion unavailable';
         for (const a of before) {
             const b = after.find(r => r.id === a.id);
-            if (hash(a) === hash(b))
+            if (jsonSha256(a) === jsonSha256(b))
                 continue;
             if (!checks && a.state === 'PENDING' && ['APPROVED', 'COMMENTED', 'CHANGES_REQUESTED'].includes(b.state) && !a.submittedAt && b.submittedAt && Number.isFinite(Date.parse(b.submittedAt)) && a.actorId === b.actorId && a.nodeId === b.nodeId && a.commitSha === b.commitSha)
                 continue;
@@ -37,7 +37,7 @@ function selectionConflict(kind: string, old: any, next: any): string | null {
         return compareRows(old.rows, next.rows);
     if (kind === 'verification')
         return compareRows(old.checks, next.checks, true) ?? compareRows(old.statuses, next.statuses);
-    return hash(old) === hash(next) ? null : 'immutable acceptance observation conflicts';
+    return jsonSha256(old) === jsonSha256(next) ? null : 'immutable acceptance observation conflicts';
 }
 export class Contributions {
     private reader?: ContributionReader;
@@ -86,11 +86,11 @@ export class Contributions {
         const input = structuredClone(request);
         validateContributionResource(input);
         const existingPath = this.s.one('SELECT id FROM tracked_resources WHERE repository_id=? AND repository_node=? AND kind=? AND number=?', input.repository.repositoryId, input.repository.repositoryNodeId, input.kind, input.number);
-        if (existingPath && hash(this.resource(existingPath.id).data.input) !== hash(input))
+        if (existingPath && jsonSha256(this.resource(existingPath.id).data.input) !== jsonSha256(input))
             throw Error('Tracked canonical request differs; explicit native rebind required');
         if (existingPath)
             return this.refresh({ resourceIds: [existingPath.id], ...(signal ? { signal } : {}) }).then(() => this.inspect(existingPath.id));
-        return this.own('track:' + hash(input), async () => {
+        return this.own('track:' + jsonSha256(input), async () => {
             const bundle = await this.read(input, signal);
             this.assertOpen();
             return this.s.tx(() => {
@@ -121,9 +121,9 @@ export class Contributions {
         const incomingIntent = bundle.facets.find(f => f.kind === 'intent');
         const oldIntent = row.data.selected.intent ? this.s.one('SELECT data FROM contribution_observations WHERE id=?', row.data.selected.intent) : null;
         const bundleConflict = oldIntent ? incomingIntent ? selectionConflict('intent', parse(oldIntent.data).value, incomingIntent.data) : 'native intent version unavailable for this bundle' : null;
-        const selected = { ...row.data.selected }, key = hash([row.repository_id, row.repository_node, row.resource_id, row.resource_node, bundle.mergeSha ?? 'not-merged']);
+        const selected = { ...row.data.selected }, key = jsonSha256([row.repository_id, row.repository_node, row.resource_id, row.resource_node, bundle.mergeSha ?? 'not-merged']);
         for (const facet of bundle.facets) {
-            const payloadHash = hash(facet.data), producer = hash([row.id, key, facet.kind]);
+            const payloadHash = jsonSha256(facet.data), producer = jsonSha256([row.id, key, facet.kind]);
             let existing = this.s.one('SELECT id FROM contribution_observations WHERE producer_key=? AND facet=? AND payload_hash=?', producer, facet.kind, payloadHash);
             if (!existing) {
                 existing = { id: randomUUID() };
@@ -159,8 +159,8 @@ export class Contributions {
                 this.s.tx(() => {
                     const latest = this.resource(id);
                     if (bundle) {
-                        const payloadHash = hash(bundle), producer = hash([id, 'unselected-native-conflict']);
-                        this.s.run('INSERT OR IGNORE INTO contribution_observations VALUES(?,?,?,?,?,?,?)', randomUUID(), id, hash([id, bundle.mergeSha]), producer, 'diagnostic', payloadHash, JSON.stringify({ reason: String(e), bundle, selected: false }));
+                        const payloadHash = jsonSha256(bundle), producer = jsonSha256([id, 'unselected-native-conflict']);
+                        this.s.run('INSERT OR IGNORE INTO contribution_observations VALUES(?,?,?,?,?,?,?)', randomUUID(), id, jsonSha256([id, bundle.mergeSha]), producer, 'diagnostic', payloadHash, JSON.stringify({ reason: String(e), bundle, selected: false }));
                     }
                     this.s.run('UPDATE tracked_resources SET data=? WHERE id=?', JSON.stringify({ ...latest.data, lastAttempt: Date.now(), missing: ['bundle: ' + String(e)] }), id);
                 });
@@ -174,7 +174,7 @@ export class Contributions {
         expectedRevision: number;
     }, signal?: AbortSignal) {
         const input = structuredClone(request);
-        return this.own('parent:' + hash(input), async () => {
+        return this.own('parent:' + jsonSha256(input), async () => {
             this.assertOpen();
             const child = this.resource(input.childId), parent = input.parentId ? this.resource(input.parentId) : null;
             if (!Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0)
@@ -231,7 +231,7 @@ export class Contributions {
                     if (!source || typeof source.origin !== 'string' || typeof source.raw !== 'string')
                         throw Error('Unavailable bounded registration provenance');
                     const registration = parse(source.raw);
-                    if (!source || parse(source.origin).kind !== 'owner-resource-track' || hash(registration.request) !== hash(data.input) ||
+                    if (!source || parse(source.origin).kind !== 'owner-resource-track' || jsonSha256(registration.request) !== jsonSha256(data.input) ||
                         registration.repositoryId !== row.repository_id || registration.repositoryNodeId !== row.repository_node ||
                         registration.validatedIdentity.id !== row.resource_id || registration.validatedIdentity.nodeId !== row.resource_node)
                         throw Error('Invalid registration provenance');
@@ -281,7 +281,7 @@ export class Contributions {
             }
         }
         selected.sort();
-        const memberFingerprint = hash([selected, links, rows, missing]);
+        const memberFingerprint = jsonSha256([selected, links, rows, missing]);
         return { target, selected, missing, rows, links, memberFingerprint };
     }
     currentPublicationSummary(resourceId: string) {
@@ -301,10 +301,10 @@ export class Contributions {
             throw Error('Retained contribution summary revision missing');
         const data = parse(row.data), members = this.s.all('SELECT observation FROM summary_members WHERE revision=? ORDER BY observation', row.id).map(r => r.observation);
         const bodyHash = createHash('sha256').update(data.body, 'utf8').digest('hex');
-        if (!data.complete || current.missing.length || !current.rows.length || row.member_fingerprint !== current.memberFingerprint || data.memberFingerprint !== current.memberFingerprint || hash(members) !== hash(current.selected) || data.payloadHash !== bodyHash || hash(data.target) !== hash(current.target.data.input))
+        if (!data.complete || current.missing.length || !current.rows.length || row.member_fingerprint !== current.memberFingerprint || data.memberFingerprint !== current.memberFingerprint || jsonSha256(members) !== jsonSha256(current.selected) || data.payloadHash !== bodyHash || jsonSha256(data.target) !== jsonSha256(current.target.data.input))
             throw Error('Contribution summary is incomplete/stale or immutable membership/bytes unavailable; prepare current revision');
         const r = current.target;
-        return { resourceId: r.id, revisionId: row.id, revision: row.revision, lineageKey: hash(['github.com', r.repository_id, r.repository_node, r.kind, r.resource_id, r.resource_node]), repository: r.data.input.repository, parent: { kind: r.kind as 'issue' | 'pull-request', number: r.number, nodeId: r.resource_node }, memberFingerprint: current.memberFingerprint, body: data.body as string, bodyHash };
+        return { resourceId: r.id, revisionId: row.id, revision: row.revision, lineageKey: jsonSha256(['github.com', r.repository_id, r.repository_node, r.kind, r.resource_id, r.resource_node]), repository: r.data.input.repository, parent: { kind: r.kind as 'issue' | 'pull-request', number: r.number, nodeId: r.resource_node }, memberFingerprint: current.memberFingerprint, body: data.body as string, bodyHash };
     }
     prepare(input: {
         resourceId: string;

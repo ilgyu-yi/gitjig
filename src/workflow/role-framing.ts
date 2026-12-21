@@ -7,7 +7,6 @@ import { historicalProvenanceManifest, historicalProvenanceInputId } from './his
 import { assessedLineCount, sourceScopeVersion } from './source-scope.js';
 import { latestDispositionFootprint } from './disposition-history.js';
 import { historicalPlanManifest, presentHistoricalRequirements, historicalRequirementsInput } from './historical-plans.js';
-import { createHash } from 'node:crypto';
 import { freezeStructuredOutput, roleSubmissionToolName, type StructuredOutputIntent } from '../pi/structured-output.js';
 import { workflowCriteriaManifest, historicalOriginalCriteriaManifest } from './criteria-delivery.js';
 import { assertApprovedProposal } from './protocol.js';
@@ -24,6 +23,7 @@ import { adjudicationSubjectActions, subjectActionInputVersion } from './subject
 import { reviewResolutionInput } from './role-input.js';
 import type { RunRoleOptions, Role, InputBundle } from './types.js';
 import { legacyRolePromptBytes, readRolePromptAdmission } from './role-prompt-admission.js';
+import { sha256 } from '../shared/digest.js';
 export class RolePromptSizeError extends Error {
     constructor(readonly bytes: number, readonly limit = legacyRolePromptBytes, captured = false) {
         super(captured
@@ -38,7 +38,7 @@ function promptFor(o: Pick<RunRoleOptions, 'role' | 'inputBundle'>): string {
     const delivery = validateSourceDelivery(o.inputBundle);
     if (delivery.some(manifest=>manifest.role!==o.role || manifest.stage!==o.inputBundle.context.stage)) throw Error('Original source delivery receiver changed');
     const criteria = workflowCriteriaManifest(o.inputBundle.context);
-    if (criteria && (criteria.role !== o.role || createHash('sha256').update(o.inputBundle.contracts).digest('hex') !== (o.inputBundle.context.workflowCriteria as {operatingSha256:string}).operatingSha256))
+    if (criteria && (criteria.role !== o.role || sha256(o.inputBundle.contracts) !== (o.inputBundle.context.workflowCriteria as {operatingSha256:string}).operatingSha256))
         throw Error('Original workflow criteria operating input changed');
     const originalCriteria=historicalOriginalCriteriaManifest(o.inputBundle.context);if(originalCriteria&&(originalCriteria.role!==o.role||originalCriteria.stage!==o.inputBundle.context.stage))throw Error('Original historical criteria receiver changed');
     const sources = o.inputBundle.sources.map(({ content, ...metadata }) => ({ ...metadata, lineCount: content.split('\n').length,
@@ -339,7 +339,7 @@ export function nativeRoleFraming(role: Role, inputBundle: InputBundle, requestI
         maxProviderRequests === undefined ? undefined : {maxProviderRequests,maxNativeTurns});
     const admission = readRolePromptAdmission(context);
     const binding = {launchId:requestId,role,nativeEvidencePolicy:nativeEvidencePolicy.id,stage:typeof inputBundle.context.stage === 'string' && inputBundle.context.stage ? inputBundle.context.stage : 'unspecified',
-        inputDigest:createHash('sha256').update(carrier === 'formatter/v1' ? JSON.stringify(inputBundle) : framing.prompt).digest('hex'),
+        inputDigest:sha256(carrier === 'formatter/v1' ? JSON.stringify(inputBundle) : framing.prompt),
         ...(admission ? {rolePromptMaximumBytes:String(admission.maximumBytes)} : {})};
     const intent: StructuredOutputIntent = freezeStructuredOutput({
         ...(carrier === 'formatter/v1' ? {version:1 as const} : carrier === 'tool-submission/v1' ? {version:3 as const,carrier:'tool-submission/v1' as const} : {version:2 as const,carrier:'assistant-json/v1' as const}),

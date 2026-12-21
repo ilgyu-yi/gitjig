@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { sha256 } from '../shared/digest.js';
 
 const format = 'shared-criteria-lines-v1';
 const source = 'inputBundle.contracts';
@@ -13,7 +13,6 @@ interface SharedCriteriaText {
     previousUtf8Bytes: number;
     parts: Part[];
 }
-const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 const lines = (text: string) => text.match(/[^\n]*\n|[^\n]+$/gu) ?? [];
 const invalid = (): never => { throw Error('Previous criteria text sharing is malformed or does not match its captured definitions'); };
 
@@ -24,7 +23,7 @@ export function restorePreviousCriteriaText(value: unknown, current: string): st
     const data = value as SharedCriteriaText;
     const keys = ['format', 'source', 'meaning', 'currentSha256', 'previousSha256', 'previousUtf8Bytes', 'parts'];
     if (Object.keys(data).length !== keys.length || keys.some(key => !Object.hasOwn(data, key)) ||
-        data.format !== format || data.source !== source || data.meaning !== meaning || data.currentSha256 !== digest(current) ||
+        data.format !== format || data.source !== source || data.meaning !== meaning || data.currentSha256 !== sha256(current) ||
         typeof data.previousSha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(data.previousSha256) ||
         !Number.isSafeInteger(data.previousUtf8Bytes) || data.previousUtf8Bytes < 0 || !Array.isArray(data.parts)) return invalid();
     const currentLines = lines(current), byteOffsets = [0];
@@ -47,7 +46,7 @@ export function restorePreviousCriteriaText(value: unknown, current: string): st
         }
     }
     const previous = chunks.join('');
-    if (bytes !== data.previousUtf8Bytes || digest(previous) !== data.previousSha256) return invalid();
+    if (bytes !== data.previousUtf8Bytes || sha256(previous) !== data.previousSha256) return invalid();
     return previous;
 }
 
@@ -67,7 +66,7 @@ export function sharePreviousCriteriaText(previous: string, current: string): st
             next = index + 1;
         }
     }
-    const shared: SharedCriteriaText = { format, source, meaning, currentSha256: digest(current), previousSha256: digest(previous),
+    const shared: SharedCriteriaText = { format, source, meaning, currentSha256: sha256(current), previousSha256: sha256(previous),
         previousUtf8Bytes: Buffer.byteLength(previous), parts };
     if (restorePreviousCriteriaText(shared, current) !== previous) return invalid();
     return Buffer.byteLength(JSON.stringify(shared)) < Buffer.byteLength(JSON.stringify(previous)) ? shared : previous;

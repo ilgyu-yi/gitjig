@@ -1,11 +1,10 @@
-import { createHash } from 'node:crypto';
 import type { Store } from './store.js';
 import type { NativeIdentity } from './interaction-types.js';
 import { parseUniqueJson } from '../workflow/json.js';
 import { originalSteeringRun } from './run-census.js';
+import { jsonSha256 } from '../shared/digest.js';
 
-export interface AcceptedWaitDirection { version: 1; revision: number; sha256: string }
-const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+interface AcceptedWaitDirection { version: 1; revision: number; sha256: string }
 const object = (value: unknown): any => {
     if (typeof value !== 'string' || Buffer.byteLength(value) > 1024 * 1024) throw Error('WAIT direction evidence unavailable');
     const parsed = parseUniqueJson(value);
@@ -47,14 +46,14 @@ export function captureWaitDirection(store: Store, actor: NativeIdentity, revisi
             throw Error('WAIT needs exact same-run consumed owner input');
         seen.add(binding.inputId);
         const captured = object(input.data).context;
-        if (captured ? hash(captured) !== hash(origin.context) || hash(captured) !== hash(route.context) : source.raw !== input.text || origin.context || route.context)
+        if (captured ? jsonSha256(captured) !== jsonSha256(origin.context) || jsonSha256(captured) !== jsonSha256(route.context) : source.raw !== input.text || origin.context || route.context)
             throw Error('WAIT consumed input source correspondence changed');
         const evidence = [direction, input, source, route];
         bytes += Buffer.byteLength(JSON.stringify(evidence));
         if (bytes > 2 * 1024 * 1024) throw Error('WAIT consumed-input evidence exceeds its bound');
         return evidence;
     });
-    return { version: 1, revision, sha256: hash([actor, data.nativeSessionId, observations]) };
+    return { version: 1, revision, sha256: jsonSha256([actor, data.nativeSessionId, observations]) };
 }
 
 /** Legacy waits retain their exact actor direction. Fresh waits can acknowledge
@@ -65,6 +64,6 @@ export function acceptedWaitDirection(store: Store, actor: NativeIdentity, metad
         if (receipt === undefined) return actor.directionRevision;
         if (receipt?.version !== 1 || typeof receipt.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(receipt.sha256)) return;
         const observed = captureWaitDirection(store, actor, receipt.revision);
-        return observed && hash(observed) === hash(receipt) ? receipt.revision : undefined;
+        return observed && jsonSha256(observed) === jsonSha256(receipt) ? receipt.revision : undefined;
     } catch { return; }
 }

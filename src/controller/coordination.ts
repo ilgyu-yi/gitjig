@@ -1,7 +1,6 @@
 import { assignmentResumeFingerprint, recoverGovernedAssignment } from './assignment-authority.js';
 import { assertConversationExecutable } from './completed-resources.js';
-import { inspectConversationResult, inspectConversationResultDetail, inspectAssignmentResultMetadata, inspectOrdinaryAssignmentRecovery,
-    inspectCoordinatorDescendantRecovery, coordinationBytes } from './conversation-results.js';
+import { inspectConversationResult, inspectConversationResultDetail, inspectAssignmentResultMetadata, inspectOrdinaryAssignmentRecovery, inspectCoordinatorDescendantRecovery } from './conversation-results.js';
 import { randomUUID } from 'node:crypto';
 import { planContextAssignment, inheritContextTarget, type ContextAssignmentReceipt } from './context-coordination.js';
 import type { Store } from './store.js';
@@ -14,6 +13,7 @@ import type { ConversationModelMode } from './interaction-types.js';
 import type { AssignmentOwnerAction } from './change-types.js';
 import { currentAssignmentResultId } from './assignment-result-attempt.js';
 import { captureWaitDirection } from './wait-direction.js';
+import { coordinationBytes } from './coordination-limits.js';
 export interface Delegation {
     projectIds: readonly string[];
     maxAssignments: number;

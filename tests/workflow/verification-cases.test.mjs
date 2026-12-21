@@ -1,6 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {parseRoleOutput,parseCheckOutput} from '../../dist/workflow/protocol.js';
-import {caseDescriptor,compareCases,coverageIssue,changedCaseIds} from '../../dist/controller/check-cases.js';
+import {caseDescriptor,compareCases,changedCaseIds} from '../../dist/controller/check-cases.js';
+import {coverageIssue} from '../../dist/workflow/verification-strategy.js';
 const pair=[{id:'good',kind:'healthy',guaranteeIds:['R'],derivation:'Valid request succeeds',consumerPaths:['consumer'],input:{literalUtf8:'  한글\n',fixturePaths:[]},expected:{kind:'return',value:'\n'}},{id:'bad',kind:'adverse',guaranteeIds:['R'],derivation:'Invalid request is rejected',consumerPaths:['consumer'],input:{literalUtf8:'invalid',fixturePaths:[]},expected:{kind:'rejection',value:''}}];
 const check={id:'C',guaranteeIds:['R'],command:'node suite.cjs',assertions:['contract'],fixturePaths:['consumer'],expectationPaths:[],timeoutMs:1000,cases:pair};
 const plan={intent:'Actual cases',requirements:[{id:'R',text:'Reject invalid',source:'owner-request'}],approach:'Paired consumer',simplerAlternative:'Existing suite',factualSources:[],ambiguities:[],verification:{checks:[check],requiredPaths:['consumer'],reviewRoles:[{key:'review',kind:'reviewer',purpose:'Case reachability',requiredPaths:['consumer']}]}};

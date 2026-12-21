@@ -415,7 +415,7 @@ async function openOwnedClaudeHost(input: ClaudeHostInput): Promise<OwnedClaudeH
     owned.set(result, { prepare, assertOpen, authorityRoots });
     return Object.freeze(result);
 }
-export function assertOwnedClaudeHost(value: OwnedClaudeHost): void {
+function assertOwnedClaudeHost(value: OwnedClaudeHost): void {
     if (!owned.has(value))
         throw new Error('Explicit owned bridge resource required');
 }

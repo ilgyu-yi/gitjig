@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
 import type { AtomicVerificationStrategy, PlanProposal, Role } from './types.js';
 import { verificationStrategyLeaves } from './verification-strategy.js';
+import { isSha256, jsonSha256 } from '../shared/digest.js';
 
 export const scopeAmendmentActions = ['retain', 'replace', 'remove'] as const;
 
@@ -23,11 +23,10 @@ export interface ScopeAmendmentProfile {
 
 const evidenceId = (value: unknown): value is string =>
     typeof value === 'string' && /^[a-zA-Z0-9-]{1,128}$/u.test(value);
-const digest = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value);
 
 export function scopeStrategyDigest(strategy: Extract<AtomicVerificationStrategy,{kind:'manifest-scope-duty'}>) {
-    return createHash('sha256').update(JSON.stringify([strategy.requirementId, strategy.reviewKey,
-        [...strategy.allowedChangePaths].sort(), [...strategy.unchangedPaths].sort()])).digest('hex');
+    return jsonSha256([strategy.requirementId, strategy.reviewKey,
+        [...strategy.allowedChangePaths].sort(), [...strategy.unchangedPaths].sort()]);
 }
 
 /** Capture the exact finite domain before presenting it to an independent adjudicator. */
@@ -35,14 +34,14 @@ export function captureScopeAmendment(input: unknown): ScopeAmendmentProfile {
     const profile = input as ScopeAmendmentProfile | null;
     if (!profile || typeof profile !== 'object' || Array.isArray(profile) ||
         Object.keys(profile).sort().join(',') !== 'checkpoint,subjects,version' || profile.version !== 1 ||
-        !digest(profile.checkpoint) || !Array.isArray(profile.subjects) || !profile.subjects.length || profile.subjects.length > 16)
+        !isSha256(profile.checkpoint) || !Array.isArray(profile.subjects) || !profile.subjects.length || profile.subjects.length > 16)
         throw Error('Original scope amendment profile unavailable');
     const subjects = Array.from(profile.subjects, subject => {
         if (!subject || typeof subject !== 'object' || Array.isArray(subject) ||
             Object.keys(subject).sort().join(',') !== 'evidenceId,requirementId,strategyDigest' ||
             !evidenceId(subject.evidenceId) || typeof subject.requirementId !== 'string' || !subject.requirementId.trim() ||
             Buffer.byteLength(subject.requirementId) > 1024 || Buffer.from(subject.requirementId).toString('utf8') !== subject.requirementId ||
-            !digest(subject.strategyDigest))
+            !isSha256(subject.strategyDigest))
             throw Error('Original scope amendment subject unavailable');
         return Object.freeze({ ...subject });
     });

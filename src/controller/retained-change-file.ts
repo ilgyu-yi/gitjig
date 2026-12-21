@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { constants, type Stats } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -6,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Manifest } from './capture.js';
 import { verifiedResultDelta } from './change-result.js';
 import type { Store } from './store.js';
+import { sha256 } from '../shared/digest.js';
 
 const fileBytes = 64 * 1024;
 const fileLines = 1024;
@@ -64,7 +64,7 @@ async function readCapturedFile(home: string, artifact: unknown, file: CapturedF
         }
         const content = bytes.subarray(0, count);
         if (count !== file.size || !sameFile(original, await fd.stat()) || !sameFile(original, await fs.lstat(filePath)) ||
-            createHash('sha256').update(content).digest('hex') !== file.sha256)
+            sha256(content) !== file.sha256)
             throw Error('Retained capture file bytes or identity changed');
         await stable();
         return content;

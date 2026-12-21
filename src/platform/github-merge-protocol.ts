@@ -1,5 +1,5 @@
 /** Finite synchronous one-PR protocol. Parsing establishes no authority or standing. */
-export interface OrdinaryMergeOptions {
+interface OrdinaryMergeOptions {
     sha: string;
     merge_method: 'merge';
 }

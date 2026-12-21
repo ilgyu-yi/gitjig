@@ -6,9 +6,8 @@ import { recordedResultSummary } from './change-result.js';
 import type { ChangeResultView } from './change-types.js';
 import { parseUniqueJson } from '../workflow/json.js';
 import { maximumTextBytes, operationalDefaults } from '../app/operational-limits.js';
-import { governedDetailBytes, governedChunkBytes, governedIndexBytes, governedPageBytes, isDetailHash,
-    isGovernedDetailReference, type GovernedDetailReference, type SingleDetailReference, type ChunkedDetailReference } from './governed-detail-format.js';
-export { governedDetailBytes, governedChunkBytes, governedChunkedDetailBytes, governedIndexBytes, type GovernedDetailReference } from './governed-detail-format.js';
+import { governedDetailBytes, governedChunkBytes, governedIndexBytes, governedPageBytes, isGovernedDetailReference, type GovernedDetailReference, type SingleDetailReference, type ChunkedDetailReference } from './governed-detail-format.js';
+import { sha256, isSha256 } from '../shared/digest.js';
 interface ArtifactReference { sha256: string; bytes: number; name: string }
 interface DetailArtifact { reference: ArtifactReference; content: Buffer }
 interface ObservationIdentity { workId: string; epoch: number; phase: string; reviewReady: boolean }
@@ -19,7 +18,6 @@ interface DetailIndex {
     bytes: number;
     chunks: {sha256: string; bytes: number}[];
 }
-const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const object = (value: unknown): Record<string, any> => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('Governed observation unavailable');
     return value as Record<string, any>;
@@ -63,7 +61,7 @@ async function readArtifact(home: string, ref: ArtifactReference, validate: () =
         }
         const bytes = buffer.subarray(0, length);
         const after = await handle.stat(); check();
-        if (after.dev !== stat.dev || after.ino !== stat.ino || after.size !== stat.size || bytes.length !== ref.bytes || digest(bytes) !== ref.sha256 || await rootIdentity(home) !== root)
+        if (after.dev !== stat.dev || after.ino !== stat.ino || after.size !== stat.size || bytes.length !== ref.bytes || sha256(bytes) !== ref.sha256 || await rootIdentity(home) !== root)
             throw Error('Governed detail content changed');
         const current = await fs.lstat(file); check();
         if (current.dev !== stat.dev || current.ino !== stat.ino || current.isSymbolicLink()) throw Error('Governed detail path changed');
@@ -92,7 +90,7 @@ async function readIndex(home: string, ref: ChunkedDetailReference, check: () =>
     for (let i=0;i<index.chunks.length;i++) {
         const chunk = object(index.chunks[i]);
         const expected = Math.min(governedChunkBytes,ref.bytes-total);
-        if (!exact(chunk,['sha256','bytes']) || !isDetailHash(chunk.sha256) || chunk.bytes !== expected)
+        if (!exact(chunk,['sha256','bytes']) || !isSha256(chunk.sha256) || chunk.bytes !== expected)
             throw Error('Governed detail chunk roster unavailable');
         total += chunk.bytes;
     }
@@ -117,7 +115,7 @@ export async function readGovernedDetail(home: string, value: unknown, validate:
         const chunks: Buffer[] = [];
         for (const chunk of index.chunks) chunks.push(await readArtifact(home, chunkArtifact(chunk), validate, root));
         bytes = Buffer.concat(chunks, ref.bytes);
-        if (digest(bytes) !== ref.sha256) throw Error('Governed detail content changed');
+        if (sha256(bytes) !== ref.sha256) throw Error('Governed detail content changed');
         const full = object(JSON.parse(decoder.decode(bytes)));
         if (JSON.stringify(identity(full)) !== JSON.stringify(index.identity)) throw Error('Governed detail publication correspondence differs');
     }
@@ -146,7 +144,7 @@ export async function readGovernedDetailWindow(home: string, value: unknown, cur
 }
 
 function encodeDetailArchive(content: Buffer, subject: ObservationIdentity): {detailRef: GovernedDetailReference; artifacts: DetailArtifact[]} {
-    const whole = { sha256: digest(content), bytes: content.length };
+    const whole = { sha256: sha256(content), bytes: content.length };
     if (whole.bytes <= governedDetailBytes) {
         const detailRef: SingleDetailReference = { kind: 'governed-work-detail/v1', ...whole };
         return { detailRef, artifacts: [{ reference: singleArtifact(detailRef), content }] };
@@ -155,7 +153,7 @@ function encodeDetailArchive(content: Buffer, subject: ObservationIdentity): {de
     const artifacts: DetailArtifact[] = [];
     for (let start = 0; start < content.length; start += governedChunkBytes) {
         const chunk = content.subarray(start, start + governedChunkBytes);
-        artifacts.push({ reference: chunkArtifact({ sha256: digest(chunk), bytes: chunk.length }), content: chunk });
+        artifacts.push({ reference: chunkArtifact({ sha256: sha256(chunk), bytes: chunk.length }), content: chunk });
     }
     const index: DetailIndex = {
         version: 2, identity: subject, ...whole,
@@ -164,7 +162,7 @@ function encodeDetailArchive(content: Buffer, subject: ObservationIdentity): {de
     const indexContent = Buffer.from(JSON.stringify(index));
     if (indexContent.length > governedIndexBytes) throw Error('Governed detail index exceeds its format bound');
     const detailRef: ChunkedDetailReference = {
-        kind: 'governed-work-detail/v2', ...whole, indexSha256: digest(indexContent), indexBytes: indexContent.length,
+        kind: 'governed-work-detail/v2', ...whole, indexSha256: sha256(indexContent), indexBytes: indexContent.length,
     };
     artifacts.push({ reference: indexArtifact(detailRef), content: indexContent });
     return { detailRef, artifacts };

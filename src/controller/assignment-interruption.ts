@@ -1,12 +1,11 @@
-import { createHash } from 'node:crypto';
 import type { Store } from './store.js';
 import { sameNativeIdentity } from './native-identity.js';
 import { historicalGovernedAssignment } from './assignment-recovery-history.js';
 import { assignmentDispatchToken } from './assignment-authority.js';
 import { runSettlementRows, recoveredRoleRun, originalCallerRun } from './run-census.js';
 import { parseUniqueJson } from '../workflow/json.js';
+import { jsonSha256 } from '../shared/digest.js';
 
-const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 const interruptedClean = (value: unknown) => ['removed','not-allocated','unbound'].includes(value as string);
 const interruptedObject = (value: unknown, maximum = 65536): Record<string, any> => {
@@ -77,13 +76,13 @@ export function interruptedGovernedAssignment(store: Store, id: string, state: '
         CASE WHEN length(CAST(data AS BLOB))<=1048576 THEN data END AS data FROM role_launches WHERE id=?`,rd.launchId),ld=interruptedObject(launch?.data,1048576);
     const versions={contracts:changeData.contractsVersion,requirements:changeData.requirementVersion??null,base:change.base,candidate:change.candidate,plan:change.plan,verification:change.verification};
     if(!launch||roles.at(-1)?.id!==launch.id||launch.work!==work.id||launch.run!==run.id||launch.epoch!==work.epoch||launch.role!==rd.role||
-        launch.status!=='INTERRUPTED'||hash(ld.inputVersions)!==hash(versions))throw Error('Current interrupted producer versions differ');
+        launch.status!=='INTERRUPTED'||jsonSha256(ld.inputVersions)!==jsonSha256(versions))throw Error('Current interrupted producer versions differ');
     const budgets=store.all('SELECT kind,lim,consumed,reserved FROM budgets WHERE lineage=? ORDER BY kind LIMIT 3',work.lineage);
-    if(budgets.length!==2||hash(budgets.map(row=>row.kind))!==hash(['execution','resolution'])||budgets.some(row=>
+    if(budgets.length!==2||jsonSha256(budgets.map(row=>row.kind))!==jsonSha256(['execution','resolution'])||budgets.some(row=>
         !Number.isSafeInteger(row.lim)||!Number.isSafeInteger(row.consumed)||row.consumed<0||row.consumed>row.lim||row.reserved!==0)||
         store.one("SELECT id FROM capacity_leases WHERE work=? AND state NOT IN ('RELEASED','CANCELLED') LIMIT 1",work.id))throw Error('Interrupted producer settlement remains held');
     return {assignment,data,work,inputId,runId:run.id,dispatch:assignmentDispatchToken(store,id),versions,
-        cleanupUnconfirmed:roles.some(role=>!interruptedClean(role.cleanup)),cleanupProof:hash([runs,roles])};
+        cleanupUnconfirmed:roles.some(role=>!interruptedClean(role.cleanup)),cleanupProof:jsonSha256([runs,roles])};
 }
 
 export function inspectRecoveredGovernedInterruption(store: Store, id: string): {reason?: string; proof: string; cleanupUnconfirmed: boolean}|undefined {
@@ -95,11 +94,11 @@ export function inspectRecoveredGovernedInterruption(store: Store, id: string): 
         CASE WHEN length(CAST(a.data AS BLOB))<=65536 THEN a.data END AS data
         FROM conversation_assignments a JOIN works w ON w.id=a.work WHERE a.id=?`,id);
     if(!row?.present||row.launchUnavailable!==1||row.state!=='UNAVAILABLE'||row.workState!=='INTERRUPTED')return;
-    const unavailable={proof:hash(['unverified-recovered-interruption',row.data??null]),cleanupUnconfirmed:true};
+    const unavailable={proof:jsonSha256(['unverified-recovered-interruption',row.data??null]),cleanupUnconfirmed:true};
     try{
         const stopped=interruptedGovernedAssignment(store,id,'UNAVAILABLE'),marker=stopped.data.recoveredInterruption;
-        const fact={proof:hash([marker,stopped.cleanupProof]),cleanupUnconfirmed:stopped.cleanupUnconfirmed};
-        if(!marker||marker.version!==1||hash(marker)!==hash({version:1,runId:stopped.runId,inputId:stopped.inputId,epoch:stopped.work.epoch,
+        const fact={proof:jsonSha256([marker,stopped.cleanupProof]),cleanupUnconfirmed:stopped.cleanupUnconfirmed};
+        if(!marker||marker.version!==1||jsonSha256(marker)!==jsonSha256({version:1,runId:stopped.runId,inputId:stopped.inputId,epoch:stopped.work.epoch,
             generation:stopped.work.generation,dispatch:stopped.dispatch,versions:stopped.versions}))return fact;
         return {...fact,reason:'The original governed execution was interrupted before a current result was published. Inspect /work '+stopped.work.id+
             ' for the interrupted producer, cleanup and explicit owner recovery. Work remains INTERRUPTED; sufficient original allowance is required. No retry is running.'};

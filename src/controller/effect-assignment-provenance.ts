@@ -20,7 +20,7 @@ function object(raw: unknown, limit = 65536): any {
     return value;
 }
 
-export interface EffectAssignmentObligation {
+interface EffectAssignmentObligation {
     assignmentId: string;
     conversationId: string;
     workId: string;

@@ -1,10 +1,11 @@
 import { parseUniqueJson } from '../workflow/json.js';
-import { governedPageBytes, isDetailHash, isGovernedDetailSize } from '../controller/governed-detail-format.js';
+import { governedPageBytes, isGovernedDetailSize } from '../controller/governed-detail-format.js';
 import { fullResultBytes, nativeResultBytes } from '../pi/conversation-result.js';
 import { integrationOutcomeStatus } from './integration-presentation.js';
 import { isGovernedSettlementUnconfirmed, recordedGovernedObservation, recordedOrdinaryOutcome } from './notice-result.js';
 import { hasCleanCleanup } from './conversation-activity.js';
 import { uiText, type UiLocale } from './i18n.js';
+import { isSha256 } from '../shared/digest.js';
 
 const phases = ['PREPARED', 'REFRESHED', 'RESERVED', 'INVOKING', 'CONFIRMED', 'REFUSED', 'UNKNOWN'] as const;
 const transports = ['not-started', 'native-success', 'native-rejection', 'uncertain', null] as const;
@@ -31,7 +32,7 @@ function resultPage(args: Record<string, unknown>, body: Record<string, unknown>
         (detail ? args.detail !== detail || body.hashAlgorithm !== undefined
             : args.detail !== undefined || !revision(args.cursor) || body.hashAlgorithm !== 'sha256') ||
         !keys(body, ['kind','resultId','fingerprint','bytes','cursor','nextCursor','encoding','hashAlgorithm','text']) ||
-        !isDetailHash(body.fingerprint) || args.fingerprint !== body.fingerprint ||
+        !isSha256(body.fingerprint) || args.fingerprint !== body.fingerprint ||
         body.cursor !== (args.cursor ?? 0) || !revision(body.cursor) || !revision(body.bytes) ||
         (detail ? !isGovernedDetailSize(detail, body.bytes) : body.bytes === 0 || body.bytes > fullResultBytes) || body.cursor >= body.bytes ||
         body.encoding !== 'utf8' || typeof body.text !== 'string' ||

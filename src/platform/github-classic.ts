@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
 import type { NativeJsonTransport, ReadLimits, ReadResponse } from './github-transport.js';
+import { sha256 } from '../shared/digest.js';
 const queries = {
     inventory: `query GitjigClassicInventory($owner:String!,$name:String!,$qualifiedName:String!,$after:String){repository(owner:$owner,name:$name){__typename id nameWithOwner viewerCanAdminister ref(qualifiedName:$qualifiedName){__typename id name prefix target{__typename oid} branchProtectionRule{id}} branchProtectionRules(first:100,after:$after){nodes{__typename id pattern repository{id}} totalCount pageInfo{hasNextPage endCursor}}}}`,
     matching: `query GitjigClassicMatching($id:ID!,$qualifiedName:String!,$after:String){node(id:$id){__typename ... on BranchProtectionRule{id pattern repository{id viewerCanAdminister ref(qualifiedName:$qualifiedName){__typename id name prefix target{__typename oid} branchProtectionRule{id}}} matchingRefs(first:100,after:$after){nodes{__typename id name prefix target{__typename oid}} totalCount pageInfo{hasNextPage endCursor}}}}}`,
@@ -11,7 +11,7 @@ export function fixedClassicQueryKind(query: unknown): keyof typeof queries {
             return kind;
     throw Error('Unsupported native classic query body');
 }
-export interface GraphQLResponse extends ReadResponse {
+interface GraphQLResponse extends ReadResponse {
     queryHash: string;
 }
 export type ClassicTransport = (kind: keyof typeof queries, variables: Record<string, string | null>, signal?: AbortSignal) => Promise<GraphQLResponse>;
@@ -21,7 +21,7 @@ export function fixedClassicTransport(origin: string, start: NativeJsonTransport
             throw Error('Unsupported fixed GraphQL read');
         const query = queries[kind];
         const response = await start(new URL('/graphql', origin), { method: 'POST', body: Buffer.from(JSON.stringify({ query, variables })) }, signal).response;
-        return { ...response, queryHash: createHash('sha256').update(query).digest('hex') };
+        return { ...response, queryHash: sha256(query) };
     };
 }
 const object = (value: unknown): Record<string, any> => {

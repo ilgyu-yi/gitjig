@@ -15,7 +15,6 @@ import { captureConversationOptions, captureConversationMode, captureOrdinaryRol
 import { conversationModelChoice } from './model-choice.js';
 import { prepareCapturedInput, assertCapturedInputRun } from './input-context.js';
 import { observeCapturedInputPresentation, observeHostInputPresentation } from './captured-input-presentation.js';
-import { createHash } from 'node:crypto';
 import { inspectConversationResult, nativeBridgeProfileMismatch, ordinaryResponseTimeoutFailure, publishConversationResult, type AnswerObservation, type CoordinatorReportObservation } from './conversation-results.js';
 import { captureCoordinatorReport, collectCoordinatorReport, coordinatorReportCurrent, type CoordinatorReportDraft } from './coordinator-report.js';
 import { projectProtection, scopeProtection } from './protection.js';
@@ -41,6 +40,7 @@ import { admitContextWork } from './context-origin.js';
 import { validateContextAssignmentLaunch, ContextAssignmentRetained } from './context-coordination.js';
 import { conversationLanguagePolicy } from './conversation-language.js';
 import { captureWaitContinuationFailure, type WaitContinuationFailure } from './conversation-progress.js';
+import { jsonSha256, sha256 } from '../shared/digest.js';
 interface OrdinaryHost {
     busyWork?(id: string): boolean;
     goals: Pick<import("./goals.js").Goals, "admit" | "context" | "assertCurrent" | "settled" | "canResume" | "isPendingReview" | "attach" | "observeDependencies" | "ownerRootProfileForInput">;
@@ -195,7 +195,7 @@ export class Ordinary {
                 this.h.assertTarget(cid, !!retry);
                 assertConversationExecutable(this.h.store, cid, false, !!retry);
                 const runtimeProfile = this.h.options.runtimeProfile ? Object.freeze({ ...this.h.options.runtimeProfile }) : undefined;
-                const modelIdentity = createHash('sha256').update(JSON.stringify(modelConfigurationIdentity(options.model))).digest('hex');
+                const modelIdentity = jsonSha256(modelConfigurationIdentity(options.model));
                 const protection = projectProtection(this.h.store, view.projectId);
                 if (!retry && view.projectId && !runtimeProfile)
                     throw new Error('Explicit runtime profile required for project conversation');
@@ -507,7 +507,7 @@ export class Ordinary {
                 throw Error('EXPLICIT_MODEL_REQUIRED: retained WAIT cannot borrow an unidentifiable runtime');
             const original = this.h.store.one('SELECT work,data FROM runs WHERE id=?', data.runId);
             if (!original || original.work !== state.work || JSON.parse(original.data).modelIdentity !== expected ||
-                createHash('sha256').update(JSON.stringify(modelConfigurationIdentity(captured.model!))).digest('hex') !== expected)
+                jsonSha256(modelConfigurationIdentity(captured.model!)) !== expected)
                 throw Error('EXPLICIT_MODEL_REQUIRED: retained WAIT needs its exact original profile configuration');
         };
         validateRecipe();
@@ -692,7 +692,7 @@ export class Ordinary {
                                 const compact = await prepareGovernedResult(this.h.options.installationHome, { ...(result as object), state: subject.state,
                                     recordedResult,
                                     ...(originalHold ? {assignmentHold: originalHold} : {}),
-                                    selectedEvidence: {selectionIdsDigest: createHash('sha256').update(JSON.stringify(selection)).digest('hex'), sourceImpactsDigest: createHash('sha256').update(originalImpacts).digest('hex'),
+                                    selectedEvidence: {selectionIdsDigest: jsonSha256(selection), sourceImpactsDigest: sha256(originalImpacts),
                                         ...(verification ? {verificationStrategyDigest: verification.digest} : {}), checkIds, reviewLaunchIds: Object.values(selection)} }, validateResult);
                                 validateResult();
                                 this.h.store.tx(() => {
@@ -997,7 +997,7 @@ export class Ordinary {
                         type: 'text';
                         text: string;
                     } => b.type === 'text').map(b => ({ type: 'text' as const, text: b.text }));
-                    answer = { kind: 'ordinary-answer/v1', state: 'delivered', producer: proof, text, textSha256: createHash('sha256').update(JSON.stringify(text)).digest('hex') };
+                    answer = { kind: 'ordinary-answer/v1', state: 'delivered', producer: proof, text, textSha256: jsonSha256(text) };
                     // Leave room for the complete immutable result/audience/provenance envelope.
                     if (Buffer.byteLength(JSON.stringify(answer)) > 96 * 1024) {
                         answer = { kind: 'ordinary-answer/v1', state: 'unavailable', code: 'ANSWER_BOUND', producer: proof };
@@ -1016,9 +1016,9 @@ export class Ordinary {
                 }
             }
             if (answer?.state === 'delivered')
-                this.h.patchRun(a.runId, 'RUNNING', { ordinaryAnswerHash: createHash('sha256').update(JSON.stringify(answer)).digest('hex'), ordinaryAnswerEntryId: answer.producer.nativeEntryId, ordinaryAnswerStartEntryId: [...beforeEntries].at(-1) ?? null });
+                this.h.patchRun(a.runId, 'RUNNING', { ordinaryAnswerHash: jsonSha256(answer), ordinaryAnswerEntryId: answer.producer.nativeEntryId, ordinaryAnswerStartEntryId: [...beforeEntries].at(-1) ?? null });
             if (coordinatorReport?.state === 'delivered')
-                this.h.patchRun(a.runId, 'RUNNING', { ordinaryReportHash: createHash('sha256').update(JSON.stringify(coordinatorReport)).digest('hex'), ordinaryReportEntryId: coordinatorReport.producer.nativeEntryId, ordinaryReportToolResultEntryId: coordinatorReport.producer.toolResultEntryId });
+                this.h.patchRun(a.runId, 'RUNNING', { ordinaryReportHash: jsonSha256(coordinatorReport), ordinaryReportEntryId: coordinatorReport.producer.nativeEntryId, ordinaryReportToolResultEntryId: coordinatorReport.producer.toolResultEntryId });
             if (status === 'unavailable') {
                 failure = responseTimeout ? timeoutDiagnosticFailure ?? ordinaryResponseTimeoutFailure : (last?.errorMessage ?? 'The model response was unavailable; inspect the retained run diagnostics.').slice(0, 4096);
                 if (options.model.bridge && !options.manual && !options.userBash && last?.stopReason === 'error')

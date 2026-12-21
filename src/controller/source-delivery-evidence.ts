@@ -1,11 +1,10 @@
 import fs from 'node:fs/promises';
 import { constants, lstatSync, realpathSync } from 'node:fs';
-import { createHash } from 'node:crypto';
 import { SOURCE_DELIVERY_FILE_LIMIT, type SourceDeliveryManifest } from '../workflow/source-delivery.js';
+import { sha256 } from '../shared/digest.js';
 
-const digest = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
 const fingerprint = (stat: {dev:bigint;ino:bigint;size:bigint;mtimeNs:bigint;ctimeNs:bigint}) =>
-    digest(JSON.stringify([stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].map(String)));
+    sha256(JSON.stringify([stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].map(String)));
 const unavailable = (): never => { throw Error('HISTORICAL_SOURCE_DELIVERY_UNAVAILABLE'); };
 
 /** Authenticate a retained original source artifact without initializing execution. */
@@ -26,7 +25,7 @@ export async function authenticateSourceDeliveryArtifact(manifest: SourceDeliver
             if (!read.bytesRead) break;
             bytes+=read.bytesRead;
         }
-        if (bytes!==manifest.bytes || digest(buffer.subarray(0,bytes))!==manifest.sha256 || fingerprint(await file.stat({bigint:true}))!==original || identity()!==original) unavailable();
+        if (bytes!==manifest.bytes || sha256(buffer.subarray(0,bytes))!==manifest.sha256 || fingerprint(await file.stat({bigint:true}))!==original || identity()!==original) unavailable();
     } finally { await file.close(); }
     return () => {if(identity()!==original)unavailable();};
 }

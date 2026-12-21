@@ -14,11 +14,6 @@ export interface OwnerBinding {
     executableSha256: string;
     createdAt: number;
 }
-export interface Birth extends OwnerBinding {
-    nativePid: number;
-    pgid: number;
-    startedAt: number;
-}
 export interface Terminal extends OwnerBinding {
     nativeCreated: boolean;
     nativePid: number | null;
@@ -35,12 +30,12 @@ export interface Terminal extends OwnerBinding {
 export const names = ['admission.json', 'birth.json', 'settlement.json', 'recovery.json'] as const;
 const baseKeys = ['version', 'nonce', 'sessionId', 'purpose', 'uid', 'hostPid', 'guardianPid', 'executableSha256', 'createdAt'];
 const positive = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) > 0;
-export function validBinding(v: any): boolean {
+function validBinding(v: any): boolean {
     return v && v.version === 1 && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(v.nonce) && typeof v.sessionId === 'string' && v.sessionId.length > 0 && v.sessionId.length <= 200 &&
         ['provider', 'summary'].includes(v.purpose) && Number.isSafeInteger(v.uid) && v.uid >= 0 && positive(v.hostPid) && positive(v.guardianPid) &&
         /^[a-f0-9]{64}$/.test(v.executableSha256) && positive(v.createdAt);
 }
-export function validateRecord(name: typeof names[number], v: any, binding?: OwnerBinding): void {
+function validateRecord(name: typeof names[number], v: any, binding?: OwnerBinding): void {
     if (!validBinding(v))
         throw Error('NATIVE_OWNER_RECORD_INVALID');
     if (binding && baseKeys.some(k => v[k] !== (binding as any)[k]))
@@ -269,7 +264,7 @@ export function inspectOwners(root: string, local = new Set<string>()): void {
 }
 /** Historical physical receipts are trusted only with exact admitted birth, or
  * an explicit complete never-created terminal. Never probe acknowledged old IDs. */
-export function validatePhysicalLink(receipt: any, birth: any, terminal: any): void {
+function validatePhysicalLink(receipt: any, birth: any, terminal: any): void {
     const created = Object.hasOwn(receipt, 'nativeCreated') ? receipt.nativeCreated : true;
     if (terminal && (terminal.nativeCreated !== created || created && (terminal.nativePid !== receipt.nativePid || terminal.pgid !== receipt.pgid)))
         throw Error('NATIVE_OWNER_PHYSICAL_LINK_INVALID');

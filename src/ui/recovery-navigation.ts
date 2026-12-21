@@ -12,7 +12,7 @@ export function observeRecovery<T>(read: () => T): T | undefined {
 export interface RecoveryNavigation {
     navigate?(command: string): Promise<HostCommandOutcome>;
 }
-export interface RecoveryChoiceHost extends RecoveryNavigation {
+interface RecoveryChoiceHost extends RecoveryNavigation {
     choose(title: string, rows: string[]): Promise<string | undefined>;
 }
 /** Open existing guarded controls only after an explicit, source-bound choice. */

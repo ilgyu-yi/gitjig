@@ -6,6 +6,7 @@ import { hash } from './change-files.js';
 import { privateFile } from './ownership.js';
 import { isWorkSettlementUnconfirmed } from './work-recovery.js';
 import { runCensus } from './run-census.js';
+import { boundedSqlText } from './sql-bounds.js';
 import { classifyCreateRejection, classifyLegacyCreateRejection, type CreateRejectionEvidence } from '../execution/create-rejection.js';
 const maxRecordBytes = 65536;
 // A startup run retains the complete captured manifest, unlike its small
@@ -13,7 +14,7 @@ const maxRecordBytes = 65536;
 const maxRunRecordBytes = 8 * 1024 * 1024;
 const maxRunHistoryBytes = 16 * 1024 * 1024;
 const clean = new Set(['removed', 'not-allocated', 'unbound']);
-const bounded = (column: string, max = maxRecordBytes) => `CASE WHEN length(CAST(${column} AS BLOB))<=${max} THEN ${column} ELSE NULL END`;
+const bounded = (column: string, maximum = maxRecordBytes) => boundedSqlText(column, maximum);
 type Row = Record<string, any>;
 export interface StartupCleanupSnapshot {
     work: Row;

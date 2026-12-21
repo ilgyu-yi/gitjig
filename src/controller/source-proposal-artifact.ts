@@ -2,11 +2,11 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import { constants, type Stats } from 'node:fs';
 import path from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
+import { sha256 } from '../shared/digest.js';
 
 export const sourceProposalLimit = 16 * 1024 * 1024;
 export interface SourceProposalArtifact { hash: string; bytes: number }
-const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const identity = (s: Stats) => JSON.stringify([s.dev, s.ino, s.uid, s.mode]);
 const leaf = (s: Stats) => JSON.stringify([s.dev, s.ino, s.uid, s.mode, s.nlink, s.size, s.mtimeMs, s.ctimeMs]);
 function owned(s: Stats) {
@@ -51,7 +51,7 @@ async function readOwnedArtifact<T>(home: string, ref: SourceProposalArtifact, g
         const bytes = Buffer.alloc(ref.bytes + 1); let n = 0;
         while (n < bytes.length) { check(); const got = await h.read(bytes, n, bytes.length - n, null); if (!got.bytesRead) break; n += got.bytesRead; }
         const current = await fs.lstat(file);
-        if (n !== ref.bytes || leaf(await h.stat()) !== leaf(initial) || leaf(current) !== leaf(initial) || digest(bytes.subarray(0, n)) !== ref.hash) throw Error('Source proposal artifact bytes changed');
+        if (n !== ref.bytes || leaf(await h.stat()) !== leaf(initial) || leaf(current) !== leaf(initial) || sha256(bytes.subarray(0, n)) !== ref.hash) throw Error('Source proposal artifact bytes changed');
         await ns.assert(); check();
         return { body: read(bytes.subarray(0, n)), assertCurrentMetadata() { ns.assertSync(); const current = fsSync.lstatSync(file); owned(current); if (leaf(current) !== leaf(initial)) throw Error('Verified source proposal artifact changed'); } };
     } finally { await h.close(); }
@@ -70,7 +70,7 @@ export async function readSourceProposalArtifact(home: string, ref: SourcePropos
 export async function writeSourceProposalArtifact(home: string, value: unknown, guard: () => void): Promise<SourceProposalArtifact> {
     const bytes = Buffer.from(JSON.stringify(value));
     if (bytes.length > sourceProposalLimit) throw Error('Source proposal artifact exceeds 16 MiB');
-    const ref = { hash: digest(bytes), bytes: bytes.length }, check = observedGuard(guard); check();
+    const ref = { hash: sha256(bytes), bytes: bytes.length }, check = observedGuard(guard); check();
     const ns = await namespace(home, true); check(); await ns.assert();
     const temporary = path.join(ns.root, '.' + randomUUID() + '.tmp'), final = path.join(ns.root, ref.hash + '.json');
     const h = await fs.open(temporary, 'wx', 0o600); let original: Stats | undefined, failure: unknown, failed = false;

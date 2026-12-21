@@ -10,9 +10,10 @@ import { ApplicationSettings } from './settings.js';
 import { InvalidConfigurationJsonError, decodeObject, directory, existingDirectory, readConfigurationBytes, readObject, writeObject } from './storage.js';
 import { ownSelectedProvider } from '../pi/selected-provider.js';
 import { advanceSourceEpoch } from './source-generations.js';
-import { admitCredentials, admitModelConfiguration, isObject, literalValue, configuredCredentialType, metadataCredentials } from './model-config.js';
+import { admitCredentials, admitModelConfiguration, literalValue, configuredCredentialType, metadataCredentials } from './model-config.js';
 import { ApplicationModels } from './models.js';
 import { recommendedModel } from '../pi/recommended-models.js';
+import { isRecord } from '../shared/values.js';
 export interface AccountView {
     provider: string;
     methods: {
@@ -23,7 +24,7 @@ export interface AccountView {
     configured: boolean;
     verification: 'not-checked';
 }
-export interface AccountResult {
+interface AccountResult {
     provider: string;
     operation: 'login' | 'logout';
     committed: boolean;
@@ -128,13 +129,13 @@ export class ApplicationAccounts {
         if (!entry)
             throw new Error('Unknown provider; list accounts to select a configured or built-in provider');
         const credential = inputs.credentials[provider];
-        const providerConfig = isObject(inputs.config.providers) ? inputs.config.providers[provider] : undefined;
+        const providerConfig = isRecord(inputs.config.providers) ? inputs.config.providers[provider] : undefined;
         return {
             provider, methods: [
                 ...(entry.auth.apiKey?.login ? [{ type: 'api_key' as const, label: entry.auth.apiKey.name }] : []),
                 ...(entry.auth.oauth ? [{ type: 'oauth' as const, label: entry.auth.oauth.loginLabel ?? entry.auth.oauth.name }] : []),
-            ], stored: isObject(credential) ? credential.type as 'api_key' | 'oauth' : null,
-            configured: isObject(providerConfig) && typeof providerConfig.apiKey === 'string', verification: 'not-checked'
+            ], stored: isRecord(credential) ? credential.type as 'api_key' | 'oauth' : null,
+            configured: isRecord(providerConfig) && typeof providerConfig.apiKey === 'string', verification: 'not-checked'
         };
     }
     /** Current local metadata only; does not initialize a model runtime or probe authentication. */
@@ -187,7 +188,7 @@ export class ApplicationAccounts {
     customizedProviders() {
         return this.serial(async () => {
             const { config } = this.inputs();
-            return isObject(config.providers) ? Object.keys(config.providers) : [];
+            return isRecord(config.providers) ? Object.keys(config.providers) : [];
         });
     }
     /** A first sign-in's model: Pi recommends one for the provider, the application catalogue lists it,
@@ -198,7 +199,7 @@ export class ApplicationAccounts {
     }
     private async firstSignInModel(provider: string, config: Record<string, unknown>, projectId?: string) {
         const modelId = recommendedModel(provider);
-        if (!modelId || isObject(config.providers) && Object.hasOwn(config.providers, provider))
+        if (!modelId || isRecord(config.providers) && Object.hasOwn(config.providers, provider))
             return undefined;
         const saved = readObject(join(this.settings.directory, 'settings.json'), true);
         if (Object.hasOwn(saved, 'defaultProvider') || Object.hasOwn(saved, 'defaultModel'))

@@ -8,7 +8,7 @@ import { administrativeScopeBaseline, type ScopeBaseView } from './scope-project
 import type { PlanProposal, VerificationStrategy } from '../workflow/types.js';
 import { verificationStrategyLeaves } from '../workflow/verification-strategy.js';
 
-export const scopePredicateVersion = 'complete-effective-manifest-scope/v1';
+const scopePredicateVersion = 'complete-effective-manifest-scope/v1';
 export type ScopeStrategy = Extract<VerificationStrategy, { kind: 'manifest-scope-duty' }>;
 export interface EvidenceVersion { id: string; hash: string; data: { manifest: Manifest } }
 

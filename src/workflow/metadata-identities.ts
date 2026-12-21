@@ -1,5 +1,6 @@
-import { createHash } from 'node:crypto';
 import type { Role } from './types.js';
+import { isRecord, jsonByteLength } from '../shared/values.js';
+import { jsonSha256 } from '../shared/digest.js';
 
 const limit = 2 * 1024 * 1024;
 // Frozen v1 discriminator: clarify current guidance elsewhere. Changing this
@@ -7,8 +8,6 @@ const limit = 2 * 1024 * 1024;
 const meaning = 'Version1 host metadata identities: {ref:index} selects the exact full string in ids, only in declared identity fields. All original identities and field positions remain. Finding bodies, reasons, witnesses, raw diagnostics, owner intent, proposals and normative text stay literal. Use full original IDs in role output, never indexes or reference wrappers.';
 const reviewMeaning = 'Version2 host metadata identities and digests: {ref:index} selects the exact full string in ids, only at declared metadata positions. Finding bodies, reasons, witnesses, raw observations, owner intent, historical definitions and normative text remain literal. Select full original strings for outputs; indexes and reference wrappers are not output IDs or evidence of equivalence, validity or closure.';
 const actionMeaning = 'Version3 host metadata uses the same stage-specific lossless identity positions as version1 planning or version2 review. {ref:index} selects the exact original string in ids, not an output subject key. The prospective subjectActionsView supplies the separate sN action namespace: each displayed subjectKey selects exactly one fresh body or its captured retain choice. Equivalent targets use ordinary subject keys. All other identity/evidence operands stay original literal strings. Reasons, witnesses, owner intent, source bodies and normative text are never rewritten. Original raw replies and canonical host identities remain distinct and source-bound.';
-const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
-const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 // The wire has JSON value semantics. structuredClone preserves aliases, which
 // could let a metadata edit also change an unselected semantic array/object.
 const cloneJson = (value: Record<string, unknown>): Record<string, unknown> => JSON.parse(JSON.stringify(value));
@@ -20,11 +19,11 @@ type IdentityVersion = 1 | 2 | 3 | 4;
 export function metadataIdentityInput(role: Role, context: Record<string, unknown>): { version: IdentityVersion } | undefined {
     if (!Object.hasOwn(context, 'metadataIdentityInput')) return;
     const value = context.metadataIdentityInput;
-    if (!object(value) || Object.keys(value).join(',') !== 'version' ||
+    if (!isRecord(value) || Object.keys(value).join(',') !== 'version' ||
         !(value.version === 1 && (role === 'planner' && context.stage === 'planning' || role === 'challenger' && context.stage === 'planning-challenge' || role === 'adjudicator' && context.stage === 'planning-adjudication') ||
           value.version === 2 && role === 'adjudicator' && context.stage === 'review-adjudication' ||
           value.version === 3 && role === 'adjudicator' && (context.stage === 'planning-adjudication' || context.stage === 'review-adjudication') &&
-          object(context.subjectActionsInput) && Object.keys(context.subjectActionsInput).join(',') === 'version' && context.subjectActionsInput.version === 1 ||
+          isRecord(context.subjectActionsInput) && Object.keys(context.subjectActionsInput).join(',') === 'version' && context.subjectActionsInput.version === 1 ||
           value.version === 4 && role === 'adjudicator' && context.stage === 'planning-adjudication' && !Object.hasOwn(context,'subjectActionsInput'))) return invalid();
     return Object.freeze({ version: value.version as IdentityVersion });
 }
@@ -34,7 +33,7 @@ const inputMeaning = (version:1|2|3) => version === 1 ? meaning : version === 2 
 /** Frozen v1 metadata positions, never arbitrary keys or semantic text. */
 function visit(context: Record<string, unknown>, act: (container: Container, key: string | number, path: Location) => void, version: 1 | 2 = 1) {
     const fields = (value: any, path: Location, keys: string[]) => {
-        if (object(value)) for (const key of keys) if (Object.hasOwn(value, key)) act(value, key, [...path, key]);
+        if (isRecord(value)) for (const key of keys) if (Object.hasOwn(value, key)) act(value, key, [...path, key]);
     };
     const each = (value: any, path: Location, key: string, consume: (row: any, path: Location) => void) => {
         if (Array.isArray(value?.[key])) value[key].forEach((row: any, index: number) => consume(row, [...path, key, index]));
@@ -114,7 +113,7 @@ function visit(context: Record<string, unknown>, act: (container: Container, key
  * Reuse the owned positions; never inspect arbitrary claim/evidence values. */
 export function assertLiteralMetadataIdentities(role: Role, context: Record<string, unknown>): void {
     if (role !== 'adjudicator' || !(context.stage === 'planning-adjudication' || context.stage === 'review-adjudication') ||
-        Object.hasOwn(context, 'metadataIdentityInput') || Object.hasOwn(context, 'metadataIdentityEncoding') || bytes(context) > limit) return invalid();
+        Object.hasOwn(context, 'metadataIdentityInput') || Object.hasOwn(context, 'metadataIdentityEncoding') || jsonByteLength(context) > limit) return invalid();
     visit(cloneJson(context), (container, key) => {
         const value = (container as any)[key];
         if (value !== null && typeof value !== 'string') return invalid();
@@ -124,14 +123,14 @@ export function assertLiteralMetadataIdentities(role: Role, context: Record<stri
 /** Private source capture includes exact field positions, not only dictionary membership. */
 export function metadataIdentityFootprint(role: Role, context: Record<string, unknown>): string | undefined {
     const input = metadataIdentityInput(role, context);
-    const literal = object(context.subjectActionsInput) && context.subjectActionsInput.version === 2;
+    const literal = isRecord(context.subjectActionsInput) && context.subjectActionsInput.version === 2;
     if (!input && !literal) return;
     if (literal) assertLiteralMetadataIdentities(role, context);
-    if (Object.hasOwn(context, 'metadataIdentityEncoding') || bytes(context) > limit) return invalid();
+    if (Object.hasOwn(context, 'metadataIdentityEncoding') || jsonByteLength(context) > limit) return invalid();
     const fields: unknown[] = [];
     visit(cloneJson(context), (container, key, path) => fields.push([path, (container as any)[key]]),
         literal ? context.stage === 'review-adjudication' ? 2 : 1 : fieldVersion(input!,context));
-    return createHash('sha256').update(JSON.stringify({ version: literal ? 'literal-subject-actions2' : input!.version, fields })).digest('hex');
+    return jsonSha256({ version: literal ? 'literal-subject-actions2' : input!.version, fields });
 }
 
 /** Wire only: unchanged semantic literals and schema/output IDs are never rewritten. */
@@ -139,13 +138,13 @@ export function presentMetadataIdentities(role: Role, context: Record<string, un
     const input = metadataIdentityInput(role, context);
     if (!input) return context;
     if (Object.hasOwn(context, 'metadataIdentityEncoding')) return invalid();
-    const originalBytes = bytes(context);
+    const originalBytes = jsonByteLength(context);
     if (originalBytes > limit) return invalid();
     if (input.version === 4) return context;
     const counts = new Map<string, number>(); let collision = false;
     visit(context, (container, key) => {
         const value = (container as any)[key];
-        if (object(value) && Object.hasOwn(value, 'ref')) collision = true;
+        if (isRecord(value) && Object.hasOwn(value, 'ref')) collision = true;
         if (typeof value === 'string' && value.length >= 16) counts.set(value, (counts.get(value) ?? 0) + 1);
     }, fieldVersion(input,context));
     // Original unknown metadata must never silently acquire reference semantics.
@@ -158,29 +157,29 @@ export function presentMetadataIdentities(role: Role, context: Record<string, un
         if (typeof value === 'string' && positions.has(value)) (container as any)[key] = { ref: positions.get(value) };
     }, fieldVersion(input,context));
     projected.metadataIdentityEncoding = { version: input.version, meaning: inputMeaning(input.version), ids };
-    return bytes(projected) < originalBytes ? projected : context;
+    return jsonByteLength(projected) < originalBytes ? projected : context;
 }
 
 /** Decode before other semantic interpretation. Bound expansion before cloning. */
 export function restoreMetadataIdentities(role: Role, context: Record<string, unknown>): Record<string, unknown> {
     if (!Object.hasOwn(context, 'metadataIdentityEncoding')) {
-        if (object(context.metadataIdentityInput) && context.metadataIdentityInput.version === 4) {
+        if (isRecord(context.metadataIdentityInput) && context.metadataIdentityInput.version === 4) {
             metadataIdentityInput(role,context);
-            if (bytes(context) > limit) return invalid();
+            if (jsonByteLength(context) > limit) return invalid();
         }
         return context;
     }
     const input = metadataIdentityInput(role, context);
     if (!input) return context;
-    if (input.version === 4 || bytes(context) > limit) return invalid();
+    if (input.version === 4 || jsonByteLength(context) > limit) return invalid();
     const encoding = context.metadataIdentityEncoding;
-    if (!object(encoding) || Object.keys(encoding).sort().join(',') !== 'ids,meaning,version' || encoding.version !== input.version || encoding.meaning !== inputMeaning(input.version) ||
+    if (!isRecord(encoding) || Object.keys(encoding).sort().join(',') !== 'ids,meaning,version' || encoding.version !== input.version || encoding.meaning !== inputMeaning(input.version) ||
         !Array.isArray(encoding.ids) || !encoding.ids.length || Array.from(encoding.ids).some(id => typeof id !== 'string' || !id.length) || new Set(encoding.ids).size !== encoding.ids.length) return invalid();
-    const ids = encoding.ids as string[], identities = new Set(ids), lengths = ids.map(id => bytes(id)), used = new Set<number>();
+    const ids = encoding.ids as string[], identities = new Set(ids), lengths = ids.map(id => jsonByteLength(id)), used = new Set<number>();
     const { metadataIdentityEncoding: _encoding, ...literal } = context;
-    let expanded = bytes(literal);
+    let expanded = jsonByteLength(literal);
     const reference = (value: unknown): number | undefined => {
-        if (!object(value) || !Object.hasOwn(value, 'ref')) return;
+        if (!isRecord(value) || !Object.hasOwn(value, 'ref')) return;
         if (Object.keys(value).join(',') !== 'ref' || typeof value.ref !== 'number' || !Number.isSafeInteger(value.ref) || value.ref < 0 || value.ref >= ids.length) return invalid();
         return value.ref;
     };
@@ -188,7 +187,7 @@ export function restoreMetadataIdentities(role: Role, context: Record<string, un
         const value = (container as any)[key], index = reference(value);
         if (typeof value === 'string' && identities.has(value)) return invalid();
         if (index === undefined) return;
-        used.add(index); expanded += lengths[index]! - bytes(value);
+        used.add(index); expanded += lengths[index]! - jsonByteLength(value);
     }, fieldVersion(input,context));
     if (used.size !== ids.length || expanded > limit) return invalid();
     const restored = cloneJson(literal);

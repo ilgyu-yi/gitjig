@@ -1,9 +1,9 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { createHash } from 'node:crypto';
 import type { Store } from './store.js';
 import type { NativeGitNamespaceProof } from '../effects/types.js';
 import { durablePreviewProtocol, samePreviewDatabaseScope, validPreviewWriterWitness, type PreviewWriterWitness, type SourcePreviewWriter } from './source-preview-writer.js';
+import { isSha256, jsonSha256 } from '../shared/digest.js';
 
 export const sourcePreviewFactoryProtocol = 'owned-native-git-prebirth/v1' as const;
 
@@ -47,11 +47,9 @@ export interface UnopenedGateEvidence {
     emptyChildren: string[];
 }
 const identity = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && Buffer.byteLength(value) <= 4096 && !/[\x00-\x1f\x7f]/u.test(value);
-const digest = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const previewIdentity = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
 const counter = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
 const keys = (value: object, expected: string[]) => Object.keys(value).sort().join('\0') === expected.sort().join('\0');
-const evidenceHash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 /** Private ownership projection only. Callers must obtain actual native cleanup evidence.
  * This data cut neither starts processes nor qualifies pre-initialization no-birth settlement.
@@ -82,7 +80,7 @@ export class SourceBranchPreviews {
         const admission = this.source(row.admission_source, 'admission', row) as Admission;
         const stamped = Object.hasOwn(admission, 'factoryProtocol');
         const durable = Object.hasOwn(admission, 'durableGate');
-        if (!keys(admission, ['version', 'previewId', 'workId', 'sourceId', 'projectId', 'epoch', 'generation', 'clientRoot', 'ownerUid', 'profileDigest', 'inputDigest', ...stamped ? ['factoryProtocol'] : [], ...durable ? ['durableGate'] : []]) || stamped && admission.factoryProtocol !== sourcePreviewFactoryProtocol || admission.version !== 1 || admission.previewId !== row.id || admission.workId !== row.work || !identity(admission.sourceId) || !this.store.one('SELECT id FROM sources WHERE id=?', admission.sourceId) || admission.projectId !== null && !identity(admission.projectId) || !counter(admission.epoch) || !counter(admission.generation) || admission.clientRoot !== path.join(this.installationHome, 'effects', 'source-preview-' + row.id, 'client') || admission.ownerUid !== process.getuid?.() || !digest(admission.profileDigest) || !digest(admission.inputDigest) || durable && (!admission.durableGate || !keys(admission.durableGate, ['rootReceiptId', 'writer']) || !previewIdentity(admission.durableGate.rootReceiptId) || !validPreviewWriterWitness(admission.durableGate.writer, this.installationHome) || !stamped || admission.durableGate.writer.owner.ownerUid !== admission.ownerUid))
+        if (!keys(admission, ['version', 'previewId', 'workId', 'sourceId', 'projectId', 'epoch', 'generation', 'clientRoot', 'ownerUid', 'profileDigest', 'inputDigest', ...stamped ? ['factoryProtocol'] : [], ...durable ? ['durableGate'] : []]) || stamped && admission.factoryProtocol !== sourcePreviewFactoryProtocol || admission.version !== 1 || admission.previewId !== row.id || admission.workId !== row.work || !identity(admission.sourceId) || !this.store.one('SELECT id FROM sources WHERE id=?', admission.sourceId) || admission.projectId !== null && !identity(admission.projectId) || !counter(admission.epoch) || !counter(admission.generation) || admission.clientRoot !== path.join(this.installationHome, 'effects', 'source-preview-' + row.id, 'client') || admission.ownerUid !== process.getuid?.() || !isSha256(admission.profileDigest) || !isSha256(admission.inputDigest) || durable && (!admission.durableGate || !keys(admission.durableGate, ['rootReceiptId', 'writer']) || !previewIdentity(admission.durableGate.rootReceiptId) || !validPreviewWriterWitness(admission.durableGate.writer, this.installationHome) || !stamped || admission.durableGate.writer.owner.ownerUid !== admission.ownerUid))
             throw Error('Original preview admission binding unavailable');
         if (durable && row.root_source !== null && row.root_source !== admission.durableGate!.rootReceiptId)
             throw Error('Original durable preview root receipt differs');
@@ -93,7 +91,7 @@ export class SourceBranchPreviews {
         const neverEnabled = terminal?.kind === 'durable-gate-never-enabled';
         if (neverEnabled && admission.durableGate && this.store.one('SELECT id FROM sources WHERE id=?', admission.durableGate.rootReceiptId))
             throw Error('Observed root receipt contradicts unopened durable gate');
-        if (terminal && (neverEnabled ? !durable || !!root || !keys(terminal, ['admissionSourceId', 'rootSourceId', 'kind', 'protocol', 'boundary', 'rootReceiptId', 'clientRoot', 'evidence', 'receiptDigest']) || terminal.protocol !== durablePreviewProtocol || terminal.rootReceiptId !== admission.durableGate?.rootReceiptId || terminal.clientRoot !== admission.clientRoot || !this.validUnopenedEvidence(admission, terminal.boundary, terminal.evidence) || terminal.receiptDigest !== evidenceHash(terminal.evidence) : !root || !keys(terminal, ['admissionSourceId', 'rootSourceId', 'kind', 'cleanup', 'receiptDigest']) || terminal.kind !== 'joined-owned-native' || terminal.cleanup !== 'confirmed') || terminal && (terminal.admissionSourceId !== row.admission_source || terminal.rootSourceId !== row.root_source || !digest(terminal.receiptDigest)))
+        if (terminal && (neverEnabled ? !durable || !!root || !keys(terminal, ['admissionSourceId', 'rootSourceId', 'kind', 'protocol', 'boundary', 'rootReceiptId', 'clientRoot', 'evidence', 'receiptDigest']) || terminal.protocol !== durablePreviewProtocol || terminal.rootReceiptId !== admission.durableGate?.rootReceiptId || terminal.clientRoot !== admission.clientRoot || !this.validUnopenedEvidence(admission, terminal.boundary, terminal.evidence) || terminal.receiptDigest !== jsonSha256(terminal.evidence) : !root || !keys(terminal, ['admissionSourceId', 'rootSourceId', 'kind', 'cleanup', 'receiptDigest']) || terminal.kind !== 'joined-owned-native' || terminal.cleanup !== 'confirmed') || terminal && (terminal.admissionSourceId !== row.admission_source || terminal.rootSourceId !== row.root_source || !isSha256(terminal.receiptDigest)))
             throw Error('Original preview terminal binding differs');
         if (!['UNRESOLVED', 'UNKNOWN', 'SETTLED'].includes(row.state) || (row.state === 'SETTLED') !== !!terminal)
             throw Error('Original preview cleanup state differs');
@@ -139,7 +137,7 @@ export class SourceBranchPreviews {
         return this.admitBound({ ...input, factoryProtocol: sourcePreviewFactoryProtocol }, { rootReceiptId: randomUUID(), writer: this.writer.prepare() });
     }
     private admitBound(input: { workId: string; sourceId: string; epoch: number; generation: number; profileDigest: string; inputDigest: string; factoryProtocol?: typeof sourcePreviewFactoryProtocol }, durableGate?: Admission['durableGate']) {
-        if (!identity(input.workId) || !identity(input.sourceId) || !counter(input.epoch) || !counter(input.generation) || !digest(input.profileDigest) || !digest(input.inputDigest) || Object.hasOwn(input, 'factoryProtocol') && input.factoryProtocol !== sourcePreviewFactoryProtocol)
+        if (!identity(input.workId) || !identity(input.sourceId) || !counter(input.epoch) || !counter(input.generation) || !isSha256(input.profileDigest) || !isSha256(input.inputDigest) || Object.hasOwn(input, 'factoryProtocol') && input.factoryProtocol !== sourcePreviewFactoryProtocol)
             throw Error('Exact bounded preview admission operands required');
         this.writer?.assertCurrent();
         return this.store.tx(() => {
@@ -200,7 +198,7 @@ export class SourceBranchPreviews {
         return this.store.tx(() => {
             const row = this.inspect(previewId);
             if (this.writer && row.admission.durableGate && !samePreviewDatabaseScope(row.admission.durableGate.writer, this.writer.assertCurrent())) throw Error('Original joined preview database scope differs');
-            if (row.state === 'SETTLED' || !row.root_source || !input || !keys(input, ['admissionSourceId', 'rootSourceId', 'kind', 'cleanup', 'receiptDigest']) || input.admissionSourceId !== row.admission_source || input.rootSourceId !== row.root_source || input.kind !== 'joined-owned-native' || input.cleanup !== 'confirmed' || !digest(input.receiptDigest))
+            if (row.state === 'SETTLED' || !row.root_source || !input || !keys(input, ['admissionSourceId', 'rootSourceId', 'kind', 'cleanup', 'receiptDigest']) || input.admissionSourceId !== row.admission_source || input.rootSourceId !== row.root_source || input.kind !== 'joined-owned-native' || input.cleanup !== 'confirmed' || !isSha256(input.receiptDigest))
                 throw Error('Exact joined original preview cleanup receipt required; no-birth settlement is unavailable');
             const sourceId = this.record(row, 'terminal', input);
             this.writer?.assertCurrent();
@@ -224,7 +222,7 @@ export class SourceBranchPreviews {
             if (!latest || latest.state !== 'UNRESOLVED' || latest.admission_source !== row.admission_source || latest.root_source !== null || this.store.one('SELECT id FROM sources WHERE id=?', gate.rootReceiptId)) throw Error('Final unopened gate correspondence changed');
             if (JSON.stringify(this.inspect(previewId).admission) !== JSON.stringify(row.admission)) throw Error('Final unopened gate admission changed');
             this.writer.assertCurrent();
-            const sourceId = this.record(row, 'terminal', { admissionSourceId: row.admission_source, rootSourceId: null, kind: 'durable-gate-never-enabled', protocol: durablePreviewProtocol, boundary: input.boundary, rootReceiptId: gate.rootReceiptId, clientRoot: row.admission.clientRoot, evidence: input.evidence, receiptDigest: evidenceHash(input.evidence) });
+            const sourceId = this.record(row, 'terminal', { admissionSourceId: row.admission_source, rootSourceId: null, kind: 'durable-gate-never-enabled', protocol: durablePreviewProtocol, boundary: input.boundary, rootReceiptId: gate.rootReceiptId, clientRoot: row.admission.clientRoot, evidence: input.evidence, receiptDigest: jsonSha256(input.evidence) });
             this.writer.assertCurrent();
             this.store.run("UPDATE source_branch_previews SET state='SETTLED',terminal_source=? WHERE id=?", sourceId, previewId);
             const result = this.inspect(previewId);

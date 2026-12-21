@@ -1,8 +1,8 @@
 import { createNativePublicOwnerCapabilityObserver } from './github-capability.js';
-import { createHash } from 'node:crypto';
 import { nextGitHubPage } from './github-read-client.js';
 import { hostedOperationSignal, hostedPreflightFreshnessMs, nativeJsonTransport, type NativeJsonTransport, type ReadLimits, type ReadResponse } from './github-transport.js';
 import { acceptanceContextResources, type CreatedAcceptanceContext } from './hosted-context.js';
+import { sha256 } from '../shared/digest.js';
 export type PublicationAction = {
     kind: 'create-issue';
     title: string;
@@ -45,7 +45,7 @@ export interface PublicationInput {
     action: PublicationAction;
     carrierPolicy: CarrierPolicy;
 }
-export interface SealedPublicationPayload {
+interface SealedPublicationPayload {
     payloadUtf8: Uint8Array;
     payloadHash: string;
     payloadBytes: number;
@@ -67,7 +67,7 @@ export interface PublicationResource {
     parentNumber?: number;
     url: string;
 }
-export interface PublicationResponseReceipt {
+interface PublicationResponseReceipt {
     route: string;
     status: number;
     requestId: string | null;
@@ -117,7 +117,6 @@ interface Saved {
     preflightExpiresAt: number;
     used: boolean;
 }
-const digest = (bytes: string | Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const object = (value: unknown): Record<string, unknown> => {
     if (!value || typeof value !== 'object' || Array.isArray(value))
         throw Error('Publication identity object unavailable');
@@ -224,8 +223,8 @@ function receipt(route: string, response: ReadResponse): PublicationResponseRece
 /** Pure final carrier identity before owner/J authorization; never a send permit. */
 export function sealPublicationPayload(input: PublicationInput): SealedPublicationPayload {
     const captured = structuredClone(input), sealed = carrier(captured);
-    return { payloadUtf8: Uint8Array.from(sealed.bytes), payloadHash: digest(sealed.bytes), payloadBytes: sealed.bytes.length,
-        targetDigest: digest(JSON.stringify(captured.target)), policyVersion: captured.carrierPolicy.version };
+    return { payloadUtf8: Uint8Array.from(sealed.bytes), payloadHash: sha256(sealed.bytes), payloadBytes: sealed.bytes.length,
+        targetDigest: sha256(JSON.stringify(captured.target)), policyVersion: captured.carrierPolicy.version };
 }
 /** Normal fixed-canonical PUBLIC personal-owner action client; no origin/permit slot. */
 export function openGitHubPublication(options?: {
@@ -383,7 +382,7 @@ class FinitePublisher {
         await this.preflight(captured, preflight, signal);
         if (signal.aborted)
             throw Error('Publication preparation cancelled');
-        const handle: PreparedPublication = Object.freeze({ operationId: captured.operationId, actionKind: captured.action.kind, targetDigest: digest(JSON.stringify(captured.target)), payloadHash: digest(sealed.bytes), payloadBytes: sealed.bytes.length, policyVersion: captured.carrierPolicy.version });
+        const handle: PreparedPublication = Object.freeze({ operationId: captured.operationId, actionKind: captured.action.kind, targetDigest: sha256(JSON.stringify(captured.target)), payloadHash: sha256(sealed.bytes), payloadBytes: sealed.bytes.length, policyVersion: captured.carrierPolicy.version });
         this.prepared.set(handle, { input: captured, ...sealed, signal, preflight, preflightExpiresAt: performance.now() + hostedPreflightFreshnessMs, used: false });
         return handle;
     }
@@ -478,7 +477,7 @@ class FinitePublisher {
         let complete = false;
         try {
             const sealed = carrier(input);
-            if (digest(sealed.bytes) !== captured.payloadHash || !sealed.bytes.equals(Buffer.from(captured.payloadUtf8)))
+            if (sha256(sealed.bytes) !== captured.payloadHash || !sealed.bytes.equals(Buffer.from(captured.payloadUtf8)))
                 throw Error('Retained publication bytes changed');
             await this.preflight(input, receipts, signal, false);
             if (captured.creationHint !== undefined) {

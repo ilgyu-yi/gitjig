@@ -2,7 +2,7 @@ import { en } from './locales/en.js';
 import { ko } from './locales/ko.js';
 /** Product copy only. Opaque source data and protocol values are not translated. */
 export type UiLocale = 'en' | 'ko';
-export interface UiLanguage {
+interface UiLanguage {
     locale: UiLocale;
     source: 'conversation' | 'system' | 'fallback';
     requested: string;

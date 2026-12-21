@@ -10,6 +10,7 @@ import { changeCommandResult, changeReplanExitCode } from './change-result.js';
 import { resolveApplicationHome } from '../app/home.js';
 import { initializeApplicationEnvironment } from '../app/environment.js';
 import { assertCompatibleNode } from '../app/runtime-requirements.js';
+import { isRecord } from '../shared/values.js';
 import type { CommandKey } from '../ui/command-key.js';
 import type { RuntimeProfile, ObservationResult } from '../controller/types.js';
 import type { ChangeView } from '../controller/change-types.js';
@@ -104,7 +105,7 @@ async function main(args: readonly string[]): Promise<number> {
     }
     assertCompatibleNode();
     if (command === 'repo recommend') {
-        const { recommendedConfiguration } = await import('./configuration-recommendation.js');
+        const { recommendedConfiguration } = await import('../platform/repository-recommendation.js');
         console.log(JSON.stringify(recommendedConfiguration(required(options, 'branch'), (options.get('provider') ?? 'github') as 'github' | 'gitea' | 'gitlab', (options.get('mode') ?? 'update') as 'update' | 'create'), null, 2));
         return 0;
     }
@@ -656,10 +657,10 @@ async function main(args: readonly string[]): Promise<number> {
             case 'models roles':
             case 'models role-set':
             case 'models role-reset': {
-                const { ApplicationModels, applicationModelRoles } = await import('../app/models.js');
+                const [{ ApplicationModels }, { applicationModelRoles }] = await Promise.all([import('../app/models.js'), import('../app/model-roles.js')]);
                 const models = new ApplicationModels(controller);
                 if (command !== 'models roles') {
-                    const role = required(options, 'role') as import('../app/models.js').ApplicationModelRole;
+                    const role = required(options, 'role') as import('../app/model-roles.js').ApplicationModelRole;
                     const thinking = options.get('thinking') as import('@earendil-works/pi-ai').ModelThinkingLevel | undefined;
                     await models.setRole(role, command === 'models role-reset' ? null : await models.choice(required(options, 'provider'), required(options, 'model'), thinking));
                 }
@@ -715,9 +716,8 @@ async function main(args: readonly string[]): Promise<number> {
                 }
                 else {
                     const { readOwnerJson } = await import('../app/owner-json.js');
-                    const { isObject } = await import('../app/model-config.js');
                     const candidate = await readOwnerJson(required(options, 'file'), controller.listProjects().map(project => project.sourceRoot), 'Model configuration', 128 * 1024);
-                    if (!isObject(candidate))
+                    if (!isRecord(candidate))
                         throw new UsageError('Model configuration requires a JSON object');
                     result = await accounts.configure(candidate);
                 }

@@ -2,7 +2,7 @@ import { isCommandKey } from '../ui/command-key.js';
 import { changeResultCommands } from './change-result.js';
 export class UsageError extends Error {
 }
-export interface Invocation {
+interface Invocation {
     command: string;
     options: ReadonlyMap<string, string>;
 }

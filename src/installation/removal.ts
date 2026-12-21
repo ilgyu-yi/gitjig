@@ -1,11 +1,11 @@
 import { assertNoPendingReset } from './gate.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { privateDirectory, privateFile, acquireOwner } from '../controller/ownership.js';
 import { inventoryTree, assetIdentity, type Asset } from './tree.js';
 import { writeOwnedJson } from './transaction.js';
-const hash = (data: Uint8Array) => createHash('sha256').update(data).digest('hex');
+import { sha256 } from '../shared/digest.js';
 async function exists(file: string) {
     try {
         await fs.lstat(file);
@@ -19,7 +19,7 @@ async function exists(file: string) {
 }
 async function matchingFile(file: string, expected: Extract<Asset, {
     kind: 'file';
-}>) { const s = await fs.lstat(file); return s.isFile() && !s.isSymbolicLink() && s.nlink === 1 && s.uid === process.getuid?.() && (s.mode & 0o777) === expected.mode && s.size === expected.bytes && hash(await fs.readFile(file)) === expected.sha256; }
+}>) { const s = await fs.lstat(file); return s.isFile() && !s.isSymbolicLink() && s.nlink === 1 && s.uid === process.getuid?.() && (s.mode & 0o777) === expected.mode && s.size === expected.bytes && sha256(await fs.readFile(file)) === expected.sha256; }
 /** Delete only the exact individually rechecked inventory, never recursively delete an owner-supplied root. */
 async function removeMatchingTree(root: string, expected: readonly Asset[]) {
     const actual = await inventoryTree(root);
@@ -78,7 +78,7 @@ export async function removeInstallation(home: string) {
         const manifestFile = path.join(home, 'manifests', binding.payloadId + '.json');
         await privateFile(manifestFile);
         const bytes = await fs.readFile(manifestFile);
-        if (hash(bytes) !== binding.manifestSha256)
+        if (sha256(bytes) !== binding.manifestSha256)
             throw Error('Bound ownership manifest changed; no asset removal');
         const activeManifest = JSON.parse(bytes.toString());
         // Revoke managed admission before any unlink. Delayed old processes remain blocked after this owner exits.

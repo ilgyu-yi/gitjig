@@ -1,29 +1,29 @@
 import type { Store } from './store.js';
-import { historicalGovernedAssignment } from './assignment-authority.js';
 import { workFamilyUnsettled } from './work-recovery.js';
 import { hash } from './change-files.js';
 import { runCensus, settledRun, standardRunCleanup } from './run-census.js';
-const bounded = (column: string, max: number) => `CASE WHEN length(CAST(${column} AS BLOB))<=${max} THEN ${column} ELSE NULL END`;
+import { boundedSqlText } from './sql-bounds.js';
+import { historicalGovernedAssignment } from './assignment-recovery-history.js';
 /** One original outgoing task; no current context authority or task is revived here. */
 export function cancelledContextWait(s: Store, work: any, view: any, busy: (id: string) => boolean) {
     const state = JSON.parse(view.boundedData);
     if (work.state !== 'CANCELLED' || view.resource !== 'WAITING' || !Array.isArray(state.waitHandles) || state.waitHandles.length !== 1 || state.continuationAuthorized !== true)
         throw Error('Select one exact cancelled original context wait');
     const saved = historicalGovernedAssignment(s, state.waitHandles[0], true), { assignment, data, work: child, value } = saved;
-    const dependency = s.all(`SELECT id,waiting,target,assignment,state,${bounded('data', 65536)} AS data FROM conversation_dependencies WHERE assignment=? LIMIT 2`, assignment.id);
+    const dependency = s.all(`SELECT id,waiting,target,assignment,state,${boundedSqlText('data', 65536)} AS data FROM conversation_dependencies WHERE assignment=? LIMIT 2`, assignment.id);
     if (assignment.state !== 'CANCELLED' || child.state !== 'CANCELLED' || assignment.source_conversation !== view.conversation || data.source?.workId !== work.id || hash(data.source) !== hash(state.sourceIdentity) ||
         data.resultDependency !== true || data.operation !== 'change' || Object.hasOwn(data, 'authorityRecovery') || Object.hasOwn(data, 'contextReentry') || !data.contextAssignment || child.lineage !== child.id || child.predecessor ||
         dependency.length !== 1 || !dependency[0].data || dependency[0].state !== 'CANCELLED' || dependency[0].waiting !== view.conversation || dependency[0].target !== assignment.target || hash(JSON.parse(dependency[0].data).source) !== hash(data.source))
         throw Error('Original cancelled context task/wait correspondence unavailable');
-    const original = JSON.parse(work.data).contextOrigin, context = data.contextAssignment, target = s.one(`SELECT conversation,work,resource,native_id,archived,${bounded('data', 65536)} AS data FROM conversation_state WHERE conversation=?`, assignment.target);
-    const instructions = s.one(`SELECT ${bounded('origin', 65536)} AS origin FROM sources WHERE id=?`, data.instructionsSource);
+    const original = JSON.parse(work.data).contextOrigin, context = data.contextAssignment, target = s.one(`SELECT conversation,work,resource,native_id,archived,${boundedSqlText('data', 65536)} AS data FROM conversation_state WHERE conversation=?`, assignment.target);
+    const instructions = s.one(`SELECT ${boundedSqlText('origin', 65536)} AS origin FROM sources WHERE id=?`, data.instructionsSource);
     const targetData = target?.data ? JSON.parse(target.data) : null;
     if (hash(context.actor) !== hash(data.source) || hash(context.actorOrigin) !== hash(original) || context.sourceEventId !== data.instructionsSource || context.targetOrigin?.kind !== 'inherited-context' ||
         context.targetOrigin.sourceWorkId !== work.id || context.targetOrigin.sourceConversationId !== view.conversation || context.targetOrigin.sourceEventId !== data.instructionsSource || context.targetOrigin.familyRoot !== original.familyRoot ||
         hash(context.reference) !== hash(original.continuation) || hash(context.targetOrigin.continuation) !== hash(context.reference) || hash(context.delegation) !== hash(data.delegation) || !instructions?.origin || hash(JSON.parse(instructions.origin).contextOrigin) !== hash(context.targetOrigin) || value.contextFamilyRoot !== original.familyRoot || targetData?.contextFamilyRoot !== original.familyRoot ||
         hash(value.contextOrigin) !== hash(context.targetOrigin) || !targetData || target.work !== child.id || target.resource !== 'IDLE' || target.archived || targetData.lifecycle?.deleted || targetData.dialogs?.length || targetData.waitHandles?.length || targetData.continuationAuthorized || Object.hasOwn(targetData, 'nativeInputRecovery') || hash(targetData.contextOrigin) !== hash(context.targetOrigin))
         throw Error('Original inherited task context is unavailable; no adoption or replacement');
-    const cancellation = s.one(`SELECT id,conversation,${bounded('origin', 65536)} AS origin,${bounded('raw', 131072)} AS raw FROM sources WHERE id=?`, data.cancellationSource);
+    const cancellation = s.one(`SELECT id,conversation,${boundedSqlText('origin', 65536)} AS origin,${boundedSqlText('raw', 131072)} AS raw FROM sources WHERE id=?`, data.cancellationSource);
     const cancelled = cancellation?.origin ? JSON.parse(cancellation.origin) : null, requested = cancelled?.requestedWork;
     if (!cancellation?.raw?.trim() || cancelled.kind !== 'owner-task-cancel' || cancelled.uid !== process.getuid?.() || requested?.version !== 1 || requested.id !== work.id || requested.sourceId !== work.source || requested.toEpoch !== work.epoch || requested.toState !== 'CANCELLED' ||
         !Number.isSafeInteger(requested.fromEpoch) || requested.fromEpoch < 1 || !['ACTIVE', 'DELIVERED', 'INTERRUPTED', 'CANCELLED'].includes(requested.fromState) || !(requested.fromState === 'CANCELLED' ? requested.toEpoch === requested.fromEpoch : requested.toEpoch === requested.fromEpoch + 1))

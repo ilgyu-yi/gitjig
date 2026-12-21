@@ -7,13 +7,13 @@ export interface CapabilityTarget {
     repositoryNodeId: string;
     visibility: 'public' | 'private';
 }
-export type CapabilityAction = 'create-issue' | 'create-draft-pr' | 'create-comment' | 'merge-pull-request';
+type CapabilityAction = 'create-issue' | 'create-draft-pr' | 'create-comment' | 'merge-pull-request';
 export interface CapabilityRequest {
     expectedUserId: number;
     target: CapabilityTarget;
     action: CapabilityAction | 'existing-ref-forward';
 }
-export interface CapabilityReceipt {
+interface CapabilityReceipt {
     route: string;
     status: number;
     requestId: string | null;

@@ -1,7 +1,6 @@
 import {assertSourceReadObservations} from './source-read-observations.js';
 import {nativeRoleEntries,nativeHistoryByteLimit} from './native-role-records.js';
 import {statSync} from 'node:fs';
-export {nativeRoleEntries} from './native-role-records.js';
 import {NativeTransportWriter,projectNativePackets,expandNativeTransport,nativeCaptureBinding,nativeCaptureFits} from './native-transport.js';
 import type {PiHostEnvironment} from '../pi/host.js';
 import path from 'node:path';
@@ -14,6 +13,7 @@ import { freezeStructuredOutput, assertNativeResponseInput, type StructuredOutpu
 import { nativeRolePromptMaximum } from './role-prompt-admission.js';
 import {parseUniqueJson} from './json.js';
 import { providerUsageLimit, validProviderReset, type ProviderUsageLimit } from './provider-failure.js';
+import { jsonSha256, sha256 } from '../shared/digest.js';
 
 export interface NativeRoleSourceBinding {
     capture?: {kind:'embedded-envelope/v2';entryId:string;sha256:string};
@@ -55,10 +55,8 @@ export interface NativeRoleIntentReceipt {
 export function nativeRoleIntentReceipt(intent: StructuredOutputIntent): Readonly<NativeRoleIntentReceipt> {
     nativeEvidencePolicyId(intent.binding);
     return Object.freeze({version:1,launchId:intent.binding.launchId!,role:intent.binding.role!,stage:intent.binding.stage!,
-        inputDigest:intent.binding.inputDigest!,schemaDigest:digest(intent.schema),requestDigest:digest(intent),maxNativeTurns:intent.maxNativeTurns});
+        inputDigest:intent.binding.inputDigest!,schemaDigest:jsonSha256(intent.schema),requestDigest:jsonSha256(intent),maxNativeTurns:intent.maxNativeTurns});
 }
-const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const textDigest = (value: string) => createHash('sha256').update(value).digest('hex');
 function unavailable(detail: string): never { throw Error('NATIVE_FORMAT_SOURCE_UNAVAILABLE: ' + detail); }
 const object = (value: any) => !!value && typeof value === 'object' && !Array.isArray(value);
 const nonempty = (value: any) => typeof value === 'string' && value.length > 0 && Buffer.byteLength(value) <= 200;
@@ -109,7 +107,7 @@ export class NativeRoleCollector {
         }
         const collector=new NativeRoleCollector(manager,intent);
         if(embedded){
-            collector.transport=await NativeTransportWriter.open(path.join(path.dirname(manager.getSessionFile()!),collector.stagingName!),{intentEntryId:collector.intentEntryId,sessionId:manager.getSessionId(),requestDigest:createHash('sha256').update(JSON.stringify(collector.intent)).digest('hex')});
+            collector.transport=await NativeTransportWriter.open(path.join(path.dirname(manager.getSessionFile()!),collector.stagingName!),{intentEntryId:collector.intentEntryId,sessionId:manager.getSessionId(),requestDigest:jsonSha256(collector.intent)});
             try{
                 const id=collector.appendBoundedRecord(nativeRoleEntries.staging,collector.transport.allocation);
                 const {readNativeHistorySnapshot}=await import('../controller/history.js');
@@ -224,8 +222,8 @@ export class NativeRoleCollector {
         return message.type === 'gitjig.native-query-settled/v1' && message.nativeCleanup === 'confirmed' &&
             nonempty(message.queryId) && message.ownerSessionId === this.manager.getSessionId() &&
             this.nativeSessionId !== undefined && message.nativeSessionId === this.nativeSessionId &&
-            isDeepStrictEqual(message.format?.request, this.intent) && message.format?.requestDigest === digest(this.intent) &&
-            message.format?.schemaDigest === digest(this.intent.schema) && message.messages === this.sequence &&
+            isDeepStrictEqual(message.format?.request, this.intent) && message.format?.requestDigest === jsonSha256(this.intent) &&
+            message.format?.schemaDigest === jsonSha256(this.intent.schema) && message.messages === this.sequence &&
             message.messageDigest === this.sdkDigest.copy().digest('hex');
     }
     private append(message: any): void {
@@ -372,8 +370,8 @@ export class NativeRoleCollector {
         const { sdk, a, initial, result, retracted } = proof;
         if (![a.nativeSessionId, a.queryId, this.manager.getSessionId(), initial.data.message.uuid, result.data.message.uuid].every(nonempty) ||
             [initial, result].some(entry => sdk.filter(e => e.data.message?.uuid === entry.data.message.uuid).length !== 1)) return;
-        if (a.format.requestDigest !== digest(this.intent) || a.format.schemaDigest !== digest(this.intent.schema) ||
-            a.messages !== sdk.length || a.messageDigest !== textDigest(sdk.map(e => JSON.stringify(e.data.message) + '\n').join(''))) return;
+        if (a.format.requestDigest !== jsonSha256(this.intent) || a.format.schemaDigest !== jsonSha256(this.intent.schema) ||
+            a.messages !== sdk.length || a.messageDigest !== sha256(sdk.map(e => JSON.stringify(e.data.message) + '\n').join(''))) return;
         const window = sdk.slice(sdk.indexOf(initial) + 1, sdk.indexOf(result));
         const topLevel = (entry: Entry, type: string) => {
             const m = entry.data.message;
@@ -427,15 +425,15 @@ export const unownedNativeSelector = (selector: string) => ['unowned-input-json-
 /** Original text/arguments are separate claim sources. Transport copies are
  * recognized by native message/block/tool identity and complete correspondence,
  * never merely by equal findings or text from distinct original messages. */
-export type NativeMaterialIssueReason =
+type NativeMaterialIssueReason =
     'conflicting original SDK message identity' | 'original submission input is not JSON' |
     'invalid unowned public native delta' | 'invalid unowned public native text' |
     'invalid original native text' | 'invalid original native delta' | 'unreadable original native material';
-export type NativeMaterialPrefixReason =
+type NativeMaterialPrefixReason =
     'message-restarted' | 'unowned-public-delta' | 'invalid-block-index' | 'repeated-block-start' |
     'conflicting-block-start' | 'delta-after-block-stop' | 'invalid-block-stop' |
     'event-after-message-stop' | 'message-stopped-with-open-block';
-export interface NativeMaterialRead {
+interface NativeMaterialRead {
     materials:Material[];
     diagnostics:{
         extraction:{count:number;sample:Array<{entryId:string;reason:NativeMaterialIssueReason}>};
@@ -616,7 +614,7 @@ export function readUnownedNativeMaterials(entries: Entry[], expected: {sessionI
     if (settlements.length !== 1) unavailable('unowned material original settlement unavailable');
     const settlement = settlements[0]!, a = settlement.data.attestation;
     if (a?.nativeCleanup !== 'confirmed' || !nonempty(a.queryId) || !nonempty(a.nativeSessionId) || a.ownerSessionId !== expected.sessionId ||
-        !isDeepStrictEqual(a.format?.request,request) || a.format?.requestDigest !== digest(request) || a.format?.schemaDigest !== digest(request.schema))
+        !isDeepStrictEqual(a.format?.request,request) || a.format?.requestDigest !== jsonSha256(request) || a.format?.schemaDigest !== jsonSha256(request.schema))
         unavailable('unowned material original query mismatch');
     const initial = sdk.filter(e => e.data.message?.type === 'system' && e.data.message.subtype === 'init');
     if (initial.length !== 1 || initial[0]!.data.message.session_id !== a.nativeSessionId) unavailable('unowned material initialization unavailable');
@@ -896,7 +894,7 @@ function settledNativeRole(entries: Entry[], intentEntryId: string) {
         !Array.isArray(result.permission_denials) || result.permission_denials.length || !Number.isSafeInteger(result.num_turns) || result.num_turns < 0 || result.num_turns > request.maxNativeTurns) unavailable('original SDK terminal is not successful structured output');
     if (a?.type !== 'gitjig.native-query-settled/v1' || a.nativeCleanup !== 'confirmed' || !nonempty(a.queryId) ||
         a.ownerSessionId !== intent.data.sessionId || a.nativeSessionId !== result.session_id ||
-        !isDeepStrictEqual(a.format?.request, request) || a.format?.requestDigest !== digest(request) || a.format?.schemaDigest !== digest(request.schema))
+        !isDeepStrictEqual(a.format?.request, request) || a.format?.requestDigest !== jsonSha256(request) || a.format?.schemaDigest !== jsonSha256(request.schema))
         unavailable('original settlement/request/session mismatch');
     const hash = createHash('sha256'), identities = new Map<string, unknown>();
     for (const [index, e] of sdk.entries()) {
@@ -970,7 +968,7 @@ function proveNativeTextSource(entries: Entry[], intentEntryId: string, original
     if (typeof content !== 'string' && (!Array.isArray(content) || Array.from(content).some((b:any)=>b?.type !== 'text' || typeof b.text !== 'string')))
         unavailable('invalid original text input');
     const input = typeof content === 'string' ? content : content.map((b:any)=>b.text).join('');
-    if (Buffer.byteLength(input) > nativeRolePromptMaximum(request.binding) || textDigest(input) !== request.binding.inputDigest)
+    if (Buffer.byteLength(input) > nativeRolePromptMaximum(request.binding) || sha256(input) !== request.binding.inputDigest)
         unavailable('original text input differs from dispatch');
     const root = (m: any) => m.session_id === a.nativeSessionId && m.parent_tool_use_id == null;
     const assistants = sdk.filter(e => e.data.message.type === 'assistant' && root(e.data.message));
@@ -1061,8 +1059,8 @@ function proveNativeTextSource(entries: Entry[], intentEntryId: string, original
         unavailable('original text material projection changed');
     return {kind:'claude-sdk-assistant-json/v1',sessionId:intent.data.sessionId,intentEntryId,
         textEntryId:selected[0]!.id,assistantEntryId:text.entry.id,resultEntryId:terminal.id,settlementEntryId:settlement.id,
-        queryId:a.queryId,nativeSessionId:a.nativeSessionId,rawDigest:textDigest(text.raw),stage:request.binding.stage!,
-        inputDigest:request.binding.inputDigest!,schemaDigest:digest(request.schema),requestDigest:digest(request)};
+        queryId:a.queryId,nativeSessionId:a.nativeSessionId,rawDigest:sha256(text.raw),stage:request.binding.stage!,
+        inputDigest:request.binding.inputDigest!,schemaDigest:jsonSha256(request.schema),requestDigest:jsonSha256(request)};
 }
 function proveNativeRoleSource(entries: Entry[], intentEntryId: string): NativeRoleSource {
     const original=settledNativeRole(entries,intentEntryId),source=proveNativeCarrierSource(entries,intentEntryId,original);
@@ -1113,7 +1111,7 @@ function proveNativeCarrierSource(entries: Entry[], intentEntryId: string,origin
         if (cohort.some(e => e.data.message.aborted || e.data.message.error || retracted.has(e.data.message.uuid) || !Array.isArray(e.data.message.message.content) || e.data.message.message.content.some((b: any) => b.type === 'tool_use' && (b.name !== 'StructuredOutput' || b.id !== material.toolUseId)))) continue;
         if (assistants[0]!.data.message.aborted || assistants[0]!.data.message.error) continue;
         candidates.push({kind:'claude-sdk-formatter/v1',sessionId:intent.data.sessionId,intentEntryId,resultEntryId:terminal.id,settlementEntryId:settlement.id,
-            argumentEntryId:argument.id,assistantEntryId:assistants[0]!.id,carrierEntryId:carriers[0]!.id,queryId:a.queryId,nativeSessionId:a.nativeSessionId,rawDigest:textDigest(material.raw),stage:request.binding.stage!,inputDigest:request.binding.inputDigest!,schemaDigest:digest(request.schema),requestDigest:digest(request)});
+            argumentEntryId:argument.id,assistantEntryId:assistants[0]!.id,carrierEntryId:carriers[0]!.id,queryId:a.queryId,nativeSessionId:a.nativeSessionId,rawDigest:sha256(material.raw),stage:request.binding.stage!,inputDigest:request.binding.inputDigest!,schemaDigest:jsonSha256(request.schema),requestDigest:jsonSha256(request)});
     }
     if (candidates.length !== 1) unavailable('missing or ambiguous complete original formatter arguments/assistant/carrier');
     return candidates[0]!;

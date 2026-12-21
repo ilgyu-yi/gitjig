@@ -7,10 +7,11 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { openController } from '../../dist/controller/index.js';
 import { ApplicationAccounts } from '../../dist/app/accounts.js';
-import { ApplicationModels, applicationModelRoles } from '../../dist/app/models.js';
+import { ApplicationModels } from '../../dist/app/models.js';
 import { ApplicationSettings } from '../../dist/app/settings.js';
 import { HostCommands } from '../../dist/ui/host-commands.js';
 import { configurationCommands } from '../../dist/ui/configuration-commands.js';
+import { applicationModelRoles } from '../../dist/app/model-roles.js';
 const exec = promisify(execFile);
 
 test('reachable role commands and retained governed CLI entry preserve desired model mode without credentials', { timeout: 16000 }, async t => {

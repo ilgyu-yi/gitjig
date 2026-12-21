@@ -1,17 +1,17 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { basename, isAbsolute, join } from 'node:path';
 import { assessedLineCount } from './source-scope.js';
 import { INDEXED_INPUT_EVIDENCE_LIMIT } from './indexed-json.js';
 import { isOwnedRelativeInputPath } from './owned-input-path.js';
 import { firstOverlongReadLine } from '../pi/read-range.js';
 import type { InputBundle, Role, SourceInput } from './types.js';
+import { sha256 } from '../shared/digest.js';
+import { isRecord } from '../shared/values.js';
 
-const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 export const SOURCE_DELIVERY_FILE_LIMIT = INDEXED_INPUT_EVIDENCE_LIMIT;
 // The existing captured-workspace catalogue bounds also bound host source custody.
 export const SOURCE_DELIVERY_TOTAL_LIMIT = 512 * 1024 * 1024;
 const roles: readonly string[] = ['planner','challenger','adjudicator','implementer','reviewer','repairer','confirmer'];
-const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const exact = (value: object, keys: string[]) => Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value,key));
 const id = (value: unknown): value is string => typeof value === 'string' && !!value.trim() && Buffer.byteLength(value) <= 32768 && Buffer.from(value).toString('utf8') === value;
 const unavailable = (): never => { throw Error('Original read-bound source delivery unavailable or changed'); };
@@ -23,8 +23,8 @@ export interface SourceDeliveryManifest {
     sourceId: string; sourceVersion: string; sourceSide: 'base' | 'candidate'; sourcePath: string;
     lineCount: number; assessedLineCount: number;
 }
-export interface SourceDelivery { version: 1; sources: SourceDeliveryManifest[]; }
-export interface SourceDeliveryReadLimits { maxBytes: number; maxLineBytes: number; }
+interface SourceDelivery { version: 1; sources: SourceDeliveryManifest[]; }
+interface SourceDeliveryReadLimits { maxBytes: number; maxLineBytes: number; }
 
 function rankedSources(sources: SourceInput[]) {
     return sources.map((source, index) => ({ source, index, bytes: Buffer.byteLength(source.content) }))
@@ -50,7 +50,7 @@ function cannotDefer(issue: string): never {
 export function sourcePromptInput(role: Role | undefined, context: Record<string, unknown>) {
     if (!Object.hasOwn(context, 'sourcePromptInput')) return undefined;
     const value = context.sourcePromptInput;
-    if (!role || !roles.includes(role) || !id(context.stage) || !object(value) ||
+    if (!role || !roles.includes(role) || !id(context.stage) || !isRecord(value) ||
         !exact(value, ['version']) || value.version !== 1) unavailable();
     return {version: 1 as const};
 }
@@ -95,12 +95,12 @@ export function deferSourcePrompt(bundle: InputBundle, input: {
 export function sourceDeliveryManifests(context: Record<string, unknown>): SourceDeliveryManifest[] {
     if (!Object.hasOwn(context,'sourceDelivery')) return [];
     const value = context.sourceDelivery;
-    if (!object(value) || !exact(value,['version','sources']) || value.version !== 1 || !Array.isArray(value.sources) ||
+    if (!isRecord(value) || !exact(value,['version','sources']) || value.version !== 1 || !Array.isArray(value.sources) ||
         !value.sources.length || value.sources.length > 100000 || Buffer.byteLength(JSON.stringify(value)) > INDEXED_INPUT_EVIDENCE_LIMIT) unavailable();
     const seen = new Set<string>(), paths = new Set<string>(), ids = new Set<string>();
     let total = 0;
     const manifests = ((value as SourceDelivery).sources as unknown[]).map(input => {
-        if (!object(input) || !exact(input,['version','kind','id','workId','epoch','role','stage','path','sha256','bytes','sourceId','sourceVersion','sourceSide','sourcePath','lineCount','assessedLineCount'])) unavailable();
+        if (!isRecord(input) || !exact(input,['version','kind','id','workId','epoch','role','stage','path','sha256','bytes','sourceId','sourceVersion','sourceSide','sourcePath','lineCount','assessedLineCount'])) unavailable();
         const m = input as unknown as SourceDeliveryManifest;
         if (m.version !== 1 || m.kind !== 'source-text' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(m.id) ||
             !id(m.workId) || !Number.isSafeInteger(m.epoch) || m.epoch < 1 || !roles.includes(m.role) || !id(m.stage) || m.stage !== context.stage ||
@@ -144,7 +144,7 @@ export function validateSourceDelivery(bundle: InputBundle): SourceDeliveryManif
     const byId = new Map(bundle.sources.map(source=>[source.id,source]));
     for (const m of manifests) {
         const s = byId.get(m.sourceId)!;
-        if (Buffer.byteLength(s.content) !== m.bytes || digest(s.content) !== m.sha256 || assessedLineCount(s.content,bundle.context) !== m.assessedLineCount) unavailable();
+        if (Buffer.byteLength(s.content) !== m.bytes || sha256(s.content) !== m.sha256 || assessedLineCount(s.content,bundle.context) !== m.assessedLineCount) unavailable();
     }
     return manifests;
 }

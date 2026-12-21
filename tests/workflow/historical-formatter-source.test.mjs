@@ -3,7 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash,randomUUID} from 'node:crypto';
 import {SessionManager,parseSessionEntries} from '@earendil-works/pi-coding-agent';
-import {NativeRoleCollector,nativeRoleEntries,nativeRoleIntentReceipt,nativeRoleMaterial,readHistoricalFormatterAttempt,readRejectedFormatterAttempt,readTerminatedFormatterPrefix} from '../../dist/workflow/native-role-output.js';
+import {NativeRoleCollector,nativeRoleIntentReceipt,nativeRoleMaterial,readHistoricalFormatterAttempt,readRejectedFormatterAttempt,readTerminatedFormatterPrefix} from '../../dist/workflow/native-role-output.js';
+import {nativeRoleEntries} from '../../dist/workflow/native-role-records.js';
 const sha=s=>createHash('sha256').update(s).digest('hex');
 function captured({settled=false,laterOpen=false,narration=false,open=false,rejected=false,rawValue}={}) {
  const manager=SessionManager.inMemory('/controlled-historical-formatter'),launchId=randomUUID(),sid=randomUUID(),mid=randomUUID(),tool=randomUUID();

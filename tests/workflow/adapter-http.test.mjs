@@ -6,7 +6,8 @@ import path from 'node:path';
 import {tmpdir} from 'node:os';
 import {performance} from 'node:perf_hooks';
 import {initializePiHost} from '../../dist/pi/index.js';
-import {runRole,hashText} from '../../dist/workflow/index.js';
+import {runRole} from '../../dist/workflow/index.js';
+import {sha256} from '../../dist/shared/digest.js';
 
 // The installed official openai-completions adapter uses its real HTTP client,
 // SSE parser and cancellation. No custom streamSimple or provider mocks here.
@@ -14,7 +15,7 @@ const root=await fs.realpath(await fs.mkdtemp(path.join(tmpdir(),'workflow-http-
 const stateRoot=path.join(root,'state'),artifactRoot=path.join(root,'artifacts'),workspaceRoot=path.join(root,'work');
 for(const p of [stateRoot,artifactRoot,workspaceRoot])await fs.mkdir(p,{mode:0o700});
 process.env.TMPDIR=artifactRoot;const host=await initializePiHost({stateRoot,artifactRoot});let sequence=0,accepted=0;
-const source={id:'candidate:consumer.ts',version:'HTTP-C1',side:'candidate',path:'consumer.ts',content:'export const requestCount = 1; // actual HTTP source\n',exposeInPrompt:true};source.sha256=hashText(source.content);
+const source={id:'candidate:consumer.ts',version:'HTTP-C1',side:'candidate',path:'consumer.ts',content:'export const requestCount = 1; // actual HTTP source\n',exposeInPrompt:true};source.sha256=sha256(source.content);
 const assessed={sourceId:source.id,startLine:1,endLine:source.content.split('\n').length};
 const final=JSON.stringify({version:1,summary:'Actual HTTP transport received the source and requirements.',findings:[],assessedScope:[assessed],outcome:'clear'});
 const operations={workspaceRoot,validatePath:p=>path.resolve(workspaceRoot,p),async exec(){throw Error('Unexpected project execution');},async readFile(){throw Error('Unexpected project read');},async access(){throw Error('Unexpected project access');},async writeFile(){throw Error('Unexpected project write');},async mkdir(){throw Error('Unexpected project mkdir');}};

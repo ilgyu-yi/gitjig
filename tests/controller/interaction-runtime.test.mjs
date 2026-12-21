@@ -1,5 +1,4 @@
 import {runtimeFixtureRoot} from '../runtime/profile.mjs';
-import {validateRuntimeProfile} from '../../dist/execution/container-scope.js';
 import {fixtureRoleText,readFixtureMetadataContext} from '../workflow/current-verification-fixture.mjs';
 import test from 'node:test';
 import {withAssignedReports} from '../pi/assigned-report-fixture.mjs';
@@ -9,6 +8,7 @@ import path from 'node:path';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/compat';
 import { openController } from '../../dist/controller/index.js';
 import {withValueCases,cleanupFixture} from './effect-fixture.mjs';
+import {validateRuntimeProfile} from '../../dist/execution/runtime-profile.js';
 // Finite actual consumer claims; integer2 remains the independent reviewer-discovered hole.
 const valueCases=(id,expected)=>[
  {id:id+'-healthy',kind:'healthy',guaranteeIds:['R1'],derivation:'Actual owner value claim is accepted',consumerPaths:['consumer.cjs'],input:{literalUtf8:String(expected),fixturePaths:[]},expected:{kind:'return',value:String(expected)}},

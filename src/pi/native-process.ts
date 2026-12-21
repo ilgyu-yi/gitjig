@@ -1,11 +1,12 @@
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Writable, Readable } from 'node:stream';
 import { absent, acknowledgeJoined, inspectOwners, ownerRoot, readRecord, type Purpose, type Terminal } from './native-owner-records.js';
+import { sha256 } from '../shared/digest.js';
 export interface NativeProcessIdentity {
     file: string;
     sha256: string;
@@ -16,7 +17,7 @@ export interface NativeSettlement {
     pipesClosed: boolean;
     scopeJoined: boolean;
 }
-export interface NativeOwner {
+interface NativeOwner {
     ownerSessionId: string;
     purpose: Purpose;
 }
@@ -31,7 +32,7 @@ class NativeProcess extends EventEmitter {
 }
 function pinned(file: string, digest: string) {
     const s = fs.lstatSync(file);
-    if (fs.realpathSync(file) !== file || !s.isFile() || s.isSymbolicLink() || (s.mode & 0o022) || !(s.mode & 0o111) || !/^[a-f0-9]{64}$/.test(digest) || createHash('sha256').update(fs.readFileSync(file)).digest('hex') !== digest)
+    if (fs.realpathSync(file) !== file || !s.isFile() || s.isSymbolicLink() || (s.mode & 0o022) || !(s.mode & 0o111) || !/^[a-f0-9]{64}$/.test(digest) || sha256(fs.readFileSync(file)) !== digest)
         throw Error('Native executable requires canonical pinned identity');
     return s;
 }
@@ -58,10 +59,10 @@ export async function createOwnedNativeProducer(identity: NativeProcessIdentity,
         }
     }
     const helper = fileURLToPath(new URL('./native-guardian.js', import.meta.url));
-    const helperInfo = fs.lstatSync(helper), helperDigest = createHash('sha256').update(fs.readFileSync(helper)).digest('hex');
+    const helperInfo = fs.lstatSync(helper), helperDigest = sha256(fs.readFileSync(helper));
     if (!helperInfo.isFile() || helperInfo.isSymbolicLink() || helperInfo.mode & 0o022 || fs.realpathSync(helper) !== helper)
         throw Error('Shipped native guardian unavailable');
-    const node = fs.realpathSync(process.execPath), nodeDigest = createHash('sha256').update(fs.readFileSync(node)).digest('hex');
+    const node = fs.realpathSync(process.execPath), nodeDigest = sha256(fs.readFileSync(node));
     pinned(node, nodeDigest);
     let closed = false, unknown = false;
     const active = new Set<Promise<NativeSettlement>>(), stops = new Set<() => void>(), localNonces = new Set<string>();
@@ -85,7 +86,7 @@ export async function createOwnedNativeProducer(identity: NativeProcessIdentity,
         const now = fs.statSync(identity.file);
         if (fs.realpathSync(identity.file) !== identity.file || !now.isFile() || now.dev !== original.dev || now.ino !== original.ino || now.size !== original.size || now.mtimeMs !== original.mtimeMs || now.mode !== original.mode)
             throw Error('Pinned native executable changed before launch');
-        if (createHash('sha256').update(fs.readFileSync(helper)).digest('hex') !== helperDigest)
+        if (sha256(fs.readFileSync(helper)) !== helperDigest)
             throw Error('Shipped native guardian changed');
         // Snapshot options privately; never write/hash argv, environment or protocol.
         if (!options.env)

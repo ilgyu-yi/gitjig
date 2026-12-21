@@ -16,9 +16,9 @@ import type { Controller } from '../controller/controller.js';
 import type { ApplicationSettings } from '../app/settings.js';
 import type { ApplicationAccounts } from '../app/accounts.js';
 import type { ApplicationModels } from '../app/models.js';
-import { applicationModelRoles, type ApplicationModelRole } from '../app/models.js';
 import { ApplicationStartup } from '../app/startup.js';
 import type { HostCommand, HostCommandContext, HostCommandExecutor, HostCommandOutcome } from './host-commands.js';
+import { applicationModelRoles, type ApplicationModelRole } from '../app/model-roles.js';
 interface ConfigurationCommands extends UiChoiceHost, ReviewPageHost {
     controller: Controller;
     operatorClaude?: Readonly<ClaudeOperatorEnvironment> | undefined;

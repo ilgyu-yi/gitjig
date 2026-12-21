@@ -2,7 +2,7 @@ import { assertNoPendingReset } from './gate.js';
 import { runInstallationCommand, reconcileInstallationChildren } from './child.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { acquireOwner, privateDirectory, privateFile } from '../controller/ownership.js';
 import { stageBundleCandidate, writeOwnedJson, backupOwnedDatabase } from './transaction.js';
@@ -10,7 +10,7 @@ import { assetIdentity, copyAssetTree, inventoryTree } from './tree.js';
 import { installationSdkVersion } from './handshake.js';
 import { readPrivateBytes } from './private-files.js';
 import type { Asset } from './tree.js';
-const hash = (data: Uint8Array) => createHash('sha256').update(data).digest('hex');
+import { sha256 } from '../shared/digest.js';
 interface Binding {
     format: 1;
     payloadId: string;
@@ -100,7 +100,7 @@ async function handshake(home: string, payloadId: string, id: string) {
         throw Error('Handshake payload inventory differs');
     const asset = (manifest.assets as Asset[]).find(entry => entry.path === 'package.json' && entry.kind === 'file');
     const packageBytes = await readPrivateBytes(path.join(payload, 'package.json'), 1024 * 1024);
-    if (asset?.kind !== 'file' || packageBytes.length !== asset.bytes || hash(packageBytes) !== asset.sha256 ||
+    if (asset?.kind !== 'file' || packageBytes.length !== asset.bytes || sha256(packageBytes) !== asset.sha256 ||
         receipt.payloadRoot !== payload || receipt.liveStanding !== false || receipt.sdk?.version !== installationSdkVersion(packageBytes) ||
         receipt.sdk.packageDir !== path.join(payload, 'node_modules/@earendil-works/pi-coding-agent') || receipt.roles?.length !== 7)
         throw Error('Incomplete actual installed handshake');
@@ -134,12 +134,12 @@ async function restoreBeforeAdmission(home: string, j: Journal) {
     else if (!j.hadDatabase && (j.databasePromoted || ['PROMOTING_DB', 'DB_PROMOTED', 'BOUND', 'ROLLBACK'].includes(originalPhase))) {
         await privateFile(p.live);
         if (await exists(p.live)) {
-            if (!j.cloneSha256 || hash(await fs.readFile(p.live)) !== j.cloneSha256)
+            if (!j.cloneSha256 || sha256(await fs.readFile(p.live)) !== j.cloneSha256)
                 throw Error('First promoted database changed; retain instead of deleting unknown state');
             await fs.rename(p.live, path.join(p.directory, 'failed-first.sqlite'));
         }
     }
-    else if (j.hadDatabase && j.databasePromoted && (!j.originalSha256 || !await exists(p.live) || hash(await fs.readFile(p.live)) !== j.originalSha256))
+    else if (j.hadDatabase && j.databasePromoted && (!j.originalSha256 || !await exists(p.live) || sha256(await fs.readFile(p.live)) !== j.originalSha256))
         throw Error('Original live database is missing; refuse stale snapshot restoration');
     await syncDirectory(path.dirname(p.live));
     await syncDirectory(p.directory);
@@ -234,7 +234,7 @@ export async function activateBundle(input: {
         const launcher = path.join(home, 'gitjig');
         if (await exists(launcher)) {
             await privateFile(launcher);
-            if (hash(await fs.readFile(launcher)) !== hash(await fs.readFile(path.join(bootstrap, 'launcher'))))
+            if (sha256(await fs.readFile(launcher)) !== sha256(await fs.readFile(path.join(bootstrap, 'launcher'))))
                 throw Error('Owned launcher was changed; retain it for explicit repair');
         }
         else {
@@ -256,7 +256,7 @@ export async function activateBundle(input: {
         const migration = await candidateCommand(home, manifest.payloadId, 'migrate.js', [p.clone]);
         await writeOwnedJson(path.join(p.directory, 'migration.json'), JSON.parse(migration.stdout));
         await handshake(home, manifest.payloadId, journal.id + '-candidate');
-        journal.cloneSha256 = hash(await fs.readFile(p.clone));
+        journal.cloneSha256 = sha256(await fs.readFile(p.clone));
         await checkpoint(home, journal, 'VERIFIED');
         // Flush old WAL under the sole owner before renaming the main database. No new task can enter.
         if (journal.hadDatabase) {
@@ -271,7 +271,7 @@ export async function activateBundle(input: {
             }
         }
         if (journal.hadDatabase)
-            journal.originalSha256 = hash(await fs.readFile(p.live));
+            journal.originalSha256 = sha256(await fs.readFile(p.live));
         await checkpoint(home, journal, 'PROMOTING_DB');
         if (journal.hadDatabase)
             await fs.rename(p.live, p.original);
@@ -280,7 +280,7 @@ export async function activateBundle(input: {
         await syncDirectory(p.directory);
         journal.databasePromoted = true;
         await checkpoint(home, journal, 'DB_PROMOTED');
-        const manifestFile = path.join(home, 'manifests', manifest.payloadId + '.json'), binding: Binding = { format: 1, payloadId: manifest.payloadId, manifestSha256: hash(await fs.readFile(manifestFile)), generation: (oldBinding?.generation ?? 0) + 1, previous: oldBinding?.payloadId ?? null };
+        const manifestFile = path.join(home, 'manifests', manifest.payloadId + '.json'), binding: Binding = { format: 1, payloadId: manifest.payloadId, manifestSha256: sha256(await fs.readFile(manifestFile)), generation: (oldBinding?.generation ?? 0) + 1, previous: oldBinding?.payloadId ?? null };
         await writeOwnedJson(path.join(home, 'binding.json'), binding);
         await checkpoint(home, journal, 'BOUND');
         await handshake(home, manifest.payloadId, journal.id + '-bound');

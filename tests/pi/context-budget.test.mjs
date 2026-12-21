@@ -1,10 +1,9 @@
-import { ModelContextBudgetError as RetainedBudgetError } from '../../dist/pi/context-budget-error.js';
-import { modelContextFailureCode } from '../../dist/pi/context-budget.js';
+import {ModelContextBudgetError as RetainedBudgetError,modelContextFailureCode,ModelContextBudgetError} from '../../dist/pi/context-budget-error.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {clampMaxTokensToContext} from '@earendil-works/pi-ai/api/simple-options';
 import {estimateContextTokens} from '@earendil-works/pi-ai/utils/estimate';
-import {assertModelContextBudget,declaredModelContextLimits,MODEL_CONTEXT_MARGIN,ModelContextBudgetError} from '../../dist/pi/context-budget.js';
+import {assertModelContextBudget,declaredModelContextLimits,MODEL_CONTEXT_MARGIN} from '../../dist/pi/context-budget.js';
 import {captureNativeModelSelection} from '../../dist/pi/model-identity.js';
 const model={contextWindow:32000,maxTokens:1000};
 const user=text=>({role:'user',content:[{type:'text',text}],timestamp:1});

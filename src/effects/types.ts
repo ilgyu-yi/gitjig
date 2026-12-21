@@ -45,7 +45,7 @@ export interface NativeGitDirectoryMetadata {
 export interface NativeGitFileMetadata extends NativeGitDirectoryMetadata {
     nlink: number; size: number; mtimeMs: number; ctimeMs: number;
 }
-export interface NativeGitControlLeaf extends NativeGitFileMetadata { sha256: string }
+interface NativeGitControlLeaf extends NativeGitFileMetadata { sha256: string }
 export interface NativeGitInitializedProof {
     protocol: 'owned-native-git-initialized/v1';
     namespace: NativeGitNamespaceProof;
@@ -273,7 +273,7 @@ export interface ProjectionInput {
     authorizedDeltaPaths: readonly string[];
     publicationInventory: readonly string[];
 }
-export interface ProjectionReceipt {
+interface ProjectionReceipt {
     operationId: string;
     sourceVersions: {
         base: string;

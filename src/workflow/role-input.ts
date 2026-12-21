@@ -1,9 +1,9 @@
 import { isPlanningGrammar } from './types.js';
-import { createHash } from 'node:crypto';
 import { sourceScopeVersion } from './source-scope.js';
 import { captureHistoricalBaselineInput } from './historical-baseline.js';
 import {historicalOriginalCriteriaManifest,type CriteriaDeliveryView} from './criteria-delivery.js';
 import type { InputDecision, Role, RoleResult, SourceFitReferences, SourceFitRequirement, CriteriaRefreshRequirement, ProposalApproval } from './types.js';
+import { sha256 } from '../shared/digest.js';
 /** Prospective review wire grammar. Historical absence keeps its original meaning. */
 export function captureReviewResolution(input: unknown): NonNullable<import('./types.js').RoleOutputConstraints['reviewResolution']> {
     const value = input as { version?: unknown; stage?: unknown } | null;
@@ -307,7 +307,7 @@ export function captureProposalApproval(input: unknown): import('./types.js').Pr
         typeof value.plannerOutputHash !== 'string' || !/^[a-f0-9]{64}$/.test(value.plannerOutputHash) ||
         !value.proposal || typeof value.proposal !== 'object' || Array.isArray(value.proposal)) throw Error('Bound proposal approval unavailable');
     const proposal = structuredClone(value.proposal), encoded = JSON.stringify(proposal);
-    if (Buffer.byteLength(encoded) > 128 * 1024 || createHash('sha256').update(encoded).digest('hex') !== value.proposalHash)
+    if (Buffer.byteLength(encoded) > 128 * 1024 || sha256(encoded) !== value.proposalHash)
         throw Error('Bound proposal approval body changed or exceeds128KiB');
     const freeze = (node: unknown): void => { if (node && typeof node === 'object') { for (const child of Object.values(node)) freeze(child); Object.freeze(node); } };
     freeze(proposal);

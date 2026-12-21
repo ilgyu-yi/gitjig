@@ -1,10 +1,11 @@
 import { readGitLabCollection } from './repository-collection.js';
 import { readGiteaProtectionInventory } from './gitea-protection-inventory.js';
 import { validateRepositoryIdentityPath, nativeActorIdentity, nativeRepositoryIdentity } from './repository-identity.js';
-import { createHash } from 'node:crypto';
 import { RepositoryReadError, repositoryReadTransport, type RepositoryReadOptions, type RepositoryResponse } from './repository-inspect-transport.js';
+import { jsonSha256 } from '../shared/digest.js';
+import { isRecord } from '../shared/values.js';
 type Row = Record<string, unknown>;
-export type RepositoryField<T = unknown> = {
+type RepositoryField<T = unknown> = {
     state: 'OBSERVED';
     value: T;
 } | {
@@ -12,7 +13,6 @@ export type RepositoryField<T = unknown> = {
     reason: string;
 };
 const unavailable = (reason: string): RepositoryField<never> => ({ state: 'UNAVAILABLE', reason });
-const record = (v: unknown): v is Row => !!v && typeof v === 'object' && !Array.isArray(v);
 const fail = (message: string) => new RepositoryReadError(message);
 const text = (v: unknown): string => { if (typeof v !== 'string' || Buffer.byteLength(v) > 2048 || /[\u0000-\u001f\u007f\ud800-\udfff]/u.test(v))
     throw fail('Native text unavailable'); return v; };
@@ -32,17 +32,16 @@ const fields = (row: Row, schema: Record<string, (v: unknown) => unknown>) => Ob
 catch {
     return [key, unavailable('Native field missing, withheld or unsupported; no default is inferred')];
 } })) as Record<string, RepositoryField>;
-const signature = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export const validateRepositoryInspectionTarget = validateRepositoryIdentityPath;
 const giteaRepository = { allow_merge_commits: boolean, allow_rebase: boolean, allow_rebase_explicit: boolean, allow_squash_merge: boolean, allow_fast_forward_only_merge: boolean, allow_manual_merge: boolean, default_merge_style: text, has_pull_requests: boolean, archived: boolean };
 const gitlabRepository = { merge_method: text, squash_option: text, only_allow_merge_if_pipeline_succeeds: boolean, allow_merge_on_skipped_pipeline: boolean, only_allow_merge_if_all_discussions_are_resolved: boolean, archived: boolean };
 const giteaRule = { rule_name: text, branch_name: text, priority: integer, enable_push: boolean, enable_push_whitelist: boolean, push_whitelist_usernames: texts, push_whitelist_teams: texts, push_whitelist_deploy_keys: boolean, enable_merge_whitelist: boolean, merge_whitelist_usernames: texts, merge_whitelist_teams: texts, required_approvals: integer, enable_approvals_whitelist: boolean, approvals_whitelist_username: texts, approvals_whitelist_teams: texts, enable_status_check: boolean, status_check_contexts: texts, dismiss_stale_approvals: boolean, ignore_stale_approvals: boolean, block_on_rejected_reviews: boolean, block_on_outdated_branch: boolean, block_on_official_review_requests: boolean, block_on_codeowner_reviews: boolean, block_admin_merge_override: boolean, require_signed_commits: boolean, protected_file_patterns: text, unprotected_file_patterns: text, enable_force_push: boolean, enable_force_push_allowlist: boolean, force_push_allowlist_usernames: texts, force_push_allowlist_teams: texts, force_push_allowlist_deploy_keys: boolean, enable_bypass_allowlist: boolean, bypass_allowlist_usernames: texts, bypass_allowlist_teams: texts, enable_deletion: boolean, enable_deletion_allowlist: boolean, deletion_allowlist_usernames: texts, deletion_allowlist_teams: texts };
 const nullable = (parse: (v: unknown) => unknown) => (v: unknown) => v === null ? null : parse(v);
 const accessLevels = (value: unknown) => { if (!Array.isArray(value) || value.length > 10000)
-    throw fail('Native access-level list unavailable'); return value.map(row => { if (!record(row))
+    throw fail('Native access-level list unavailable'); return value.map(row => { if (!isRecord(row))
     throw fail('Native access-level record unavailable'); return fields(row, { id: positive, access_level: integer, access_level_description: text, user_id: nullable(positive), group_id: nullable(positive), deploy_key_id: nullable(positive), member_role_id: nullable(positive) }); }); };
 const protectedBranches = (value: unknown) => { if (!Array.isArray(value) || value.length > 10000)
-    throw fail('Native protected-branch list unavailable'); return value.map(row => { if (!record(row))
+    throw fail('Native protected-branch list unavailable'); return value.map(row => { if (!isRecord(row))
     throw fail('Native protected-branch record unavailable'); return fields(row, { id: positive, name: text, allow_force_push: boolean, code_owner_approval_required: boolean, inherited: boolean, push_access_levels: accessLevels, merge_access_levels: accessLevels, unprotect_access_levels: accessLevels }); }); };
 const approvalRule = { id: positive, name: text, rule_type: text, approvals_required: integer, contains_hidden_groups: boolean, applies_to_all_protected_branches: boolean, protected_branches: protectedBranches };
 const approvalSettings = { reset_approvals_on_push: boolean, selective_code_owner_removals: boolean, disable_overriding_approvers_per_merge_request: boolean, merge_requests_author_approval: boolean, merge_requests_disable_committers_approval: boolean, require_password_to_approve: boolean, require_reauthentication_to_approve: boolean };
@@ -76,7 +75,7 @@ class RepositoryInspector {
             receipts.push({ path: url.pathname + url.search, method: 'GET', status: response.status, bodyHash: response.bodyHash, bodyBytes: response.bodyBytes });
             return response;
         };
-        const body = (response: RepositoryResponse) => { if (response.status !== 200 || !record(response.data))
+        const body = (response: RepositoryResponse) => { if (response.status !== 200 || !isRecord(response.data))
             throw fail('Required repository identity unavailable; verify the selected host, token permissions and repository path'); return response.data; };
         const actorOf = (row: Row) => nativeActorIdentity(provider, row);
         const actor = actorOf(body(await get('/user'))), requested = owner + '/' + repository, lookup = provider === 'gitea' ? '/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repository) : '/projects/' + encodeURIComponent(requested);
@@ -96,10 +95,10 @@ class RepositoryInspector {
             return unavailable(error instanceof RepositoryReadError ? error.message : 'Native endpoint schema unavailable; inspect provider version and visibility');
         } };
         const endpoint = async (path: string, parse: (row: Row) => unknown) => { const response = await get(path); if (response.status !== 200)
-            throw fail('Native endpoint unavailable (HTTP ' + response.status + '); inspect token permissions, provider version and feature availability'); if (!record(response.data))
+            throw fail('Native endpoint unavailable (HTTP ' + response.status + '); inspect token permissions, provider version and feature availability'); if (!isRecord(response.data))
             throw fail('Native endpoint object schema unavailable'); return parse(response.data); };
         const branchOf = (row: Row) => {
-            if (text(row.name) !== selected || !record(row.commit))
+            if (text(row.name) !== selected || !isRecord(row.commit))
                 throw fail('Native branch identity differs or is unavailable');
             const head = text(row.commit.id);
             if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(head))
@@ -114,11 +113,11 @@ class RepositoryInspector {
             budgetFailure('Operation-global repository item limit reached'); }).then(rows => rows.map(row => fields(row, giteaRule))) : collection(route + '/protected_branches', row => String(positive(row.id)), row => fields(row, { id: positive, name: text, allow_force_push: boolean, code_owner_approval_required: boolean, inherited: boolean, push_access_levels: accessLevels, merge_access_levels: accessLevels, unprotect_access_levels: accessLevels })));
         const approvals = provider === 'gitlab' ? await observe(() => collection(route + '/approval_rules', row => String(positive(row.id)), row => fields(row, approvalRule))) : undefined;
         const approvalConfiguration = provider === 'gitlab' ? await observe(() => endpoint(route + '/approvals', row => fields(row, approvalSettings))) : undefined;
-        if (signature(repositoryOf(body(await get(route)))) !== signature(repo) || signature(actorOf(body(await get('/user')))) !== signature(actor))
+        if (jsonSha256(repositoryOf(body(await get(route)))) !== jsonSha256(repo) || jsonSha256(actorOf(body(await get('/user')))) !== jsonSha256(actor))
             throw fail('Repository or authenticated identity changed during inspection; refresh the exact target');
         if (branchRoute) {
             const later = await observe(() => endpoint(branchRoute, branchOf));
-            if (signature(later) !== signature(branchView))
+            if (jsonSha256(later) !== jsonSha256(branchView))
                 throw fail('Selected branch observation changed during inspection; refresh before using guidance');
         }
         signal.throwIfAborted();
@@ -130,7 +129,7 @@ class RepositoryInspector {
                 effectiveRule = matches.length === 1 ? { state: 'OBSERVED', value: matches[0] } : unavailable('Native effective rule is missing or ambiguous in visible inventory');
                 if (effectiveRule.state === 'OBSERVED') {
                     const rule = effectiveRule.value as Record<string, RepositoryField>, branchFields = (branchView.value as ReturnType<typeof branchOf>).fields;
-                    if (['required_approvals', 'enable_status_check', 'status_check_contexts'].some(key => rule[key]?.state === 'OBSERVED' && branchFields[key]?.state === 'OBSERVED' && signature(rule[key]!.value) !== signature(branchFields[key]!.value)))
+                    if (['required_approvals', 'enable_status_check', 'status_check_contexts'].some(key => rule[key]?.state === 'OBSERVED' && branchFields[key]?.state === 'OBSERVED' && jsonSha256(rule[key]!.value) !== jsonSha256(branchFields[key]!.value)))
                         effectiveRule = unavailable('Native branch summary and selected rule disagree; refresh before using effective-rule guidance');
                 }
             }

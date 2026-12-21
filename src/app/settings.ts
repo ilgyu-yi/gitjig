@@ -1,20 +1,19 @@
 import { directory, existingDirectory, readObject, readObjectSnapshot, writeObject, encodeObject } from './storage.js';
-export { directory, readObject, writeObject, InvalidConfigurationJsonError } from './storage.js';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { SettingsManager } from '@earendil-works/pi-coding-agent';
 import type { Controller } from '../controller/controller.js';
 import {operationalLimitSettings} from './operational-limits.js';
-export { resolveApplicationHome } from './home.js';
+import { isRecord } from '../shared/values.js';
 type JsonObject = Record<string, unknown>;
 type Scope = 'global' | 'project';
-export interface SettingsDiagnostic {
+interface SettingsDiagnostic {
     scope: Scope;
     path: string;
     field?: string;
     reason: string;
 }
-export interface ApplicationSettingsView {
+interface ApplicationSettingsView {
     home: string;
     directory: string;
     projectApproved: boolean;
@@ -26,7 +25,6 @@ export interface ApplicationSettingsView {
     diagnostics: SettingsDiagnostic[];
     operationalDefaults: typeof operationalLimitSettings;
 }
-const object = (value: unknown): value is JsonObject => !!value && typeof value === 'object' && !Array.isArray(value);
 const text = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 1024 && !/[\u0000-\u001f\u007f]/u.test(value);
 const boolean = (value: unknown) => typeof value === 'boolean';
 const oneOf = (...values: unknown[]) => (value: unknown) => values.includes(value);
@@ -37,7 +35,7 @@ const modelReference = (key: string) => text(key) && key.indexOf('/') > 0 && key
 // Execution/delegation, resource paths and credential helpers are never preferences.
 const fields: Record<string, (value: unknown) => boolean> = {
     defaultProvider: text, defaultModel: text, defaultThinkingLevel: thinking,
-    modelThinkingLevels: value => object(value) && Object.entries(value).every(([key, level]) => modelReference(key) && thinking(level)),
+    modelThinkingLevels: value => isRecord(value) && Object.entries(value).every(([key, level]) => modelReference(key) && thinking(level)),
     enabledModels: value => Array.isArray(value) && value.length <= 500 && value.every(text),
     theme: oneOf('dark', 'light', 'system'), hideThinkingBlock: boolean,
     steeringMode: oneOf('all', 'one-at-a-time'), followUpMode: oneOf('all', 'one-at-a-time'),
@@ -109,7 +107,7 @@ export class ApplicationSettings {
                 if (next === undefined)
                     return;
                 const parsed: unknown = JSON.parse(next);
-                if (!object(parsed))
+                if (!isRecord(parsed))
                     throw new Error('Invalid preference update');
                 // Reject unsupported writes. Keep unknown on-disk fields for explicit repair.
                 if (Object.entries(parsed).some(([key, value]) => !Object.hasOwn(fields, key) || !fields[key]!(value)))

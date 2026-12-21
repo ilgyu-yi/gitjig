@@ -1,10 +1,11 @@
 import path from 'node:path';
-import { createHash } from 'node:crypto';
 import { hash } from './change-files.js';
 import { samePreviewDatabaseScope, validPreviewWriterWitness, type PreviewWriterWitness } from './source-preview-writer.js';
 import type { SourceSnapshotAnchor } from './source-snapshot-records.js';
 import type { NativeGitNamespaceProof, SourceBranchCreationReceipt, SourceBranchPreparedReference, SourceBranchReconciliation } from '../effects/types.js';
 import { createdSourceBranch, sourceGitArguments, sourcePushArguments, type NativeGitClient } from '../effects/native-git.js';
+import { isUuidV4 } from '../shared/values.js';
+import { isSha256, sha256 } from '../shared/digest.js';
 
 export type SourceSnapshotNativeClient = Pick<NativeGitClient,'prepareSourceBranchCreate'|'preparedSourceReference'|'spawnPreparedSourceBranchCreate'|'reconcileSourceBranchCreate'>;
 export interface SourceSnapshotAttempt {
@@ -30,16 +31,13 @@ export interface SourceNativeSettlement extends Event {
 export interface SourceNativeHold extends Event {
     kind: 'source-native-resource-hold'; admissionId: string; priorState: 'ACTIVE' | 'DELIVERED';
 }
-export interface SourceNativeRestoration extends Event {
+interface SourceNativeRestoration extends Event {
     kind: 'source-native-resource-restored'; admissionId: string; holdId: string;
 }
-export type SourceNativeEvent = SourceNativeAdmission | SourceNativeIntent | SourceNativeSettlement | SourceNativeHold | SourceNativeRestoration;
+type SourceNativeEvent = SourceNativeAdmission | SourceNativeIntent | SourceNativeSettlement | SourceNativeHold | SourceNativeRestoration;
 const fields = (v: any, names: string[]) => v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).sort().join() === [...names].sort().join();
-const uuid = (v: unknown) => typeof v === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(v);
-const sha = (v: unknown) => typeof v === 'string' && /^[a-f0-9]{64}$/u.test(v);
 const text = (v: unknown, max: number): v is string => typeof v === 'string' && v.length > 0 && Buffer.byteLength(v) <= max && !/[\x00-\x1f\x7f]/u.test(v);
 const pid = (v: unknown) => Number.isSafeInteger(v) && (v as number) > 0;
-const rawHash = (v: string) => createHash('sha256').update(v).digest('hex');
 const common = ['protocol','kind','operationId','adoptionId','bindingDigest','revision','runId','writer'];
 /** Preserve complete Unicode code points within the actual receipt byte limit. */
 export function sourceAttemptReason(value:unknown,maxBytes=2048){
@@ -61,16 +59,16 @@ export function validCommand(v: any, root: string): boolean {
         Array.isArray(v.argv) && v.argv.length > 0 && v.argv.length <= 128 && v.argv.every((s: unknown) => text(s,16384)) &&
         (v.exitCode === null || Number.isSafeInteger(v.exitCode) && v.exitCode >= 0) && typeof v.stdout === 'string' && typeof v.stderr === 'string' &&
         ['truncated','timedOut','aborted','settled','stdoutExcerpted','gitStarted'].every(k => typeof v[k] === 'boolean') &&
-        Number.isSafeInteger(v.stdoutBytes) && v.stdoutBytes >= 0 && sha(v.stdoutSha256) && uuid(v.commandId) && v.journalPath === path.join(root,'runs',v.commandId) &&
+        Number.isSafeInteger(v.stdoutBytes) && v.stdoutBytes >= 0 && isSha256(v.stdoutSha256) && isUuidV4(v.commandId) && v.journalPath === path.join(root,'runs',v.commandId) &&
         (v.launcherPid === null || pid(v.launcherPid)) && (v.gitPid === null || pid(v.gitPid)) && ['confirmed','unknown'].includes(v.cleanup) &&
-        (v.stdoutExcerpted || v.stdoutBytes === Buffer.byteLength(v.stdout) && v.stdoutSha256 === rawHash(v.stdout));
+        (v.stdoutExcerpted || v.stdoutBytes === Buffer.byteLength(v.stdout) && v.stdoutSha256 === sha256(v.stdout));
 }
 function validSend(v: any, a: SourceSnapshotAnchor, root: string, prepared: SourceBranchPreparedReference | null): v is SourceBranchCreationReceipt {
     const required = ['operationId','handoff','outcome','integrationCommit','destinationRef'];
     if (!v || typeof v !== 'object' || Array.isArray(v) || required.some(k => !Object.hasOwn(v,k)) || Object.keys(v).some(k => ![...required,'command','notStarted','reason'].includes(k))) return false;
     if (v.operationId !== a.operationId || v.integrationCommit !== a.projectedCommit || v.destinationRef !== a.destinationRef || !['started','not-started'].includes(v.handoff) || !['created','refused','unknown'].includes(v.outcome) || Object.hasOwn(v,'reason') && (typeof v.reason !== 'string' || Buffer.byteLength(v.reason) > 2048)) return false;
     if (v.handoff === 'started') return !Object.hasOwn(v,'notStarted') && validCommand(v.command,root) && !!prepared && v.command.commandId === prepared.commandId;
-    return v.outcome === 'refused' && !Object.hasOwn(v,'command') && (!Object.hasOwn(v,'notStarted') || fields(v.notStarted,['commandId','descriptorSha256','terminalSha256']) && uuid(v.notStarted.commandId) && sha(v.notStarted.descriptorSha256) && sha(v.notStarted.terminalSha256) && (!prepared || v.notStarted.commandId === prepared.commandId && v.notStarted.descriptorSha256 === prepared.descriptorSha256));
+    return v.outcome === 'refused' && !Object.hasOwn(v,'command') && (!Object.hasOwn(v,'notStarted') || fields(v.notStarted,['commandId','descriptorSha256','terminalSha256']) && isUuidV4(v.notStarted.commandId) && isSha256(v.notStarted.descriptorSha256) && isSha256(v.notStarted.terminalSha256) && (!prepared || v.notStarted.commandId === prepared.commandId && v.notStarted.descriptorSha256 === prepared.descriptorSha256));
 }
 export function validReadback(v: any, a: SourceSnapshotAnchor, root: string): v is SourceBranchReconciliation {
     return v && typeof v === 'object' && !Array.isArray(v) && ['kind','currentCommit','commands'].every(k => Object.hasOwn(v,k)) &&
@@ -79,11 +77,11 @@ export function validReadback(v: any, a: SourceSnapshotAnchor, root: string): v 
         (!Object.hasOwn(v,'reason') || typeof v.reason === 'string' && Buffer.byteLength(v.reason) <= 2048) && Array.isArray(v.commands) && v.commands.length <= 64 && v.commands.every((c: unknown) => validCommand(c,root));
 }
 export function validSourceNativeAttempt(v: any): v is SourceSnapshotAttempt {
-    return fields(v,['revision','runId','admissionId','intentId','settlementId']) && v.revision === 1 && uuid(v.runId) && uuid(v.admissionId) && (v.intentId === null || uuid(v.intentId)) && (v.settlementId === null || uuid(v.settlementId));
+    return fields(v,['revision','runId','admissionId','intentId','settlementId']) && v.revision === 1 && isUuidV4(v.runId) && isUuidV4(v.admissionId) && (v.intentId === null || isUuidV4(v.intentId)) && (v.settlementId === null || isUuidV4(v.settlementId));
 }
-export function validSourcePreparedReference(v: any, a: SourceSnapshotAnchor, root: string): v is SourceBranchPreparedReference {
+function validSourcePreparedReference(v: any, a: SourceSnapshotAnchor, root: string): v is SourceBranchPreparedReference {
     return fields(v,['protocol','clientRoot','commandId','descriptorSha256','descriptorIdentity','commandDirectoryIdentity','operationId','integrationCommit','destinationRef','tree','basisCommit']) &&
-        v.protocol === 'source-branch-prepared/v1' && v.clientRoot === root && uuid(v.commandId) && sha(v.descriptorSha256) &&
+        v.protocol === 'source-branch-prepared/v1' && v.clientRoot === root && isUuidV4(v.commandId) && isSha256(v.descriptorSha256) &&
         text(v.descriptorIdentity,1024) && text(v.commandDirectoryIdentity,512) &&
         v.operationId === a.operationId && v.integrationCommit === a.projectedCommit && v.destinationRef === a.destinationRef && v.tree === a.projectedTree && v.basisCommit === a.basisCommit;
 }
@@ -105,7 +103,7 @@ export function inspectSourceNativeAttempt(input: {
     for (const row of input.receipts) {
         const value = JSON.parse(row.data);
         const extra = row.kind === 'source-native-admission' ? ['initializedDigest','namespace','originalWorkState','sourceId','epoch','generation'] : row.kind === 'source-native-send-intent' ? ['admissionId','prepared'] : row.kind === 'source-native-settlement' ? ['admissionId','intentId','prepared','send','readback','cleanup','classification','reason'] : row.kind === 'source-native-resource-hold' ? ['admissionId','priorState'] : row.kind === 'source-native-resource-restored' ? ['admissionId','holdId'] : null;
-        if (!extra || !uuid(row.id) || !fields(value,[...common,...extra]) || value.protocol !== 'source-native-attempt/v1' || value.kind !== row.kind || value.operationId !== a.operationId || value.adoptionId !== input.adoptionId || value.bindingDigest !== hash(a) || value.revision !== 1 || value.runId !== attempt.runId || !validPreviewWriterWitness(value.writer,home)) throw Error('Original source attempt event unavailable');
+        if (!extra || !isUuidV4(row.id) || !fields(value,[...common,...extra]) || value.protocol !== 'source-native-attempt/v1' || value.kind !== row.kind || value.operationId !== a.operationId || value.adoptionId !== input.adoptionId || value.bindingDigest !== hash(a) || value.revision !== 1 || value.runId !== attempt.runId || !validPreviewWriterWitness(value.writer,home)) throw Error('Original source attempt event unavailable');
         if (events.has(row.id)) throw Error('Duplicate original source attempt event');
         events.set(row.id,value);
     }
@@ -114,7 +112,7 @@ export function inspectSourceNativeAttempt(input: {
     if (input.capacity.length > 1) throw Error('Duplicate source attempt capacity');
     const lease = input.capacity[0], leaseData = lease ? JSON.parse(lease.data) : null;
     if (lease) {
-        if (!uuid(lease.id) || lease.id !== data.capacityId || lease.work !== a.workId || lease.run !== run.id || lease.epoch !== a.epoch ||
+        if (!isUuidV4(lease.id) || lease.id !== data.capacityId || lease.work !== a.workId || lease.run !== run.id || lease.epoch !== a.epoch ||
             !['QUEUED','ADMITTED','SETTLING','QUARANTINED','RELEASED','CANCELLED'].includes(lease.state) || !leaseData || typeof leaseData.admitted !== 'boolean' || leaseData.kind !== 'check' || leaseData.ownerPid !== admission.writer.owner.pid ||
             (leaseData.admitted ? data.admission !== 'admitted' || ['QUEUED','CANCELLED'].includes(lease.state) || run.reservation === 'released' : data.admission !== 'never-admitted' || !['QUEUED','CANCELLED'].includes(lease.state)) ||
             lease.state === 'RELEASED' && (leaseData.receipt?.settled !== true || !['removed','not-allocated'].includes(leaseData.receipt?.cleanup) || leaseData.receipt.cleanup !== data.cleanup) ||

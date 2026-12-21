@@ -20,8 +20,9 @@ import { latestDispositionFootprint } from './disposition-history.js';
 import { consumerControlInputConflict, coverageIssue, hasCompleteStrategyAccounting, pendingCheckForAmendment, verificationReferenceDiagnostics } from './verification-strategy.js';
 import { changedPlanningRepairHash } from './planning-repair.js';
 import { protocolEnums } from './role-output-shape.js';
-import { exposureFeedback, exposureIssues, hashText, promptExposures, readExposure, validateBundle } from './exposure.js';
+import { exposureFeedback, exposureIssues, promptExposures, readExposure, validateBundle } from './exposure.js';
 import type { RunRoleOptions, RoleExecution, RoleObservation, SourceFitRequirement, SourceCatalogue, ObservedSourceIdentity } from './types.js';
+import { sha256 } from '../shared/digest.js';
 function boundedPrefix(raw: string): string {
     const bytes = Buffer.from(raw).subarray(0, MAX_FINAL_BYTES);
     for (let end = bytes.length; end >= bytes.length - 3; end--) {
@@ -122,7 +123,7 @@ export async function runRole(options: RunRoleOptions): Promise<RoleExecution> {
         catalogueFiles = new Map(o.inputBundle.sourceCatalogue?.files.map(file => [file.path, file]) ?? []);
         const evidence = o.inputEvidence && structuredClone(o.inputEvidence);
         const manifests = roleInputEvidenceManifests(o.inputBundle.context);
-        if (Boolean(evidence) !== Boolean(manifests.length) || evidence && (manifests.some(manifest => manifest.role !== o.role || manifest.stage !== o.inputBundle.context.stage) || evidence.launchId !== o.launchId || hashText(JSON.stringify(evidence.manifests)) !== hashText(JSON.stringify(manifests)))) throw Error('Original role evidence binding unavailable');
+        if (Boolean(evidence) !== Boolean(manifests.length) || evidence && (manifests.some(manifest => manifest.role !== o.role || manifest.stage !== o.inputBundle.context.stage) || evidence.launchId !== o.launchId || sha256(JSON.stringify(evidence.manifests)) !== sha256(JSON.stringify(manifests)))) throw Error('Original role evidence binding unavailable');
         if (evidence) {
             evidence.manifests = manifests;
             if (o.nativeIdentity && manifests.some(manifest => o.nativeIdentity!.workId !== manifest.workId)) throw Error('Original role evidence receiver changed');
@@ -310,7 +311,7 @@ export async function runRole(options: RunRoleOptions): Promise<RoleExecution> {
             ...(evidence ? { inputEvidence: { artifacts: evidence.manifests, onRead: observation => {
                 entry();
                 const expected = evidence.manifests.find(manifest => [path.resolve(manifest.path), path.join(o.host.artifactRoot, path.basename(manifest.path))].includes(observation.path));
-                if (!expected || hashText(observation.text) !== expected.sha256 || Buffer.byteLength(observation.text) !== expected.bytes) throw Error('Original role evidence content changed');
+                if (!expected || sha256(observation.text) !== expected.sha256 || Buffer.byteLength(observation.text) !== expected.bytes) throw Error('Original role evidence content changed');
                 const range = renderedReadRange(observation.text, observation.args, observation.result);
                 if (!range) return;
                 if ('kind' in expected && expected.kind === 'source-text') {
@@ -340,7 +341,7 @@ export async function runRole(options: RunRoleOptions): Promise<RoleExecution> {
                             mapped = Boolean(toolPath && observation.path === o.operations.validatePath(path.resolve(o.operations.workspaceRoot, toolPath)));
                         }
                         catch { /* Unsupported mappings supply no source exposure. */ }
-                        if (mapped && hashText(observation.text) === source.sha256) {
+                        if (mapped && sha256(observation.text) === source.sha256) {
                             const exposure = readExposure(o.launchId, source, observation.args, observation.result, observation.toolCallId);
                             if (exposure)
                                 exposures.push(exposure);
@@ -351,7 +352,7 @@ export async function runRole(options: RunRoleOptions): Promise<RoleExecution> {
                     const file = catalogueFiles.get(relative);
                     let discovered: ObservedSourceIdentity | undefined;
                     if (catalogue && file && observation.path === path.resolve(o.operations.workspaceRoot, file.path) &&
-                        Buffer.byteLength(observation.text) === file.size && hashText(observation.text) === file.sha256) {
+                        Buffer.byteLength(observation.text) === file.size && sha256(observation.text) === file.sha256) {
                         const source = { id: `${catalogue.side}:${file.path}`, version: catalogue.version, side: catalogue.side,
                             path: file.path, sha256: file.sha256, content: observation.text, exposeInPrompt: false };
                         const exposure = readExposure(o.launchId, source, observation.args, observation.result, observation.toolCallId);

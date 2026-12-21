@@ -1,15 +1,14 @@
 import fs from 'node:fs/promises';
 import fsSync, { constants } from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
 import { openNativeGit, reconcileOwnedGitProcesses, type NativeGitClient } from '../effects/native-git.js';
 import type { NativeGitNamespaceProof, NativeGitProfile } from '../effects/types.js';
 import { privateDirectory, type OwnerLease } from './ownership.js';
 import { SourcePreviewWriter, samePreviewDatabaseScope } from './source-preview-writer.js';
 import { SourceBranchPreviews, sourcePreviewFactoryProtocol, type UnopenedGateEvidence } from './source-branch-previews.js';
 import type { Store } from './store.js';
+import { jsonSha256 } from '../shared/digest.js';
 
-const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const gateHolds = {
     'admission-unavailable': 'Original durable admission cannot be validated',
     'writer-unavailable': 'Actual owner or WAL/FULL writer is unavailable',
@@ -30,7 +29,7 @@ class GateHold extends Error {
 }
 type Preview = ReturnType<SourceBranchPreviews['inspect']>;
 type Profile = Omit<NativeGitProfile, 'ownedClientRoot' | 'resumeOwned'>;
-export interface SourceBranchPreviewInput {
+interface SourceBranchPreviewInput {
     workId: string;
     sourceId: string;
     epoch: number;
@@ -41,7 +40,7 @@ export interface SourceBranchPreviewInput {
     signal?: AbortSignal;
 }
 /** Closed factual/private operations. The native client and source-write methods never escape. */
-export interface SourceBranchPreviewTools {
+interface SourceBranchPreviewTools {
     initializedProof: () => ReturnType<NativeGitClient['initializedProof']>;
     observeSourceBranchTarget: (...args: [Parameters<NativeGitClient['observeSourceBranchTarget']>[0], Parameters<NativeGitClient['observeSourceBranchTarget']>[1]]) => ReturnType<NativeGitClient['observeSourceBranchTarget']>;
     fetchSourceBasis: (...args: [Parameters<NativeGitClient['fetchSourceBasis']>[0], string]) => ReturnType<NativeGitClient['fetchSourceBasis']>;
@@ -137,7 +136,7 @@ export class SourceBranchPreviewRuntime {
             this.registry.markUnknown(row.id, 'Original native namespace or process cleanup remains UNKNOWN');
             return false;
         }
-        this.registry.settle(row.id, { admissionSourceId: row.admission_source, rootSourceId: row.root_source!, kind: 'joined-owned-native', cleanup: 'confirmed', receiptDigest: hash(result) });
+        this.registry.settle(row.id, { admissionSourceId: row.admission_source, rootSourceId: row.root_source!, kind: 'joined-owned-native', cleanup: 'confirmed', receiptDigest: jsonSha256(result) });
         return true;
     }
     private unopened(row: Preview, joinedLive: boolean): UnopenedGateEvidence {
@@ -224,7 +223,7 @@ export class SourceBranchPreviewRuntime {
             }
         };
         guard();
-        const row = this.registry.admitDurable({ workId: captured.workId, sourceId: captured.sourceId, epoch: captured.epoch, generation: captured.generation, inputDigest: captured.inputDigest, profileDigest: hash(profile) });
+        const row = this.registry.admitDurable({ workId: captured.workId, sourceId: captured.sourceId, epoch: captured.epoch, generation: captured.generation, inputDigest: captured.inputDigest, profileDigest: jsonSha256(profile) });
         original = row;
         // Register the ENTIRE ownership tail synchronously, before any async filesystem/factory work.
         const done = Promise.resolve().then(() => this.perform(row, captured.profile, guard, signal, prepare, root => { expectedRoot = root; }, sourceGuard, onAdmitted));

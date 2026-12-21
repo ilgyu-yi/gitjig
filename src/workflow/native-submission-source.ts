@@ -1,4 +1,3 @@
-import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {parseUniqueJson} from './json.js';
 import {nativeRolePromptMaximum} from './role-prompt-admission.js';
@@ -6,7 +5,7 @@ import type {NativeRoleEntry, NativeRoleMaterial, SettledNativeRole, NativeRoleS
 
 /** Explicit source proof; a provisional receipt never grants procedure standing. */
 import {roleSubmissionToolName} from '../pi/structured-output.js';
-export {roleSubmissionToolName} from '../pi/structured-output.js';
+import { sha256 } from '../shared/digest.js';
 export const nativeSubmissionToolName = 'mcp__custom-tools__' + roleSubmissionToolName;
 export interface NativeSubmissionSource extends NativeRoleSourceBinding {
     kind: 'claude-sdk-tool-submission/v1';
@@ -14,12 +13,11 @@ export interface NativeSubmissionSource extends NativeRoleSourceBinding {
     acknowledgementEntryId: string;
     toolUseId: string;
 }
-const sha = (text: string) => createHash('sha256').update(text).digest('hex');
-const digest = (value: unknown) => sha(JSON.stringify(value));
+const digest = (value: unknown) => sha256(JSON.stringify(value));
 const nonempty = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && Buffer.byteLength(value) <= 200;
 function unavailable(reason: string): never { throw Error('NATIVE_FORMAT_SOURCE_UNAVAILABLE: submission ' + reason); }
 function submissionReceipt(raw: string, request: unknown) {
-    return {kind:'gitjig.role-submission/v1',rawSha256:sha(raw),requestDigest:digest(request),provisional:true} as const;
+    return {kind:'gitjig.role-submission/v1',rawSha256:sha256(raw),requestDigest:digest(request),provisional:true} as const;
 }
 const submissionNextAction = 'Finish this query now with a brief plain final response and no further tool calls.';
 /** This receipt is provisional. Only original query settlement can select its source. */
@@ -48,7 +46,7 @@ export function proveNativeSubmissionSource(entries: NativeRoleEntry[], original
     if (typeof content !== 'string' && (!Array.isArray(content) || content.some((block:any)=>block?.type !== 'text' || typeof block.text !== 'string')))
         unavailable('original input is not text-only');
     const input = typeof content === 'string' ? content : content.map((block:any)=>block.text).join('');
-    if (Buffer.byteLength(input) > nativeRolePromptMaximum(request.binding) || sha(input) !== request.binding.inputDigest) unavailable('original input changed');
+    if (Buffer.byteLength(input) > nativeRolePromptMaximum(request.binding) || sha256(input) !== request.binding.inputDigest) unavailable('original input changed');
     const init = initial.data.message;
     if (!Array.isArray(init.tools) || init.tools.filter((name:unknown)=>name === nativeSubmissionToolName).length !== 1 ||
         !Array.isArray(init.mcp_servers) || init.mcp_servers.filter((server:any)=>server?.name === 'custom-tools' && server.status === 'connected').length !== 1)
@@ -154,5 +152,5 @@ export function proveNativeSubmissionSource(entries: NativeRoleEntry[], original
         unavailable('material projection changed');
     return {kind:'claude-sdk-tool-submission/v1',sessionId:intent.data.sessionId,intentEntryId:intent.id,argumentEntryId:projections[0]!.id,
         acknowledgementEntryId:acknowledgement.id,toolUseId:material.toolUseId!,assistantEntryId:assistant.id,resultEntryId:terminal.id,settlementEntryId:settlement.id,
-        queryId:a.queryId,nativeSessionId:a.nativeSessionId,rawDigest:sha(material.raw),stage:request.binding.stage!,inputDigest:request.binding.inputDigest!,schemaDigest:digest(request.schema),requestDigest:digest(request)};
+        queryId:a.queryId,nativeSessionId:a.nativeSessionId,rawDigest:sha256(material.raw),stage:request.binding.stage!,inputDigest:request.binding.inputDigest!,schemaDigest:digest(request.schema),requestDigest:digest(request)};
 }

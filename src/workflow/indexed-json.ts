@@ -1,6 +1,5 @@
-import { createHash } from 'node:crypto';
+import { sha256 } from '../shared/digest.js';
 
-const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 export const INDEXED_INPUT_EVIDENCE_LIMIT = 1024 * 1024;
 /** Exact JSON records in bounded physical lines; this grants no file access. */
 export function indexedJsonRecords<T>(records: readonly T[], identity: (record: T) => string, header: Record<string, unknown>, labels?: (record: T) => Record<string, string>) {
@@ -17,7 +16,7 @@ export function indexedJsonRecords<T>(records: readonly T[], identity: (record: 
     let nextLine = records.length + 2;
     const index = entries.map(entry => {
         const firstLine = nextLine; nextLine += entry.parts.length;
-        return { id: entry.id, ...entry.labels, ordinal: entry.ordinal, firstLine, lastLine: nextLine - 1, bytes: Buffer.byteLength(entry.raw), sha256: digest(entry.raw) };
+        return { id: entry.id, ...entry.labels, ordinal: entry.ordinal, firstLine, lastLine: nextLine - 1, bytes: Buffer.byteLength(entry.raw), sha256: sha256(entry.raw) };
     }).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
     const lines = [JSON.stringify(header), ...index.map(row => JSON.stringify(row)),
         ...entries.flatMap(entry => entry.parts.map((text, chunk) => JSON.stringify({ ordinal: entry.ordinal, chunk: chunk + 1, chunks: entry.parts.length, text })))];

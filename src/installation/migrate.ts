@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { Store } from '../controller/store.js';
 import { installationWorkerFailureExit } from './child.js';
-export async function migrateClone(file: string) {
+async function migrateClone(file: string) {
     if (!path.isAbsolute(file) || await fs.realpath(file) !== file)
         throw Error('Canonical owned migration clone required');
     const s = await fs.lstat(file);

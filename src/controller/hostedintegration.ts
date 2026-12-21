@@ -42,7 +42,7 @@ export interface OwnedHostedIntegrationFixture {
     /** A private test deployment, not a GitHub visibility assertion. */
     fixtureProfile: 'owned-disposable-complete-policy/v1';
 }
-export interface HostedTargetData {
+interface HostedTargetData {
     kind: 'github-existing-ref';
     target: HttpsGitTarget;
     repository: CapabilityTarget;
@@ -51,7 +51,7 @@ export interface HostedTargetData {
     publicationInventory: readonly string[];
     authorizedDeltaPaths: readonly string[];
 }
-export interface HostedAuthority {
+interface HostedAuthority {
     credentialSessionId: string;
     mode: DelegateHostedIntegration['mode'];
     policy: HostedPolicyObservation;

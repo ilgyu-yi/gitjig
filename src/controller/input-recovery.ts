@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import type { Store } from './store.js';
 import { lifecycleReasons, runResourceColumns, runResourcesSettled } from './completed-resources.js';
 import { legacyInputHistory, retiredLegacyInputHistory } from './legacy-input-history.js';
@@ -8,6 +7,7 @@ import { projectProtection } from './protection.js';
 import type { ProjectProtectionBinding } from './protection-types.js';
 import { inspectCapturedInputSource } from './input-context.js';
 import {prepareInputQueue} from './input-queue.js';
+import { jsonSha256 } from '../shared/digest.js';
 
 function protectionAdvanced(store: Store, projectId: string, original?: ProjectProtectionBinding) {
     if (!original || original.version !== 1 || !Number.isSafeInteger(original.revision) || original.revision < 0 ||
@@ -211,8 +211,8 @@ export function inspectPendingInputs(store: Store, stateRoot: string, conversati
         const observedFailure = diagnostic ? JSON.parse(diagnostic.data).error : undefined;
         const routeError = typeof data.routeError === 'string' && data.routeError ? data.routeError.slice(0, 4096) : undefined;
         const failure = typeof observedFailure === 'string' && observedFailure ? observedFailure.slice(0, 4096) : routeError;
-        const fingerprint = createHash('sha256').update(JSON.stringify({ conversation, state, input, source, work, runs, reasons, goal, ownerResume, roleLaunch, direction,
-            workRuns, leases, busy, legacyHistory, interruptedBoundary, ...(waitDelivery ? { waitDelivery } : {}) })).digest('hex');
+        const fingerprint = jsonSha256({ conversation, state, input, source, work, runs, reasons, goal, ownerResume, roleLaunch, direction,
+            workRuns, leases, busy, legacyHistory, interruptedBoundary, ...(waitDelivery ? { waitDelivery } : {}) });
         return {
             inputId: input.id as string,
             text: (source?.raw ?? input.text) as string | null,

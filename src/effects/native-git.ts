@@ -1,6 +1,5 @@
 import { assertInitializedNativeGitProof, assertInitializedProofShape, assertNativeGitBinaryMetadata, captureInitializedNativeGitProof } from './native-initialized.js';
-export { assertInitializedNativeGitProof } from './native-initialized.js';
-import { inspectSourceCapture, assertSourceCapture, copySourceBlob, parseSourceOids, parseSourceTree, sourceContextRelation, sourcePublicationBaseline, sourcePathAncestors, sourceCaptureLimits, sourceHash, sourceStat, administration } from './source-snapshot-projection.js';
+import { inspectSourceCapture, assertSourceCapture, copySourceBlob, parseSourceOids, parseSourceTree, sourceContextRelation, sourcePublicationBaseline, sourcePathAncestors, sourceCaptureLimits, sourceStat, administration } from './source-snapshot-projection.js';
 import { performance } from 'node:perf_hooks';
 import { validateDependencyLinks } from '../controller/capture-links.js';
 import fs from 'node:fs/promises';
@@ -18,7 +17,7 @@ import type { Manifest } from '../controller/capture.js';
 import { captureSourceGitEnvironment, sourcePolicyFile, type SourceConfigFacts } from './source-policy.js';
 import type { SourceGitEnvironment, SourceBranchTarget, SourcePolicyFile, SourceBranchCreate, PreparedSourceBranchCreate, SourceBranchCreationReceipt, SourceBranchReconciliation, NativeGitLifecycle, NativeGitNamespaceProof, NativeGitInitializedProof, NativeGitInitializedResume, NativeGitOpenLifecycle, NativeGitOwnerIdentity, SourceBranchNoLaunchReference, SourceBranchPreparedReference, SourceBasisTree, SourceBasisEntry, SourceSnapshotProjectionInput, SourceSnapshotProjectionResult, SourceSnapshotBlob } from './types.js';
 import type { CapturedTree, NativeGitFileMetadata, NativeGitProfile, ObjectFormat, LocalBareTarget, GitFile, CommandReceipt, ProjectionInput, ProjectionResult, IntegrationResult, ForwardSend, PreparedForwardSend, ForwardSendNoLaunchProof, SendReceipt, LocalRefObservation, ForwardReconciliation } from './types.js';
-const digest = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
+import { sha256, jsonSha256 } from '../shared/digest.js';
 const contains = (root: string, target: string) => target === root || target.startsWith(root + path.sep);
 const text = (bytes: Buffer) => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
 function captureReviewedBinary(profile: NativeGitProfile): NativeGitProfile {
@@ -91,7 +90,7 @@ function ownedCommandJournal(directory: string) {
             while (count < bytes.length) { const n = fsSync.readSync(fd, bytes, count, bytes.length - count, count); if (!n) break; count += n; }
             if (count !== stat.size || !same(fsSync.fstatSync(fd)) || !same(fsSync.lstatSync(file))) throw Error('Prepared source journal changed');
             const raw = bytes.subarray(0, count);
-            return { bytes: raw, sha256: digest(raw), identity: sourceStat(stat) };
+            return { bytes: raw, sha256: sha256(raw), identity: sourceStat(stat) };
         } finally { fsSync.closeSync(fd); }
     };
     const assertCurrent = () => {
@@ -113,7 +112,7 @@ function sourceDescriptor(proof: NativeGitInitializedProof, input: SourceBranchC
     const argv = sourceGitArguments(path.join(root, 'client.git'),sourcePushArguments(binary, input));
     if (d.version !== 1 || d.commandId !== commandId || d.directory !== journal.directory || d.binary !== binary || d.cwd !== root || d.sourceDiagnostics !== true ||
         JSON.stringify(d.argv) !== JSON.stringify(argv) || JSON.stringify(d.env) !== JSON.stringify(sourceCommandEnvironment(binary, input.target.environment)) ||
-        JSON.stringify(d.sourceCreation) !== JSON.stringify(sourceCreationBinding(input)) || d.inputBytes !== 0 || d.inputSha256 !== digest(EMPTY))
+        JSON.stringify(d.sourceCreation) !== JSON.stringify(sourceCreationBinding(input)) || d.inputBytes !== 0 || d.inputSha256 !== sha256(EMPTY))
         throw Error('Original prepared source descriptor correspondence differs');
     journal.assertCurrent(); return { journal, descriptor };
 }
@@ -344,7 +343,7 @@ class OwnedNativeGit {
         if (target.kind !== 'source-new-branch' || target.objectFormat !== this.objectFormat ||
             target.gitDirectory !== path.join(target.canonicalPath, '.git') || target.commonDirectory !== target.gitDirectory ||
             !/^refs\/heads\//u.test(target.destinationRef)) throw Error('Unsupported source branch target');
-        if (digest(JSON.stringify(target.identity)) !== target.policyFingerprint ||
+        if (sha256(JSON.stringify(target.identity)) !== target.policyFingerprint ||
             JSON.stringify(target.identity.map(entry => this.sourceFile(entry.path, entry.configurationAncestor === true))) !== JSON.stringify(target.identity))
             throw Error('Source Git policy identity changed');
         this.assertSourceHeads(target.commonDirectory, creating ? target.destinationRef : undefined);
@@ -470,7 +469,7 @@ class OwnedNativeGit {
         const identity = [...paths].sort().map(file => this.sourceFile(file, configurationAncestors.has(file)));
         const target: SourceBranchTarget = { kind: 'source-new-branch', targetId: input.targetId, canonicalPath, gitDirectory, commonDirectory: gitDirectory,
             objectFormat: this.objectFormat, destinationRef: input.destinationRef, observedHead, observedHeadRef, environment: selected,
-            identity, policyFingerprint: digest(JSON.stringify(identity)) };
+            identity, policyFingerprint: sha256(JSON.stringify(identity)) };
         // Bind the parsed effective policy to the captured files, rather than
         // accepting a file replacement between the first query and snapshot.
         for (const captured of configCaptures) {
@@ -620,7 +619,7 @@ class OwnedNativeGit {
                     JSON.stringify(descriptor.argv) === JSON.stringify(sourceGitArguments(this.repo,expected)) &&
                     JSON.stringify(descriptor.env) === JSON.stringify(this.sourceEnvironment(input.target.environment)) && descriptor.cwd === this.root &&
                     retained.identity?.commandId === command.commandId && retained.identity?.pid === command.launcherPid && retained.gitPid === command.gitPid &&
-                    retained.cleanup === 'confirmed' && retained.stdoutSha256 === digest(bytes) && retained.stdoutBytes === bytes.length &&
+                    retained.cleanup === 'confirmed' && retained.stdoutSha256 === sha256(bytes) && retained.stdoutBytes === bytes.length &&
                     retained.stdout === text(bytes) && retained.stdout === command.stdout && createdSourceBranch({ ...command, ...retained }, input.integrationCommit, input.target.destinationRef);
             }
         }
@@ -684,7 +683,7 @@ class OwnedNativeGit {
             }
         };
         await write('stdin.bin', input);
-        const descriptorBytes = JSON.stringify({ version: 1, parentPid: process.pid, commandId, directory, binary: this.gitBinary, argv, cwd: source?.cwd ?? this.root, env: source ? this.sourceEnvironment(source.environment) : authenticated ? { ...this.env, GIT_EXEC_PATH: this.https!.execPath } : this.env, ...(this.expectedBinary === undefined ? {} : { expectedBinary: this.expectedBinary }), ...(authenticated ? { authProfile: 'fd4-config-env-v1' } : {}), ...(source ? { sourceDiagnostics: true } : {}), ...(source?.sourceCreation ? { sourceCreation: source.sourceCreation } : {}), ...(source?.configTarget ? { sourcePolicyOutput: { targetPath: source.configTarget } } : {}), timeoutMs: this.timeout, maxStdout: maxBytes, excerptBytes: this.outputLimit, inputBytes: input.length, inputSha256: digest(input) });
+        const descriptorBytes = JSON.stringify({ version: 1, parentPid: process.pid, commandId, directory, binary: this.gitBinary, argv, cwd: source?.cwd ?? this.root, env: source ? this.sourceEnvironment(source.environment) : authenticated ? { ...this.env, GIT_EXEC_PATH: this.https!.execPath } : this.env, ...(this.expectedBinary === undefined ? {} : { expectedBinary: this.expectedBinary }), ...(authenticated ? { authProfile: 'fd4-config-env-v1' } : {}), ...(source ? { sourceDiagnostics: true } : {}), ...(source?.sourceCreation ? { sourceCreation: source.sourceCreation } : {}), ...(source?.configTarget ? { sourcePolicyOutput: { targetPath: source.configTarget } } : {}), timeoutMs: this.timeout, maxStdout: maxBytes, excerptBytes: this.outputLimit, inputBytes: input.length, inputSha256: sha256(input) });
         const descriptorIdentity = await write('descriptor.json', descriptorBytes);
         const admissionDirectory = await fs.open(directory, 'r');
         try {
@@ -704,8 +703,8 @@ class OwnedNativeGit {
             throw new Error('Owned Git client closed before launcher');
         }
         const command: PreparedCommand = { directory, descriptor, argv, signal, commandId, maxBytes, ...(projection ? { projection } : {}), ...(authenticated ? { auth: Buffer.from(this.https!.token) } : {}),
-            ...(directoryIdentity && descriptorIdentity ? { sourceDescriptor: { sha256: digest(descriptorBytes), identity: descriptorIdentity, directoryIdentity } } : {}),
-            ...(directoryIdentity && this.expectedBinary !== undefined ? { reviewedDescriptor: { sha256: digest(descriptorBytes), directoryIdentity } } : {}) };
+            ...(directoryIdentity && descriptorIdentity ? { sourceDescriptor: { sha256: sha256(descriptorBytes), identity: descriptorIdentity, directoryIdentity } } : {}),
+            ...(directoryIdentity && this.expectedBinary !== undefined ? { reviewedDescriptor: { sha256: sha256(descriptorBytes), directoryIdentity } } : {}) };
         this.unlaunched.add(command);
         if (this.lifecycle || this.initializedResume || this.expectedBinary !== undefined) {
             try { this.assertAdmission(); if (projection) assertSourceCommandProof(projection); signal.throwIfAborted(); }
@@ -777,10 +776,10 @@ class OwnedNativeGit {
                 command.signal.removeEventListener('abort', abort);
                 try {
                     const rawBytes = await this.boundedFile(path.join(command.directory, 'result.json'), this.outputLimit * 2 + 65536);
-                    const raw = JSON.parse(text(rawBytes)), resultSha256 = digest(rawBytes);
+                    const raw = JSON.parse(text(rawBytes)), resultSha256 = sha256(rawBytes);
                     const bytes = await this.boundedFile(path.join(command.directory, 'stdout.bin'), command.maxBytes);
                     const identity = raw.identity;
-                    if (identity.commandId !== command.commandId || identity.pid !== child.pid || raw.cleanup !== 'confirmed' && raw.cleanup !== 'unknown' || raw.stdoutBytes < bytes.length || raw.stdoutSha256 !== digest(bytes) && !raw.truncated)
+                    if (identity.commandId !== command.commandId || identity.pid !== child.pid || raw.cleanup !== 'confirmed' && raw.cleanup !== 'unknown' || raw.stdoutBytes < bytes.length || raw.stdoutSha256 !== sha256(bytes) && !raw.truncated)
                         throw new Error('Supervisor result identity/output mismatch');
                     const ack = await fs.open(path.join(command.directory, 'parent-closed.json'), 'wx', 0o600);
                     try {
@@ -793,7 +792,7 @@ class OwnedNativeGit {
                     resolve({ bytes, resultSha256, ...(launcherClosed ? { launcherClosed: true as const } : {}), receipt: { ...(raw.sanitizedPolicyDiagnostics === true ? { sanitizedPolicyDiagnostics: true as const } : {}), ...(raw.sanitizedAuthDiagnostics === true ? { sanitizedAuthDiagnostics: true as const } : {}), argv: command.argv, exitCode: raw.exitCode, stdout: raw.stdout, stderr: raw.stderr, truncated: raw.truncated, timedOut: raw.timedOut, aborted: raw.aborted, settled: raw.settled && raw.cleanup === 'confirmed', stdoutBytes: raw.stdoutBytes, stdoutSha256: raw.stdoutSha256, stdoutExcerpted: raw.stdoutExcerpted, commandId: command.commandId, journalPath: command.directory, launcherPid: child.pid ?? null, gitPid: raw.gitPid, gitStarted: raw.gitStarted, cleanup: raw.cleanup } });
                 }
                 catch (error) {
-                    resolve({ bytes: EMPTY, receipt: { argv: command.argv, exitCode: null, stdout: '', stderr: errors + ' Supervisor outcome unavailable: ' + String(error), truncated: false, timedOut: false, aborted: command.signal.aborted, settled: false, stdoutBytes: 0, stdoutSha256: digest(EMPTY), stdoutExcerpted: false, commandId: command.commandId, journalPath: command.directory, launcherPid: child.pid ?? null, gitPid: null, gitStarted: false, cleanup: 'unknown' } });
+                    resolve({ bytes: EMPTY, receipt: { argv: command.argv, exitCode: null, stdout: '', stderr: errors + ' Supervisor outcome unavailable: ' + String(error), truncated: false, timedOut: false, aborted: command.signal.aborted, settled: false, stdoutBytes: 0, stdoutSha256: sha256(EMPTY), stdoutExcerpted: false, commandId: command.commandId, journalPath: command.directory, launcherPid: child.pid ?? null, gitPid: null, gitStarted: false, cleanup: 'unknown' } });
                 }
             };
             child.stderr!.on('data', (bytes: Buffer) => {
@@ -897,7 +896,7 @@ class OwnedNativeGit {
     }
     private async clientIdentity(): Promise<NativeGitOwnerIdentity> {
         const root = await fs.lstat(this.root), repo = await fs.lstat(this.repo), binary = await fs.stat(this.gitBinary);
-        return { version: 1, root: this.root, rootDevice: String(root.dev), rootInode: String(root.ino), repoDevice: String(repo.dev), repoInode: String(repo.ino), gitBinary: this.gitBinary, binaryDevice: String(binary.dev), binaryInode: String(binary.ino), objectFormat: this.objectFormat, metadataDate: this.env.GIT_AUTHOR_DATE!, configHash: digest(await this.boundedFile(path.join(this.repo, 'config'), 256 * 1024)), attributesHash: digest(await this.boundedFile(path.join(this.repo, 'info', 'attributes'), 1024)) };
+        return { version: 1, root: this.root, rootDevice: String(root.dev), rootInode: String(root.ino), repoDevice: String(repo.dev), repoInode: String(repo.ino), gitBinary: this.gitBinary, binaryDevice: String(binary.dev), binaryInode: String(binary.ino), objectFormat: this.objectFormat, metadataDate: this.env.GIT_AUTHOR_DATE!, configHash: sha256(await this.boundedFile(path.join(this.repo, 'config'), 256 * 1024)), attributesHash: sha256(await this.boundedFile(path.join(this.repo, 'info', 'attributes'), 1024)) };
     }
     private async validateOwnedClient(signal?: AbortSignal) {
         const names = (await fs.readdir(this.root)).sort();
@@ -970,7 +969,7 @@ class OwnedNativeGit {
         const stat = await fs.lstat(input.root);
         if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== process.getuid?.() || (stat.mode & 0o022))
             throw new Error('Capture root is not owned immutable storage');
-        if (digest(JSON.stringify(effective(input.manifest))) !== input.digest)
+        if (sha256(JSON.stringify(effective(input.manifest))) !== input.digest)
             throw new Error('Capture digest disagrees with effective manifest');
         const links = input.manifest.dependencyLinks ?? [];
         validateDependencyLinks(links, input.manifest.files, input.manifest.directories);
@@ -1016,7 +1015,7 @@ class OwnedNativeGit {
             const bytes = await this.boundedFile(path.join(input.root, entry.path), this.maxBytes - total);
             total += bytes.length;
             const actualStat = await fs.lstat(path.join(input.root, entry.path));
-            if (bytes.length !== entry.size || digest(bytes) !== entry.sha256 || !!(actualStat.mode & 0o111) !== !!(entry.effectiveMode & 0o111))
+            if (bytes.length !== entry.size || sha256(bytes) !== entry.sha256 || !!(actualStat.mode & 0o111) !== !!(entry.effectiveMode & 0o111))
                 throw new Error('Captured bytes/mode changed');
             if (selected.has(entry.path)) {
                 relativeFile(entry.path);
@@ -1126,7 +1125,7 @@ class OwnedNativeGit {
             if (bytes.length !== Number(sizeText) || bytes.includes(0))
                 throw new Error('Unsupported binary/incorrect Git blob size');
             text(bytes);
-            files.set(filename, { path: filename, mode: fields[0]! as '100644' | '100755', blob, sha256: digest(bytes), size: bytes.length, bytes });
+            files.set(filename, { path: filename, mode: fields[0]! as '100644' | '100755', blob, sha256: sha256(bytes), size: bytes.length, bytes });
         }
         if (listing.length && listing.at(-1) !== 0)
             throw new Error('Incomplete NUL tree listing');
@@ -1191,7 +1190,7 @@ class OwnedNativeGit {
                 changed.add(name);
             }
         }
-        if (sourceHash(input.base.manifest.dependencyLinks ?? []) !== sourceHash(input.candidate.manifest.dependencyLinks ?? []))
+        if (jsonSha256(input.base.manifest.dependencyLinks ?? []) !== jsonSha256(input.candidate.manifest.dependencyLinks ?? []))
             return { kind: 'unsupported-scope', reason: 'Changed dependency-link context unsupported in first source profile', sourceVersions, commands };
         const beforeDirs = new Set(input.base.manifest.directories.map(d => d.path)), afterDirs = new Set(input.candidate.manifest.directories.map(d => d.path));
         const changedParents = sourcePathAncestors(changed);
@@ -1335,7 +1334,7 @@ class OwnedNativeGit {
                 product: productPaths.map(name => ({ path: name, tracked: k.has(name), implementationDelta: changed.has(name) })),
                 basisEntries, projectedEntries, blobs, effectiveDifferences,
                 relation: { ...relation, modeProfile: 'retain-c-exec-mask-when-git-bit-agrees/v1', candidateDigest: input.candidate.digest,
-                    productDigest: sourceHash(productPaths), contextDigest: sourceHash({ files: input.candidate.manifest.files.filter(f => !product.has(f.path)), directories: input.candidate.manifest.directories, links: input.candidate.manifest.dependencyLinks ?? [] }) },
+                    productDigest: jsonSha256(productPaths), contextDigest: jsonSha256({ files: input.candidate.manifest.files.filter(f => !product.has(f.path)), directories: input.candidate.manifest.directories, links: input.candidate.manifest.dependencyLinks ?? [] }) },
                 metrics: { spoolPeakBytes, elapsedMs: performance.now() - started, sampledPeakRssBytes }, commands
             } };
             if (Buffer.byteLength(JSON.stringify(result)) > this.maxBytes) throw Error('Source projection receipt exceeds existing finite metadata bound');
@@ -1417,7 +1416,7 @@ class OwnedNativeGit {
                 throw new Error('Duplicate publication/authorized path');
             for (const filename of [...inventory, ...allowed])
                 relativeFile(filename);
-            if (digest(JSON.stringify(input.base.manifest.dependencyLinks ?? [])) !== digest(JSON.stringify(input.candidate.manifest.dependencyLinks ?? [])))
+            if (sha256(JSON.stringify(input.base.manifest.dependencyLinks ?? [])) !== sha256(JSON.stringify(input.candidate.manifest.dependencyLinks ?? [])))
                 throw Error('Dependency link publication delta unsupported');
             const before = new Map(input.base.manifest.files.map(f => [f.path, f])), after = new Map(input.candidate.manifest.files.map(f => [f.path, f]));
             for (const filename of new Set([...before.keys(), ...after.keys()])) {
@@ -1574,7 +1573,7 @@ class OwnedNativeGit {
                 hooks += `${name}:${st.mode}:${st.size}:${st.ino}\n`;
             }
         }
-        return { configHash: digest(fsSync.readFileSync(configPath)), hooksHash: digest(hooks) };
+        return { configHash: sha256(fsSync.readFileSync(configPath)), hooksHash: sha256(hooks) };
     }
     async registerLocalTarget(input: {
         targetId: string;
@@ -1705,7 +1704,7 @@ class OwnedNativeGit {
                 Object.keys(raw.identity).sort().join() !== 'commandId,descriptorSha256,pid,startIdentity,uid' ||
                 raw.gitPid !== null || raw.gitStarted !== false ||
                 raw.cleanup !== 'confirmed' || raw.settled !== true || raw.exitCode !== null || raw.stdoutBytes !== 0 ||
-                raw.stdoutSha256 !== digest(EMPTY) || raw.stdout !== '' || raw.stdoutExcerpted !== false ||
+                raw.stdoutSha256 !== sha256(EMPTY) || raw.stdout !== '' || raw.stdoutExcerpted !== false ||
                 raw.truncated !== false || raw.timedOut !== false || raw.aborted !== true ||
                 !sameIdentity(closed) || Object.keys(closed).sort().join() !== 'cleanup,commandId,descriptorSha256,gitPid,gitStarted,pid,startIdentity,uid' ||
                 closed.gitPid !== null || closed.gitStarted !== false || closed.cleanup !== 'confirmed' ||
@@ -2092,7 +2091,7 @@ export async function reconcileOwnedGitProcesses(root: string, waitMs = 2500, ex
             if (count !== stat.size)
                 throw new Error('Journal changed');
             const captured = bytes.subarray(0, count);
-            return { value: JSON.parse(text(captured)), sha256: digest(captured) };
+            return { value: JSON.parse(text(captured)), sha256: sha256(captured) };
         }
         finally {
             fsSync.closeSync(fd);

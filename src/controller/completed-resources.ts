@@ -51,7 +51,7 @@ export const runResourceColumns = (alias: string) => `${alias}.id,${alias}.work,
     CASE WHEN json_valid(${alias}.data) THEN json_extract(${alias}.data,'$.admission') ELSE NULL END AS admission,
     CASE WHEN json_valid(${alias}.data) THEN ${unallocatedProducerSql(alias + '.data')} ELSE 0 END AS noProducer,
     (${settledMergeHttpRunSql(alias)}) AS mergeHttpSettled`;
-export interface RunResourceRecord {
+interface RunResourceRecord {
     id: string; work: string; epoch: number; phase: string; reservation: string;
     valid: number; cleanup: unknown; kind: unknown; admission: unknown; noProducer: number; mergeHttpSettled: number | null;
 }

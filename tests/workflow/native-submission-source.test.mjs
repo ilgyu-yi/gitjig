@@ -3,11 +3,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash,randomUUID} from 'node:crypto';
 import {SessionManager,parseSessionEntries} from '@earendil-works/pi-coding-agent';
-import {NativeRoleCollector,nativeRoleEntries,nativeRoleIntentReceipt,nativeRoleMaterial} from '../../dist/workflow/native-role-output.js';
+import {NativeRoleCollector,nativeRoleIntentReceipt,nativeRoleMaterial} from '../../dist/workflow/native-role-output.js';
 import {nativeEvidencePolicy} from '../../dist/workflow/native-evidence-budget.js';
 import {nativeSubmissionToolName,nativeSubmissionReceipt} from '../../dist/workflow/native-submission-source.js';
 import {readSelectedRoleOutput} from '../../dist/controller/history.js';
 import {assertNativeResponseInput} from '../../dist/pi/structured-output.js';
+import {nativeRoleEntries} from '../../dist/workflow/native-role-records.js';
 const sha=text=>createHash('sha256').update(text).digest('hex');
 const raw=JSON.stringify({version:1,summary:'Literal submitted role payload',findings:[],assessedScope:[]});
 function fixture({policy,hookMiB=0,counterMiB=0,select=true,secondSuccess=false,duplicateRejected=false,assistantEarly=false,assistantBeforeStart=false,receiptEarly=null,rejectedReceiptEarly=null,selectedRaw=raw,splitAssistant=false,duplicateOwner=false,siblingFault=null,input='One original captured input',rolePromptMaximumBytes}={}){

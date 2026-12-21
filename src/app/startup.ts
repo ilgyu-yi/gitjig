@@ -19,6 +19,7 @@ import type { UiLocale } from '../ui/i18n.js';
 import type { UiChoice } from '../ui/choices.js';
 import { quoteText } from '../ui/inspection-text.js';
 import { directory, readConfigurationBytes, writeObject } from './storage.js';
+import { isRecord } from '../shared/values.js';
 export interface StartupConfiguration {
     version: 1;
     runtime?: RuntimeProfile;
@@ -74,7 +75,6 @@ function activationFor(saved: StartupConfiguration | undefined, prepared: Prepar
         bridge: sameSelection(saved.bridge, prepared.configuration.bridge) ? 'current' : 'relaunch',
     };
 }
-const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const runtimeFields = ['dockerBinary', 'dockerContext', 'dockerConfigDirectory', 'image', 'uid', 'gid', 'memoryMiB', 'cpus', 'pidsLimit', 'scratchMiB', 'maxOutputBytes', 'defaultTimeoutMs'];
 type AuthorityPathLabel = 'runtime.dockerBinary' | 'runtime.dockerConfigDirectory' | 'bridge.profile.cwd' | 'bridge.profile.agentDir' |
     'bridge.profile.executable.file' | 'bridge.nativeAccountDirectory' | 'bridge.nativeAccountHome (.claude.json)' |
@@ -104,12 +104,12 @@ async function privateDirectory(file: string) {
 /** Supported stored fields, not evidence that their external prerequisites are available. */
 function startupFields(value: unknown): StartupConfiguration {
     value = structuredClone(value);
-    if (!object(value) || value.version !== 1 || Object.keys(value).some(key => !['version', 'runtime', 'bridge'].includes(key)))
+    if (!isRecord(value) || value.version !== 1 || Object.keys(value).some(key => !['version', 'runtime', 'bridge'].includes(key)))
         throw Error('Startup setup requires version1 and only optional runtime/bridge');
     const result: StartupConfiguration = { version: 1 };
     if (value.runtime !== undefined) {
         const runtime = value.runtime;
-        if (!object(runtime) || Object.keys(runtime).some(key => !runtimeFields.includes(key)) || typeof runtime.dockerBinary !== 'string' || typeof runtime.dockerContext !== 'string' || typeof runtime.image !== 'string' ||
+        if (!isRecord(runtime) || Object.keys(runtime).some(key => !runtimeFields.includes(key)) || typeof runtime.dockerBinary !== 'string' || typeof runtime.dockerContext !== 'string' || typeof runtime.image !== 'string' ||
             runtime.dockerConfigDirectory !== undefined && typeof runtime.dockerConfigDirectory !== 'string' ||
             runtimeFields.slice(4).some(key => runtime[key] !== undefined && typeof runtime[key] !== 'number'))
             throw Error('Invalid finite execution startup setup');
@@ -117,7 +117,7 @@ function startupFields(value: unknown): StartupConfiguration {
     }
     if (value.bridge !== undefined) {
         const bridge = value.bridge;
-        if (!object(bridge) || Object.keys(bridge).some(key => !['profile', 'nativeAccountDirectory', 'nativeAccountHome'].includes(key)) || typeof bridge.nativeAccountDirectory !== 'string' ||
+        if (!isRecord(bridge) || Object.keys(bridge).some(key => !['profile', 'nativeAccountDirectory', 'nativeAccountHome'].includes(key)) || typeof bridge.nativeAccountDirectory !== 'string' ||
             bridge.nativeAccountHome !== undefined && typeof bridge.nativeAccountHome !== 'string')
             throw Error('Bridge startup requires profile and explicit nativeAccountDirectory');
         result.bridge = Object.freeze({ profile: parseNativeClaudeProfileShape(bridge.profile), nativeAccountDirectory: bridge.nativeAccountDirectory,
@@ -173,7 +173,7 @@ function snapshot(home: string): { bytes: Buffer | undefined; value?: Record<str
         return { bytes };
     try {
         const value = parseUniqueJson(bytes.toString('utf8'));
-        if (object(value))
+        if (isRecord(value))
             return { bytes, value };
     }
     catch { /* Invalid saved content remains available for exact repair. */ }
@@ -196,7 +196,7 @@ export async function prepareApplicationStartup(home: string, projectRoots: read
     if (saved.invalid)
         throw Error('Saved startup setup requires repair; use setup inspect/save/clear');
     const value = saved.value ?? { version: 1 };
-    if (!object(value))
+    if (!isRecord(value))
         throw Error('Saved startup setup requires repair; use setup inspect/save/clear');
     const selected: Record<string, unknown> = { ...value, ...(options.runtime ? { runtime: options.runtime } : {}) };
     if (options.bridge === false)
@@ -211,11 +211,11 @@ export async function savedRuntimeRouteVanished(home: string): Promise<boolean> 
     let runtime: unknown;
     try {
         const saved = snapshot(home);
-        if (saved.invalid || !object(saved.value)) return false;
+        if (saved.invalid || !isRecord(saved.value)) return false;
         startupFields(saved.value); // Only a well-formed saved setup qualifies; any other defect keeps its refusal.
         runtime = saved.value.runtime;
     } catch { return false; }
-    if (!object(runtime)) return false;
+    if (!isRecord(runtime)) return false;
     for (const file of [runtime.dockerBinary, runtime.dockerConfigDirectory]) {
         if (typeof file !== 'string' || !isAbsolute(file)) continue;
         // Follow links like the runtime editor does: a link whose target was removed by an upgrade has vanished too.
@@ -229,7 +229,7 @@ export async function savedRuntimeRouteVanished(home: string): Promise<boolean> 
 export async function savedRuntimeRouteOnlyDefect(home: string, projectRoots: readonly string[]): Promise<boolean> {
     if (!await savedRuntimeRouteVanished(home)) return false;
     const saved = snapshot(home);
-    if (saved.invalid || !object(saved.value)) return false;
+    if (saved.invalid || !isRecord(saved.value)) return false;
     const rest = Object.fromEntries(Object.entries(saved.value).filter(([key]) => key !== 'runtime'));
     return validateStartupConfiguration(rest, projectRoots, home).then(() => true, () => false);
 }
@@ -553,7 +553,7 @@ export class ApplicationStartup {
     async prepareBridgeConnection(operator: Readonly<ClaudeOperatorEnvironment>) {
         const prepared = await this.serial(async () => {
             const edit = this.captureEdit();
-            if (edit.invalid || edit.value !== undefined && !object(edit.value))
+            if (edit.invalid || edit.value !== undefined && !isRecord(edit.value))
                 throw Error('Saved setup requires explicit JSON repair with /setup save or /setup clear');
             const raw = edit.value ?? { version: 1 };
             const { bridge: savedBridge, ...remaining } = raw as Record<string, unknown>;

@@ -6,16 +6,16 @@ import {isDeepStrictEqual} from 'node:util';
 import {createDeflateRaw,deflateRawSync,inflateRawSync,crc32,constants as z} from 'node:zlib';
 import {embeddedEvidencePolicy as limits,nativeEvidencePolicyId} from './native-evidence-budget.js';
 import {nativeRoleEntries as kinds,type NativeRecord} from './native-role-records.js';
-const sha=(value:Buffer|string)=>createHash('sha256').update(value).digest('hex');
+import { sha256 } from '../shared/digest.js';
 const serialized=(value:unknown)=>JSON.stringify(value);
 const object=(value:any)=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 function fail(reason:string):never{throw Error('NATIVE_CAPTURE_UNAVAILABLE: '+reason);}
-export interface TransportRecord {sequence:number;anchor:string;message:Record<string,any>}
+interface TransportRecord {sequence:number;anchor:string;message:Record<string,any>}
 export interface NativeCapture {
     version:2;intentEntryId:string;sessionId:string;requestDigest:string;sealed:boolean;stopped:boolean;
     packets:number;logicalBytes:number;messageDigest:string;encodedBytes:number;encodedSha256:string;body:string;
 }
-export const transportPacketId=(intent:string,sequence:number)=>`transport_${intent}_${sequence}`;
+const transportPacketId=(intent:string,sequence:number)=>`transport_${intent}_${sequence}`;
 
 /** Synchronous bounded view for original submission/material consumers. No I/O. */
 export function projectNativePackets(physical:NativeRecord[],intent:string,records:readonly TransportRecord[]):NativeRecord[]{
@@ -53,12 +53,12 @@ export function decodeNativeTuples(bytes:Buffer):TransportRecord[]{
 function decodeCapture(entry:NativeRecord,intent:NativeRecord):TransportRecord[]{
     const c=entry.data as NativeCapture;
     if(!object(c)||Object.keys(c).sort().join(',')!=='body,encodedBytes,encodedSha256,intentEntryId,logicalBytes,messageDigest,packets,requestDigest,sealed,sessionId,stopped,version'||c.version!==2||c.intentEntryId!==intent.id||c.sessionId!==intent.data.sessionId||
-        c.requestDigest!==sha(serialized(intent.data.request))||typeof c.sealed!=='boolean'||typeof c.stopped!=='boolean'||
+        c.requestDigest!==sha256(serialized(intent.data.request))||typeof c.sealed!=='boolean'||typeof c.stopped!=='boolean'||
         !Number.isSafeInteger(c.packets)||c.packets<0||c.packets>limits.packets+1||!Number.isSafeInteger(c.logicalBytes)||c.logicalBytes<0||c.logicalBytes>limits.logicalBytes+limits.reserveBytes||
         !Number.isSafeInteger(c.encodedBytes)||c.encodedBytes<1||c.encodedBytes>limits.encodedBytes+limits.reserveBytes||typeof c.body!=='string'||
         c.body.length>Math.ceil((limits.encodedBytes+limits.reserveBytes)/3)*4)fail('capsule descriptor bounds/binding');
     const encoded=Buffer.from(c.body,'base64');
-    if(encoded.toString('base64')!==c.body||encoded.length!==c.encodedBytes||sha(encoded)!==c.encodedSha256)fail('capsule encoded correspondence');
+    if(encoded.toString('base64')!==c.body||encoded.length!==c.encodedBytes||sha256(encoded)!==c.encodedSha256)fail('capsule encoded correspondence');
     // Node's public info result is missing from the pinned declaration overload.
     const decoded=inflateRawSync(encoded,{info:true,maxOutputLength:limits.logicalBytes+limits.reserveBytes}) as unknown as {buffer:Buffer;engine:{bytesWritten:number}};
     if(decoded.engine.bytesWritten!==encoded.length||decoded.buffer.length!==c.logicalBytes)fail('capsule logical correspondence');
@@ -189,7 +189,7 @@ export class NativeTransportWriter {
     }
     async finish(intentEntryId:string,sessionId:string,request:unknown):Promise<NativeCapture>{
         if(this.closed)fail('staging already joined');this.closed=true;
-        if(intentEntryId!==this.allocation.intentEntryId||sessionId!==this.allocation.sessionId||sha(serialized(request))!==this.allocation.requestDigest){
+        if(intentEntryId!==this.allocation.intentEntryId||sessionId!==this.allocation.sessionId||sha256(serialized(request))!==this.allocation.requestDigest){
             this.stream.destroy();if(!this.stream.closed)await new Promise<void>(resolve=>this.stream.once('close',resolve));await this.handle.close();fail('staging original owner/request changed before finish');
         }
         let sealed=false;
@@ -211,7 +211,7 @@ export class NativeTransportWriter {
             }
         }finally{await this.handle.close();}
         if(encoded.length>limits.encodedBytes+limits.reserveBytes)fail('retained capsule exceeds declared reserve; original staging retained');
-        return{version:2,intentEntryId,sessionId,requestDigest:sha(serialized(request)),sealed,stopped:this.stopped,
-            packets:this.records.length,logicalBytes:this.logical,messageDigest:this.digest.digest('hex'),encodedBytes:encoded.length,encodedSha256:sha(encoded),body:encoded.toString('base64')};
+        return{version:2,intentEntryId,sessionId,requestDigest:sha256(serialized(request)),sealed,stopped:this.stopped,
+            packets:this.records.length,logicalBytes:this.logical,messageDigest:this.digest.digest('hex'),encodedBytes:encoded.length,encodedSha256:sha256(encoded),body:encoded.toString('base64')};
     }
 }

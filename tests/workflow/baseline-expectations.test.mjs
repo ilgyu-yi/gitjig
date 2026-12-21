@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import Ajv2020 from 'ajv/dist/2020.js';
 import {parseRoleOutput} from '../../dist/workflow/protocol.js';
 import {roleOutputSchema} from '../../dist/workflow/role-output-shape.js';
-import {baselineAssertionsMatch,coverageIssue} from '../../dist/controller/check-cases.js';
+import {baselineAssertionsMatch} from '../../dist/controller/check-cases.js';
 import {common,mixedPlan,initialVerificationProfile} from './mixed-verification-fixture.mjs';
+import {coverageIssue} from '../../dist/workflow/verification-strategy.js';
 const profile={...initialVerificationProfile,version:3,allowedKinds:[...initialVerificationProfile.allowedKinds,'all-of']};
 const parse=(plan,version=3)=>parseRoleOutput(JSON.stringify({...common,plan}),'planner',[],{strategyGrammarVersion:version});
 function expectedBase(){const plan=mixedPlan();plan.verification.checks[1].baselineExpectedFailures=['concrete-subject-defect'];return plan;}

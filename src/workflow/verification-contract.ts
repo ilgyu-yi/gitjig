@@ -1,8 +1,7 @@
-import { createHash } from 'node:crypto';
 import type { CheckSpec } from './types.js';
 import { protocolShapes } from './role-output-shape.js';
+import { jsonSha256 } from '../shared/digest.js';
 
-const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export function consumerControlExpectsPass(value: unknown): boolean {
     const control = value as CheckSpec['consumerControl'];
     return Array.isArray(control?.observations) && control.observations.length === 0 &&
@@ -21,7 +20,7 @@ export function buildCaseDescriptor(check: CheckSpec, target: {
 }, boundVersions: unknown, runId: string) {
     check = structuredClone(check);
     boundVersions = structuredClone(boundVersions);
-    const checkBinding = digest(check);
+    const checkBinding = jsonSha256(check);
     const located = new Map<string, typeof target.data.manifest.files[number]>();
     const files = (paths: string[]) => paths.map(path => {
         const file = located.get(path) ?? target.data.manifest.files.find(file => file.path === path);
@@ -31,15 +30,15 @@ export function buildCaseDescriptor(check: CheckSpec, target: {
     });
     return { version: 1, runId, candidateDigest: target.hash, boundVersions, checkBinding, cases: (check.cases ?? []).map(declaration => {
         const operands = { declaration, consumerFiles: files(declaration.consumerPaths), fixtureFiles: files(declaration.input.fixturePaths) };
-        return { ...operands, id: declaration.id, inputDigest: digest({ version: 1, runId, candidateDigest: target.hash, boundVersions, checkBinding, operands }) };
+        return { ...operands, id: declaration.id, inputDigest: jsonSha256({ version: 1, runId, candidateDigest: target.hash, boundVersions, checkBinding, operands }) };
     }) };
 }
 export function buildAssertionRoster(check: CheckSpec, descriptor: ReturnType<typeof buildCaseDescriptor>) {
     const { runId, candidateDigest, boundVersions, checkBinding } = descriptor;
-    if (digest(check) !== checkBinding)
+    if (jsonSha256(check) !== checkBinding)
         throw Error('Assertion roster does not match the check binding');
     return { version: 1, runId, candidateDigest, boundVersions: structuredClone(boundVersions), checkBinding,
-        caseDescriptorHash: digest(descriptor), assertionIds: [...check.assertions] };
+        caseDescriptorHash: jsonSha256(descriptor), assertionIds: [...check.assertions] };
 }
 export const verificationCommandContract = Object.freeze({
     descriptorPath: '/input/verification-cases.json',

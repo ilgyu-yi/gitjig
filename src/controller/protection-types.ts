@@ -1,9 +1,3 @@
-export interface ProjectProtectionPolicy {
-    version: 1;
-    revision: number;
-    protectedPaths: string[];
-    sourceEventId: string;
-}
 export interface ProjectProtectionBinding {
     version: 1;
     configured: boolean;

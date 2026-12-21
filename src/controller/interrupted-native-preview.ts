@@ -1,6 +1,5 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { nativeHistoryIdentity, readNativeHistoryWitness } from './history.js';
 import { inspectCapturedInputSource, retainedPreparedInput } from './input-context.js';
@@ -9,6 +8,7 @@ import type { Store } from './store.js';
 import type { RuntimeProfile } from './types.js';
 import { validateManifest } from './capture.js';
 import { lifecycleReasons } from './completed-resources.js';
+import { jsonSha256 } from '../shared/digest.js';
 
 function firstRetainedInput(store: Store, id: string) {
     const conversation = store.one('SELECT * FROM conversations WHERE id=?', id);
@@ -58,7 +58,7 @@ function firstRetainedInput(store: Store, id: string) {
 }
 
 /** Evidence of the original first input. This does not grant admission or publish history. */
-export async function readInterruptedNativeInput(store: Store, stateRoot: string, id: string, assertOpen: () => void) {
+async function readInterruptedNativeInput(store: Store, stateRoot: string, id: string, assertOpen: () => void) {
     try {
         const original = firstRetainedInput(store, id);
         if (!original) return;
@@ -81,7 +81,7 @@ export async function readInterruptedNativeInput(store: Store, stateRoot: string
                 throw Error('Original interrupted input changed during review');
         };
         assertCurrent();
-        const fingerprint = createHash('sha256').update(JSON.stringify([original.fingerprint, snapshot.historyIdentity, snapshot.checkpoint])).digest('hex');
+        const fingerprint = jsonSha256([original.fingerprint, snapshot.historyIdentity, snapshot.checkpoint]);
         return { ...original, ...snapshot, fingerprint, expected, file, assertCurrent };
     } catch { return undefined; }
 }
@@ -107,11 +107,11 @@ export async function inspectInterruptedInputRetry(store: Store, stateRoot: stri
         workData.kind !== 'ordinary-conversation' || workData.conversation !== id || workData.assignmentId ||
         (work.project && (!reviewed.project || data.attainedCapture !== true || !data.runtimeProfile))) return;
     const captureDigest = work.project ? validateManifest(data.manifest).digest : null;
-    const witness = createHash('sha256').update(JSON.stringify([original.fingerprint, reviewed.project])).digest('hex');
+    const witness = jsonSha256([original.fingerprint, reviewed.project]);
     const identity = { inputId: input.id as string, workId: work.id as string, witness };
     if (budget.consumed === budget.lim)
         return { ...identity, state: 'exhausted' as const };
-    const fingerprint = createHash('sha256').update(JSON.stringify([original.fingerprint, reviewed])).digest('hex');
+    const fingerprint = jsonSha256([original.fingerprint, reviewed]);
     const assertCurrent = () => {
         original.assertCurrent();
         if (JSON.stringify(context()) !== JSON.stringify(reviewed)) throw Error('Original work or remaining allowance changed during review');

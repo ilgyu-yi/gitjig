@@ -1,9 +1,10 @@
-import { createHash } from 'node:crypto';
 import { parseUniqueJson } from './json.js';
 import { assertLiteralMetadataIdentities } from './metadata-identities.js';
 import { restoreFindingBodies } from './finding-body-presentation.js';
 import { adjudicationDecisionReferences, captureDecisionReferences } from './role-input.js';
 import type { DecisionReferences, Role } from './types.js';
+import { jsonSha256 } from '../shared/digest.js';
+import { isRecord } from '../shared/values.js';
 
 /** Prospective wire recipe only. Callers must still bind the original request,
  * source tuple and schema, then run the complete canonical protocol validators.
@@ -15,12 +16,10 @@ export interface SubjectActionProfile {
     readonly referencesSha256: string;
 }
 type ObjectValue = Record<string, unknown>;
-const object = (value: unknown): value is ObjectValue => !!value && typeof value === 'object' && !Array.isArray(value);
 const clone = <T>(value: T): T => structuredClone(value);
-const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const invalid = (reason: string): never => { throw Error('Subject action recipe unavailable: ' + reason); };
 const impossible = () => ({ type: 'object', not: { type: 'object' } });
-const isImpossible = (value: unknown) => object(value) && value.type === 'object' && object(value.not) && value.not.type === 'object' && Object.keys(value).length === 2 && Object.keys(value.not).length === 1;
+const isImpossible = (value: unknown) => isRecord(value) && value.type === 'object' && isRecord(value.not) && value.not.type === 'object' && Object.keys(value).length === 2 && Object.keys(value.not).length === 1;
 
 function references(input: DecisionReferences) {
     const refs = captureDecisionReferences(input);
@@ -28,18 +27,18 @@ function references(input: DecisionReferences) {
     return refs;
 }
 export function createSubjectActionProfile(stage: SubjectActionProfile['stage'], input: DecisionReferences, version: SubjectActionProfile['version'] = 1): SubjectActionProfile {
-    return captureSubjectActionProfile({ version, role: 'adjudicator', stage, referencesSha256: digest(references(input)) }, input);
+    return captureSubjectActionProfile({ version, role: 'adjudicator', stage, referencesSha256: jsonSha256(references(input)) }, input);
 }
 export function captureSubjectActionProfile(input: unknown, domain: DecisionReferences): SubjectActionProfile {
-    if (!object(input) || Object.keys(input).sort().join(',') !== 'referencesSha256,role,stage,version' || ![1, 2].includes(input.version as number) || input.role !== 'adjudicator' ||
-        !(input.stage === 'planning-adjudication' || input.stage === 'review-adjudication') || typeof input.referencesSha256 !== 'string' || input.referencesSha256 !== digest(references(domain)))
+    if (!isRecord(input) || Object.keys(input).sort().join(',') !== 'referencesSha256,role,stage,version' || ![1, 2].includes(input.version as number) || input.role !== 'adjudicator' ||
+        !(input.stage === 'planning-adjudication' || input.stage === 'review-adjudication') || typeof input.referencesSha256 !== 'string' || input.referencesSha256 !== jsonSha256(references(domain)))
         return invalid('profile or original reference domain changed');
     return Object.freeze({ version: input.version as 1 | 2, role: 'adjudicator', stage: input.stage, referencesSha256: input.referencesSha256 });
 }
 /** Original raw output commits to its exact map, even for synchronous consumers
  * which do not reopen the complete Native input at every canonical decode. */
 export function subjectActionResponseHash(profile: SubjectActionProfile, input: DecisionReferences): string {
-    return digest(captureSubjectActionProfile(profile, input));
+    return jsonSha256(captureSubjectActionProfile(profile, input));
 }
 function domain(profile: SubjectActionProfile, input: DecisionReferences) {
     const refs = references(input);
@@ -70,23 +69,23 @@ export function subjectActionInputVersion(role: Role, context: ObjectValue): 1 |
     if (!Object.hasOwn(context, 'subjectActionsInput')) return;
     const value = context.subjectActionsInput;
     if (role !== 'adjudicator' || !(context.stage === 'planning-adjudication' || context.stage === 'review-adjudication') ||
-        !object(value) || Object.keys(value).join(',') !== 'version' || ![1, 2].includes(value.version as number))
+        !isRecord(value) || Object.keys(value).join(',') !== 'version' || ![1, 2].includes(value.version as number))
         return invalid('assigned declaration requires ordinary adjudication');
     if (value.version === 1) {
-        if (!object(context.metadataIdentityInput) || Object.keys(context.metadataIdentityInput).join(',') !== 'version' || context.metadataIdentityInput.version !== 3)
+        if (!isRecord(context.metadataIdentityInput) || Object.keys(context.metadataIdentityInput).join(',') !== 'version' || context.metadataIdentityInput.version !== 3)
             return invalid('assigned declaration requires ordinary adjudication and metadata3');
     } else assertLiteralMetadataIdentities(role, context);
     return value.version as 1 | 2;
 }
 function originalBase(context: ObjectValue): string | undefined {
-    const value = Object.hasOwn(context, 'baseVersion') ? context.baseVersion : object(context.inputVersions) ? context.inputVersions.base : undefined;
+    const value = Object.hasOwn(context, 'baseVersion') ? context.baseVersion : isRecord(context.inputVersions) ? context.inputVersions.base : undefined;
     if (value === undefined) return;
     if (typeof value !== 'string' || !value.length) return invalid('original base unavailable');
     return value;
 }
 function literalSubjects(role: Role, context: ObjectValue) {
     const rows = JSON.parse(JSON.stringify(restoreFindingBodies(context, role).occurrences ?? null));
-    if (!Array.isArray(rows) || rows.some(row => !object(row) || !object(row.data) || !Object.hasOwn(row.data, 'finding')))
+    if (!Array.isArray(rows) || rows.some(row => !isRecord(row) || !isRecord(row.data) || !Object.hasOwn(row.data, 'finding')))
         return invalid('complete literal subject bodies unavailable');
     return rows;
 }
@@ -100,10 +99,10 @@ export function prepareSubjectActionInput(role: Role, context: ObjectValue): Obj
     const view = subjectActionView(profile, refs, originalBase(context));
     const keys = new Map(view.subjects.map(row => [row.occurrenceId, row.key]));
     if (!Array.isArray(context.occurrences) || context.occurrences.length !== keys.size ||
-        new Set(context.occurrences.map(row => object(row) ? row.id : undefined)).size !== keys.size)
+        new Set(context.occurrences.map(row => isRecord(row) ? row.id : undefined)).size !== keys.size)
         return invalid('complete subject display unavailable');
     const occurrences = Array.from(context.occurrences).map(row => {
-        if (!object(row) || typeof row.id !== 'string' || !keys.has(row.id) || Object.hasOwn(row, 'subjectKey')) return invalid('subject display collision or foreign row');
+        if (!isRecord(row) || typeof row.id !== 'string' || !keys.has(row.id) || Object.hasOwn(row, 'subjectKey')) return invalid('subject display collision or foreign row');
         return { ...row, subjectKey: keys.get(row.id)! };
     });
     const prepared = { ...context, occurrences, subjectActionsProfile: profile, subjectActionsView: view };
@@ -117,14 +116,14 @@ export function adjudicationSubjectActions(role: Role, context: ObjectValue): Su
     const refs = adjudicationDecisionReferences(role, context);
     if (!refs) return invalid('original decision references missing');
     const profile = captureSubjectActionProfile(context.subjectActionsProfile, refs);
-    if (profile.version !== version || profile.stage !== context.stage || !object(context.subjectActionsView) || digest(context.subjectActionsView) !== digest(subjectActionView(profile, refs, originalBase(context))))
+    if (profile.version !== version || profile.stage !== context.stage || !isRecord(context.subjectActionsView) || jsonSha256(context.subjectActionsView) !== jsonSha256(subjectActionView(profile, refs, originalBase(context))))
         return invalid('original subject view changed');
     if (version === 2 && !Object.hasOwn(context, 'occurrences')) return invalid('complete literal subjects unavailable');
     if (Object.hasOwn(context, 'occurrences')) {
         const keys = new Map(refs.occurrenceIds.map((id, index) => [id, 's' + index]));
         if (!Array.isArray(context.occurrences) || context.occurrences.length !== keys.size ||
-            new Set(context.occurrences.map(row => object(row) ? row.id : undefined)).size !== keys.size ||
-            Array.from(context.occurrences).some(row => !object(row) || typeof row.id !== 'string' || !keys.has(row.id) || row.subjectKey !== keys.get(row.id)))
+            new Set(context.occurrences.map(row => isRecord(row) ? row.id : undefined)).size !== keys.size ||
+            Array.from(context.occurrences).some(row => !isRecord(row) || typeof row.id !== 'string' || !keys.has(row.id) || row.subjectKey !== keys.get(row.id)))
             return invalid('original subject display changed');
     }
     if (version === 2) literalSubjects(role, context);
@@ -133,14 +132,14 @@ export function adjudicationSubjectActions(role: Role, context: ObjectValue): Su
 export function subjectActionFootprint(role: Role, context: ObjectValue): string | undefined {
     const profile = adjudicationSubjectActions(role, context);
     if (!profile) return;
-    return digest({ profile, view: context.subjectActionsView,
+    return jsonSha256({ profile, view: context.subjectActionsView,
         ...(profile.version === 2 ? { occurrences: literalSubjects(role, context) } : {}) });
 }
 
 /** A known subject is present in the canonical decision even though the new
  * wire body omits it. Bind its predicates before erasing that field. */
 function matchesSubject(rule: unknown, id: string): boolean {
-    if (!object(rule) || Object.keys(rule).some(key => !['type', 'enum', 'const', 'minLength', 'maxLength', 'description'].includes(key)) || rule.type !== 'string')
+    if (!isRecord(rule) || Object.keys(rule).some(key => !['type', 'enum', 'const', 'minLength', 'maxLength', 'description'].includes(key)) || rule.type !== 'string')
         return invalid('unsupported subject predicate');
     if (Object.hasOwn(rule, 'const') && rule.const !== id) return false;
     if (Object.hasOwn(rule, 'enum') && (!Array.isArray(rule.enum) || !rule.enum.includes(id))) return false;
@@ -150,11 +149,11 @@ function matchesSubject(rule: unknown, id: string): boolean {
 }
 function bindSubject(value: unknown, id: string): unknown {
     if (Array.isArray(value)) return value.map(child => bindSubject(child, id));
-    if (!object(value)) return value;
+    if (!isRecord(value)) return value;
     const result: ObjectValue = {};
     for (const [key, child] of Object.entries(value)) {
         if (['enum', 'const', 'description'].includes(key)) result[key] = clone(child);
-        else if (key === 'properties' && object(child)) {
+        else if (key === 'properties' && isRecord(child)) {
             if (Object.hasOwn(child, 'occurrenceId') && !matchesSubject(child.occurrenceId, id)) return impossible();
             result.properties = Object.fromEntries(Object.entries(child).filter(([name]) => name !== 'occurrenceId').map(([name, schema]) => [name, bindSubject(schema, id)]));
         } else if (key === 'required' && Array.isArray(child)) result.required = child.filter(name => name !== 'occurrenceId');
@@ -168,13 +167,13 @@ function bindSubject(value: unknown, id: string): unknown {
 }
 function shortTargets(value: unknown, byId: ReadonlyMap<string, string>): unknown {
     if (Array.isArray(value)) return value.map(child => shortTargets(child, byId));
-    if (!object(value)) return value;
+    if (!isRecord(value)) return value;
     const result: ObjectValue = {};
     for (const [key, child] of Object.entries(value)) {
         if (['enum', 'const', 'description'].includes(key)) result[key] = clone(child);
-        else if (key === 'properties' && object(child) && Object.hasOwn(child, 'equivalentTo')) {
+        else if (key === 'properties' && isRecord(child) && Object.hasOwn(child, 'equivalentTo')) {
             const target = child.equivalentTo;
-            if (!object(target) || target.type !== 'string' || !Array.isArray(target.enum) || target.enum.some(id => typeof id !== 'string' || !byId.has(id)))
+            if (!isRecord(target) || target.type !== 'string' || !Array.isArray(target.enum) || target.enum.some(id => typeof id !== 'string' || !byId.has(id)))
                 return invalid('finite equivalent target domain required');
             const members = target.enum as string[];
             result.properties = Object.fromEntries(Object.entries(child).map(([name, schema]) => [name, name === 'equivalentTo'
@@ -189,8 +188,8 @@ function shortTargets(value: unknown, byId: ReadonlyMap<string, string>): unknow
  * The returned schema is guidance; canonical parsing remains mandatory. */
 export function subjectActionSchema(canonical: ObjectValue, profile: SubjectActionProfile, input: DecisionReferences): ObjectValue {
     const d = domain(profile, input), result = clone(canonical);
-    if (result.type !== 'object' || !object(result.properties) || !Array.isArray(result.required) || !object(result.properties.decisions) ||
-        !object(result.properties.decisions.items) || Object.hasOwn(result.properties, 'decisionActions') || Object.hasOwn(result.properties,'subjectActionsHash') || Object.hasOwn(result, 'definitions') || Object.hasOwn(result, '$defs'))
+    if (result.type !== 'object' || !isRecord(result.properties) || !Array.isArray(result.required) || !isRecord(result.properties.decisions) ||
+        !isRecord(result.properties.decisions.items) || Object.hasOwn(result.properties, 'decisionActions') || Object.hasOwn(result.properties,'subjectActionsHash') || Object.hasOwn(result, 'definitions') || Object.hasOwn(result, '$defs'))
         return invalid('canonical decision schema required');
     const item = result.properties.decisions.items, definitions: ObjectValue = {}, bodies = new Map<string, string>();
     const define = (body: unknown) => {
@@ -206,7 +205,7 @@ export function subjectActionSchema(canonical: ObjectValue, profile: SubjectActi
     }
     delete result.properties.decisions;
     delete result.properties.retainedDispositions;
-    if (object(result.properties.findings))
+    if (isRecord(result.properties.findings))
         result.properties.findings.description = 'Report genuinely new findings only. Use decisionActions for already supplied subjects; do not reissue a retained judgment as a new finding.';
     result.properties.decisionActions = { type: 'object', properties, additionalProperties: false };
     result.properties.subjectActionsHash = { type: 'string', const: subjectActionResponseHash(profile,input), description: 'Echo the exact original subjectActionsView.responseHash constant. It binds these short keys to their original captured subjects and choices; it is not a verdict.' };
@@ -215,17 +214,17 @@ export function subjectActionSchema(canonical: ObjectValue, profile: SubjectActi
     // first then. Leaving a predicate on the erased array would make it vacuous.
     const rewriteConditions = (value: unknown): unknown => {
         if (Array.isArray(value)) return value.map(rewriteConditions);
-        if (!object(value)) return value;
+        if (!isRecord(value)) return value;
         const rewritten: ObjectValue = {};
         for (const [key, child] of Object.entries(value)) {
             if (['enum', 'const', 'description'].includes(key)) rewritten[key] = clone(child);
-            else if (key === 'properties' && object(child)) {
+            else if (key === 'properties' && isRecord(child)) {
                 if (Object.hasOwn(child, 'retainedDispositions')) return invalid('unsupported conditional retention constraint');
                 const fields = { ...child };
                 if (Object.hasOwn(fields, 'decisions')) {
                     const acceptance = fields.decisions;
-                    if (!object(acceptance) || Object.keys(acceptance).some(name => !['type', 'minItems', 'items', 'description'].includes(name)) ||
-                        acceptance.type !== 'array' || acceptance.minItems !== d.refs.pendingOrdinaryIndexes.length || !object(acceptance.items))
+                    if (!isRecord(acceptance) || Object.keys(acceptance).some(name => !['type', 'minItems', 'items', 'description'].includes(name)) ||
+                        acceptance.type !== 'array' || acceptance.minItems !== d.refs.pendingOrdinaryIndexes.length || !isRecord(acceptance.items))
                         return invalid('unsupported acceptance decision constraint');
                     const accepted: ObjectValue = {};
                     for (const [subject, id] of d.subjects) accepted[subject] = { if: { type: 'object' }, then: define(shortTargets(bindSubject(acceptance.items, id), d.byId)) };
@@ -248,7 +247,7 @@ export function subjectActionSchema(canonical: ObjectValue, profile: SubjectActi
 export function decodeSubjectActionOutput(raw: string, profile: SubjectActionProfile, input: DecisionReferences, maxBytes: number): ObjectValue {
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || Buffer.byteLength(raw) > maxBytes) return invalid('wire output bound');
     const d = domain(profile, input), value = parseUniqueJson(raw);
-    if (!object(value) || !object(value.decisionActions) || Object.hasOwn(value, 'decisions') || Object.hasOwn(value, 'retainedDispositions'))
+    if (!isRecord(value) || !isRecord(value.decisionActions) || Object.hasOwn(value, 'decisions') || Object.hasOwn(value, 'retainedDispositions'))
         return invalid('single action map required');
     if(value.subjectActionsHash!==subjectActionResponseHash(profile,input))return invalid('raw output does not bind the original subject map');
     const actions = value.decisionActions;
@@ -267,7 +266,7 @@ export function decodeSubjectActionOutput(raw: string, profile: SubjectActionPro
             if (bytes > maxBytes) return invalid('canonical output bound');
             retained.push(row);
         } else {
-            if (!object(action) || Object.hasOwn(action, 'occurrenceId')) return invalid('fresh action cannot choose a second subject');
+            if (!isRecord(action) || Object.hasOwn(action, 'occurrenceId')) return invalid('fresh action cannot choose a second subject');
             const decision: ObjectValue = { ...clone(action), occurrenceId: id };
             if (Object.hasOwn(decision, 'equivalentTo')) {
                 if (typeof decision.equivalentTo !== 'string' || !d.targets.has(decision.equivalentTo)) return invalid('foreign equivalent subject key');

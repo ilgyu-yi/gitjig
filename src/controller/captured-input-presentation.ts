@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import type { AgentSession, SessionManager } from '@earendil-works/pi-coding-agent';
 import type { NativeIdentity } from './interaction-types.js';
 import type { PreparedContextComparison } from './input-context.js';
@@ -7,16 +6,16 @@ import { sameNativeIdentity } from './native-identity.js';
 import { explicitWaitResultPrefix } from './wait-input.js';
 import { parseUniqueJson } from '../workflow/json.js';
 import { goalTextIssue, goalTextLimits, goalEndpoint } from './goal-definition.js';
+import { sha256 } from '../shared/digest.js';
 
 type UserMessage = Extract<AgentSession['messages'][number], { role: 'user' }>;
-export type CapturedInputPresentation = { text: string; fileCount: number };
+type CapturedInputPresentation = { text: string; fileCount: number };
 export type NativeInputPresentation = CapturedInputPresentation | { kind: 'goal-start'; objective: string }
     | { kind: 'goal-author'; objective: string; ordinal: number }
     | { kind: 'wait-resume'; failedOutcomes?: number };
 
-const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const key = (conversationId: string, sessionId: string, entryId: string) =>
-    'captured-input-view:' + digest(JSON.stringify([conversationId, sessionId, entryId]));
+    'captured-input-view:' + sha256(JSON.stringify([conversationId, sessionId, entryId]));
 
 function singleText(message: UserMessage): string | undefined {
     const { content } = message;
@@ -45,7 +44,7 @@ function observeInputEntry(store: Store, identity: NativeIdentity, manager: Sess
             if (!entry || entry.type !== 'message' || entry.parentId !== parent || entry.message !== message ||
                 manager.getSessionId() !== sessionId || singleText(message) !== text)
                 return;
-            const receipt = { ...presentation, nativeTextSha256: digest(text) };
+            const receipt = { ...presentation, nativeTextSha256: sha256(text) };
             store.run('INSERT OR IGNORE INTO observations VALUES(?,?,?)', key(identity.conversationId, sessionId, entry.id), identity.runId, JSON.stringify(receipt));
         } catch { /* Optional presentation evidence must not affect native input accounting. */ }
     });
@@ -67,7 +66,7 @@ function acceptedGoalObjective(definition: any, fingerprint: string): string | u
         criteria.some(value => goalTextIssue(value, goalTextLimits.criterion))) return;
     let fields;
     try { fields = {objective, criteria, ...(Object.hasOwn(definition, 'endpoint') ? {endpoint: goalEndpoint(definition.endpoint)} : {})}; } catch { return; }
-    return digest(JSON.stringify(fields)) === fingerprint ? objective : undefined;
+    return sha256(JSON.stringify(fields)) === fingerprint ? objective : undefined;
 }
 
 /** A generated input's authority-free label follows its actual author admission and accepted definition. */
@@ -102,7 +101,7 @@ function readGeneratedGoalAuthor(store: Store, conversationId: string, inputId: 
             AND length(CAST(data AS BLOB))<=65536`, owner.eventId, row.goal);
         if (!retainedEvent) return;
         const {sequence, ...event} = retainedEvent;
-        if (digest(JSON.stringify(event)) !== owner.eventFingerprint) return;
+        if (sha256(JSON.stringify(event)) !== owner.eventFingerprint) return;
         const decision = JSON.parse(event.data);
         if (decision?.version !== 1 || decision.conversationId !== conversationId || decision.acceptedGoalRevision !== row.revision ||
             decision.definitionHash !== owner.definitionHash || decision.turnLimit !== owner.turnLimit || decision.uid !== process.getuid?.()) return;
@@ -170,7 +169,7 @@ export function observeHostInputPresentation(store: Store, identity: NativeIdent
             const author = readGeneratedGoalAuthor(store, identity.conversationId, input.id, identity.runId);
             if (!author || !sameNativeIdentity(author.identity, identity)) return;
             kind = 'goal-author';
-            goalAuthor = {attemptId: author.attemptId, identitySha256: digest(JSON.stringify(author.identity)), ordinal: author.ordinal};
+            goalAuthor = {attemptId: author.attemptId, identitySha256: sha256(JSON.stringify(author.identity)), ordinal: author.ordinal};
         } else if (origin.kind === 'agent-conversation-input' && origin.actor) {
             const row = store.one(`SELECT json_extract(data,'$.explicitContinuation') AS wait FROM conversation_state
                 WHERE conversation=? AND length(CAST(data AS BLOB))<=131072 AND json_valid(data)`, identity.conversationId);
@@ -185,7 +184,7 @@ export function observeHostInputPresentation(store: Store, identity: NativeIdent
             kind = 'wait-resume';
             failedOutcomes = failedWaitOutcomeCount(input.text, wait.waitHandles, wait.resultIds);
         } else return;
-        observeInputEntry(store, identity, manager, message, text, { kind, inputId: input.id, sourceId: input.source, originSha256: digest(input.origin),
+        observeInputEntry(store, identity, manager, message, text, { kind, inputId: input.id, sourceId: input.source, originSha256: sha256(input.origin),
             ...goalAuthor,
             ...(failedOutcomes ? {failedOutcomes} : {}) });
     } catch { /* Optional presentation evidence must not affect native input accounting. */ }
@@ -199,10 +198,10 @@ export function readNativeInputPresentation(store: Store, conversationId: string
         const receipt = JSON.parse(observation.data);
         if (receipt.kind === 'captured-input-presentation')
             return readCapturedInputPresentation(store, conversationId, sessionId, entryId, nativeText);
-        if (!['goal-start', 'goal-author', 'wait-resume'].includes(receipt.kind) || digest(nativeText) !== receipt.nativeTextSha256)
+        if (!['goal-start', 'goal-author', 'wait-resume'].includes(receipt.kind) || sha256(nativeText) !== receipt.nativeTextSha256)
             return;
         const input = originalPlainInput(store, conversationId, observation.run, sessionId);
-        if (!input || input.id !== receipt.inputId || input.source !== receipt.sourceId || input.text !== nativeText || digest(input.origin) !== receipt.originSha256)
+        if (!input || input.id !== receipt.inputId || input.source !== receipt.sourceId || input.text !== nativeText || sha256(input.origin) !== receipt.originSha256)
             return;
         const origin = JSON.parse(input.origin);
         if (receipt.kind === 'wait-resume' && origin.kind === 'agent-conversation-input') {
@@ -217,7 +216,7 @@ export function readNativeInputPresentation(store: Store, conversationId: string
         if (receipt.kind === 'goal-author' && origin.kind === 'goal-continuation') {
             const author = readGeneratedGoalAuthor(store, conversationId, input.id, observation.run);
             if (author && author.attemptId === receipt.attemptId && author.ordinal === receipt.ordinal &&
-                digest(JSON.stringify(author.identity)) === receipt.identitySha256)
+                sha256(JSON.stringify(author.identity)) === receipt.identitySha256)
                 return {kind: 'goal-author', objective: author.objective, ordinal: author.ordinal};
         }
     } catch { return undefined; }
@@ -236,7 +235,7 @@ export function readCapturedInputPresentation(store: Store, conversationId: stri
         if (!row || !Number.isSafeInteger(row.fileCount) || row.fileCount < 1 || row.fileCount > 16)
             return;
         const receipt = JSON.parse(row.receipt);
-        if (digest(row.raw) !== row.originalDigest || digest(row.manifest) !== receipt.manifestSha256 || digest(nativeText) !== receipt.nativeTextSha256)
+        if (sha256(row.raw) !== row.originalDigest || sha256(row.manifest) !== receipt.manifestSha256 || sha256(nativeText) !== receipt.nativeTextSha256)
             return;
         return { text: row.raw, fileCount: row.fileCount };
     } catch { return undefined; }
@@ -255,7 +254,7 @@ export function readOriginalGoalObjective(store: Store, conversation: string, in
         return;
     const { objective, criteria } = definition;
     let fingerprint;
-    try { fingerprint = digest(JSON.stringify({ objective, criteria, ...(Object.hasOwn(definition, 'endpoint') ? {endpoint: goalEndpoint(definition.endpoint)} : {}) })); } catch { return; }
+    try { fingerprint = sha256(JSON.stringify({ objective, criteria, ...(Object.hasOwn(definition, 'endpoint') ? {endpoint: goalEndpoint(definition.endpoint)} : {}) })); } catch { return; }
     if (fingerprint !== entry.definitionHash)
         return;
     const decision = store.one(`SELECT 1 AS matches FROM goal_events e JOIN goals g ON g.id=e.goal

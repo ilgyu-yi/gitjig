@@ -1,6 +1,7 @@
 import type { Store } from './store.js';
 import { isDeepStrictEqual as same } from 'node:util';
 import { hash } from './change-files.js';
+import { boundedSqlText } from './sql-bounds.js';
 interface Grant {
     id: string;
     root: string;
@@ -8,7 +9,6 @@ interface Grant {
     epoch: number;
     data: string;
 }
-const bounded = (column: string, max: number) => `CASE WHEN length(CAST(${column} AS BLOB))<=${max} THEN ${column} ELSE NULL END`;
 const integer = (value: unknown) => Number.isSafeInteger(value) && Number(value) >= 0;
 const object = (value: unknown): Record<string, any> => {
     if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -36,7 +36,7 @@ export function mergeGrantHistory(store: Store, grant: Grant) {
         if (!same(Object.keys(pointer).sort(), ['sourceId', 'version']) || pointer.version !== 1 || typeof pointer.sourceId !== 'string' || !pointer.sourceId || seen.has(pointer.sourceId) || history.length >= 64)
             fail();
         seen.add(pointer.sourceId);
-        const source = store.one(`SELECT id,conversation,${bounded('origin', 65536)} AS origin,${bounded('raw', 131072)} AS raw FROM sources WHERE id=?`, pointer.sourceId);
+        const source = store.one(`SELECT id,conversation,${boundedSqlText('origin', 65536)} AS origin,${boundedSqlText('raw', 131072)} AS raw FROM sources WHERE id=?`, pointer.sourceId);
         if (!source || source.conversation !== null || typeof source.origin !== 'string' || typeof source.raw !== 'string')
             fail();
         bytes += Buffer.byteLength(source.origin) + Buffer.byteLength(source.raw);
@@ -56,7 +56,7 @@ export function mergeGrantHistory(store: Store, grant: Grant) {
     }
     if (row.epoch !== 1 || typeof data.source !== 'string' || seen.has(data.source))
         fail();
-    const initial = store.one(`SELECT id,conversation,${bounded('origin', 65536)} AS origin,${bounded('raw', 65536)} AS raw FROM sources WHERE id=?`, data.source);
+    const initial = store.one(`SELECT id,conversation,${boundedSqlText('origin', 65536)} AS origin,${boundedSqlText('raw', 65536)} AS raw FROM sources WHERE id=?`, data.source);
     if (!initial || initial.conversation !== null || typeof initial.origin !== 'string' || typeof initial.raw !== 'string')
         fail();
     bytes += Buffer.byteLength(initial.origin) + Buffer.byteLength(initial.raw);

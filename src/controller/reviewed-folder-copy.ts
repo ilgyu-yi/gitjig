@@ -5,8 +5,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { SourceSaveInputSnapshot } from './effect-types.js';
 import { folderCopyCompatibility } from './folder-copy-compatibility.js';
 import { inspectSourceCapture, assertSourceCaptureMetadata, sourceCaptureLimits, sourceStat } from '../effects/source-snapshot-projection.js';
+import { jsonSha256 } from '../shared/digest.js';
 
-export type FolderCopyRefusalReason = 'path' | 'parent' | 'exists' | 'destination' | 'unsupported' | 'readiness';
+type FolderCopyRefusalReason = 'path' | 'parent' | 'exists' | 'destination' | 'unsupported' | 'readiness';
 export class FolderCopyRefused extends Error {
     constructor(readonly reason: FolderCopyRefusalReason, message: string, options?: ErrorOptions) {
         super(message,options); this.name = 'FolderCopyRefused';
@@ -35,7 +36,6 @@ export function destinationWithin(root: string, destination: string): boolean {
     const stored = (name: string) => { try { return realpathSync.native(name); } catch { return name; } };
     return within(stored(root), path.join(stored(path.dirname(destination)), path.basename(destination)));
 }
-const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 /** Historical attribution only; this supplies no current quality or destination-integrity claim. */
 export function folderCopyReceipts(value: unknown, workId: string): FolderCopyReceipt[] {
     const required = ['id','workId','sourceId','candidateVersion','candidateDigest','evidenceFingerprint','destination','rosterDigest','files','bytes','state'];
@@ -113,7 +113,7 @@ export async function prepareReviewedFolderCopy(h: Host, destination: string, si
     const receipt: FolderCopyReceipt = {
         id: randomUUID(), workId: input.workId, sourceId: input.sourceId, candidateVersion: input.candidate.versionId,
         candidateDigest: input.candidate.digest, evidenceFingerprint: input.evidence.fingerprint, destination,
-        rosterDigest: hash(roster), files: roster.files.length, bytes: manifest.bytes, state: 'STARTED',
+        rosterDigest: jsonSha256(roster), files: roster.files.length, bytes: manifest.bytes, state: 'STARTED',
     };
     let attempted = false;
     return {

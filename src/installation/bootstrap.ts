@@ -19,7 +19,7 @@ async function privateRoot(root: string, allowMissing = false) {
     if (!s.isDirectory() || s.isSymbolicLink() || s.uid !== process.getuid?.() || (s.mode & 0o077) !== 0 || await fs.realpath(root) !== root)
         throw Error('Installation root must be canonical owner-only storage');
 }
-export async function inspectInstallation(root: string) {
+async function inspectInstallation(root: string) {
     await privateRoot(root);
     const marker = await readPrivateJson(path.join(root, 'controller.json'), maxMetadataBytes);
     if (marker.format !== 'gitjig-controller-1')
@@ -62,7 +62,7 @@ export async function inspectInstallation(root: string) {
     }
     return { format: 1, root, managedState: marker.installation?.state ?? 'legacy-bound', payloadId: binding.payloadId, generation: binding.generation, payload, source: { current: 'unavailable-without-source-inspection', recorded: manifest.source }, installed: 'matching-manifest', bound: 'matching', loaded: { node: process.execPath, version: process.version, sdk: 'not-loaded-by-stable-health' }, activation, customization: path.join(root, 'config'), state: path.join(root, 'state'), artifacts: path.join(root, 'artifacts'), externalPrerequisites: { git: 'not-probed', executionEngine: 'not-probed' }, liveEligibility: 'not-established-by-health' };
 }
-export async function bootstrapMain(args: readonly string[]): Promise<number> {
+async function bootstrapMain(args: readonly string[]): Promise<number> {
     const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
     if (['NODE_OPTIONS', 'NODE_PATH', 'PI_PACKAGE_DIR'].some(name => process.env[name]))
         throw Error('Use owned launcher which clears ambient preload/package overrides before Node startup');

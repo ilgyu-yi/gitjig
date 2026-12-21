@@ -1,13 +1,13 @@
 import fs from 'node:fs/promises';
 import { constants, type Stats } from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
 import { validateManifest } from './capture.js';
 import { effective, hash } from './change-files.js';
 import type { SourceSaveInputSnapshot } from './effect-types.js';
 import type { ObjectFormat } from '../effects/types.js';
+import { sha256 } from '../shared/digest.js';
 
-export const capturedGitBasisLimits = Object.freeze({ headBytes: 4096, referenceBytes: 4096, packedBytes: 1024 * 1024 });
+const capturedGitBasisLimits = Object.freeze({ headBytes: 4096, referenceBytes: 4096, packedBytes: 1024 * 1024 });
 export interface CapturedGitBasis {
     baseVersionId: string;
     baseDigest: string;
@@ -16,7 +16,6 @@ export interface CapturedGitBasis {
     reference: string | null;
     metadata: readonly { path: string; sha256: string; size: number }[];
 }
-const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const utf8 = (bytes: Buffer) => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
 const sameDirectory = (a: Stats, b: Stats) => a.dev === b.dev && a.ino === b.ino && a.uid === b.uid && a.mode === b.mode;
 function literalRefPath(value: string): boolean {
@@ -84,7 +83,7 @@ export async function resolveCapturedGitBasis(base: SourceSaveInputSnapshot['bas
                 current.nlink !== 1 || current.mode !== before.mode || current.size !== after.size || current.mtimeMs !== after.mtimeMs || current.ctimeMs !== after.ctimeMs)
                 throw Error('Captured Git metadata changed during read');
             bytes = buffer.subarray(0, count);
-            if (sha(bytes) !== entry.sha256) throw Error('Captured Git metadata hash differs');
+            if (sha256(bytes) !== entry.sha256) throw Error('Captured Git metadata hash differs');
         } finally { await handle.close(); }
         for (const captured of ancestors) {
             const current = await fs.lstat(captured.file);

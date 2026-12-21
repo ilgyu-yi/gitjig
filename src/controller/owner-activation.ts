@@ -10,7 +10,7 @@ export interface OwnerRootProfile {
     publications: readonly PublicationDelegationConfig[];
     merges?: readonly MergeDelegationConfig[];
 }
-export interface OwnerRootActivation {
+interface OwnerRootActivation {
     version: 1;
     state: 'PENDING' | 'COMPLETE';
     profile: OwnerRootProfile;

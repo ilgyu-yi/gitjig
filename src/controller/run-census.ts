@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Store } from './store.js';
 
-export interface RunRecord {
+interface RunRecord {
     position: number;
     id: string;
     work: string;

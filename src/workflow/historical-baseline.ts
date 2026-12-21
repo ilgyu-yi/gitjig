@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
 import type { HistoricalBaselineDecision, HistoricalBaselineInput } from './types.js';
+import { jsonSha256 } from '../shared/digest.js';
 
 // The existing complete role-input envelope, not a larger transport allowance.
 const maximumBytes = 2 * 1024 * 1024;
@@ -121,7 +121,7 @@ function capture(value: unknown, sealed: boolean): HistoricalBaselineInput {
     if (witnessKeys.length !== referenced.size || witnessKeys.some(key => !referenced.has(key))) fail('incomplete or unreferenced witnesses');
     sha(row.dutyProjectionHash, budget); if (sealed) sha(row.inputHash, budget);
     const { inputHash, ...body } = row;
-    const expected = createHash('sha256').update(JSON.stringify(canonical(body))).digest('hex');
+    const expected = jsonSha256(canonical(body));
     if (sealed && inputHash !== expected) fail('declaration hash mismatch');
     // Include the seal in the same complete envelope before cloning.
     if (!sealed) add(budget, Buffer.byteLength('"inputHash":"' + expected + '",'));

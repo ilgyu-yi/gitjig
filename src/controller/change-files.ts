@@ -1,18 +1,18 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
 import { capture, type Manifest } from './capture.js';
 import { entryOrder, pathOrder } from './capture-links.js';
 import { privateDirectory, inside } from './ownership.js';
 import type { CaptureProfile } from './types.js';
 import type { SourceInput } from '../workflow/types.js';
 import { SOURCE_DELIVERY_TOTAL_LIMIT } from '../workflow/source-delivery.js';
-export const hash = (value: unknown) => createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex');
+import { sha256 } from '../shared/digest.js';
+export const hash = (value: unknown) => sha256(typeof value === 'string' ? value : JSON.stringify(value));
 export function effective(manifest: Manifest) {
     return { files: manifest.files.map(f => ({ path: f.path, sha256: f.sha256, executable: f.effectiveMode & 0o111 })), directories: manifest.directories.map(d => d.path), ...(manifest.dependencyLinks?.length ? { dependencyLinks: manifest.dependencyLinks } : {}) };
 }
 /** The effective form with every list in capture (byte) order, whatever order the manifest was stored in. */
-export function canonicalEffective(manifest: Manifest) {
+function canonicalEffective(manifest: Manifest) {
     const value = effective(manifest);
     return { ...value, files: [...value.files].sort(entryOrder), directories: [...value.directories].sort(pathOrder),
         ...(value.dependencyLinks ? { dependencyLinks: [...value.dependencyLinks].sort(entryOrder) } : {}) };

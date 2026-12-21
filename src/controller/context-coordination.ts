@@ -5,7 +5,7 @@ import { executionContext, validatedContextOrigin, captureContextEffects, contex
 import { readAssignmentAuthority } from './assignment-recovery-history.js';
 import { conversationModelChoice } from './model-choice.js';
 import { isWorkSettlementUnconfirmed } from './work-recovery.js';
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+import { sameJson } from '../shared/values.js';
 export class ContextAssignmentUnavailable extends Error {
     readonly recovery: string;
     constructor(detail: string, readonly workId?: string) {
@@ -54,7 +54,7 @@ function actorOrigin(store: Store, actor: NativeIdentity) {
             return unavailable('retained actor origin ' + actor.workId);
         return null;
     }
-    if (!work || !hasWorkOrigin || state?.work !== actor.workId || !same(JSON.parse(work.data).contextOrigin, origin))
+    if (!work || !hasWorkOrigin || state?.work !== actor.workId || !sameJson(JSON.parse(work.data).contextOrigin, origin))
         return unavailable('actor work/origin ' + actor.workId);
     return origin;
 }
@@ -145,7 +145,7 @@ function selectOriginal(store: Store, refs: Ref[], lists: ReturnType<typeof cand
     const first = new Map(lists[0]!.map(item => [item.assignment.id, item]));
     const eligible = [...first.values()].filter(item => lists.every(list => list.some(other => other.assignment.id === item.assignment.id)));
     if (!eligible.length) {
-        if (lists.some(list => list.length) || refs.some(ref => !same(ref, refs[0])))
+        if (lists.some(list => list.length) || refs.some(ref => !sameJson(ref, refs[0])))
             return unavailable('incompatible original continuation references');
         return undefined;
     }
@@ -206,10 +206,10 @@ export function planContextAssignment(store: Store, actor: NativeIdentity, targe
         const lists = refs.map(ref => candidates(store, ref, project));
         selected = selectOriginal(store, refs, lists, target);
     }
-    else if (refs.some(ref => !same(ref, refs[0])))
+    else if (refs.some(ref => !sameJson(ref, refs[0])))
         return unavailable('incompatible investigate references');
     const ref = refs.find(value => value.kind === 'governed') ?? refs[0]!;
-    if (!selected && refs.some(value => !same(value, ref)))
+    if (!selected && refs.some(value => !sameJson(value, ref)))
         return unavailable('unresolved mixed original references');
     const ceiling = known.reduce((value, [, origin]) => ({ projectIds: value.projectIds.filter(p => origin.delegationCeiling.projectIds.includes(p)),
         maxAssignments: Math.min(value.maxAssignments, origin.delegationCeiling.maxAssignments), rootWorkId: origin.delegationCeiling.rootWorkId ?? value.rootWorkId }), { ...delegation, projectIds: [...delegation.projectIds] });
@@ -244,7 +244,7 @@ export function validateContextAssignmentLaunch(store: Store, assignmentId: stri
         return null;
     if (phase === 'fresh-begin' && data.operation !== 'change')
         return unavailable('governed operation kind ' + assignmentId);
-    if (!saved || saved.version !== 1 || !same(saved.actorOrigin, sourceContext) || !same(saved.targetOrigin, targetOrigin) || !['change', 'investigate'].includes(data.operation) || assignment.state === 'CANCELLED')
+    if (!saved || saved.version !== 1 || !sameJson(saved.actorOrigin, sourceContext) || !sameJson(saved.targetOrigin, targetOrigin) || !['change', 'investigate'].includes(data.operation) || assignment.state === 'CANCELLED')
         return unavailable('retained assignment origin ' + assignmentId);
     // The original receipt remains historical. Only a separately validated
     // recovery event can supply a current caller before explicit reentry.
@@ -257,7 +257,7 @@ export function validateContextAssignmentLaunch(store: Store, assignmentId: stri
     }
     const work = store.one('SELECT * FROM works WHERE id=?', actor.workId), run = store.one('SELECT * FROM runs WHERE id=?', actor.runId);
     const event = store.one('SELECT origin FROM sources WHERE id=?', saved.sourceEventId);
-    if (!work || work.state === 'CANCELLED' || !run || run.work !== work.id || run.epoch !== work.epoch || !event || !same(JSON.parse(event.origin).actor, saved.actor))
+    if (!work || work.state === 'CANCELLED' || !run || run.work !== work.id || run.epoch !== work.epoch || !event || !sameJson(JSON.parse(event.origin).actor, saved.actor))
         return unavailable('original source epoch/event ' + assignmentId);
     if (isWorkSettlementUnconfirmed(work.state))
         throw new ContextWorkSettlementHeld(work.id);
@@ -269,7 +269,7 @@ export function validateContextAssignmentLaunch(store: Store, assignmentId: stri
     if (!ceiling || ceiling.rootWorkId !== delegation.rootWorkId || ceiling.maxAssignments < delegation.maxAssignments || delegation.projectIds.some((p: string) => !ceiling.projectIds.includes(p)))
         return unavailable('current original delegation ' + assignmentId);
     const plan = planContextAssignment(store, actor, assignment.target, data.projectId, data.operation, delegation);
-    if (!plan || !same(plan.reference, saved.reference))
+    if (!plan || !sameJson(plan.reference, saved.reference))
         return unavailable('changed continuation reference ' + assignmentId);
     if (phase === 'fresh-begin' && assignment.work)
         throw new ContextAssignmentRetained(assignment.work);
@@ -300,7 +300,7 @@ function historicalOwnerSource(store: Store, cid: string, project: string, work:
         return undefined;
     try {
         const authority = JSON.parse(event.origin);
-        if (authority.kind !== 'owner-scope-transition' || authority.uid !== process.getuid?.() || !same(JSON.parse(event.raw), transition))
+        if (authority.kind !== 'owner-scope-transition' || authority.uid !== process.getuid?.() || !sameJson(JSON.parse(event.raw), transition))
             return undefined;
         return { kind: 'historical-owner-scope', conversation: { id: cid, ...conversation }, source: event, transition };
     }

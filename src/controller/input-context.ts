@@ -2,14 +2,13 @@ import fs from 'node:fs/promises';
 import { constants, type Stats } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { inside, privateDirectory } from './ownership.js';
 import { validateManifest } from './capture.js';
 import type { NativeIdentity, InputOptions } from './interaction-types.js';
+import { isSha256, sha256 } from '../shared/digest.js';
+import { isUuid } from '../shared/values.js';
 const FILE_BYTES = 256 * 1024, TOTAL_BYTES = 1024 * 1024;
-const sha = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
-const uuid = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(value);
-const hash = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value);
 const checkAbort = (signal?: AbortSignal) => {
     if (signal?.aborted)
         throw new Error('File context cancelled');
@@ -23,7 +22,7 @@ export function contextRelativePath(value: string, allowRoot = false): string {
         throw new Error('Use a visible project-relative file path (no hidden paths, aliases or traversal)');
     return value;
 }
-export interface FileReference {
+interface FileReference {
     start: number;
     end: number;
     path: string;
@@ -84,7 +83,7 @@ interface Identity {
 const identity = (s: Stats): Identity => ({ dev: s.dev, ino: s.ino, size: s.size, mtimeMs: s.mtimeMs, ctimeMs: s.ctimeMs });
 const same = (a: Stats, b: Stats, file = false) => a.dev === b.dev && a.ino === b.ino && a.mode === b.mode &&
     (!file || a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs && a.nlink === b.nlink);
-export interface ProjectReadScope {
+interface ProjectReadScope {
     root: string;
     privateRoot: string;
 }
@@ -296,7 +295,7 @@ export async function captureInputContext(input: {
         finally {
             await file.close();
         }
-        files.push({ path: name, artifactId, bytes: read.bytes.length, sha256: sha(read.bytes), source: read.source });
+        files.push({ path: name, artifactId, bytes: read.bytes.length, sha256: sha256(read.bytes), source: read.source });
     };
     if (input.scope) {
         await capture('AGENTS.md', true);
@@ -306,7 +305,7 @@ export async function captureInputContext(input: {
     }
     checkAbort(input.signal);
     const manifest = { format: 'gitjig-input-context-1' as const, operationId, conversationId: options.conversationId, submissionGeneration: options.expectedGeneration,
-        projectId: input.projectId, sourceRoot: input.scope?.root ?? null, rawSha256: sha(raw), textSha256: sha(parsed.text), references: parsed.references, files };
+        projectId: input.projectId, sourceRoot: input.scope?.root ?? null, rawSha256: sha256(raw), textSha256: sha256(parsed.text), references: parsed.references, files };
     const receipt = Object.freeze({}) as ContextReceipt;
     receipts.set(receipt, { options, raw, manifest });
     return receipt;
@@ -369,7 +368,7 @@ export function assertCapturedInputRun(store: import('./store.js').Store, inputI
     if (store.one('SELECT conversation FROM sources WHERE id=?', row.source)?.conversation !== row.conversation)
         throw new Error('Captured input source identity changed');
     if (prepared && (prepared.inputId !== row.id || prepared.sourceId !== row.source || prepared.runId !== run.id ||
-        prepared.generation !== row.generation || prepared.inputManifestSha256 !== sha(JSON.stringify(JSON.parse(row.data).context)) ||
+        prepared.generation !== row.generation || prepared.inputManifestSha256 !== sha256(JSON.stringify(JSON.parse(row.data).context)) ||
         data.attainedCapture !== true || validateManifest(data.manifest).digest !== prepared.captureDigest))
         throw new Error('Prepared comparison binding changed');
     return { row, run, data };
@@ -390,9 +389,9 @@ export function inspectCapturedInputSource(store: import('./store.js').Store, in
             throw new Error('Captured input provenance missing');
         return { row, data, origin, value };
     }
-    if (JSON.stringify(origin.context) !== JSON.stringify(value) || value.format !== 'gitjig-input-context-1' || !uuid(value.operationId) ||
+    if (JSON.stringify(origin.context) !== JSON.stringify(value) || value.format !== 'gitjig-input-context-1' || !isUuid(value.operationId) ||
         value.inputId !== row.id || value.sourceId !== row.source || value.conversationId !== row.conversation || !Number.isSafeInteger(value.submissionGeneration) || value.submissionGeneration < 0 ||
-        !hash(value.rawSha256) || value.rawSha256 !== sha(row.source_raw) || !hash(value.textSha256) || value.textSha256 !== sha(row.text) ||
+        !isSha256(value.rawSha256) || value.rawSha256 !== sha256(row.source_raw) || !isSha256(value.textSha256) || value.textSha256 !== sha256(row.text) ||
         !Array.isArray(value.files) || value.files.length > 16 || !Array.isArray(value.references) ||
         JSON.stringify(parseFileReferences(row.source_raw).references) !== JSON.stringify(value.references) || parseFileReferences(row.source_raw).text !== row.text ||
         store.one('SELECT project FROM conversations WHERE id=?', row.conversation)?.project !== value.projectId ||
@@ -426,7 +425,7 @@ export async function prepareCapturedInput(store: import('./store.js').Store, st
     const seen = new Set<string>();
     for (const file of value.files) {
         contextRelativePath(file.path);
-        if (!uuid(file.artifactId) || !hash(file.sha256) || !Number.isSafeInteger(file.bytes) || file.bytes < 0 || file.bytes > FILE_BYTES || seen.has(file.path) || (total += file.bytes) > TOTAL_BYTES)
+        if (!isUuid(file.artifactId) || !isSha256(file.sha256) || !Number.isSafeInteger(file.bytes) || file.bytes < 0 || file.bytes > FILE_BYTES || seen.has(file.path) || (total += file.bytes) > TOTAL_BYTES)
             throw new Error('Invalid captured file manifest');
         seen.add(file.path);
         const handle = await fs.open(path.join(operation, file.artifactId), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -443,7 +442,7 @@ export async function prepareCapturedInput(store: import('./store.js').Store, st
                 size += result.bytesRead;
             }
             const content = bytes.subarray(0, size);
-            if (content.length !== file.bytes || sha(content) !== file.sha256 || !same(before, await handle.stat(), true))
+            if (content.length !== file.bytes || sha256(content) !== file.sha256 || !same(before, await handle.stat(), true))
                 throw new Error('Captured file bytes changed');
             files.push({ path: file.path, text: decode(content) });
         }
@@ -472,7 +471,7 @@ function compareCapturedInput(value: InputContextManifest, row: {id: string; sou
     const manifest = validateManifest(data.manifest);
     const actual = new Map(manifest.files.map(file => [file.path, file]));
     return { format: 'gitjig-context-comparison-1', phase: 'prepared', inputId: row.id, sourceId: row.source,
-        inputManifestSha256: sha(JSON.stringify(value)), submissionGeneration: value.submissionGeneration,
+        inputManifestSha256: sha256(JSON.stringify(value)), submissionGeneration: value.submissionGeneration,
         generation, runId, captureDigest: manifest.digest,
         files: value.files.map(file => {
             const entry = actual.get(file.path);

@@ -1,14 +1,14 @@
 import { parseUniqueJson } from '../workflow/json.js';
-import { createHash } from 'node:crypto';
 import { roleShapes } from '../workflow/role-output-shape.js';
 import type { Role } from '../workflow/types.js';
+import { sha256 } from '../shared/digest.js';
 
 /** Literal accounting only. This reader never decodes an accepted RoleOutput. */
 interface Member { key: string; ordinal: number; value?: Node }
 interface Node { kind: 'object' | 'array' | 'scalar'; start: number; end: number; complete: boolean; members: Member[]; items: Node[] }
-export type FormatterMaterialProfile = 1 | 2 | 3;
+type FormatterMaterialProfile = 1 | 2 | 3;
 export type RoleMaterialProfile = FormatterMaterialProfile | 'rejected-submission/v1' | 'received-submission/v1';
-export interface LiteralFinding {
+interface LiteralFinding {
     finding: unknown;
     findingPath: string;
     memberPath: { key: string; ordinal: number }[];
@@ -45,12 +45,11 @@ export function nativeTextFindingProjection(raw: string, role: Role): {
     const body = raw.slice(start, end), inner = roleMaterialFindings(body, role);
     if (!inner.roleAttempt) return { read: incomplete };
     const bytes = (at: number) => Buffer.byteLength(raw.slice(0, at));
-    const digest = (value: string) => createHash('sha256').update(value).digest('hex');
     return {
         read: { ...inner, complete: false, receivedClaimsComplete: false },
-        region: { version: 1, format: 'terminal-json-fence', sourceUtf8Sha256: digest(raw), sourceUtf8Bytes: Buffer.byteLength(raw),
+        region: { version: 1, format: 'terminal-json-fence', sourceUtf8Sha256: sha256(raw), sourceUtf8Bytes: Buffer.byteLength(raw),
             fenceOrdinal: 0, openingStartByte: bytes(opening.index!), bodyStartByte: bytes(start), bodyEndByte: bytes(end),
-            closingEndByte: bytes(closing.index! + closing[0].length), bodyUtf8Sha256: digest(body), innerLiteralComplete: inner.complete },
+            closingEndByte: bytes(closing.index! + closing[0].length), bodyUtf8Sha256: sha256(body), innerLiteralComplete: inner.complete },
     };
 }
 export function roleMaterialFindings(raw: string, role?: Role, formatterArguments = false, formatterProfile: RoleMaterialProfile = 1): { claims: LiteralFinding[]; complete: boolean; receivedClaimsComplete: boolean; roleAttempt: boolean } {

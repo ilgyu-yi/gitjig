@@ -1,13 +1,14 @@
 import { readGiteaProtectionInventory, giteaProtectionName } from './gitea-protection-inventory.js';
 import { readGitLabCollection } from './repository-collection.js';
 import { nativeCreationSettings, nativeCreationPayload, nativeProtectionResource, assertNativeResource, nativeCreationValue } from './native-protection-creation.js';
-import { randomUUID, createHash } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { policyCanonical, policyHash } from './github-policy-schema.js';
 import type { ConfigurationReconciliation, ConfigurationReceipt, PreparedConfigurationStep } from './github-configuration-types.js';
 import { nativeConfigurationTarget, type ConfigurationSession, type RepositoryTarget, type RepositoryPreview, type RepositoryRetained, type RepositoryPlan, type RepositoryStep, type RepositoryAttempt, type RepositoryReconciliation, type NativeProtectionResource } from './configuration-session.js';
 import { validateProviderConfigurationTarget, parseProviderConfigurationProfile, type ProviderConfigurationTarget, type ProviderConfigurationProfile } from './repository-configuration-profile.js';
 import { repositoryConfigurationTransport, type RepositoryReadOptions } from './repository-inspect-transport.js';
 import { openRepositoryInspector, createOwnedRepositoryInspectionFixture } from './repository-inspect.js';
+import { sha256 } from '../shared/digest.js';
 type Row = Record<string, unknown>;
 const object = (v: unknown): Row => {
     if (!v || typeof v !== 'object' || Array.isArray(v))
@@ -261,7 +262,7 @@ class NativeConfigurationSession implements ConfigurationSession {
         const entry = this.prepared.get(handle);
         if (!entry || entry.invoked)
             throw Error('Exact unused original native handle required');
-        return { jsonUtf8: Buffer.from(entry.bytes), sha256: createHash('sha256').update(entry.bytes).digest('hex') };
+        return { jsonUtf8: Buffer.from(entry.bytes), sha256: sha256(entry.bytes) };
     }
     async invokePreparedConfigurationStep(handle: PreparedConfigurationStep): Promise<RepositoryAttempt> {
         const entry = this.prepared.get(handle);

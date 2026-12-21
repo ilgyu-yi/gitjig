@@ -14,11 +14,11 @@ export interface ContributionResource {
 export interface ContributionReadOptions {
     token: string;
 }
-export interface ContributionFacet {
+interface ContributionFacet {
     kind: 'intent' | 'verification' | 'review' | 'acceptance';
     data: unknown;
 }
-export interface ContributionBundle {
+interface ContributionBundle {
     identity: {
         id: number;
         nodeId: string;

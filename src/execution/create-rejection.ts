@@ -1,6 +1,6 @@
 import path from 'node:path';
-import { createHash } from 'node:crypto';
-export interface CreateOutcome {
+import { sha256 } from '../shared/digest.js';
+interface CreateOutcome {
     stdout: string;
     stderr: string;
     exitCode: number;
@@ -43,7 +43,7 @@ export function missingDockerContextRoute(diagnostic: string, route?: ContextRou
         route.context === 'default' || !route.dockerConfigDirectory || !safeAbsolute(route.dockerConfigDirectory))
         return undefined;
     const { context, dockerConfigDirectory } = route;
-    const directoryId = createHash('sha256').update(context).digest('hex');
+    const directoryId = sha256(context);
     const metadata = path.join(dockerConfigDirectory, 'contexts', 'meta', directoryId, 'meta.json');
     const expected = `Failed to initialize: unable to resolve docker endpoint: context "${context}": context not found: open ${metadata}: no such file or directory\n`;
     return diagnostic === expected ? { context, dockerConfigDirectory } : undefined;

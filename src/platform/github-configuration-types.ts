@@ -49,12 +49,12 @@ export interface OwnedRulesetIdentity {
     id: number;
     nodeId: string;
 }
-export interface ConfigurationField {
+interface ConfigurationField {
     path: string;
     before: unknown;
     intended: unknown;
 }
-export type ConfigurationStepKind = 'create-ruleset' | 'update-owned-ruleset' | 'patch-merge-methods';
+type ConfigurationStepKind = 'create-ruleset' | 'update-owned-ruleset' | 'patch-merge-methods';
 export interface ConfigurationStep {
     id: string;
     kind: ConfigurationStepKind;

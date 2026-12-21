@@ -19,7 +19,7 @@ export const defaultDevelopmentPolicy: Readonly<DevelopmentPolicy> = Object.free
 export function configuredDevelopmentPolicy(): DevelopmentPolicy {
     return {...defaultDevelopmentPolicy,baseRepairs:operationalDefaults.baseRepairs,technicalReentries:operationalDefaults.technicalReentries};
 }
-export interface DevelopmentEpisode {
+interface DevelopmentEpisode {
     id: string;
     kind: 'development' | 'repair';
     ordinal: number;

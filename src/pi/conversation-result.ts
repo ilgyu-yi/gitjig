@@ -1,5 +1,6 @@
-import { createHash } from 'node:crypto';
 import { isGovernedDetailReference, type GovernedDetailReference } from '../controller/governed-detail-format.js';
+import { jsonByteLength } from '../shared/values.js';
+import { sha256 } from '../shared/digest.js';
 
 /** Native transport projection only. The scoped controller read remains authoritative. */
 export const nativeResultBytes = 8 * 1024;
@@ -10,7 +11,6 @@ export interface ResultRead {
     cursor?: number;
     fingerprint?: string;
 }
-const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
 export function nativeConversationResult(value: unknown, request: ResultRead): string {
@@ -26,7 +26,7 @@ export function nativeConversationResult(value: unknown, request: ResultRead): s
         throw new Error('Coordination result unavailable: JSON output exceeds128KiB or is undefined');
     const paged = request.cursor !== undefined || request.fingerprint !== undefined;
     if (!paged && size <= nativeResultBytes) return body;
-    const fingerprint = createHash('sha256').update(body).digest('hex');
+    const fingerprint = sha256(body);
     if (paged) {
         const source = Buffer.from(body);
         const offset = request.cursor;
@@ -59,7 +59,7 @@ export function nativeConversationResult(value: unknown, request: ResultRead): s
         publicationHash: publication.publicationHash ?? null,
         result: { phase: result.phase ?? null, epoch: result.epoch ?? null, reviewReady: result.reviewReady ?? null,
             ...(readingPresent ? {recordedResult: null as unknown} : {}),
-            ...(compact && isGovernedDetailReference(detail) && bytes(detail) < 512
+            ...(compact && isGovernedDetailReference(detail) && jsonByteLength(detail) < 512
                 ? {detailRef: detail, detailRead: {detail: detail.kind, fingerprint: detail.sha256, cursor: 0}} : {}),
             outcome: {} as Record<string, unknown>, blockerCount, blocked: [] as unknown[], nextAction: null as unknown },
         omitted: { outcomeFields: ['status', 'failure', 'cleanup', 'coordinatorReport'].filter(key => Object.hasOwn(result, key)), blocked: blockerCount, nextAction: result.nextAction === undefined && !omitted('nextAction') ? 0 : 1,
@@ -69,22 +69,22 @@ export function nativeConversationResult(value: unknown, request: ResultRead): s
             resultFields: Object.keys(result).filter(key => !['phase', 'epoch', 'reviewReady', 'blocked', 'nextAction', 'status', 'failure', 'cleanup', 'coordinatorReport'].includes(key) && !(readingPresent && key === 'recordedResult')).length },
         fullJSON: { fingerprint, hashAlgorithm: 'sha256', bytes: size, cursor: 0, encoding: 'utf8', instruction: 'Call conversation_result with the same resultId, fingerprint and cursor. Concatenate page text in cursor order for the exact full JSON; omissions are not successful evidence.' },
     };
-    if (bytes(summary) > nativeResultBytes) throw new Error('Result summary unavailable: identity envelope exceeds native bound');
+    if (jsonByteLength(summary) > nativeResultBytes) throw new Error('Result summary unavailable: identity envelope exceeds native bound');
     // Carry the already bounded immutable reading before optional histories.
     // Do not rebuild it from current work or silently turn absence into success.
-    if (readingPresent && bytes(result.recordedResult) <= 4096) {
+    if (readingPresent && jsonByteLength(result.recordedResult) <= 4096) {
         summary.result.recordedResult = result.recordedResult;
         summary.omitted.recordedResult = 0;
-        if (bytes(summary) > nativeResultBytes) {summary.result.recordedResult = null; summary.omitted.recordedResult = 1;}
+        if (jsonByteLength(summary) > nativeResultBytes) {summary.result.recordedResult = null; summary.omitted.recordedResult = 1;}
     }
     if (result.nextAction !== undefined && !omitted('nextAction')) {
         summary.result.nextAction = result.nextAction;
         summary.omitted.nextAction = 0;
-        if (bytes(summary) > nativeResultBytes) { summary.result.nextAction = null; summary.omitted.nextAction = 1; }
+        if (jsonByteLength(summary) > nativeResultBytes) { summary.result.nextAction = null; summary.omitted.nextAction = 1; }
     }
     if (Array.isArray(result.blocked)) for (const entry of result.blocked) {
         summary.result.blocked.push(entry); summary.omitted.blocked--;
-        if (bytes(summary) > nativeResultBytes) { summary.result.blocked.pop(); summary.omitted.blocked++; break; }
+        if (jsonByteLength(summary) > nativeResultBytes) { summary.result.blocked.pop(); summary.omitted.blocked++; break; }
     }
     for (const key of [...summary.omitted.outcomeFields]) {
         const report = record(result.coordinatorReport);
@@ -93,7 +93,7 @@ export function nativeConversationResult(value: unknown, request: ResultRead): s
                 omittedFields: Object.keys(report).filter(field => !['state', 'code'].includes(field)).length }
             : result[key];
         summary.omitted.outcomeFields = summary.omitted.outcomeFields.filter(field => field !== key);
-        if (bytes(summary) > nativeResultBytes) {
+        if (jsonByteLength(summary) > nativeResultBytes) {
             delete summary.result.outcome[key]; summary.omitted.outcomeFields.push(key);
         }
     }

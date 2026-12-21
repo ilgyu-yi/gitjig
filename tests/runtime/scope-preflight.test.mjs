@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
-import {createScope,validateRuntimeProfile} from '../../dist/execution/container-scope.js';
+import {createScope} from '../../dist/execution/container-scope.js';
+import {validateRuntimeProfile} from '../../dist/execution/runtime-profile.js';
 
 async function world(t) {
     const root = await temporaryDirectory('scope-preflight');

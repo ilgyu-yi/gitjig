@@ -9,7 +9,7 @@ export interface ReviewPrimaryAction {
 export interface ReviewPageHost {
     show(title: string, text: string, primary?: ReviewPrimaryAction, position?: InspectionPosition): Promise<void>;
 }
-export interface InspectionPosition { scrollTop: number }
+interface InspectionPosition { scrollTop: number }
 
 /** Show one inspection and report whether the named action was selected. */
 export async function showReviewAction(host: ReviewPageHost, title: string, text: string, label: string, position?: InspectionPosition): Promise<boolean> {

@@ -2,7 +2,7 @@ import { assertNativeResource } from '../platform/native-protection-creation.js'
 import { accountedCreatedResource, buildCreatedResourceAccounting } from './configuration-provenance.js';
 import { createdAcceptanceSession, type CreatedAcceptanceContext } from '../platform/hosted-context.js';
 import { assertNoPendingBranchWrite } from './policy-handoff.js';
-import { randomUUID, createHash } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { hash } from './change-files.js';
 import { hostedOperationSignal } from '../platform/github-transport.js';
@@ -13,6 +13,7 @@ import { openNativeConfigurationSession, createOwnedNativeConfigurationSession }
 import { openGitHubConfigurationReader, createOwnedConfigurationFixture, createOwnedPublicOwnerConfigurationClient } from '../platform/github-configuration.js';
 import type { OwnedRulesetIdentity } from '../platform/github-configuration-types.js';
 import { isRepositoryGuidanceBranch, repositoryHasConfirmedForwardedTransmission, repositoryHasTransmissionToReconcile, repositoryHasUnsettledTransmission, repositoryPlanRequiresPrivateGitHubWrite, type RepositoryConfigurationCredential, type RegisterRepositoryConfigurationTarget, type PreviewRepositoryConfiguration, type RepositoryConfigurationView, type RepositoryConfigurationOperation, type RepositoryConfigurationAudit, type RepositoryConfigurationGuidance } from './configuration-types.js';
+import { sha256 } from '../shared/digest.js';
 const parse = (s: string) => JSON.parse(s);
 /** Owner-only finite configuration actions on the existing controller ledger. */
 export class Configurations {
@@ -306,7 +307,7 @@ export class Configurations {
                         throw Error('Actual current same-credential account/action operands unavailable');
                     this.receipt(id, 'account', { stepJournalId: j.journalId, account });
                     const handle = await session.prepareConfigurationStep({ plan: op.data.plan, stepId: step.id, revisionId: j.journalId }, signal), sealed = session.inspectPreparedConfigurationPayload(handle);
-                    if (sealed.sha256 !== step.payloadHash || createHash('sha256').update(sealed.jsonUtf8).digest('hex') !== step.payloadHash)
+                    if (sealed.sha256 !== step.payloadHash || sha256(sealed.jsonUtf8) !== step.payloadHash)
                         throw Error('Native prepared bytes differ from retained exact owner plan');
                     // COMMIT first. No await/caller hook exists between this compare/intent and native invoke.
                     this.s.tx(() => {

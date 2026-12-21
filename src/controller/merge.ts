@@ -17,6 +17,7 @@ import type { MergeCredential, RegisterMergeTarget, DelegateMerge, MergeView, Me
 import type { NativeIdentity } from './interaction-types.js';
 import { integrationCatalogueSql } from './integration-registry.js';
 import { receiverTransmissionHolds } from './integration-transmission.js';
+import { boundedSqlText } from './sql-bounds.js';
 const parse = JSON.parse;
 const family = 'github-merge';
 const retainedMergeScope = "family='github-merge' OR targetFamily='github-merge' OR grantFamily='github-merge'";
@@ -25,7 +26,6 @@ function canReadMerge(op: { phase: string; data: any }) {
     return ['UNKNOWN', 'INVOKING', 'CONFIRMED'].includes(op.phase) ||
         ['RESERVED', 'REFUSED'].includes(op.phase) && op.data.handoffMode === ownerHandoffMode && isUnsentMerge(op);
 }
-const bounded = (column: string, max: number) => `CASE WHEN length(CAST(${column} AS BLOB))<=${max} THEN ${column} ELSE NULL END`;
 async function readMergeNative<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
     try { return await pending; }
     catch (error) {
@@ -105,13 +105,13 @@ export class Merges {
         this.session = createOwnedOrdinaryMergeSession(structuredClone(input));
     }
     private work(id: string) {
-        const row = this.s.one(`SELECT *,${bounded('data', 1048576)} AS data FROM works WHERE id=?`, id);
+        const row = this.s.one(`SELECT *,${boundedSqlText('data', 1048576)} AS data FROM works WHERE id=?`, id);
         if (!row || typeof row.data !== 'string')
             throw Error('Original bounded merge work unavailable');
         return row;
     }
     private target(id: string) {
-        const row = this.s.one(`SELECT id,project,${bounded('data', 131072)} AS data FROM effect_targets WHERE id=?`, id);
+        const row = this.s.one(`SELECT id,project,${boundedSqlText('data', 131072)} AS data FROM effect_targets WHERE id=?`, id);
         if (!row || typeof row.data !== 'string')
             throw Error('Original bounded merge target unavailable');
         const data = parse(row.data);
@@ -120,7 +120,7 @@ export class Merges {
         return { ...row, data };
     }
     private op(id: string) {
-        const row = this.s.one(`SELECT *,${bounded('data', 1048576)} AS data FROM effect_operations WHERE id=?`, id);
+        const row = this.s.one(`SELECT *,${boundedSqlText('data', 1048576)} AS data FROM effect_operations WHERE id=?`, id);
         if (!row || typeof row.data !== 'string')
             throw Error('Original bounded merge operation unavailable');
         const data = parse(row.data);
@@ -174,7 +174,7 @@ export class Merges {
     }
     private retained(id: string) {
         try {
-            const op = this.op(id), target = this.target(op.target), work = this.work(op.work), grant = this.s.one(`SELECT *,${bounded('data', 65536)} AS data FROM effect_delegations WHERE id=?`, op.grant_id);
+            const op = this.op(id), target = this.target(op.target), work = this.work(op.work), grant = this.s.one(`SELECT *,${boundedSqlText('data', 65536)} AS data FROM effect_delegations WHERE id=?`, op.grant_id);
             if (!grant || typeof grant.data !== 'string' || grant.target !== target.id)
                 throw Error('Original merge grant unavailable');
             const data = parse(grant.data);
@@ -285,10 +285,10 @@ export class Merges {
             }), nextCursor: rows.length > limit ? rows[limit - 1].id as string : null };
     }
     private publication(id: string) {
-        const row = this.s.one(`SELECT *,${bounded('data', 1048576)} AS data FROM effect_operations WHERE id=?`, id);
+        const row = this.s.one(`SELECT *,${boundedSqlText('data', 1048576)} AS data FROM effect_operations WHERE id=?`, id);
         if (!row || row.phase !== 'CONFIRMED' || typeof row.data !== 'string')
             throw Error('Confirmed original hosted branch publication required');
-        const data = parse(row.data), target = this.s.one(`SELECT id,project,${bounded('data', 131072)} AS data FROM effect_targets WHERE id=?`, row.target);
+        const data = parse(row.data), target = this.s.one(`SELECT id,project,${boundedSqlText('data', 131072)} AS data FROM effect_targets WHERE id=?`, row.target);
         if (!target || typeof target.data !== 'string' || data.kind !== 'github-existing-ref')
             throw Error('Actual hosted branch publication family required');
         const configuration = parse(target.data);
@@ -297,7 +297,7 @@ export class Merges {
         mergeCommitId(data.integrationCommit);
         mergeCommitId(data.tree);
         this.h.changes.assertCurrentEvidence(data.evidence);
-        const grant = this.s.one(`SELECT *,${bounded('data', 65536)} AS data FROM effect_delegations WHERE id=?`, row.grant_id);
+        const grant = this.s.one(`SELECT *,${boundedSqlText('data', 65536)} AS data FROM effect_delegations WHERE id=?`, row.grant_id);
         if (!grant || typeof grant.data !== 'string' || parse(grant.data).kind !== 'github-existing-ref' || grant.target !== row.target || target.project !== this.work(row.work).project)
             throw Error('Original branch grant correspondence unavailable');
         historicalGrantRoot(this.s, row.work, grant.root, parse(grant.data).scope);
@@ -336,22 +336,22 @@ export class Merges {
         mergeBranchName(input.baseRef);
         if (Object.keys(input).some(key => !['resourceId', 'sourceBranchTargetId', 'baseRef'].includes(key)))
             throw Error('Unknown merge target input');
-        const target = this.s.one(`SELECT id,project,${bounded('data', 131072)} AS data FROM effect_targets WHERE id=?`, input.sourceBranchTargetId);
+        const target = this.s.one(`SELECT id,project,${boundedSqlText('data', 131072)} AS data FROM effect_targets WHERE id=?`, input.sourceBranchTargetId);
         if (!target || typeof target.data !== 'string')
             throw Error('Existing registered source branch target required');
         const configuration = parse(target.data), repository = configuration.repository;
         if (configuration.kind !== 'github-existing-ref' || repository?.visibility !== 'public' || configuration.target?.host !== 'github.com' || configuration.target.repositoryId !== repository.repositoryId || configuration.target.repositoryNodeId !== repository.repositoryNodeId || configuration.target.owner !== repository.owner || configuration.target.repository !== repository.repository)
             throw Error('Registered public source branch identity required');
-        const project = this.s.one(`SELECT id,${bounded('root', 4096)} AS root,${bounded('profile', 131072)} AS profile FROM projects WHERE id=?`, target.project);
+        const project = this.s.one(`SELECT id,${boundedSqlText('root', 4096)} AS root,${boundedSqlText('profile', 131072)} AS profile FROM projects WHERE id=?`, target.project);
         if (!project || typeof project.root !== 'string' || typeof project.profile !== 'string')
             throw Error('Original bounded registered project unavailable');
-        const resource = this.s.one(`SELECT *,${bounded('data', 1048576)} AS data FROM tracked_resources WHERE id=?`, input.resourceId);
+        const resource = this.s.one(`SELECT *,${boundedSqlText('data', 1048576)} AS data FROM tracked_resources WHERE id=?`, input.resourceId);
         if (!resource || typeof resource.data !== 'string' || resource.kind !== 'pull-request')
             throw Error('Actual retained tracked PR required');
         const tracked = parse(resource.data);
         if (tracked.merged !== false || resource.repository_id !== repository.repositoryId || resource.repository_node !== repository.repositoryNodeId || tracked.input?.repository?.owner !== repository.owner || tracked.input.repository.repository !== repository.repository || tracked.input.repository.repositoryId !== repository.repositoryId || tracked.input.repository.repositoryNodeId !== repository.repositoryNodeId)
             throw Error('Tracked PR/source branch repository identity differs');
-        const source = this.s.one(`SELECT ${bounded('origin', 4096)} AS origin,${bounded('raw', 131072)} AS raw FROM sources WHERE id=?`, tracked.registrationSource);
+        const source = this.s.one(`SELECT ${boundedSqlText('origin', 4096)} AS origin,${boundedSqlText('raw', 131072)} AS raw FROM sources WHERE id=?`, tracked.registrationSource);
         if (!source || typeof source.origin !== 'string' || typeof source.raw !== 'string')
             throw Error('Actual bounded original tracked PR registration unavailable');
         const registration = parse(source.raw);
@@ -389,7 +389,7 @@ export class Merges {
             return this.s.tx(() => {
                 guard();
                 const data = { kind: family, identity: observed.identity, repository: observed.identity.target, target: { host: 'github.com', ...observed.identity.target, ref: 'refs/heads/' + observed.identity.baseRef }, resourceId: input.resourceId, sourceBranchTargetId: input.sourceBranchTargetId };
-                const matches = this.s.all(`SELECT id,${bounded('data', 131072)} AS data FROM effect_targets WHERE json_extract(data,'$.kind')=? AND json_extract(data,'$.resourceId')=? LIMIT 2`, family, input.resourceId);
+                const matches = this.s.all(`SELECT id,${boundedSqlText('data', 131072)} AS data FROM effect_targets WHERE json_extract(data,'$.kind')=? AND json_extract(data,'$.resourceId')=? LIMIT 2`, family, input.resourceId);
                 if (matches.length && (matches.length !== 1 || typeof matches[0].data !== 'string' || hash(parse(matches[0].data)) !== hash(data)))
                     throw Error('Retained merge target differs; inspect its original instead of replacing it');
                 const id = matches[0]?.id ?? randomUUID();
@@ -493,7 +493,7 @@ export class Merges {
     }
     private grant(workId: string, targetId: string) {
         const work = this.work(workId), target = this.target(targetId), ancestors = this.authority.ancestry(workId);
-        const rows = this.s.all(`SELECT *,${bounded('data', 65536)} AS data FROM effect_delegations WHERE target=? LIMIT 129`, targetId);
+        const rows = this.s.all(`SELECT *,${boundedSqlText('data', 65536)} AS data FROM effect_delegations WHERE target=? LIMIT 129`, targetId);
         if (rows.length > 128)
             throw Error('Original bounded merge grant history unavailable');
         for (const row of rows) {
@@ -502,7 +502,7 @@ export class Merges {
             const data = parse(row.data), root = this.work(row.root);
             if (data.kind !== family || !(row.root === workId || data.scope === 'delegation-lineage' && ancestors.includes(row.root)))
                 continue;
-            const source = this.s.one(`SELECT ${bounded('origin', 65536)} AS origin,${bounded('raw', 65536)} AS raw FROM sources WHERE id=?`, data.source), origin = source ? parse(source.origin) : null, request = source?.raw ? parse(source.raw) : null;
+            const source = this.s.one(`SELECT ${boundedSqlText('origin', 65536)} AS origin,${boundedSqlText('raw', 65536)} AS raw FROM sources WHERE id=?`, data.source), origin = source ? parse(source.origin) : null, request = source?.raw ? parse(source.raw) : null;
             const count = this.s.one('SELECT COUNT(*) AS n FROM effect_operations WHERE grant_id=?', row.id).n;
             if (data.mode !== 'ordinary' || data.notifications !== 'allow-merge-notifications' || !['work', 'delegation-lineage'].includes(data.scope) || !Number.isSafeInteger(data.operationLimit) || data.operationLimit < 1 || data.operationLimit > 100 || count > data.operationLimit || data.ownerUid !== process.getuid?.() ||
                 !origin || origin.kind !== 'owner-merge-grant' || origin.uid !== process.getuid?.() || origin.root !== row.root || !request || request.workId !== row.root || request.targetId !== row.target || request.operationLimit !== data.operationLimit || request.notifications !== data.notifications || (request.scope ?? 'work') !== data.scope)
@@ -553,7 +553,7 @@ export class Merges {
             const live = this.h.interactions.getHandle(actor.conversationId);
             if (!live || hash(live.identity) !== hash(actor))
                 throw Error('Exact current native merge coordinator required');
-            const assignment = this.s.one(`SELECT *,${bounded('data', 65536)} AS data FROM conversation_assignments WHERE id=?`, request.reviewedAssignmentId);
+            const assignment = this.s.one(`SELECT *,${boundedSqlText('data', 65536)} AS data FROM conversation_assignments WHERE id=?`, request.reviewedAssignmentId);
             if (!assignment || assignment.state !== 'COMPLETE' || typeof assignment.data !== 'string')
                 throw Error('Actual completed reviewed governed assignment required');
             const data = parse(assignment.data), work = this.work(assignment.work), invocation = parse(work.data).invocation;
@@ -596,7 +596,7 @@ export class Merges {
         });
     }
     operationWork(assignmentId: string) {
-        const assignment = this.s.one(`SELECT *,${bounded('data', 65536)} AS data FROM conversation_assignments WHERE id=?`, assignmentId);
+        const assignment = this.s.one(`SELECT *,${boundedSqlText('data', 65536)} AS data FROM conversation_assignments WHERE id=?`, assignmentId);
         if (!assignment || assignment.state === 'CANCELLED' || typeof assignment.data !== 'string')
             throw Error('Original merge assignment unavailable');
         const data = parse(assignment.data), op = this.op(data.effectOperationId);
@@ -675,13 +675,13 @@ export class Merges {
                 throw Error('Original branch publication cursor unavailable');
             position = cursor.position;
         }
-        const rows = this.s.all(`SELECT id,${bounded('phase', 128)} AS phase,${publicationHeader} FROM effect_operations WHERE work=? AND target=? ${position === undefined ? '' : 'AND rowid<?'} ORDER BY rowid DESC LIMIT ?`, workId, target.data.sourceBranchTargetId, ...position === undefined ? [] : [position], limit + 1);
+        const rows = this.s.all(`SELECT id,${boundedSqlText('phase', 128)} AS phase,${publicationHeader} FROM effect_operations WHERE work=? AND target=? ${position === undefined ? '' : 'AND rowid<?'} ORDER BY rowid DESC LIMIT ?`, workId, target.data.sourceBranchTargetId, ...position === undefined ? [] : [position], limit + 1);
         return { scope: 'Recorded branch publication only; procedure and native standing NOT RECHECKED', publications: rows.slice(0, limit).map(recordedPublication), nextCursor: rows.length > limit ? rows[limit - 1].id as string : null };
     }
     inspectOwnerPreparation(workId: string, targetId: string, branchOperationId: string, busy = this.h.busy(workId)) {
         this.h.assertOpen();
         const delegation = this.inspectDelegation(workId, targetId, busy), target = this.target(targetId), work = this.work(workId);
-        const project = this.s.one(`SELECT id,${bounded('root', 4096)} AS root,${bounded('profile', 131072)} AS profile FROM projects WHERE id=?`, work.project), branch = this.s.one(`SELECT id,work,target,grant_id,${bounded('phase', 128)} AS phase,${bounded('data', 1048576)} AS data,${publicationHeader} FROM effect_operations WHERE id=?`, branchOperationId), branchGrant = branch ? this.s.one(`SELECT id,root,target,epoch,${bounded('data', 65536)} AS data FROM effect_delegations WHERE id=?`, branch.grant_id) : null, sourceTarget = this.s.one(`SELECT id,project,${bounded('data', 131072)} AS data FROM effect_targets WHERE id=?`, target.data.sourceBranchTargetId), originals = this.s.all(`SELECT id,${bounded('phase', 128)} AS phase FROM effect_operations WHERE work=? AND target=? ORDER BY rowid DESC LIMIT 2`, workId, targetId);
+        const project = this.s.one(`SELECT id,${boundedSqlText('root', 4096)} AS root,${boundedSqlText('profile', 131072)} AS profile FROM projects WHERE id=?`, work.project), branch = this.s.one(`SELECT id,work,target,grant_id,${boundedSqlText('phase', 128)} AS phase,${boundedSqlText('data', 1048576)} AS data,${publicationHeader} FROM effect_operations WHERE id=?`, branchOperationId), branchGrant = branch ? this.s.one(`SELECT id,root,target,epoch,${boundedSqlText('data', 65536)} AS data FROM effect_delegations WHERE id=?`, branch.grant_id) : null, sourceTarget = this.s.one(`SELECT id,project,${boundedSqlText('data', 131072)} AS data FROM effect_targets WHERE id=?`, target.data.sourceBranchTargetId), originals = this.s.all(`SELECT id,${boundedSqlText('phase', 128)} AS phase FROM effect_operations WHERE work=? AND target=? ORDER BY rowid DESC LIMIT 2`, workId, targetId);
         const recordedBranch = branch?.work === workId && branch.target === target.data.sourceBranchTargetId ? recordedPublication(branch) : null;
         const allowances = this.s.all("SELECT kind,lim,consumed,reserved FROM budgets WHERE lineage=? AND kind IN ('execution','resolution') ORDER BY kind", work.lineage).map(row => ({ kind: row.kind as string, limit: row.lim as number, consumed: row.consumed as number, reserved: row.reserved as number, remaining: row.lim - row.consumed - row.reserved }));
         const holds = [...delegation.holds];
@@ -732,10 +732,10 @@ export class Merges {
             const candidateSnapshot = () => ownerMergeCandidateSnapshot(this.s, workId, this.publication(branchOperationId).row.data.evidence?.versions?.candidate, this.h.options.installationHome);
             const issuedCandidate = candidateSnapshot();
             const operands = () => {
-                const source = this.s.one(`SELECT id,conversation,${bounded('origin', 65536)} AS origin,${bounded('raw', 32768)} AS raw FROM sources WHERE id=?`, this.work(workId).source);
+                const source = this.s.one(`SELECT id,conversation,${boundedSqlText('origin', 65536)} AS origin,${boundedSqlText('raw', 32768)} AS raw FROM sources WHERE id=?`, this.work(workId).source);
                 if (!source || typeof source.origin !== 'string' || typeof source.raw !== 'string')
                     throw Error('Original bounded owner preparation source unavailable');
-                const project = this.s.one(`SELECT id,${bounded('root', 4096)} AS root,${bounded('profile', 131072)} AS profile FROM projects WHERE id=?`, work.project);
+                const project = this.s.one(`SELECT id,${boundedSqlText('root', 4096)} AS root,${boundedSqlText('profile', 131072)} AS profile FROM projects WHERE id=?`, work.project);
                 if (!project || typeof project.root !== 'string' || typeof project.profile !== 'string')
                     throw Error('Original bounded registered project unavailable');
                 return hash({ candidateSnapshot: candidateSnapshot(), project, work: this.work(workId), source, grant: this.grant(workId, targetId), target: this.target(targetId), branch: this.publication(branchOperationId), owner: this.authority.owner(grant.root) });
@@ -852,10 +852,10 @@ export class Merges {
             throw Error('Original send intent or outcome already retained; inspect/reconcile without replay');
     }
     private writeFingerprint(id: string) {
-        const op = this.op(id), work = this.work(op.work), grant = this.grant(op.work, op.target), project = this.s.one(`SELECT id,${bounded('root', 4096)} AS root,${bounded('profile', 131072)} AS profile FROM projects WHERE id=?`, work.project);
+        const op = this.op(id), work = this.work(op.work), grant = this.grant(op.work, op.target), project = this.s.one(`SELECT id,${boundedSqlText('root', 4096)} AS root,${boundedSqlText('profile', 131072)} AS profile FROM projects WHERE id=?`, work.project);
         if (!project || typeof project.root !== 'string' || typeof project.profile !== 'string')
             throw Error('Original bounded registered project unavailable');
-        const branch = this.s.one(`SELECT id,work,target,grant_id,phase,${bounded('data', 1048576)} AS data FROM effect_operations WHERE id=?`, op.data.branchOperationId), branchGrant = branch ? this.s.one(`SELECT id,root,target,epoch,${bounded('data', 65536)} AS data FROM effect_delegations WHERE id=?`, branch.grant_id) : null, branchTarget = branch ? this.s.one(`SELECT id,project,${bounded('data', 131072)} AS data FROM effect_targets WHERE id=?`, branch.target) : null;
+        const branch = this.s.one(`SELECT id,work,target,grant_id,phase,${boundedSqlText('data', 1048576)} AS data FROM effect_operations WHERE id=?`, op.data.branchOperationId), branchGrant = branch ? this.s.one(`SELECT id,root,target,epoch,${boundedSqlText('data', 65536)} AS data FROM effect_delegations WHERE id=?`, branch.grant_id) : null, branchTarget = branch ? this.s.one(`SELECT id,project,${boundedSqlText('data', 131072)} AS data FROM effect_targets WHERE id=?`, branch.target) : null;
         if (!branch || typeof branch.data !== 'string' || !branchGrant || typeof branchGrant.data !== 'string' || !branchTarget || typeof branchTarget.data !== 'string')
             throw Error('Original bounded branch publication operands unavailable');
         const recovery = Object.hasOwn(op.data, 'reauthorization') ? ownerMergePublicationHistory(this.s, op, this.target(op.target), this.h.options.installationHome) : null;
@@ -891,7 +891,7 @@ export class Merges {
         });
     }
     private mergeSendReceipts(id: string) {
-        return this.s.all(`SELECT id,${bounded('data', 1048576)} AS data FROM effect_receipts WHERE operation=? AND kind='merge-send' ORDER BY rowid LIMIT 2`, id);
+        return this.s.all(`SELECT id,${boundedSqlText('data', 1048576)} AS data FROM effect_receipts WHERE operation=? AND kind='merge-send' ORDER BY rowid LIMIT 2`, id);
     }
     private readCausality(id: string) {
         const op = this.op(id), rows = this.mergeSendReceipts(id);
@@ -911,8 +911,8 @@ export class Merges {
         return { nativeSuccess: false, commit: null, fingerprint: hash(rows) };
     }
     private readFingerprint(id: string) {
-        const op = this.op(id), grant = this.s.one(`SELECT id,root,target,epoch,${bounded('data', 65536)} AS data FROM effect_delegations WHERE id=?`, op.grant_id), causal = this.s.all(`SELECT id,kind,${bounded('data', 1048576)} AS data FROM effect_receipts WHERE operation=? AND kind='merge-send' ORDER BY rowid LIMIT 2`, id);
-        const work = this.work(op.work), source = this.s.one(`SELECT id,conversation,${bounded('origin', 65536)} AS origin,${bounded('raw', 32768)} AS raw FROM sources WHERE id=?`, work.source);
+        const op = this.op(id), grant = this.s.one(`SELECT id,root,target,epoch,${boundedSqlText('data', 65536)} AS data FROM effect_delegations WHERE id=?`, op.grant_id), causal = this.s.all(`SELECT id,kind,${boundedSqlText('data', 1048576)} AS data FROM effect_receipts WHERE operation=? AND kind='merge-send' ORDER BY rowid LIMIT 2`, id);
+        const work = this.work(op.work), source = this.s.one(`SELECT id,conversation,${boundedSqlText('origin', 65536)} AS origin,${boundedSqlText('raw', 32768)} AS raw FROM sources WHERE id=?`, work.source);
         const prepared = op.data.handoffMode === ownerHandoffMode ? mergePreparationReceipt(this.s, id) : undefined;
         const observation = op.data.handoffMode === ownerHandoffMode ? mergeCorrespondenceReceipt(this.s, id) : undefined;
         const handoff = op.data.handoffMode === ownerHandoffMode && { prepared, observation,
@@ -943,7 +943,7 @@ export class Merges {
         catch (error) {
             holds.push(error instanceof Error ? error.message : 'Original owner merge reauthorization unavailable');
         }
-        const owner = this.authority.owner(work.id), source = this.s.one(`SELECT id,conversation,${bounded('origin', 65536)} AS origin,${bounded('raw', 32768)} AS raw FROM sources WHERE id=?`, work.source), project = this.s.one(`SELECT id,${bounded('root', 4096)} AS root,${bounded('profile', 131072)} AS profile FROM projects WHERE id=?`, work.project);
+        const owner = this.authority.owner(work.id), source = this.s.one(`SELECT id,conversation,${boundedSqlText('origin', 65536)} AS origin,${boundedSqlText('raw', 32768)} AS raw FROM sources WHERE id=?`, work.source), project = this.s.one(`SELECT id,${boundedSqlText('root', 4096)} AS root,${boundedSqlText('profile', 131072)} AS profile FROM projects WHERE id=?`, work.project);
         if (!source || typeof source.origin !== 'string' || typeof source.raw !== 'string' || parse(work.data).raw !== source.raw)
             holds.push('Original immutable owner request/source correspondence unavailable');
         const review = { operationId: id, workId: work.id as string, targetId: previous.target as string, sourceId: work.source as string, original, delegation, previousEpoch: previous.data.epoch as number, currentEpoch: work.epoch as number, candidate: proof ? { version: proof.candidate.id as string, digest: proof.candidate.hash as string, headCommit: proof.publication.row.data.integrationCommit as string, tree: proof.publication.row.data.tree as string } : null, priorReauthorizations: proof?.reauthorizations ?? 0, procedureStanding: 'NOT RECHECKED', nativeEligibility: 'NOT RECHECKED', receipts: { count: room.count as number, remainingBytes: 2097152 - room.bytes }, eligible: holds.length === 0, holds, fingerprint: hash({ previous, work, delegation, proof, room, owner, source, project, holds, busy }) };
@@ -994,7 +994,7 @@ export class Merges {
     private inspectAction(id: string, action: 'read' | 'prepare' | 'send', busy: boolean) {
         this.h.assertOpen();
         const original = this.retained(id), op = this.op(id), work = this.work(op.work);
-        const source = this.s.one(`SELECT id,conversation,${bounded('origin', 65536)} AS origin,${bounded('raw', 32768)} AS raw FROM sources WHERE id=?`, work.source);
+        const source = this.s.one(`SELECT id,conversation,${boundedSqlText('origin', 65536)} AS origin,${boundedSqlText('raw', 32768)} AS raw FROM sources WHERE id=?`, work.source);
         const capacities = this.s.all("SELECT id,state FROM capacity_leases WHERE work=? AND state NOT IN ('RELEASED','CANCELLED') LIMIT 129", work.id), budget = this.s.one("SELECT lim,consumed,reserved FROM budgets WHERE lineage=? AND kind='execution'", work.lineage), room = this.s.one('SELECT COUNT(*) AS count,COALESCE(SUM(length(CAST(data AS BLOB))),0) AS bytes FROM effect_receipts WHERE operation=?', id);
         const holds: string[] = [];
         let causality: ReturnType<Merges['readCausality']> | null = null, writeIdentity: string | null = null;

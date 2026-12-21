@@ -22,7 +22,7 @@ export interface NativeMergeSubject extends NativeMergeIdentity {
     expectedTree: string;
 }
 export class NativeMergeSourceChanged extends Error {}
-export interface MergeNativeReceipt {
+interface MergeNativeReceipt {
     route: string;
     method: 'GET' | 'POST' | 'PUT';
     status: number;
@@ -30,7 +30,7 @@ export interface MergeNativeReceipt {
     bodyBytes: number;
     requestId: string | null;
 }
-export interface PreparedNativeMerge {
+interface PreparedNativeMerge {
     readonly fingerprint: string;
     readonly subject: Readonly<NativeMergeSubject>;
     readonly receipts: readonly MergeNativeReceipt[];

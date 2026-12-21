@@ -4,10 +4,10 @@ import type { ApplicationAccounts } from '../app/accounts.js';
 import type { Role } from '../workflow/types.js';
 import { translator, type UiLocale } from './i18n.js';
 import { providerLoginCommand } from './model-route-presentation.js';
-export type ManagedModelIssue = {
+type ManagedModelIssue = {
     roles: readonly Role[];
 } & ({ kind: 'account' | 'bridge'; provider: string } | { kind: 'account-config' | 'role-config' | 'external' });
-export interface ManagedModelGuidance {
+interface ManagedModelGuidance {
     stage: string;
     roles?: readonly Role[];
     issues: ManagedModelIssue[];
@@ -99,7 +99,7 @@ export function managedModelGuidance(host: ManagedModelHost, workId: string, loc
     }
     return { ...requirements, issues, messages: issues.map(issue => issueMessage(issue, requirements.stage, t)) };
 }
-export type ManagedModelRepairState = 'available' | 'held' | 'held-cancelled';
+type ManagedModelRepairState = 'available' | 'held' | 'held-cancelled';
 
 /** Use the current mutation guard for both the repair actions and their explanation. */
 export function managedModelRepairState(controller: Controller, workState: string, assessment: ManagedModelGuidance): ManagedModelRepairState {

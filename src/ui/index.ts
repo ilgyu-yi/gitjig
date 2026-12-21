@@ -62,7 +62,7 @@ import { conversationCommands as sessionCommands } from './conversation-commands
 import { ApplicationKeybindings } from '../app/keybindings.js';
 import { forkCommand } from './fork-command.js';
 import { projectAutocomplete } from './project-autocomplete.js';
-export interface StartConversationUIOptions {
+interface StartConversationUIOptions {
     initialDirectory?: string;
     restartArguments?: readonly string[];
     operatorClaude?: Readonly<import('../app/bridge-connection.js').ClaudeOperatorEnvironment>;

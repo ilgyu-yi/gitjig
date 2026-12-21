@@ -7,13 +7,14 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {validateToolArguments} from '@earendil-works/pi-ai';
 import {structuredAssignmentWorld} from './structured-assignment-fixture.mjs';
-import {prepareGovernedResult,readGovernedDetail,readGovernedDetailWindow,governedChunkBytes,governedIndexBytes,governedChunkedDetailBytes} from '../../dist/controller/governed-result.js';
+import {prepareGovernedResult,readGovernedDetail,readGovernedDetailWindow} from '../../dist/controller/governed-result.js';
 import {inspectConversationResultDetail} from '../../dist/controller/conversation-results.js';
 import {createCoordinationTools} from '../../dist/pi/coordination.js';
 import {nativeConversationResult} from '../../dist/pi/conversation-result.js';
 import {nativeToolResultSummary} from '../../dist/ui/native-tool-result.js';
 import {uiText} from '../../dist/ui/i18n.js';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
+import {governedChunkBytes,governedIndexBytes,governedChunkedDetailBytes} from '../../dist/controller/governed-detail-format.js';
 
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const large=()=>Array.from({length:18},(_,i)=>({id:'original-'+i,data:{literal:'한😀\\\"\u0000'.repeat(70000)}}));

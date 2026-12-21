@@ -5,7 +5,7 @@ export interface ConversationLanguage {
     replyLanguage: string | null;
     diagnostic?: string;
 }
-export function canonicalReplyLanguage(value: string | null): string | null {
+function canonicalReplyLanguage(value: string | null): string | null {
     if (value === null)
         return null;
     if (typeof value !== 'string' || value.length > 64 || !value.trim() || value !== value.trim())

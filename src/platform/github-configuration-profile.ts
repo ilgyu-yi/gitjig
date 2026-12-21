@@ -1,5 +1,5 @@
 import { parseUniqueJson } from '../workflow/json.js';
-import { policyCanonical, policyHash } from './github-policy-schema.js';
+import { policyCanonical } from './github-policy-schema.js';
 import type { ConfigurationProfile } from './github-configuration-types.js';
 const object = (value: unknown, keys: readonly string[], required: readonly string[] = keys): Record<string, unknown> => {
     if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -91,4 +91,3 @@ export function parseConfigurationProfile(input: unknown): ConfigurationProfile 
     }
     return captured as ConfigurationProfile;
 }
-export const configurationProfileHash = (profile: ConfigurationProfile): string => policyHash(parseConfigurationProfile(profile));

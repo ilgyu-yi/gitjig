@@ -2,8 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {parseRoleOutput} from '../../dist/workflow/protocol.js';
 import {roleOutputSchema} from '../../dist/workflow/role-output-shape.js';
-import {coverageIssue} from '../../dist/controller/check-cases.js';
-import {verificationStrategyLeaves} from '../../dist/workflow/verification-strategy.js';
+import {verificationStrategyLeaves,coverageIssue} from '../../dist/workflow/verification-strategy.js';
 import {common,mixedPlan,initialVerificationProfile} from './mixed-verification-fixture.mjs';
 const profile={...initialVerificationProfile,version:2,allowedKinds:[...initialVerificationProfile.allowedKinds,'all-of']};
 function compound(){

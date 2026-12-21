@@ -1,6 +1,6 @@
 import { policyCanonical } from './github-policy-schema.js';
 import type { HostedPolicyObservation } from './github-policy.js';
-export interface MergeCheckRequirement {
+interface MergeCheckRequirement {
     context: string;
     integrationId: number | null;
 }

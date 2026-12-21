@@ -1,9 +1,9 @@
 import { constants, openSync, closeSync, fstatSync, readSync, realpathSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
-import { createHash } from 'node:crypto';
 import type { ApplicationLocalConventions } from '../app/local-conventions.js';
 import { inspectLocalGit } from './local-git.js';
 import { ControllerError } from './types.js';
+import { jsonSha256, sha256 } from '../shared/digest.js';
 const messageRecovery = 'Inspect the explicit owner-owned UTF-8 message file and configured local conventions, then retry. Preparation performs no commit, review or test execution.';
 export class LocalMessageInputUnavailable extends ControllerError {}
 const refuse = (message: string) => new LocalMessageInputUnavailable('LOCAL_PREPARATION_UNAVAILABLE', message, messageRecovery);
@@ -39,7 +39,7 @@ function readMessage(file: string) {
         catch {
             throw refuse('Message file requires valid UTF-8');
         }
-        return { bytes, text, digest: createHash('sha256').update(bytes).digest('hex') };
+        return { bytes, text, digest: sha256(bytes) };
     }
     finally {
         closeSync(fd);
@@ -100,7 +100,7 @@ export async function prepareLocalChange(input: LocalPreparationInput, snapshot?
     check('commit-type', !rules.commitTypes.length || !!typed && rules.commitTypes.includes(typed[1]!), 'Configured types use type(scope)!: description or type: description; an empty list leaves types unrestricted.');
     check('message-body', !rules.requireBody || body, 'When required, body contains nonblank text after the blank separator.');
     return { status: checks.every(c => c.status === 'PASS') ? 'PASS' : 'FAIL', policy: edit.view, message: { sha256: message.digest, subjectCodePoints: [...subject].length, hasBody: body },
-        observation: { id: createHash('sha256').update(JSON.stringify(git)).digest('hex'), head: git.head, branch: git.branch, changes: git.changes, observedAt: git.observedAt, limitations: git.limitations }, checks,
+        observation: { id: jsonSha256(git), head: git.head, branch: git.branch, changes: git.changes, observedAt: git.observedAt, limitations: git.limitations }, checks,
         scope: 'Configured preparation rules only; not test evidence, independent review, commit approval or execution. Observation identity is not a content-addressed candidate.',
         nextAction: checks.every(c => c.status === 'PASS') ? 'Review the actual staged diff and run applicable local checks. Commit separately with trusted Git; recheck after changes.' : 'Address failed preparation rules and rerun; profile changes require explicit revision-bound configuration.' };
 }

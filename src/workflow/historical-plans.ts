@@ -1,8 +1,8 @@
-import { createHash } from 'node:crypto';
 import { basename, isAbsolute, join } from 'node:path';
 import { indexedJsonRecords, INDEXED_INPUT_EVIDENCE_LIMIT } from './indexed-json.js';
+import { sha256 } from '../shared/digest.js';
+import { jsonByteLength } from '../shared/values.js';
 
-const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 const uuid = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
 const object = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === 'object' && !Array.isArray(value));
 export interface HistoricalPlanManifest {
@@ -87,19 +87,19 @@ export function prepareHistoricalPlans<T extends { plans: { planHash: string; pl
     const records = structuredClone(canonical.plans), seen = new Set<string>();
     for (const record of records) {
         if (!object(record) || Object.keys(record).sort().join(',') !== 'plan,planHash' || !object(record.plan) ||
-            record.planHash !== digest(JSON.stringify(record.plan)) || seen.has(record.planHash)) throw Error('Historical plan identity unavailable');
+            record.planHash !== sha256(JSON.stringify(record.plan)) || seen.has(record.planHash)) throw Error('Historical plan identity unavailable');
         seen.add(record.planHash);
     }
     if (!records.length) return { value: canonical, evidence: undefined };
     // An old unknown field must not be overwritten by a new locator grammar.
     if (!input.neverAdoptedWork && records.some(({ plan }) => object(plan.verification) && Object.hasOwn(plan.verification, 'checkIndex')))
         return { value: canonical, evidence: undefined };
-    const arraySha256 = digest(JSON.stringify(records));
+    const arraySha256 = sha256(JSON.stringify(records));
     const header = { version, kind: 'historical-plans', id: input.id, workId: input.workId, epoch: input.epoch,
         role: 'adjudicator', stage, encoding: 'utf8-json-chunks-v1', records: records.length, arraySha256, indexStartLine: 2, indexLines: records.length };
     const { contents, index } = indexedJsonRecords(records, record => record.planHash, header);
     const manifest: HistoricalPlanManifest = { version, kind: 'historical-plans', id: input.id, workId: input.workId, epoch: input.epoch,
-        role: 'adjudicator', stage, path: join(input.artifactRoot, `role-plans-${input.id}.jsonl`), sha256: digest(contents),
+        role: 'adjudicator', stage, path: join(input.artifactRoot, `role-plans-${input.id}.jsonl`), sha256: sha256(contents),
         bytes: Buffer.byteLength(contents), records: records.length, arraySha256, encoding: 'utf8-json-chunks-v1', indexStartLine: 2, indexLines: records.length };
     const locators = new Map(index.map(row => [row.id, row]));
     const plans = records.map(({ planHash, plan }) => {
@@ -171,7 +171,6 @@ function planFieldReadBound(plan: Record<string,unknown>, field: unknown): boole
 const requirementLimit = 2 * 1024 * 1024;
 const requirementMeaning = 'Each sole-key requirementsRef at plans[].inlinePlan.requirements selects its exact zero-based array in values. All original definitions are inline once; expand before interpreting historical requirements or source mappings. Plan identities, provenance, applicability and independent decisions stay separate. Shared bytes imply no adopted authority, equivalence or closure.';
 const requirementInvalid = (): never => { throw Error('Historical requirement presentation unavailable or changed'); };
-const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 /** New receiver only; existing physical plan/body profiles retain their meanings. */
 export function historicalRequirementsInput(role: string | undefined, context: Record<string, unknown>): boolean {
     if (!Object.hasOwn(context, 'historicalRequirementsInput')) return false;
@@ -188,7 +187,7 @@ function requirementSlots(context: Record<string, unknown>): Record<string, unkn
 /** Exact eager JSON-array sharing, never a summary or an old-plan exemption. */
 export function presentHistoricalRequirements(context: Record<string, unknown>, role: string | undefined): Record<string, unknown> {
     if (!historicalRequirementsInput(role, context)) return context;
-    if (jsonBytes(context) > requirementLimit) return requirementInvalid();
+    if (jsonByteLength(context) > requirementLimit) return requirementInvalid();
     const history = context.historicalPlanningOperands;
     if (!object(history)) return context;
     if (Object.hasOwn(history, 'requirementsEncoding')) return requirementInvalid();
@@ -200,7 +199,7 @@ export function presentHistoricalRequirements(context: Record<string, unknown>, 
     }
     const values: unknown[][] = [], indices = new Map<string, number>();
     for (const [text, count] of counts) {
-        const refBytes = jsonBytes({ requirementsRef: values.length });
+        const refBytes = jsonByteLength({ requirementsRef: values.length });
         if (count > 1 && count * (Buffer.byteLength(text) - refBytes) > Buffer.byteLength(text) + 1) {
             indices.set(text, values.length); values.push(JSON.parse(text) as unknown[]);
         }
@@ -212,16 +211,16 @@ export function presentHistoricalRequirements(context: Record<string, unknown>, 
         if (index !== undefined) slot.requirements = { requirementsRef: index };
     }
     (projected.historicalPlanningOperands as Record<string, unknown>).requirementsEncoding = { version: 1, meaning: requirementMeaning, values };
-    return jsonBytes(projected) < jsonBytes(context) ? projected : context;
+    return jsonByteLength(projected) < jsonByteLength(context) ? projected : context;
 }
 /** Bound complete expansion before parsing any repeated array. */
 export function restoreHistoricalRequirements(context: Record<string, unknown>, role: string | undefined): Record<string, unknown> {
     const declared = historicalRequirementsInput(role, context), history = context.historicalPlanningOperands;
     if (!object(history) || !Object.hasOwn(history, 'requirementsEncoding')) {
-        if (declared && jsonBytes(context) > requirementLimit) return requirementInvalid();
+        if (declared && jsonByteLength(context) > requirementLimit) return requirementInvalid();
         return context;
     }
-    if (!declared || jsonBytes(context) > requirementLimit || !Array.isArray(history.plans)) return requirementInvalid();
+    if (!declared || jsonByteLength(context) > requirementLimit || !Array.isArray(history.plans)) return requirementInvalid();
     const encoding = history.requirementsEncoding;
     if (!object(encoding) || Object.keys(encoding).sort().join(',') !== 'meaning,values,version' || encoding.version !== 1 || encoding.meaning !== requirementMeaning ||
         !Array.isArray(encoding.values) || !encoding.values.length || Array.from(encoding.values).some(value => !Array.isArray(value))) return requirementInvalid();
@@ -235,10 +234,10 @@ export function restoreHistoricalRequirements(context: Record<string, unknown>, 
         if (Object.keys(value).join(',') !== 'requirementsRef' || typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 || index >= literals.length) return requirementInvalid();
         used.add(index); return index;
     };
-    let expandedBytes = jsonBytes(literalContext);
+    let expandedBytes = jsonByteLength(literalContext);
     for (const slot of requirementSlots(context)) {
         const index = indexOf(slot.requirements);
-        if (index !== undefined) expandedBytes += lengths[index]! - jsonBytes(slot.requirements);
+        if (index !== undefined) expandedBytes += lengths[index]! - jsonByteLength(slot.requirements);
         if (expandedBytes > requirementLimit) return requirementInvalid();
     }
     if (used.size !== literals.length) return requirementInvalid();

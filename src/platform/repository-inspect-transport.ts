@@ -1,9 +1,9 @@
 import http from 'node:http';
 import https from 'node:https';
-import { createHash } from 'node:crypto';
 import { isUtf8 } from 'node:buffer';
 import { parseUniqueJson } from '../workflow/json.js';
 import type { ReadLimits } from './github-transport.js';
+import { sha256 } from '../shared/digest.js';
 export type RepositoryProvider = 'gitea' | 'gitlab';
 export interface RepositoryReadOptions {
     provider: RepositoryProvider;
@@ -43,7 +43,7 @@ export function repositoryApiBase(provider: RepositoryProvider, value: string, f
     url.pathname = pathname;
     return url;
 }
-export function repositoryReadLimits(input?: Partial<ReadLimits>): ReadLimits {
+function repositoryReadLimits(input?: Partial<ReadLimits>): ReadLimits {
     const limits = { requestTimeoutMs: 5000, responseBytes: 1024 * 1024, pages: 100, collectionBytes: 8 * 1024 * 1024, collectionItems: 10000, ...input };
     const max = { requestTimeoutMs: 30000, responseBytes: 16 * 1024 * 1024, pages: 1000, collectionBytes: 64 * 1024 * 1024, collectionItems: 100000 };
     if (Object.keys(limits).some(k => !Object.hasOwn(max, k)))
@@ -136,7 +136,7 @@ function nativeRepositoryTransport(options: RepositoryReadOptions, fixture: bool
                                     throw fail('Repository response contains invalid or ambiguous JSON');
                                 }
                             }
-                            finish(undefined, { status, data, bodyHash: createHash('sha256').update(bytes).digest('hex'), bodyBytes: bytes.length, link: header('link'), nextPage: header('x-next-page'), page: header('x-page'), total: header(provider === 'gitea' ? 'x-total-count' : 'x-total'), totalPages: header('x-total-pages') });
+                            finish(undefined, { status, data, bodyHash: sha256(bytes), bodyBytes: bytes.length, link: header('link'), nextPage: header('x-next-page'), page: header('x-page'), total: header(provider === 'gitea' ? 'x-total-count' : 'x-total'), totalPages: header('x-total-pages') });
                         }
                         catch (error) {
                             finish(error instanceof RepositoryReadError ? error : fail('Repository response unavailable'));

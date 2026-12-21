@@ -1,8 +1,8 @@
 import { captureSourceNativeProfile, type SourceNativeProfileControls } from './source-native-profile.js';
-import { assertInitializedProofShape } from '../effects/native-initialized.js';
+import { assertInitializedProofShape, assertInitializedNativeGitProof } from '../effects/native-initialized.js';
 import path from 'node:path';
-import { assertInitializedNativeGitProof, SourceBranchAlreadyExists } from '../effects/native-git.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { SourceBranchAlreadyExists } from '../effects/native-git.js';
+import { randomUUID } from 'node:crypto';
 import type { Store } from './store.js';
 import type { ChangeCore } from './change-core.js';
 import type { EffectsProfile, SourceSaveInputSnapshot } from './effect-types.js';
@@ -15,6 +15,8 @@ import { writeSourceProposalArtifact, verifySourceProposalArtifactBytes, verifyS
 import { assertObservedSourcePolicy, type SourceGitRoute } from '../effects/source-policy.js';
 import { inspectSourceCapture, assertSourceCaptureMetadata, sourceCaptureLimits } from '../effects/source-snapshot-projection.js';
 import type { NativeGitInitializedProof, SourceBranchTarget, SourceSnapshotProjectionReceipt } from '../effects/types.js';
+import { jsonSha256 } from '../shared/digest.js';
+import { isUuid } from '../shared/values.js';
 
 export type SourceSnapshotPreparationStage = 'basis' | 'snapshot' | 'preview';
 export interface SourceSnapshotPreparationControls extends SourceNativeProfileControls {
@@ -23,11 +25,9 @@ export interface SourceSnapshotPreparationControls extends SourceNativeProfileCo
     onStage?: (stage: SourceSnapshotPreparationStage) => void;
 }
 
-const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const recipeDigest = (proposalId: string, snapshot: SourceSaveInputSnapshot, basis: CapturedGitBasis, profile: EffectsProfile, route: SourceBranchTarget['environment'], destinationRef: string, proposedDeltaPaths: string[], protocol: Body['protocol'] = 'source-snapshot-proposal/v1') =>
-    hash({ proposalId, snapshot, basis, profile, route, destinationRef, proposedDeltaPaths, publicationConsent: 'unconfirmed', ...(protocol === 'source-snapshot-proposal/v2' ? { proposalProtocol: protocol } : {}) });
+    jsonSha256({ proposalId, snapshot, basis, profile, route, destinationRef, proposedDeltaPaths, publicationConsent: 'unconfirmed', ...(protocol === 'source-snapshot-proposal/v2' ? { proposalProtocol: protocol } : {}) });
 const brief = (e: unknown) => String(e instanceof Error ? e.message : e).slice(0, 2048);
-const uuid = (id: unknown): id is string => typeof id === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(id);
 const exact = (v: unknown, fields: string[]) => !!v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).sort().join() === fields.sort().join();
 const boundedHeader = (v: unknown) => Buffer.byteLength(JSON.stringify(v)) <= 16384;
 interface BodyFacts {
@@ -75,10 +75,10 @@ export class SourceSnapshotProposals {
     }
     private profileScope(controls: SourceNativeProfileControls) {
         const selected = captureSourceNativeProfile(controls), explicit = Object.hasOwn(selected, 'profile');
-        const recipe = explicit ? undefined : hash(this.h.profileRecipe());
+        const recipe = explicit ? undefined : jsonSha256(this.h.profileRecipe());
         return {
             resolve: () => this.h.profile(selected.profile),
-            check: () => { if (!explicit && hash(this.h.profileRecipe()) !== recipe) throw Error('Selected source native profile recipe changed'); },
+            check: () => { if (!explicit && jsonSha256(this.h.profileRecipe()) !== recipe) throw Error('Selected source native profile recipe changed'); },
         };
     }
     prepare(input: { workId: string; destinationBranch: string }, controls: SourceSnapshotPreparationControls = {}) {
@@ -150,9 +150,9 @@ export class SourceSnapshotProposals {
                     ...(prepared.value.kind === 'branch-exists' ? { branchExists: true as const } : {}),
                     nextAction: 'Inspect original work/preview; no usable proposal or publication permission was created' };
                 const { artifact, body } = prepared.value, row = this.registry.inspect(previewId);
-                const header: Header = { protocol: 'source-snapshot-proposal/v2', initializedDigest: hash(body.initialized), proposalId, status: 'prepared', publicationConsent: 'unconfirmed', workId: snapshot.workId, sourceId: snapshot.sourceId,
+                const header: Header = { protocol: 'source-snapshot-proposal/v2', initializedDigest: jsonSha256(body.initialized), proposalId, status: 'prepared', publicationConsent: 'unconfirmed', workId: snapshot.workId, sourceId: snapshot.sourceId,
                     scopeDigest: snapshot.scopeDigest, evidenceFingerprint: snapshot.evidence.fingerprint, previewId, admissionSourceId: body.admissionSourceId,
-                    rootSourceId: body.rootSourceId, terminalSourceId: row.terminal_source!, operationId: body.projection.operationId, previewDigest: hash(row), artifact, destinationRef: body.target.destinationRef };
+                    rootSourceId: body.rootSourceId, terminalSourceId: row.terminal_source!, operationId: body.projection.operationId, previewDigest: jsonSha256(row), artifact, destinationRef: body.target.destinationRef };
                 const artifactProof = await verifySourceProposalArtifactBytes(this.h.home, artifact, current); current();
                 // Original native validation precedes artifact IO; verify the complete captures again after that boundary.
                 const baseProof = await inspectSourceCapture(snapshot.base, sourceCaptureLimits.maxEntries, sourceCaptureLimits.maxBytes, signal); current();
@@ -176,7 +176,7 @@ export class SourceSnapshotProposals {
     private correspondence(header: Header, body: Body) {
         if (!exact(header, ['protocol','proposalId','status','publicationConsent','workId','sourceId','scopeDigest','evidenceFingerprint','previewId','admissionSourceId','rootSourceId','terminalSourceId','operationId','previewDigest','artifact','destinationRef', ...(header?.protocol === 'source-snapshot-proposal/v2' ? ['initializedDigest'] : [])]) ||
             !exact(body, ['protocol','proposalId','publicationConsent','input','basis','target','profile','proposedDeltaPaths','admissionSourceId','rootSourceId','projection', ...(header?.protocol === 'source-snapshot-proposal/v2' ? ['initialized'] : [])]) || !exact(header.artifact, ['hash','bytes']) || !['source-snapshot-proposal/v1','source-snapshot-proposal/v2'].includes(header.protocol) || body.protocol !== header.protocol || header.status !== 'prepared' || header.publicationConsent !== 'unconfirmed' || body.publicationConsent !== 'unconfirmed' ||
-            !uuid(header.proposalId) || body.proposalId !== header.proposalId || !uuid(header.previewId) || header.operationId !== 'source-preview-' + header.previewId || body.projection.protocol !== 'source-context-projection/v2' || body.projection.publicationBaselineProfile !== 'k-absent-whole-file/v1' || body.projection.relation.kind !== 'identical' ||
+            !isUuid(header.proposalId) || body.proposalId !== header.proposalId || !isUuid(header.previewId) || header.operationId !== 'source-preview-' + header.previewId || body.projection.protocol !== 'source-context-projection/v2' || body.projection.publicationBaselineProfile !== 'k-absent-whole-file/v1' || body.projection.relation.kind !== 'identical' ||
             body.projection.previewId !== header.previewId || body.projection.operationId !== header.operationId || body.projection.basisCommit !== body.basis.commit || header.workId !== body.input.workId || header.sourceId !== body.input.sourceId ||
             header.scopeDigest !== body.input.scopeDigest || header.evidenceFingerprint !== body.input.evidence.fingerprint || body.target.canonicalPath !== body.input.projectRoot || header.destinationRef !== body.target.destinationRef ||
             body.target.kind !== 'source-new-branch' || body.target.targetId !== 'source-proposal' || body.target.gitDirectory !== path.join(body.input.projectRoot, '.git') || body.target.commonDirectory !== body.target.gitDirectory || body.target.objectFormat !== body.basis.objectFormat || body.projection.objectFormat !== body.basis.objectFormat || body.input.base.versionId !== body.basis.baseVersionId || body.input.base.digest !== body.basis.baseDigest)
@@ -186,17 +186,17 @@ export class SourceSnapshotProposals {
             body.projection.sourceVersions.base !== body.input.base.versionId || body.projection.sourceVersions.candidate !== body.input.candidate.versionId || body.projection.manifestDigests.base !== body.input.base.manifest.digest || body.projection.manifestDigests.candidate !== body.input.candidate.manifest.digest ||
             body.input.evidence.candidateDigest !== body.input.candidate.digest || body.input.evidence.versions.base !== body.input.base.versionId || body.input.evidence.versions.candidate !== body.input.candidate.versionId) throw Error('Original proposal input digest differs');
         const row = this.registry.inspect(header.previewId);
-        if (hash(row) !== header.previewDigest) throw Error('Original proposal preview sources changed');
+        if (jsonSha256(row) !== header.previewDigest) throw Error('Original proposal preview sources changed');
         if (row.work !== header.workId || row.state !== 'SETTLED' || !row.root || !('protocol' in row.root) || row.admission_source !== header.admissionSourceId || row.root_source !== header.rootSourceId || row.terminal_source !== header.terminalSourceId ||
             row.terminal?.kind !== 'joined-owned-native' || row.terminal.cleanup !== 'confirmed' || row.admission.inputDigest !== body.projection.sourceInputDigest || row.admission.sourceId !== header.sourceId ||
-            row.admission.profileDigest !== hash({ ...body.profile, objectFormat: body.basis.objectFormat }) || row.admission.epoch !== body.input.evidence.epoch || row.admission.generation !== body.input.evidence.generation || !('gitBinary' in row.root) || row.root.gitBinary !== body.profile.gitBinary || body.admissionSourceId !== header.admissionSourceId || body.rootSourceId !== header.rootSourceId)
+            row.admission.profileDigest !== jsonSha256({ ...body.profile, objectFormat: body.basis.objectFormat }) || row.admission.epoch !== body.input.evidence.epoch || row.admission.generation !== body.input.evidence.generation || !('gitBinary' in row.root) || row.root.gitBinary !== body.profile.gitBinary || body.admissionSourceId !== header.admissionSourceId || body.rootSourceId !== header.rootSourceId)
             throw Error('Original proposal rooted cleanup correspondence unavailable');
         if (body.protocol === 'source-snapshot-proposal/v2' && header.protocol === 'source-snapshot-proposal/v2') {
             const { admissionSourceId: _, ...namespace } = row.root;
             const repo = body.target.identity.find(f => f.path === path.join(row.admission.clientRoot, 'client.git')), config = body.target.identity.find(f => f.path === path.join(row.admission.clientRoot, 'client.git/config'));
             const binary = body.target.identity.find(f => f.path === body.profile.gitBinary), proof = body.initialized;
             assertInitializedProofShape(proof, { clientRoot: row.admission.clientRoot, gitBinary: body.profile.gitBinary, objectFormat: body.basis.objectFormat });
-            if (!proof || proof.protocol !== 'owned-native-git-initialized/v1' || hash(proof) !== header.initializedDigest || hash(proof.namespace) !== hash(namespace) ||
+            if (!proof || proof.protocol !== 'owned-native-git-initialized/v1' || jsonSha256(proof) !== header.initializedDigest || jsonSha256(proof.namespace) !== jsonSha256(namespace) ||
                 proof.owner.gitBinary !== body.profile.gitBinary || proof.owner.objectFormat !== body.basis.objectFormat || proof.owner.root !== row.admission.clientRoot ||
                 repo?.kind !== 'directory' || repo.device !== proof.owner.repoDevice || repo.inode !== proof.owner.repoInode || config?.kind !== 'file' || config.sha256 !== proof.owner.configHash ||
                 binary?.kind !== 'file' || binary.device !== proof.owner.binaryDevice || binary.inode !== proof.owner.binaryInode) throw Error('Original initialized proposal proof differs');
@@ -228,7 +228,7 @@ export class SourceSnapshotProposals {
         return header;
     }
     private async original(input: { workId: string; proposalId: string }, check: () => void) {
-        this.workOperand(input.workId); if (!uuid(input.proposalId)) throw Error('Exact original proposal ID required');
+        this.workOperand(input.workId); if (!isUuid(input.proposalId)) throw Error('Exact original proposal ID required');
         check(); const row = this.versionRow(input.workId, input.proposalId);
         if (!row) throw Error('Original scoped proposal unavailable');
         const header = this.versionHeader(input.workId, row);
@@ -239,7 +239,7 @@ export class SourceSnapshotProposals {
             check();
             if (JSON.stringify(this.versionRow(input.workId, row.id)) !== JSON.stringify(row)) throw Error('Original proposal row changed during inspection');
             artifactProof.assertCurrentMetadata();
-            if (hash(this.registry.inspect(header.previewId)) !== header.previewDigest) throw Error('Original proposal preview sources changed');
+            if (jsonSha256(this.registry.inspect(header.previewId)) !== header.previewDigest) throw Error('Original proposal preview sources changed');
         };
         assertOriginal(); return { row, header, body, assertOriginal };
     }
@@ -277,21 +277,21 @@ export class SourceSnapshotProposals {
             const { row, header, body, assertOriginal } = await this.original(captured, check);
             if (body.protocol !== 'source-snapshot-proposal/v2' || header.protocol !== body.protocol) throw Error('Original initialized custody is unbound; inspect the historical proposal');
             const selected = await this.h.changes.captureSourceSaveInput(captured.workId); assertOriginal();
-            if (hash(selected) !== hash(body.input)) throw Error('Reviewed source proposal no longer matches normal current standing');
+            if (jsonSha256(selected) !== jsonSha256(body.input)) throw Error('Reviewed source proposal no longer matches normal current standing');
             const profile = await profileScope.resolve(); assertOriginal();
-            if (hash(profile) !== hash(body.profile) || this.h.route.kind !== 'available' || hash(this.h.route.environment) !== hash(body.target.environment)) throw Error('Original trusted native profile or operator route changed');
+            if (jsonSha256(profile) !== jsonSha256(body.profile) || this.h.route.kind !== 'available' || jsonSha256(this.h.route.environment) !== jsonSha256(body.target.environment)) throw Error('Original trusted native profile or operator route changed');
             const base = await inspectSourceCapture(body.input.base, sourceCaptureLimits.maxEntries, sourceCaptureLimits.maxBytes, signal);
             const candidate = await inspectSourceCapture(body.input.candidate, sourceCaptureLimits.maxEntries, sourceCaptureLimits.maxBytes, signal);
             const anchor=this.actionAnchor(row,header,body,selected);
-            const fingerprint = hash(anchor);
+            const fingerprint = jsonSha256(anchor);
             const native = { profile: structuredClone(body.profile), initialized: structuredClone(body.initialized),
                 input: { operationId: anchor.operationId, target: structuredClone(body.target), integrationCommit: anchor.projectedCommit,
                     expectedSnapshot: { tree: anchor.projectedTree, basisCommit: anchor.basisCommit } } };
-            const nativeDigest = hash(native);
+            const nativeDigest = jsonSha256(native);
             const assertScope = () => {
                 assertOriginal();
                 this.h.changes.assertSourceSaveInput(selected);
-                if (hash(anchor) !== fingerprint || hash(native) !== nativeDigest) throw Error('Detached action proposal facts changed');
+                if (jsonSha256(anchor) !== fingerprint || jsonSha256(native) !== nativeDigest) throw Error('Detached action proposal facts changed');
             };
             const assertCurrent = () => {
                 assertScope(); assertObservedSourcePolicy(body.target); this.initializedCurrent(body);
@@ -307,11 +307,11 @@ export class SourceSnapshotProposals {
             workId: selected.workId, projectId: selected.projectId, projectRoot: selected.projectRoot, sourceId: selected.sourceId,
             epoch: selected.evidence.epoch, generation: selected.evidence.generation, evidenceFingerprint: selected.evidence.fingerprint,
             scopeDigest: selected.scopeDigest, baseVersion: selected.base.versionId, candidateVersion: selected.candidate.versionId,
-            proposalId: row.id, previewId: header.previewId, artifact: { ...header.artifact }, versionDigest: hash(row), initializedDigest: header.initializedDigest,
+            proposalId: row.id, previewId: header.previewId, artifact: { ...header.artifact }, versionDigest: jsonSha256(row), initializedDigest: header.initializedDigest,
             operationId: body.projection.operationId, basisCommit: body.basis.commit, projectedCommit: body.projection.projectedCommit, projectedTree: body.projection.projectedTree,
             publicationBaselineProfile: body.projection.publicationBaselineProfile, objectFormat: body.basis.objectFormat,
             commonDirectory: body.target.commonDirectory, device: directory.device, inode: directory.inode, destinationRef: body.target.destinationRef,
-            policyFingerprint: body.target.policyFingerprint, profileDigest: hash(body.profile), routeDigest: hash(body.target.environment),
+            policyFingerprint: body.target.policyFingerprint, profileDigest: jsonSha256(body.profile), routeDigest: jsonSha256(body.target.environment),
         };
         return anchor;
     }
@@ -323,13 +323,13 @@ export class SourceSnapshotProposals {
             const {row,header,body,assertOriginal}=await this.original(captured,check);
             if(body.protocol!=='source-snapshot-proposal/v2'||header.protocol!==body.protocol)throw Error('Original initialized source read custody unavailable');
             const anchor=this.actionAnchor(row,header,body,body.input);
-            if(hash(anchor)!==hash(expected))throw Error('Original source read artifact/binding differs');
+            if(jsonSha256(anchor)!==jsonSha256(expected))throw Error('Original source read artifact/binding differs');
             const current=await profileScope.resolve();assertOriginal();
-            if(current.gitBinary!==body.initialized.owner.gitBinary||this.h.route.kind!=='available'||hash(this.h.route.environment)!==anchor.routeDigest)throw Error('Original source read binary/operator route unavailable');
+            if(current.gitBinary!==body.initialized.owner.gitBinary||this.h.route.kind!=='available'||jsonSha256(this.h.route.environment)!==anchor.routeDigest)throw Error('Original source read binary/operator route unavailable');
             const native={profile:{...current,maxOutputBytes:Math.min(current.maxOutputBytes??16384,16384)},initialized:structuredClone(body.initialized),
                 input:{operationId:anchor.operationId,target:structuredClone(body.target),integrationCommit:anchor.projectedCommit,expectedSnapshot:{tree:anchor.projectedTree,basisCommit:anchor.basisCommit}}};
-            const digest=hash({anchor,native});
-            const assertScope=()=>{assertOriginal();this.initializedCurrent(body);if(hash({anchor,native})!==digest||this.h.route.kind!=='available'||hash(this.h.route.environment)!==anchor.routeDigest)throw Error('Original source read proof changed');};
+            const digest=jsonSha256({anchor,native});
+            const assertScope=()=>{assertOriginal();this.initializedCurrent(body);if(jsonSha256({anchor,native})!==digest||this.h.route.kind!=='available'||jsonSha256(this.h.route.environment)!==anchor.routeDigest)throw Error('Original source read proof changed');};
             assertScope();return {anchor,native,assertScope,assertCurrent:assertScope};
         });
     }
@@ -345,7 +345,7 @@ export class SourceSnapshotProposals {
     }
     inspect(input: { workId: string; proposalId: string }, controls: { signal?: AbortSignal } = {}) {
         const signal = AbortSignal.any([this.shutdown.signal, ...controls.signal ? [controls.signal] : []]);
-        const captured = structuredClone(input); this.workOperand(captured.workId); if (!uuid(captured.proposalId)) throw Error('Exact original proposal ID required');
+        const captured = structuredClone(input); this.workOperand(captured.workId); if (!isUuid(captured.proposalId)) throw Error('Exact original proposal ID required');
         return this.track(async () => {
             const check = () => { signal.throwIfAborted(); this.open(); }; check();
             const { row, header, body, assertOriginal } = await this.original(captured, check);
@@ -363,7 +363,7 @@ export class SourceSnapshotProposals {
     }
     list(input: { workId: string; after?: string; limit?: number }) {
         this.open(); this.workOperand(input.workId); const limit = input.limit ?? 25;
-        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || input.after !== undefined && !uuid(input.after)) throw Error('Bounded exact proposal cursor required');
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || input.after !== undefined && !isUuid(input.after)) throw Error('Bounded exact proposal cursor required');
         const cursor = input.after && this.h.store.one("SELECT rowid FROM change_versions WHERE id=? AND work=? AND kind='source-snapshot-proposal'", input.after, input.workId);
         if (input.after && !cursor) throw Error('Original scoped proposal cursor unavailable');
         const rows = this.h.store.all(`SELECT CASE WHEN typeof(id)='text' AND length(CAST(id AS BLOB))<=128 THEN id END AS id,
@@ -372,7 +372,7 @@ export class SourceSnapshotProposals {
             CASE WHEN length(CAST(artifact AS BLOB))<=4096 THEN artifact END AS artifact
             FROM change_versions WHERE work=? AND kind='source-snapshot-proposal' AND rowid>? ORDER BY rowid LIMIT ?`,
             input.workId, cursor?.rowid ?? 0, limit + 1);
-        for (const row of rows) if (!uuid(row.id)) throw Error('Retained proposal at rowid ' + row.rowid + ' has unavailable bounded identity');
+        for (const row of rows) if (!isUuid(row.id)) throw Error('Retained proposal at rowid ' + row.rowid + ' has unavailable bounded identity');
         const proposals = rows.slice(0, limit).map(row => {
             const proposalId = row.id as string;
             if (row.data !== null) {

@@ -5,7 +5,8 @@ import { ControllerError, type Project } from './types.js';
 import { inside } from './ownership.js';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
-export interface LocalGitIndex {
+import { jsonSha256, sha256 } from '../shared/digest.js';
+interface LocalGitIndex {
     objectFormat: 'sha1' | 'sha256';
     entries: {
         mode: string;
@@ -16,7 +17,7 @@ export interface LocalGitIndex {
     fingerprint: string;
     intentToAdd: boolean;
 }
-export interface LocalGitEntry {
+interface LocalGitEntry {
     mode: string;
     oid: string;
     path: string;
@@ -37,7 +38,7 @@ export function localRoster(entries: readonly LocalGitEntry[], index = false) {
     rows.sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
     if (rows.some((e, n) => !e.path || e.path.split('/').some(p => !p || p === '.' || p === '..') || n > 0 && e.path === rows[n - 1]!.path))
         throw refuse('Invalid or duplicate Git tree paths');
-    return { sha256: createHash('sha256').update(JSON.stringify(rows)).digest('hex'), entries: rows.filter(e => e.mode !== '040000').length, directories: rows.filter(e => e.mode === '040000').length };
+    return { sha256: jsonSha256(rows), entries: rows.filter(e => e.mode !== '040000').length, directories: rows.filter(e => e.mode === '040000').length };
 }
 export interface LocalGitCommit {
     oid: string;
@@ -221,7 +222,7 @@ export async function inspectLocalGit(input: {
                 throw refuse('Invalid commit tree record');
             return { mode: match[1]!, oid: match[3]!, path: match[4]! };
         });
-        commit = { oid, tree, parents, messageSha256: createHash('sha256').update(raw.subarray(separator + 2)).digest('hex'), author: authors[0]!, committer: committers[0]!, objectFormat, roster: localRoster(entries) };
+        commit = { oid, tree, parents, messageSha256: sha256(raw.subarray(separator + 2)), author: authors[0]!, committer: committers[0]!, objectFormat, roster: localRoster(entries) };
     }
     const index = input.includeIndex ? await readIndex() : null;
     const before = status(await run(['status', '--porcelain=v2', '-z', '--branch', '--no-ahead-behind', '--untracked-files=all', '--ignore-submodules=all', '--renames']));

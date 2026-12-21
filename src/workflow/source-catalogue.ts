@@ -1,7 +1,7 @@
 import { sourceScopeVersion } from './source-scope.js';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
 import type { InputBundle, SourceCatalogue } from './types.js';
+import { jsonSha256 } from '../shared/digest.js';
 
 function exactKeys(value: object, keys: string[]): boolean {
     return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
@@ -52,6 +52,6 @@ export function sourceCatalogue(bundle: InputBundle): SourceCatalogue | undefine
 
 export function sourceCatalogueHeader(catalogue: SourceCatalogue, context: Record<string, unknown> = {}) {
     return { format: catalogue.format, version: catalogue.version, side: catalogue.side, count: catalogue.files.length,
-        sha256: createHash('sha256').update(JSON.stringify(catalogue)).digest('hex'), idPrefix: `${catalogue.side}:`,
+        sha256: jsonSha256(catalogue), idPrefix: `${catalogue.side}:`,
         semantics: sourceScopeVersion(context) === 2 ? 'Metadata for the captured native workspace, not read exposure. Discover project paths with existing tools; successful exact text reads can support assessedScope using idPrefix + relative path and inclusive physical line ranges. A terminal LF ends the last line; real blank lines count and empty input has sentinel line1. Other immutable versions are not mounted by this catalogue.' : 'Metadata for the captured native workspace, not read exposure. Discover project paths with existing tools; successful exact text reads can support assessedScope using idPrefix + relative path and actual inclusive 1-based LF line ranges. Other immutable versions are not mounted by this catalogue.' };
 }

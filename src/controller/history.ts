@@ -1,6 +1,6 @@
 import {assertSourceReadObservations,assertSourceReadSelectedFinalTail} from '../workflow/source-read-observations.js';
-import {nativeHistoryByteLimit} from '../workflow/native-role-records.js';
-import { nativeRoleIntentReceipt, readNativeRoleOutput, nativeRoleEntries, type NativeRoleEntry } from '../workflow/native-role-output.js';
+import { nativeHistoryByteLimit, nativeRoleEntries } from '../workflow/native-role-records.js';
+import { nativeRoleIntentReceipt, readNativeRoleOutput, type NativeRoleEntry } from '../workflow/native-role-output.js';
 import { historicalRoleInputBody } from '../workflow/role-input.js';
 import { restoreSourceInventory } from '../workflow/source-inventory.js';
 import { legacyRolePromptBytes, nativeRolePromptDeclaration, readRolePromptAdmission } from '../workflow/role-prompt-admission.js';
@@ -10,15 +10,15 @@ import fs from 'node:fs/promises';
 import { closeSync,constants,fstatSync,lstatSync,openSync,readSync } from 'node:fs';
 import {operationalLimitSettings} from '../app/operational-limits.js';
 import type { FileEntry } from '@earendil-works/pi-coding-agent';
-import { createHash } from 'node:crypto';
 import {expandNativeTransport} from '../workflow/native-transport.js';
+import { jsonSha256, sha256 } from '../shared/digest.js';
 export interface NativeHistoryCheckpoint {
     sessionId: string;
     leafId: string;
     bytes: number;
     sha256: string;
 }
-export interface NativeHistoryRecovery { sessionId: string; ownerInput: string }
+interface NativeHistoryRecovery { sessionId: string; ownerInput: string }
 /** Entries and checkpoint describe the same bounded bytes, without reopening the path. */
 export async function readNativeHistorySnapshot(file: string, expected?: NativeHistoryCheckpoint, recovery?: NativeHistoryRecovery) {
     const handle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -57,7 +57,7 @@ function parseNativeHistory(buffer: Buffer, expected?: NativeHistoryCheckpoint, 
     if (header?.type !== 'session')
         throw new Error('native session header absent');
     if (expected) {
-        if (header.id !== expected.sessionId || buffer.length < expected.bytes || createHash('sha256').update(buffer.subarray(0, expected.bytes)).digest('hex') !== expected.sha256 || !entries.some(entry => entry.type !== 'session' && entry.id === expected.leafId))
+        if (header.id !== expected.sessionId || buffer.length < expected.bytes || sha256(buffer.subarray(0, expected.bytes)) !== expected.sha256 || !entries.some(entry => entry.type !== 'session' && entry.id === expected.leafId))
             throw new Error('native checkpoint identity/content lost');
     }
     if (recovery && (header.id !== recovery.sessionId || !entries.some(entry => entry.type === 'message' && entry.message.role === 'user' && (typeof entry.message.content === 'string' ? entry.message.content : entry.message.content.filter(c => c.type === 'text').map(c => c.text).join('')) === recovery.ownerInput)))
@@ -65,7 +65,7 @@ function parseNativeHistory(buffer: Buffer, expected?: NativeHistoryCheckpoint, 
     const leafId = entries.filter(entry => entry.type !== 'session').at(-1)?.id;
     if (!leafId)
         throw new Error('native history leaf absent');
-    return { entries, checkpoint: { leafId, sessionId: header.id, bytes, sha256: createHash('sha256').update(buffer).digest('hex') } };
+    return { entries, checkpoint: { leafId, sessionId: header.id, bytes, sha256: sha256(buffer) } };
 }
 /** Always read the actual sealed prefix, including on a decoded-cache hit. */
 function readNativeCheckpointPrefix(file: string, expected: NativeHistoryCheckpoint) {
@@ -120,7 +120,7 @@ function immutableEntries(entries:any[]):any[]{
  * authentication. Requested session/leaf semantics are checked on every call;
  * no selected-output, source-exposure admission or workflow decision is cached. */
 export function readExpandedNativeCheckpointEntries(file:string,expected:NativeHistoryCheckpoint):any[]{
-    const bytes=readNativeCheckpointPrefix(file,expected),digest=createHash('sha256').update(bytes).digest('hex');
+    const bytes=readNativeCheckpointPrefix(file,expected),digest=sha256(bytes);
     if(digest!==expected.sha256)throw Error('native checkpoint identity/content lost');
     const key=`expanded-native-checkpoint/v1:${bytes.length}:${digest}`;
     let decoded=decodedCheckpoints.get(key);
@@ -226,7 +226,7 @@ export function nativeHistoryIdentity(history:unknown):string|null{
     try{
         if(typeof history!=='string')return null;
         const stat=lstatSync(history,{bigint:true});
-        if(stat.isFile()&&stat.nlink===1n)return createHash('sha256').update(JSON.stringify([stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].map(String))).digest('hex');
+        if(stat.isFile()&&stat.nlink===1n)return jsonSha256([stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].map(String));
     }catch{ /* Missing/replaced evidence is not current. */ }
     return null;
 }

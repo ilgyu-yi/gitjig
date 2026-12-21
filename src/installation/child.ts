@@ -68,7 +68,7 @@ async function syncJson(file: string, value: unknown) {
         await d.close();
     }
 }
-export interface InstallationCommand {
+interface InstallationCommand {
     home: string;
     ownerId: string;
     payloadId: string;

@@ -1,16 +1,17 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { Store } from './store.js';
 import type { ProjectProtectionBinding, ProjectProtectionView, SetProjectProtection } from './protection-types.js';
 import { ControllerError } from './types.js';
 import type { Manifest } from './capture.js';
 import { delta } from './change-files.js';
 import { unsupportedProtectedMountSpelling } from '../execution/container-scope.js';
-const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex'), within = (root: string, file: string) => file === root || file.startsWith(root + path.sep);
+import { jsonSha256 } from '../shared/digest.js';
+const within = (root: string, file: string) => file === root || file.startsWith(root + path.sep);
 export function projectProtection(store: Store, projectId: string | null): ProjectProtectionBinding {
     if (projectId === null)
-        return { version: 1, configured: false, revision: 0, protectedPaths: [], sourceEventId: null, hash: digest({ projectId: null, revision: 0, protectedPaths: [] }) };
+        return { version: 1, configured: false, revision: 0, protectedPaths: [], sourceEventId: null, hash: jsonSha256({ projectId: null, revision: 0, protectedPaths: [] }) };
     const row = store.one('SELECT execution_policy FROM projects WHERE id=?', projectId);
     if (!row)
         throw Error('Registered project protection unavailable');
@@ -20,7 +21,7 @@ export function projectProtection(store: Store, projectId: string | null): Proje
     const revision = value?.revision ?? 0, protectedPaths = value?.protectedPaths ?? [];
     if (value !== null && JSON.stringify(literals(protectedPaths)) !== JSON.stringify(protectedPaths))
         throw Error('Stored project protection paths are not canonical');
-    return { version: 1, configured: value !== null, revision, protectedPaths: [...protectedPaths], sourceEventId: value?.sourceEventId ?? null, hash: digest({ projectId, revision, protectedPaths }) };
+    return { version: 1, configured: value !== null, revision, protectedPaths: [...protectedPaths], sourceEventId: value?.sourceEventId ?? null, hash: jsonSha256({ projectId, revision, protectedPaths }) };
 }
 export function assertRunProtection(store: Store, runId: string) {
     const run = store.one('SELECT r.data,w.project FROM runs r JOIN works w ON w.id=r.work WHERE r.id=?', runId);
@@ -87,7 +88,7 @@ export function protectsEntry(protectedPaths: readonly string[], entry: string) 
     const key = entryKey(entry);
     return protectedPaths.some(p => { const protectedKey = entryKey(p); return key === protectedKey || key.startsWith(protectedKey + '/'); });
 }
-export type ProtectedEntryChange = { path: string; change: 'added' | 'removed' | 'kind' | 'content' | 'exec' | 'link' };
+type ProtectedEntryChange = { path: string; change: 'added' | 'removed' | 'kind' | 'content' | 'exec' | 'link' };
 /**
  * Protected entries that differ between the version an author received and
  * the captured result. Rename-and-recreate, alias spellings and replaced

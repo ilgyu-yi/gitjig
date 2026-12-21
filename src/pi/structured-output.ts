@@ -1,6 +1,6 @@
 import type { Context } from '@earendil-works/pi-ai';
-import { createHash } from 'node:crypto';
 import { nativeRolePromptMaximum } from '../workflow/role-prompt-admission.js';
+import { sha256 } from '../shared/digest.js';
 
 /** Public maintained-bridge metadata contract; the binding is host-selected. */
 export const roleSubmissionToolName = 'gitjig_submit_role_result';
@@ -25,7 +25,7 @@ export function structuredOutputContext(context: Context, intent: StructuredOutp
     }] };
 }
 /** Current native admission only; historical capture must retain its original schema. */
-export function assertNativeFormatterSchema(schema: Record<string, unknown>): void {
+function assertNativeFormatterSchema(schema: Record<string, unknown>): void {
     const invalidRoot = !schema || typeof schema !== 'object' || Array.isArray(schema) || schema.type !== 'object';
     const unsupported = invalidRoot ? [] : ['oneOf', 'anyOf', 'allOf'].filter(key => Object.hasOwn(schema, key));
     if (invalidRoot || unsupported.length)
@@ -49,7 +49,7 @@ export function assertNativeResponseInput(context: { messages: readonly {role: s
     if (typeof content !== 'string' && (!Array.isArray(content) || Array.from(content).some(block=>block?.type !== 'text' || typeof block.text !== 'string')))
         throw Error('NATIVE_ROLE_INPUT_MISMATCH: original input is not text-only');
     const text = typeof content === 'string' ? content : content.map(block=>block.text).join('');
-    if (Buffer.byteLength(text) > nativeRolePromptMaximum(intent.binding) || createHash('sha256').update(text).digest('hex') !== intent.binding.inputDigest)
+    if (Buffer.byteLength(text) > nativeRolePromptMaximum(intent.binding) || sha256(text) !== intent.binding.inputDigest)
         throw Error('NATIVE_ROLE_INPUT_MISMATCH: original text differs from frozen request');
 }
 export function freezeStructuredOutput(intent: StructuredOutputIntent): StructuredOutputIntent {

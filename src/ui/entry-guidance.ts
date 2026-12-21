@@ -3,7 +3,7 @@ import type { ConversationView } from '../controller/interaction-types.js';
 import { matchesExternalModel, type ConversationModelChoice } from '../controller/model-choice.js';
 import { providerLoginCommand } from './model-route-presentation.js';
 import { quoteIdentity } from './inspection-text.js';
-export interface EntrySetup {
+interface EntrySetup {
     runtime: boolean;
     bridge: boolean;
     managed: boolean;
@@ -13,7 +13,7 @@ export interface EntrySetup {
         modelId: string;
     };
 }
-export interface EntryIssue {
+interface EntryIssue {
     kind: 'setup' | 'recovery';
     message: string;
     cause?: 'model' | 'external' | 'bridge' | 'account' | 'config' | 'runtime';

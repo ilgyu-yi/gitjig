@@ -6,10 +6,10 @@ import { hash } from './change-files.js';
 import { conversationModelChoice } from './model-choice.js';
 import { cancelledContextWait } from './context-cancelled-wait.js';
 import { ordinaryRunCensus } from './run-census.js';
-const bounded = (column: string, max: number) => `CASE WHEN length(CAST(${column} AS BLOB))<=${max} THEN ${column} ELSE NULL END`;
+import { boundedSqlText } from './sql-bounds.js';
 /** Recorded eligibility; physical history validation is owned by the final action. */
 export function contextWorkRecovery(s: Store, workId: string, busy: (id: string) => boolean) {
-    const work = s.one(`SELECT id,state,epoch,generation,${bounded('data', 1048576)} AS data FROM works WHERE id=?`, workId);
+    const work = s.one(`SELECT id,state,epoch,generation,${boundedSqlText('data', 1048576)} AS data FROM works WHERE id=?`, workId);
     if (!work)
         throw Error('Original context work unavailable');
     let captured: any = null;
@@ -37,7 +37,7 @@ export function contextWorkRecovery(s: Store, workId: string, busy: (id: string)
         const histories: any[] = [], views: any[] = [], inputs: any[] = [], runDigests: string[] = [];
         let cancelledWait: ReturnType<typeof cancelledContextWait> | null = null;
         for (const [wid, conversationId] of [[saved.root.id, binding.origin.sourceConversationId], [workId, cid]]) {
-            const conversation = s.one('SELECT * FROM conversations WHERE id=?', conversationId), view = s.one(`SELECT conversation,work,resource,direction,native_id,archived,${bounded('data', 65536)} AS boundedData FROM conversation_state WHERE conversation=?`, conversationId);
+            const conversation = s.one('SELECT * FROM conversations WHERE id=?', conversationId), view = s.one(`SELECT conversation,work,resource,direction,native_id,archived,${boundedSqlText('data', 65536)} AS boundedData FROM conversation_state WHERE conversation=?`, conversationId);
             const state = view?.boundedData ? JSON.parse(view.boundedData) : null;
             if (wid === workId && view?.resource === 'WAITING')
                 cancelledWait = cancelledContextWait(s, saved.work, view, busy);
@@ -57,7 +57,7 @@ export function contextWorkRecovery(s: Store, workId: string, busy: (id: string)
             const native = records.latestNative;
             if (!native || native.historyRef !== conversation.history || native.nativeSessionId !== view.native_id)
                 throw Error('Original recorded native history/session/checkpoint unavailable');
-            const project = conversation.project ? s.one(`SELECT id,root,${bounded('profile', 131072)} AS profile FROM projects WHERE id=?`, conversation.project) : null;
+            const project = conversation.project ? s.one(`SELECT id,root,${boundedSqlText('profile', 131072)} AS profile FROM projects WHERE id=?`, conversation.project) : null;
             if (conversation.project && (!project?.profile || Buffer.byteLength(project.root) > 4096))
                 throw Error('Original bounded context project unavailable');
             histories.push({ workId: wid, conversationId, runId: native.id, historyRef: conversation.history, checkpoint: native.checkpoint });

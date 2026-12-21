@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { sha256 } from '../shared/digest.js';
 export function policyObject(value: unknown): Record<string, unknown> {
     if (!value || typeof value !== 'object' || Array.isArray(value))
         throw Error('Native policy object unavailable');
@@ -18,7 +18,7 @@ export function policyCanonical(value: unknown): string {
     const sorted = (v: unknown): unknown => Array.isArray(v) ? v.map(sorted) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b)).map(([k, x]) => [k, sorted(x)])) : v;
     return JSON.stringify(sorted(value));
 }
-export const policyHash = (value: unknown) => createHash('sha256').update(policyCanonical(value)).digest('hex');
+export const policyHash = (value: unknown) => sha256(policyCanonical(value));
 export interface NativePolicyRule {
     type: string;
     supported: boolean;

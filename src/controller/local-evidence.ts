@@ -6,6 +6,7 @@ import { sameCapturePayload } from './change-files.js';
 import { privateDirectory } from './ownership.js';
 import { inspectLocalGit, localRoster } from './local-git.js';
 import { ControllerError, type Project, type WorkView, type ObservationResult } from './types.js';
+import { jsonSha256 } from '../shared/digest.js';
 export interface LocalEvidenceSource {
     project: Project;
     work: WorkView;
@@ -33,8 +34,7 @@ export interface LocalEvidenceSource {
     }[];
 }
 const unavailable = (message: string) => new ControllerError('LOCAL_EVIDENCE_UNAVAILABLE', message, 'Inspect the original local work/run and resolve pending or uncertain cleanup. Run an explicit applicable local check for the current source if evidence is missing or stale. This inspection neither executes a check nor grants commit authority.');
-const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-export function localEvidenceBinding(before: LocalEvidenceSource) { return hash({ project: before.project, resultRow: before.resultRow, run: before.run, observations: before.observations, capacityReleased: before.capacityReleased }); }
+export function localEvidenceBinding(before: LocalEvidenceSource) { return jsonSha256({ project: before.project, resultRow: before.resultRow, run: before.run, observations: before.observations, capacityReleased: before.capacityReleased }); }
 /** Historical validation retains original identities without requiring later work to remain current. */
 export function originalLocalEvidence(before: LocalEvidenceSource, historical = false) {
     const { work, run, resultRow } = before, result = resultRow?.data;
@@ -67,9 +67,9 @@ export async function inspectLocalEvidence(input: {
 }) {
     input.signal.throwIfAborted();
     const before = input.read(), { work, run, resultRow, result, observation, manifest, command, runtime } = originalLocalEvidence(before);
-    const token = hash(before), assertCurrent = () => {
+    const token = jsonSha256(before), assertCurrent = () => {
         input.signal.throwIfAborted();
-        if (hash(input.read()) !== token)
+        if (jsonSha256(input.read()) !== token)
             throw unavailable('Original project, work, run or command evidence changed during inspection');
     };
     const source = before.project.sourceRoot, root = await fs.stat(source, { bigint: true });

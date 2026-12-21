@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { acceptanceContextResources, type CreatedAcceptanceContext } from './hosted-context.js';
 import { GitHubReadClient } from './github-read-client.js';
 import { hostedOperationSignal, hostedPreflightFreshnessMs, nativeConfigurationTransport, type NativeConfigurationTransport, type ReadLimits, type ReadTransport } from './github-transport.js';
@@ -7,6 +7,7 @@ import { createNativePolicyObserver } from './github-policy.js';
 import { normalizePolicyRule, normalizePolicySet, policyCanonical, policyHash, policyObject, policyText, policyId } from './github-policy-schema.js';
 import { parseConfigurationProfile } from './github-configuration-profile.js';
 import type { ConfigurationPlan, ConfigurationPreviewInput, ConfigurationStep, ConfigurationReceipt, ConfigurationTarget, ConfigurationProfile, PreparedConfigurationStep, ConfigurationAttempt, RetainedConfigurationStep, ConfigurationReconciliation, ConfigurationResourceHint, ConfigurationAccountObservation, ConfigurationResourceObservation } from './github-configuration-types.js';
+import { sha256 } from '../shared/digest.js';
 const canonicalOrigin = 'https://api.github.com';
 const mergeKeys = { merge: 'allow_merge_commit', squash: 'allow_squash_merge', rebase: 'allow_rebase_merge' } as const;
 function limits(input?: Partial<ReadLimits>): ReadLimits {
@@ -517,7 +518,7 @@ export function configurationPayloadBytes(step: ConfigurationStep): Uint8Array {
     const bytes = Buffer.from(policyCanonical(step.payload));
     if (bytes.length > 132 * 1024)
         throw Error('Configuration payload exceeds native request byte limit');
-    if (createHash('sha256').update(bytes).digest('hex') !== step.payloadHash)
+    if (sha256(bytes) !== step.payloadHash)
         throw Error('Configuration payload hash differs');
     return Uint8Array.from(bytes);
 }

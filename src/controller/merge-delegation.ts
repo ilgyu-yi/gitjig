@@ -5,17 +5,17 @@ import { hash } from './change-files.js';
 import { ownerRootActivation } from './owner-activation.js';
 import { contextWorkContinuation } from './context-origin.js';
 import { receiverTransmissionHolds } from './integration-transmission.js';
-const bounded = (column: string, max: number) => `CASE WHEN length(CAST(${column} AS BLOB))<=${max} THEN ${column} ELSE NULL END`;
+import { boundedSqlText } from './sql-bounds.js';
 /** A conditional owner ceiling. No procedure evidence, native reads or execution. */
 export function mergeDelegation(store: Store, workId: string, targetId: string, target: unknown, busy = false, purpose: 'declaration' | 'renewal' = 'declaration') {
-    const work = store.one(`SELECT id,project,source,predecessor,lineage,state,epoch,generation,${bounded('data', 1048576)} AS data FROM works WHERE id=?`, workId);
+    const work = store.one(`SELECT id,project,source,predecessor,lineage,state,epoch,generation,${boundedSqlText('data', 1048576)} AS data FROM works WHERE id=?`, workId);
     if (!work)
         throw Error('Original owner merge work unavailable');
-    const project = store.one(`SELECT id,${bounded('root', 4096)} AS root,${bounded('profile', 131072)} AS profile FROM projects WHERE id=?`, work.project);
-    const change = store.one('SELECT phase,epoch FROM change_state WHERE work=?', workId), source = store.one(`SELECT id,conversation,${bounded('origin', 65536)} AS origin,${bounded('raw', 32768)} AS raw FROM sources WHERE id=?`, work.source), grants = store.all(`SELECT id,root,target,epoch,${bounded('data', 65536)} AS data FROM effect_delegations WHERE root=? AND target=? LIMIT 2`, workId, targetId), capacities = store.all("SELECT id,state FROM capacity_leases WHERE work=? AND state NOT IN ('RELEASED','CANCELLED') LIMIT 129", workId), budgets = store.all("SELECT * FROM budgets WHERE lineage=? AND kind IN ('execution','resolution') ORDER BY kind", work.lineage);
+    const project = store.one(`SELECT id,${boundedSqlText('root', 4096)} AS root,${boundedSqlText('profile', 131072)} AS profile FROM projects WHERE id=?`, work.project);
+    const change = store.one('SELECT phase,epoch FROM change_state WHERE work=?', workId), source = store.one(`SELECT id,conversation,${boundedSqlText('origin', 65536)} AS origin,${boundedSqlText('raw', 32768)} AS raw FROM sources WHERE id=?`, work.source), grants = store.all(`SELECT id,root,target,epoch,${boundedSqlText('data', 65536)} AS data FROM effect_delegations WHERE root=? AND target=? LIMIT 2`, workId, targetId), capacities = store.all("SELECT id,state FROM capacity_leases WHERE work=? AND state NOT IN ('RELEASED','CANCELLED') LIMIT 129", workId), budgets = store.all("SELECT * FROM budgets WHERE lineage=? AND kind IN ('execution','resolution') ORDER BY kind", work.lineage);
     const grantSources = grants.map(row => {
         try {
-            return store.one(`SELECT id,conversation,${bounded('origin', 65536)} AS origin,${bounded('raw', 65536)} AS raw FROM sources WHERE id=?`, JSON.parse(row.data).source);
+            return store.one(`SELECT id,conversation,${boundedSqlText('origin', 65536)} AS origin,${boundedSqlText('raw', 65536)} AS raw FROM sources WHERE id=?`, JSON.parse(row.data).source);
         }
         catch {
             return null;

@@ -7,8 +7,7 @@ import type { SourceSnapshotProposals } from './source-snapshot-proposals.js';
 import { SourcePreviewWriter } from './source-preview-writer.js';
 import { hash } from './change-files.js';
 import { receiverTransmissionHolds } from './integration-transmission.js';
-import { inspectSourceSnapshotRecord, listSourceSnapshotRecords, sourceSnapshotBound as bounded, sourceSnapshotDigest, sourceSnapshotFields,
-    sourceSnapshotFamily, sourceSnapshotOwnerReceipt, sourceSnapshotUuid, validSourceSnapshotAnchor, type SourceSnapshotAnchor, type SourceSnapshotAdoption, type SourceSnapshotRecordPage } from './source-snapshot-records.js';
+import { inspectSourceSnapshotRecord, listSourceSnapshotRecords, sourceSnapshotFields, sourceSnapshotFamily, sourceSnapshotOwnerReceipt, validSourceSnapshotAnchor, type SourceSnapshotAnchor, type SourceSnapshotAdoption, type SourceSnapshotRecordPage } from './source-snapshot-records.js';
 import { ControllerError } from './types.js';
 import type { SourceSaveInputSnapshot } from './effect-types.js';
 import { samePreviewDatabaseScope } from './source-preview-writer.js';
@@ -18,6 +17,9 @@ import type { SourceSnapshotNativeClient, SourceNativeAdmission, SourceNativeInt
 import { sourceAttemptReason } from './source-snapshot-execution.js';
 import { sourceReadWork, sourceReadReceiptRoom, type SourceReadWork, type SourceReadAdmission, type SourceReadSettlement } from './source-snapshot-read-records.js';
 import type { NativeGitClient } from '../effects/native-git.js';
+import { isSha256 } from '../shared/digest.js';
+import { isUuidV4 } from '../shared/values.js';
+import { boundedSqlString as bounded } from './sql-bounds.js';
 
 interface Host {
     store: Store; home: string; owner: OwnerLease; proposals: SourceSnapshotProposals;
@@ -50,13 +52,13 @@ export class SourceSnapshotActions {
         void result.then(() => this.tails.delete(result), () => this.tails.delete(result)); return result;
     }
     private request(input: Request) {
-        if (!sourceSnapshotFields(input, ['workId','proposalId']) || typeof input.workId !== 'string' || !input.workId || Buffer.byteLength(input.workId) > 128 || /[\x00-\x1f\x7f]/u.test(input.workId) || !sourceSnapshotUuid(input.proposalId)) throw Error('Exact original source work and proposal required');
+        if (!sourceSnapshotFields(input, ['workId','proposalId']) || typeof input.workId !== 'string' || !input.workId || Buffer.byteLength(input.workId) > 128 || /[\x00-\x1f\x7f]/u.test(input.workId) || !isUuidV4(input.proposalId)) throw Error('Exact original source work and proposal required');
     }
     private original(input: Request) {
         const row = this.h.store.one(`SELECT ${bounded('data',16384)} AS data FROM change_versions WHERE id=? AND work=? AND kind='source-snapshot-proposal'`, input.proposalId, input.workId);
         if (!row?.data) throw Error('Original bounded source proposal unavailable');
         const header = JSON.parse(row.data);
-        if (header?.proposalId !== input.proposalId || header.workId !== input.workId || !sourceSnapshotUuid(header.previewId) || header.operationId !== 'source-preview-' + header.previewId) throw Error('Original source proposal identity unavailable');
+        if (header?.proposalId !== input.proposalId || header.workId !== input.workId || !isUuidV4(header.previewId) || header.operationId !== 'source-preview-' + header.previewId) throw Error('Original source proposal identity unavailable');
         if (!this.h.store.one('SELECT id FROM effect_operations WHERE id=?', header.operationId)) return null;
         const original = inspectSourceSnapshotRecord(this.h.store, this.h.home, header.operationId);
         if (original.state !== 'RETAINED' || original.binding.workId !== input.workId || original.binding.proposalId !== input.proposalId) throw Error('Original source operation ' + header.operationId + ' retained but unavailable; inspect it without replacement');
@@ -65,7 +67,7 @@ export class SourceSnapshotActions {
     inspectProposalOperation(input: Request & { expectedArtifactHash?: string }) {
         this.open();
         const pinned = sourceSnapshotFields(input, ['workId', 'proposalId', 'expectedArtifactHash']);
-        if (pinned && !sourceSnapshotDigest(input.expectedArtifactHash))
+        if (pinned && !isSha256(input.expectedArtifactHash))
             throw Error('Exact original publication artifact required');
         const { expectedArtifactHash, ...request } = input;
         this.request(pinned ? request : input);
@@ -121,7 +123,7 @@ export class SourceSnapshotActions {
         const selectedProfile = captureSourceNativeProfile(controls);
         const captured = structuredClone(input), validate = controls.validate, allocated = controls.onAllocated;
         const signal = AbortSignal.any([this.shutdown.signal, ...controls.signal ? [controls.signal] : []]);
-        if (!sourceSnapshotFields(captured, ['workId','proposalId','expectedReviewFingerprint']) || !sourceSnapshotDigest(captured.expectedReviewFingerprint) || typeof validate !== 'function') throw Error('Exact reviewed source adoption and synchronous owner decision required');
+        if (!sourceSnapshotFields(captured, ['workId','proposalId','expectedReviewFingerprint']) || !isSha256(captured.expectedReviewFingerprint) || typeof validate !== 'function') throw Error('Exact reviewed source adoption and synchronous owner decision required');
         const request = { workId: captured.workId, proposalId: captured.proposalId }; this.request(request);
         return this.track(async () => {
             const ownerDecision = () => { const result: unknown = validate(); if (result !== undefined) { void Promise.resolve(result).catch(() => {}); throw Error('Source owner decision must be synchronous without a return value'); } signal.throwIfAborted(); this.open(); };
@@ -219,7 +221,7 @@ export class SourceSnapshotActions {
     prepareReconciliation(input:{operationId:string;expectedReviewFingerprint:string},controls:SourceNativeProfileControls & {validate:()=>void;signal?:AbortSignal}){
         const selectedProfile = captureSourceNativeProfile(controls);
         const request=structuredClone(input),validate=controls.validate,signal=AbortSignal.any([this.shutdown.signal,...controls.signal?[controls.signal]:[]]);
-        if(!sourceSnapshotFields(request,['operationId','expectedReviewFingerprint'])||!sourceSnapshotDigest(request.expectedReviewFingerprint)||typeof validate!=='function')throw Error('Exact original reviewed source read required');
+        if(!sourceSnapshotFields(request,['operationId','expectedReviewFingerprint'])||!isSha256(request.expectedReviewFingerprint)||typeof validate!=='function')throw Error('Exact original reviewed source read required');
         return this.track(async()=>{
             const repeated=this.repeatedReconciliation(request);if(repeated)return {kind:'original' as const,original:repeated};
             this.writer.prepare();const original=this.retained(request.operationId);

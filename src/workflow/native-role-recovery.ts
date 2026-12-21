@@ -12,7 +12,7 @@ import {embeddedEvidencePolicy as limits,nativeEvidencePolicyId} from './native-
 import {nativeHistoryByteLimit,nativeRoleEntries as kinds} from './native-role-records.js';
 import {nativeRoleIntentReceipt,type NativeRoleIntentReceipt} from './native-role-output.js';
 import {decodeNativeStage,decodeNativeTuples,expandNativeTransport,nativeStageHeader,nativeStageByteLimit,projectNativePackets,type NativeCapture,type NativeStageAllocation} from './native-transport.js';
-const sha=(bytes:Buffer|string)=>createHash('sha256').update(bytes).digest('hex');
+import { sha256 } from '../shared/digest.js';
 const stamp=(s:Stats)=>JSON.stringify([s.dev,s.ino,s.size,s.mtimeMs,s.ctimeMs,s.mode,s.uid,s.nlink]);
 function fail(reason:string):never{throw Error('NATIVE_CAPTURE_RECOVERY_HELD: '+reason);}
 type Snapshot=Awaited<ReturnType<typeof readNativeHistorySnapshot>>;
@@ -92,14 +92,14 @@ export async function recoverNativeRoleCapture(file:string,original:Snapshot,exp
         if(stage.frames!==records.length&&stage.frames!==records.length+1)fail('stage frame/packet census changed');
         if(stage.frames===records.length+1){const strict=inflateRawSync(stage.encoded,{info:true,maxOutputLength:limits.logicalBytes+limits.reserveBytes}) as unknown as {buffer:Buffer;engine:{bytesWritten:number}};if(strict.engine.bytesWritten!==stage.encoded.length||!strict.buffer.equals(decoded.buffer))fail('stage final frame unavailable');}
         let persisted=snapshot;
-        if(receipt){if(receipt.stageBytes!==bytes.length||receipt.stageSha256!==sha(bytes))fail('retained stage differs from recovery receipt');}
+        if(receipt){if(receipt.stageBytes!==bytes.length||receipt.stageSha256!==sha256(bytes))fail('retained stage differs from recovery receipt');}
         else{
             const encoded=deflateRawSync(decoded.buffer),digest=createHash('sha256');for(const record of records)digest.update(JSON.stringify(record.message)+'\n');
-            const capsule:NativeCapture={version:2,intentEntryId:intent.id,sessionId:expected.sessionId,requestDigest:expected.intent.requestDigest,sealed:false,stopped:true,packets:records.length,logicalBytes:decoded.buffer.length,messageDigest:digest.digest('hex'),encodedBytes:encoded.length,encodedSha256:sha(encoded),body:encoded.toString('base64')};
+            const capsule:NativeCapture={version:2,intentEntryId:intent.id,sessionId:expected.sessionId,requestDigest:expected.intent.requestDigest,sealed:false,stopped:true,packets:records.length,logicalBytes:decoded.buffer.length,messageDigest:digest.digest('hex'),encodedBytes:encoded.length,encodedSha256:sha256(encoded),body:encoded.toString('base64')};
             const manager=SessionManager.inMemory(path.dirname(file),undefined,structuredClone(snapshot.entries));
             if(manager.getSessionId()!==expected.sessionId||manager.getLeafId()!==snapshot.checkpoint.leafId)fail('native suffix builder changed original branch');
             const captureId=manager.appendCustomEntry(kinds.capture,capsule);
-            receipt={version:1,intentEntryId:intent.id,captureEntryId:captureId,allocationEntryId:allocationEntry.id,stageBytes:bytes.length,stageSha256:sha(bytes)};
+            receipt={version:1,intentEntryId:intent.id,captureEntryId:captureId,allocationEntryId:allocationEntry.id,stageBytes:bytes.length,stageSha256:sha256(bytes)};
             const receiptId=manager.appendCustomEntry(kinds.recovery,receipt),suffix=Buffer.from('\n'+JSON.stringify(manager.getEntry(captureId))+'\n'+JSON.stringify(manager.getEntry(receiptId))+'\n');
             current();persisted=await replaceWithSuffix(file,snapshot,suffix,current);current();
         }

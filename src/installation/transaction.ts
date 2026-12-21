@@ -2,12 +2,12 @@ import { assertNoPendingReset } from './gate.js';
 import type { BigIntStats } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { randomUUID, createHash } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { DatabaseSync, backup } from 'node:sqlite';
 import { privateDirectory, privateFile, acquireOwner } from '../controller/ownership.js';
 import { copyAssetTree, inventoryTree, assetIdentity, matchesAssetInventory } from './tree.js';
 import { nodeProfile, requiredPayload, type BundleManifest } from './bundle.js';
-const hash = (data: Uint8Array) => createHash('sha256').update(data).digest('hex');
+import { sha256 } from '../shared/digest.js';
 async function syncDirectory(directory: string) {
     const h = await fs.open(directory, 'r');
     try {
@@ -88,7 +88,7 @@ export async function validateBundle(root: string): Promise<BundleManifest> {
     const installer = path.join(root, 'install');
     await privateFile(installer);
     const installerStat = await fs.lstat(installer);
-    if (manifest.installer?.path !== 'install' || manifest.installer.mode !== 0o500 || (installerStat.mode & 0o777) !== manifest.installer.mode || hash(await fs.readFile(installer)) !== manifest.installer.sha256)
+    if (manifest.installer?.path !== 'install' || manifest.installer.mode !== 0o500 || (installerStat.mode & 0o777) !== manifest.installer.mode || sha256(await fs.readFile(installer)) !== manifest.installer.sha256)
         throw Error('Owned offline installer differs');
     const actual = await inventoryTree(path.join(root, 'payload')), bootstrap = await inventoryTree(path.join(root, 'bootstrap'));
     if (JSON.stringify(manifest.platform) !== JSON.stringify(nodeProfile))
@@ -101,7 +101,7 @@ export async function validateBundle(root: string): Promise<BundleManifest> {
             throw Error('Required bootstrap asset missing: ' + file);
     if (!matchesAssetInventory(actual, manifest.assets, manifest.payloadId) || JSON.stringify(bootstrap) !== JSON.stringify(manifest.bootstrap))
         throw Error('Bundle asset inventory differs');
-    if (hash(await fs.readFile(path.join(root, 'bootstrap/node'))) !== manifest.platform.sha256)
+    if (sha256(await fs.readFile(path.join(root, 'bootstrap/node'))) !== manifest.platform.sha256)
         throw Error('Bundle Node identity differs');
     return manifest;
 }
@@ -136,7 +136,7 @@ export async function backupOwnedDatabase(live: string, destination: string): Pr
         await h.close();
     }
     await syncDirectory(path.dirname(destination));
-    return { exists: true, sha256: hash(await fs.readFile(destination)) };
+    return { exists: true, sha256: sha256(await fs.readFile(destination)) };
 }
 export class StageCopyStorageError extends Error {
     constructor(readonly destinationParent: string, readonly payloadBytes: number, cause: Error) {

@@ -38,7 +38,7 @@ const definitions = {
     nativeCacheEntries: ['GITJIG_NATIVE_CACHE_ENTRIES', 32, maximumAllowance, 0],
 } as const;
 type Name = keyof typeof definitions;
-export function inspectOperationalLimits(environment: Readonly<Record<string, string | undefined>>) {
+function inspectOperationalLimits(environment: Readonly<Record<string, string | undefined>>) {
     return Object.freeze(Object.fromEntries(Object.entries(definitions).map(([key, [name, fallback, maximum, minimum = 1]]) => {
         const raw = environment[name], value = raw === undefined ? fallback : /^\d+$/u.test(raw) ? Number(raw) : NaN;
         const optionalCache = key === 'nativeCacheBytes' || key === 'nativeCacheEntries';

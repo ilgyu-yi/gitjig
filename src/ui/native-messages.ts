@@ -207,4 +207,3 @@ export function nativeMessageGroups(messages: readonly AgentMessage[], tui: TUI,
     }
     return { content, groups, hasToolDetails };
 }
-export function nativeMessages(messages: readonly AgentMessage[], tui: TUI, cwd: string, expanded = false): Container { return nativeMessageGroups(messages, tui, cwd, expanded).content; }

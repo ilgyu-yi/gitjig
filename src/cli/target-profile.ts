@@ -1,7 +1,7 @@
 import { isAbsolute } from 'node:path';
 import { readOwnerJson } from '../app/owner-json.js';
 import { hostedTarget, type RegisterHostedIntegrationTarget } from '../controller/hostedintegration.js';
-export interface LocalTargetProfile {
+interface LocalTargetProfile {
     projectId: string;
     path: string;
     ref: string;
@@ -9,7 +9,7 @@ export interface LocalTargetProfile {
     publicationInventory: readonly string[];
     authorizedDeltaPaths: readonly string[];
 }
-export type HostedTargetProfile = RegisterHostedIntegrationTarget & {
+type HostedTargetProfile = RegisterHostedIntegrationTarget & {
     kind: 'github-existing-ref';
 };
 /** Native registration still observes actual endpoint identity/policy/authority. */

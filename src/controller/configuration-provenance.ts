@@ -1,6 +1,7 @@
 import type { Store } from './store.js';
 import { hash } from './change-files.js';
 import { policyCanonical, policyHash } from '../platform/github-policy-schema.js';
+import { isSha256 } from '../shared/digest.js';
 interface Repository {
     host: string;
     repositoryId: number;
@@ -12,7 +13,6 @@ const check = (value: unknown): void => {
         throw Error('Configuration creation provenance unavailable');
 };
 const same = (a: unknown, b: unknown) => policyCanonical(a) === policyCanonical(b);
-const digest = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const hint = (value: any) => value && Number.isSafeInteger(value.id) && value.id > 0 && typeof value.nodeId === 'string' && value.nodeId.length > 0;
 function runBinding(store: Store, id: string, work: string, operation: string, revision: number, stage: string, fresh: boolean) {
     const run = store.one('SELECT * FROM runs WHERE id=? AND work=?', id, work);
@@ -23,7 +23,7 @@ function runBinding(store: Store, id: string, work: string, operation: string, r
     return run;
 }
 function nativeReceipt(row: any, method: string, route: string, status: number) {
-    return row?.method === method && row.route === route && row.status === status && digest(row.bodyHash) && Number.isSafeInteger(row.bodyBytes) && row.bodyBytes > 0;
+    return row?.method === method && row.route === route && row.status === status && isSha256(row.bodyHash) && Number.isSafeInteger(row.bodyBytes) && row.bodyBytes > 0;
 }
 /** Private pure join. Historical intent/equality never becomes current authority. */
 function creation(store: Store, operationId: string, expected: Repository, journalId?: string) {

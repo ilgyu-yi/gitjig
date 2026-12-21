@@ -32,7 +32,6 @@ export function baselineAssertionsMatch(check: Pick<CheckSpec, 'assertions' | 'b
         new Set(assertions.map(assertion => assertion.id)).size !== assertions.length) return false;
     return check.assertions.every(id => assertions.some(assertion => assertion.id === id && assertion.passed === !failed.includes(id)));
 }
-export {coverageIssue, verificationReferenceDiagnostics} from '../workflow/verification-strategy.js';
 
 export const caseDescriptor = buildCaseDescriptor;
 type OutputContractProblem = {kind: 'assertion-roster-size' | 'assertion-missing' | 'assertion-unexpected' | 'case-roster-size' | 'case-missing' | 'case-unexpected' | 'case-input-digest'; id?: string};

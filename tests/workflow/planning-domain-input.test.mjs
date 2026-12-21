@@ -6,9 +6,9 @@ import {roleFraming} from '../../dist/workflow/role-framing.js';
 import {historicalRoleInputBody} from '../../dist/workflow/role-input.js';
 import {parseUniqueJson} from '../../dist/workflow/json.js';
 import {parseRoleOutput} from '../../dist/workflow/protocol.js';
-import {coverageIssue} from '../../dist/controller/check-cases.js';
 import {common,mixedPlan,initialVerificationProfile} from './mixed-verification-fixture.mjs';
 import {writeFixtureVerificationDomain} from './current-verification-fixture.mjs';
+import {coverageIssue} from '../../dist/workflow/verification-strategy.js';
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const profile={...initialVerificationProfile,version:7,allowedKinds:[...initialVerificationProfile.allowedKinds,'all-of']};
 function context(role,planVersion=null){

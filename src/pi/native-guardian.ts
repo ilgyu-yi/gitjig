@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { absent, ownerDirectory, writeRecord, type OwnerBinding, type Terminal } from './native-owner-records.js';
+import { sha256 } from '../shared/digest.js';
 const [root, nonce, sessionId, purpose, hostText, digest] = process.argv.slice(2);
 let binding: OwnerBinding | undefined, directory: string | undefined, child: ChildProcess | undefined;
 let configured = false, stopping = false, finished = false, uncertain = false, created = false, exited = false;
@@ -119,7 +119,7 @@ try {
                 if (!input || Object.keys(input).some(k => !['command', 'args', 'cwd', 'env'].includes(k)) || typeof input.command !== 'string' || !path.isAbsolute(input.command) || !Array.isArray(input.args) || input.args.some((x: unknown) => typeof x !== 'string') || typeof input.cwd !== 'string' || !path.isAbsolute(input.cwd) || !input.env || typeof input.env !== 'object' || Array.isArray(input.env) || Object.values(input.env).some(v => typeof v !== 'string') || Buffer.byteLength(JSON.stringify(input)) > 512 * 1024)
                     throw Error('CONFIGURATION_INVALID');
                 const info = fs.lstatSync(input.command);
-                if (!info.isFile() || info.isSymbolicLink() || fs.realpathSync(input.command) !== input.command || (info.mode & 0o022) || !(info.mode & 0o111) || createHash('sha256').update(fs.readFileSync(input.command)).digest('hex') !== binding!.executableSha256)
+                if (!info.isFile() || info.isSymbolicLink() || fs.realpathSync(input.command) !== input.command || (info.mode & 0o022) || !(info.mode & 0o111) || sha256(fs.readFileSync(input.command)) !== binding!.executableSha256)
                     throw Error('EXECUTABLE_CHANGED');
                 if (stopping || process.ppid !== binding!.hostPid) {
                     stop('HOST_ALREADY_GONE');

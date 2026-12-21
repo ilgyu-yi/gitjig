@@ -2,7 +2,7 @@ import { matchesPublishedOwnerHandoff, ownerHandoffMode, precedesOwnerHandoff, r
 import { originalFailedWaitOutcome } from './original-wait-outcome.js';
 import { acceptedWaitDirection } from './wait-direction.js';
 import { queuedWaitContinuation } from './consumed-wait.js';
-import { coordinationBytes, inspectConversationResult } from './conversation-results.js';
+import { inspectConversationResult } from './conversation-results.js';
 import { sameNativeIdentity } from './native-identity.js';
 import { captureGoalEvidence, goalEvidenceAdmission, validateGoalEvidenceAdmission, assertGoalEvidenceSize,
     goalCompletionReviewInput, type GoalEvidenceAdmission, type GoalEvidenceVersion } from './goal-evidence.js';
@@ -22,6 +22,8 @@ import { pendingOwnerRoot, ownerRootActivation, type OwnerRootProfile } from './
 import { contextBinding } from './context-origin.js';
 import { ControllerError } from './types.js';
 import {unsettledLineageRun} from './run-census.js';
+import { jsonByteLength } from '../shared/values.js';
+import { coordinationBytes } from './coordination-limits.js';
 const parse = (value: string) => JSON.parse(value);
 const terminal = (state: GoalState) => state === 'COMPLETED' || state === 'CANCELLED';
 const pendingGoalInputFrom = "FROM conversation_inputs i JOIN sources s ON s.id=i.source WHERE i.conversation=? AND i.state IN ('QUEUED','NATIVE_PENDING','INITIAL_RESERVED','RECONCILIATION_REQUIRED')";
@@ -37,24 +39,23 @@ interface OwnerContinuation {
 }
 const endpointOf = (data: GoalData): GoalEndpoint | null => Object.hasOwn(data, 'endpoint') ? goalEndpoint(data.endpoint) : null;
 const definitionFields = (data: Pick<GoalData, 'objective' | 'criteria' | 'endpoint'>) => ({ objective: data.objective, criteria: data.criteria, ...(Object.hasOwn(data, 'endpoint') ? {endpoint: goalEndpoint(data.endpoint)} : {}) });
-const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 /** Keep tool text finite without shortening identities or claiming omitted evidence. */
 function boundedAuthorStatus(value: Record<string, unknown>, captured: Record<string, unknown>, attemptId: string) {
-    if (jsonBytes(value) <= 8192) return value;
+    if (jsonByteLength(value) <= 8192) return value;
     const omitted: Record<string, unknown> = {};
     const summary: Record<string, unknown> = { ...value, kind: 'goal-status-summary/v1', complete: false, omitted };
     for (const field of ['plan', 'reason', 'nextAction', 'objective', 'criteria', 'findings']) {
-        if (jsonBytes(summary) <= 8192) break;
+        if (jsonByteLength(summary) <= 8192) break;
         const original = summary[field];
         if (original === undefined) continue;
         const sha256 = hash(JSON.stringify(original)), available = Object.hasOwn(captured, field) && hash(JSON.stringify(captured[field])) === sha256;
-        omitted[field] = { wholeField: true, encoding: 'json/utf8', bytes: jsonBytes(original), sha256,
+        omitted[field] = { wholeField: true, encoding: 'json/utf8', bytes: jsonByteLength(original), sha256,
             ...(Array.isArray(original) ? { count: original.length } : {}),
             ...(available ? { capturedContext: { kind: 'goal-author-system-context/v1', attemptId, field, sha256 } }
                 : { state: 'unavailable', meaning: 'Not included in this compact status; no matching full field in the captured author system context' }) };
         delete summary[field];
     }
-    if (jsonBytes(summary) > 8192) throw Error('Goal status identity exceeds8KiB; inspect the original goal');
+    if (jsonByteLength(summary) > 8192) throw Error('Goal status identity exceeds8KiB; inspect the original goal');
     return summary;
 }
 
@@ -1160,11 +1161,11 @@ export class Goals {
         const result = { kind: 'goal-current-task-observations/v1', tasks: facts, omittedTasks: 0,
             meaning: 'Current metadata and historical observations only; no execution eligibility or retry is granted',
             inspect: { tool: 'conversation_status' } };
-        while (jsonBytes(result) > 4096 && facts.length) {
+        while (jsonByteLength(result) > 4096 && facts.length) {
             facts.pop();
             result.omittedTasks = total - facts.length;
         }
-        if (jsonBytes(result) > 4096) throw Error('Current goal task observation envelope exceeds4KiB');
+        if (jsonByteLength(result) > 4096) throw Error('Current goal task observation envelope exceeds4KiB');
         return result;
     }
     context(identity: NativeIdentity): {
@@ -1204,7 +1205,7 @@ export class Goals {
                 ...(!strict ? { ownerContinuation: continuation(), currentTasks: this.taskObservations(a.goal, identity) } : {})
             };
             if (!strict) return boundedAuthorStatus(value, promptFields, a.id);
-            if (jsonBytes(value) > 8192) throw Error('Goal review status exceeds8KiB; inspect the original frozen completion capsule');
+            if (jsonByteLength(value) > 8192) throw Error('Goal review status exceeds8KiB; inspect the original frozen completion capsule');
             return value;
         };
         const report = (value: GoalProgress | GoalVerdict) => {

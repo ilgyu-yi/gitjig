@@ -7,8 +7,9 @@ import { openController } from '../../dist/controller/index.js';
 import { Store } from '../../dist/controller/store.js';
 import { Goals } from '../../dist/controller/goals.js';
 import { publishConversationResult } from '../../dist/controller/conversation-results.js';
-import { explicitWaitResultPrefix, queuedWaitContinuation } from '../../dist/controller/consumed-wait.js';
+import { queuedWaitContinuation } from '../../dist/controller/consumed-wait.js';
 import { originalFailedWaitOutcome } from '../../dist/controller/original-wait-outcome.js';
+import { explicitWaitResultPrefix } from '../../dist/controller/wait-input.js';
 
 test('a goal task failure blocks only the revision it was scheduled for', async t => {
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'gitjig-goal-stale-')));

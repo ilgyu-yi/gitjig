@@ -1,7 +1,7 @@
-import { createHash } from 'node:crypto';
 import type { SessionManager } from '@earendil-works/pi-coding-agent';
 import type { AnswerObservation, CoordinatorReportObservation } from './conversation-results.js';
 import type { Store } from './store.js';
+import { jsonSha256 } from '../shared/digest.js';
 export interface CoordinatorReportDraft {
     text: string;
     toolCallId: string;
@@ -53,6 +53,6 @@ export function collectCoordinatorReport(manager: SessionManager, draft: Coordin
         return { kind: 'ordinary-coordinator-report/v1', state: 'unavailable', code: 'COORDINATOR_REPORT_RECEIPT_UNAVAILABLE', producer };
     const text = [{ type: 'text' as const, text: draft.text }];
     return {
-        kind: 'ordinary-coordinator-report/v1', state: 'delivered', producer, text, textSha256: createHash('sha256').update(JSON.stringify(text)).digest('hex')
+        kind: 'ordinary-coordinator-report/v1', state: 'delivered', producer, text, textSha256: jsonSha256(text)
     };
 }

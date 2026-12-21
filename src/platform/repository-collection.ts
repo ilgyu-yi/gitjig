@@ -1,7 +1,7 @@
 import { RepositoryReadError, type RepositoryResponse } from './repository-inspect-transport.js';
 const fail = (message: string) => new RepositoryReadError(message);
 /** Validate continuation without ever forwarding credentials to a server-supplied endpoint. */
-export function validateContinuation(response: RepositoryResponse, current: URL) {
+function validateContinuation(response: RepositoryResponse, current: URL) {
     const page = Number(current.searchParams.get('page'));
     let next: number | null = null, last: number | null = null;
     if (response.page !== null && response.page !== String(page))

@@ -13,7 +13,7 @@ import {failedWaitWorld} from '../controller/original-failed-wait-fixture.mjs';
 import {seedLocalRoleRequestLimit,seedNormalQuota} from '../controller/planning-failure-fixture.mjs';
 import {scripted} from '../controller/effect-fixture.mjs';
 import {uiText} from '../../dist/ui/i18n.js';
-import {explicitWaitResultPrefix} from '../../dist/controller/consumed-wait.js';
+import {explicitWaitResultPrefix} from '../../dist/controller/wait-input.js';
 const execute=promisify(execFile);
 
 for(const {navigate,locale,missingResult,cleanupUnknown,cancelled,nested,unreadableLive,quota,dependencyDelivered,dependencyBlocked,prompted,steered,noWait,partialPlanning,columns=100} of [

@@ -5,7 +5,7 @@ import { mergeGrantHistory } from './merge-grant-history.js';
 import { integrationGrantHistory } from './integration-grant-history.js';
 import { historicalGrantRoot } from './historical-grant.js';
 import { mergeCommitId } from '../platform/github-merge-protocol.js';
-const bounded = (column: string, max: number) => `CASE WHEN length(CAST(${column} AS BLOB))<=${max} THEN ${column} ELSE NULL END`;
+import { boundedSqlText } from './sql-bounds.js';
 const object = (value: unknown): Record<string, any> => {
     if (!value || typeof value !== 'object' || Array.isArray(value))
         throw Error('Original owner merge history requires an object');
@@ -17,7 +17,7 @@ const unsent = (data: Record<string, any>) => ['dispatchRun', 'transportOutcome'
 export function ownerMergeCandidateSnapshot(store: Store, work: string, id: unknown, home: string) {
     if (typeof id !== 'string')
         return null;
-    const candidate = store.one(`SELECT id,work,kind,predecessor,${bounded('artifact', 4096)} AS artifact,hash,${bounded('data', 1048576)} AS data FROM change_versions WHERE id=?`, id);
+    const candidate = store.one(`SELECT id,work,kind,predecessor,${boundedSqlText('artifact', 4096)} AS artifact,hash,${boundedSqlText('data', 1048576)} AS data FROM change_versions WHERE id=?`, id);
     if (!candidate)
         return null;
     const relative = typeof candidate.artifact === 'string' ? path.relative(home, candidate.artifact) : '..';
@@ -28,23 +28,23 @@ export function ownerMergeCandidateSnapshot(store: Store, work: string, id: unkn
 /** Historical proof only. Callers must separately validate current software standing. */
 export function ownerMergePublicationHistory(store: Store, operation: Record<string, any>, target: Record<string, any>, home: string) {
     const fail = () => { throw Error('Original owner merge publication/candidate/reauthorization history unavailable or inconsistent'); };
-    const grant = store.one(`SELECT id,root,target,epoch,${bounded('data', 65536)} AS data FROM effect_delegations WHERE id=?`, operation.grant_id);
+    const grant = store.one(`SELECT id,root,target,epoch,${boundedSqlText('data', 65536)} AS data FROM effect_delegations WHERE id=?`, operation.grant_id);
     if (!grant || typeof grant.data !== 'string' || grant.root !== operation.work || grant.target !== operation.target)
         fail();
     const grantData = object(JSON.parse(grant.data)), history = mergeGrantHistory(store, grant);
     if (grantData.scope !== 'work' || grantData.projectId !== target.project)
         fail();
-    const branch = store.one(`SELECT id,work,target,grant_id,phase,${bounded('data', 1048576)} AS data FROM effect_operations WHERE id=?`, operation.data.branchOperationId);
+    const branch = store.one(`SELECT id,work,target,grant_id,phase,${boundedSqlText('data', 1048576)} AS data FROM effect_operations WHERE id=?`, operation.data.branchOperationId);
     if (!branch || typeof branch.data !== 'string' || branch.work !== operation.work || branch.target !== target.data.sourceBranchTargetId || branch.phase !== 'CONFIRMED')
         fail();
-    const published = object(JSON.parse(branch.data)), sourceTarget = store.one(`SELECT id,project,${bounded('data', 131072)} AS data FROM effect_targets WHERE id=?`, branch.target), branchGrant = store.one(`SELECT id,root,target,epoch,${bounded('data', 65536)} AS data FROM effect_delegations WHERE id=?`, branch.grant_id);
+    const published = object(JSON.parse(branch.data)), sourceTarget = store.one(`SELECT id,project,${boundedSqlText('data', 131072)} AS data FROM effect_targets WHERE id=?`, branch.target), branchGrant = store.one(`SELECT id,root,target,epoch,${boundedSqlText('data', 65536)} AS data FROM effect_delegations WHERE id=?`, branch.grant_id);
     if (!sourceTarget || typeof sourceTarget.data !== 'string' || !branchGrant || typeof branchGrant.data !== 'string')
         fail();
     const sourceConfiguration = object(JSON.parse(sourceTarget.data)), branchAuthority = object(JSON.parse(branchGrant.data));
     if (published.kind !== 'github-existing-ref' || published.evidence?.workId !== operation.work || sourceTarget.project !== target.project || sourceConfiguration.kind !== 'github-existing-ref' || sourceConfiguration.repository?.visibility !== 'public' || hash(sourceConfiguration.repository) !== hash(target.data.repository) || sourceConfiguration.expectedUserId !== target.data.identity.expectedUserId || sourceConfiguration.target?.host !== 'github.com' || sourceConfiguration.target.ref !== 'refs/heads/' + target.data.identity.headRef || sourceConfiguration.target.repositoryId !== target.data.repository.repositoryId || sourceConfiguration.target.repositoryNodeId !== target.data.repository.repositoryNodeId || sourceConfiguration.target.owner !== target.data.repository.owner || sourceConfiguration.target.repository !== target.data.repository.repository || branchAuthority.kind !== 'github-existing-ref' || branchGrant.target !== branch.target)
         fail();
     historicalGrantRoot(store, operation.work, branchGrant.root, branchAuthority.scope);
-    const branchSource = store.one(`SELECT conversation,${bounded('origin', 65536)} AS origin,${bounded('raw', 65536)} AS raw FROM sources WHERE id=?`, branchAuthority.source);
+    const branchSource = store.one(`SELECT conversation,${boundedSqlText('origin', 65536)} AS origin,${boundedSqlText('raw', 65536)} AS raw FROM sources WHERE id=?`, branchAuthority.source);
     if (!branchSource || branchSource.conversation !== null || typeof branchSource.origin !== 'string' || typeof branchSource.raw !== 'string' || branchAuthority.mode !== 'ordinary' || branchAuthority.projectId !== sourceTarget.project || !positive(branchAuthority.operationLimit) || branchAuthority.operationLimit > 100)
         fail();
     const branchIssuer = object(JSON.parse(branchSource.origin)), branchRequest = object(JSON.parse(branchSource.raw));
@@ -64,7 +64,7 @@ export function ownerMergePublicationHistory(store: Store, operation: Record<str
         const data = object(current.data), snapshot = object(data.evidence);
         if (current.id !== operation.id || current.work !== operation.work || current.target !== operation.target || current.grant_id !== operation.grant_id || data.kind !== 'github-merge' || !unsent(data) || hash(data.candidateSnapshot) !== hash(candidate) || data.ownerSnapshot?.source !== work.source || data.branchOperationId !== branch.id || data.headCommit !== published.integrationCommit || snapshot.workId !== operation.work || snapshot.versions?.candidate !== candidate.id || snapshot.candidateDigest !== candidate.hash || snapshot.epoch !== data.epoch || snapshot.generation !== data.generation || !positive(data.epoch) || !positive(data.generation) || !positive(data.grantEpoch) || data.ownerSnapshot?.workId !== operation.work || data.ownerSnapshot?.epoch !== data.epoch || !history.epochs.some(epoch => epoch.grantEpoch === data.grantEpoch && epoch.rootEpoch === data.epoch))
             fail();
-        const source = store.one(`SELECT conversation,${bounded('origin', 65536)} AS origin,${bounded('raw', 32768)} AS raw FROM sources WHERE id=?`, data.ownerSnapshot.source);
+        const source = store.one(`SELECT conversation,${boundedSqlText('origin', 65536)} AS origin,${boundedSqlText('raw', 32768)} AS raw FROM sources WHERE id=?`, data.ownerSnapshot.source);
         if (!source || typeof source.origin !== 'string' || typeof source.raw !== 'string')
             fail();
         const owner = object(JSON.parse(source.origin));
@@ -85,7 +85,7 @@ export function ownerMergePublicationHistory(store: Store, operation: Record<str
         if (pointer.version !== 1 || typeof pointer.receiptId !== 'string' || seen.has(pointer.receiptId) || receipts.length >= 64)
             fail();
         seen.add(pointer.receiptId);
-        const receipt = store.one(`SELECT id,operation,kind,${bounded('data', 1048576)} AS data FROM effect_receipts WHERE id=?`, pointer.receiptId);
+        const receipt = store.one(`SELECT id,operation,kind,${boundedSqlText('data', 1048576)} AS data FROM effect_receipts WHERE id=?`, pointer.receiptId);
         if (!receipt || receipt.operation !== operation.id || receipt.kind !== 'merge-owner-reauthorization' || typeof receipt.data !== 'string')
             fail();
         bytes += Buffer.byteLength(receipt.data);

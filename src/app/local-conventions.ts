@@ -1,12 +1,12 @@
 import { join } from 'node:path';
 import { statSync } from 'node:fs';
-import { createHash } from 'node:crypto';
 import { isUtf8 } from 'node:buffer';
 import { isDeepStrictEqual } from 'node:util';
 import type { Controller } from '../controller/controller.js';
 import { ControllerError } from '../controller/types.js';
 import { directory, existingDirectory, readObjectSnapshot, writeObject } from './storage.js';
 import { parseUniqueJson } from '../workflow/json.js';
+import { jsonSha256 } from '../shared/digest.js';
 export interface LocalConventions {
     protectedBranches: string[];
     branchPrefixes: string[];
@@ -14,7 +14,6 @@ export interface LocalConventions {
     subjectMaxLength: number;
     requireBody: boolean;
 }
-const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const unavailable = (message: string) => new ControllerError('LOCAL_CONVENTIONS_UNAVAILABLE', message, 'Inspect local conventions and their owned configuration file. Repair invalid data or configure an explicit profile at the current revision; do not treat recommendations as applied rules.');
 export function recommendedLocalConventions(): LocalConventions { return { protectedBranches: ['main', 'master'], branchPrefixes: [], commitTypes: [], subjectMaxLength: 72, requireBody: false }; }
 export function validateLocalConventions(value: unknown): LocalConventions {
@@ -86,7 +85,7 @@ export class ApplicationLocalConventions {
             if (now.project.sourceRoot !== source.project.sourceRoot || JSON.stringify(now.identity) !== JSON.stringify(source.identity) || !isDeepStrictEqual(now.bytes, source.bytes))
                 throw unavailable('Local conventions or project source changed during preparation; reopen and retry');
         };
-        return { project: structuredClone(source.project), view: { projectId, sourceRoot: source.project.sourceRoot, path: source.file, state: source.rules ? 'CONFIGURED' : 'NOT_CONFIGURED', revision: source.revision, rules: source.rules, hash: source.rules ? hash(source.rules) : null, scope: 'Developer-local preferences only; hosting rules and agent procedures remain separate' }, assertCurrent };
+        return { project: structuredClone(source.project), view: { projectId, sourceRoot: source.project.sourceRoot, path: source.file, state: source.rules ? 'CONFIGURED' : 'NOT_CONFIGURED', revision: source.revision, rules: source.rules, hash: source.rules ? jsonSha256(source.rules) : null, scope: 'Developer-local preferences only; hosting rules and agent procedures remain separate' }, assertCurrent };
     }
     inspect(projectId: string) { return this.prepare(projectId).view; }
     set(projectId: string, expectedRevision: number, value: unknown) {

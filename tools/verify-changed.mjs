@@ -509,7 +509,7 @@ export function selectChanged(files){
  const selected=new Set(),owners=new Set(),decisions=[],excluded=[];let unknown=false,crosscut=false;
  for(const file of [...new Set(files.map(relativeFile))].sort()){
   const why=exclusion(file);if(why){excluded.push({file,reason:why});continue;}
-  if(CROSSCUT.has(file)||file.startsWith('qualification/')||file.startsWith('vendor/')||file.startsWith('third_party/')){crosscut=true;for(const g of ALL)selected.add(g);decisions.push({file,owner:'shared-profile',reason:'Declared shared contract/build/dependency surface',groups:ALL});continue;}
+  if(CROSSCUT.has(file)||file.startsWith('src/shared/')||file.startsWith('qualification/')||file.startsWith('vendor/')||file.startsWith('third_party/')){crosscut=true;for(const g of ALL)selected.add(g);decisions.push({file,owner:'shared-profile',reason:'Declared shared contract/build/dependency surface',groups:ALL});continue;}
   const owner=OWNERS.find(o=>o.prefixes.some(p=>file.startsWith(p)));
   if(!owner){unknown=true;for(const g of ALL)selected.add(g);decisions.push({file,owner:'UNKNOWN',reason:'No declared owner: conservative complete declared boundary roster plus installed integration',groups:ALL});continue;}
   owners.add(owner.id);for(const g of owner.groups)selected.add(g);decisions.push({file,owner:owner.id,groups:owner.groups});

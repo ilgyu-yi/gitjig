@@ -14,7 +14,6 @@ import { admitModelConfiguration, metadataCredentials } from './model-config.js'
 import { captureSessionPreferences } from '../pi/session-preferences.js';
 import { captureNativeModelSelection } from '../pi/model-identity.js';
 import { applicationModelRoles, type ApplicationModelRole } from './model-roles.js';
-export { applicationModelRoles, type ApplicationModelRole } from './model-roles.js';
 const roles = applicationModelRoles;
 export type BridgeCatalogueState = 'listed' | 'unavailable' | 'inactive';
 type ManagedChoice = Extract<ModelChoiceInput, {

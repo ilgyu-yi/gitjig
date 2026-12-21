@@ -13,7 +13,7 @@ import type { ConversationWait } from '../controller/conversation-progress.js';
 import type { RecordedDelegatedResults } from '../controller/conversation-results.js';
 import { delegatedWaitStatus, matchingDirectStoppedWait } from './recorded-delegated-result.js';
 
-export interface TaskPresentationInput {
+interface TaskPresentationInput {
     view: ConversationView;
     roster: readonly ConversationView[];
     changeActivity?: ReturnType<Controller['inspectChangeActivity']>;
@@ -33,7 +33,7 @@ export interface TaskPresentationInput {
     recordedDelegatedResults?: RecordedDelegatedResults | undefined;
     roleNative?: ((conversationId: string) => Pick<NativeRegistration, 'identity' | 'providerActivity'> | null) | undefined;
 }
-export interface TaskPresentation {
+interface TaskPresentation {
     resourceLabel: string;
     preparationStatus?: string;
     /** Context for an idle composer only; never execution eligibility. */

@@ -1,9 +1,9 @@
 import { captureNormalization, dependencyLinkNormalization, UnsupportedProjectLink, unsupportedProjectLinkEntry, validateDependencyLinks, type DependencyLink } from './capture-links.js';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import { CaptureProfile } from './types.js';
 import {operationalDefaults, maximumTimerMs, wholeNumber} from '../app/operational-limits.js';
+import { jsonSha256 } from '../shared/digest.js';
 export interface Manifest {
     digest: string;
     entries: number;
@@ -133,7 +133,7 @@ export function validateManifest(value: unknown): Manifest {
         return fail();
     }
     const payload = { entries: m.entries, bytes: m.bytes, files: m.files, directories: m.directories, ...(m.dependencyLinks ? { dependencyLinks: m.dependencyLinks } : {}), normalization: m.normalization };
-    if (bytes !== m.bytes || createHash('sha256').update(JSON.stringify(payload)).digest('hex') !== m.digest)
+    if (bytes !== m.bytes || jsonSha256(payload) !== m.digest)
         fail();
     return m;
 }

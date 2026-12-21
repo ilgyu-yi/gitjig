@@ -6,6 +6,7 @@ import type { StartupConfiguration } from './startup.js';
 import { assertNativeClaudeAccountRoute, nativeClaudeEnvironment, nativeClaudeSettings } from '../pi/claude-profile.js';
 import { readNativeObservationResult } from '../execution/native-observation.js';
 import { parseUniqueJson } from '../workflow/json.js';
+import { isRecord } from '../shared/values.js';
 
 export interface ClaudeOperatorEnvironment { home?: string; path?: string; configDirectory?: string; user?: string; logname?: string; shell?: string; lang?: string; lcAll?: string; term?: string; }
 export function captureClaudeOperatorEnvironment(env: NodeJS.ProcessEnv = process.env): Readonly<ClaudeOperatorEnvironment> {
@@ -15,7 +16,7 @@ export function captureClaudeOperatorEnvironment(env: NodeJS.ProcessEnv = proces
         ...Object.fromEntries((['USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TERM'] as const).filter(key => env[key] !== undefined).map(key => [{ USER: 'user', LOGNAME: 'logname', SHELL: 'shell', LANG: 'lang', LC_ALL: 'lcAll', TERM: 'term' }[key], env[key]])),
         ...(hasConfigDirectory ? { configDirectory: env.CLAUDE_CONFIG_DIR ?? '' } : {}) });
 }
-export interface ClaudeBridgeConnectionHost {
+interface ClaudeBridgeConnectionHost {
     home: string;
     operator: Readonly<ClaudeOperatorEnvironment>;
     savedBridge: StartupConfiguration['bridge'];
@@ -27,7 +28,6 @@ export interface ClaudeBridgeConnectionHost {
 }
 const policy = JSON.stringify({ askClaude: { enabled: false }, provider: { strictMcpConfig: true, autoMemoryEnabled: false } });
 const nativeSettings = JSON.stringify(nativeClaudeSettings());
-const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const literal = (value: unknown, max = 4096): value is string => typeof value === 'string' && value.length > 0 && value.length <= max && !/[\x00-\x1f\x7f]/u.test(value);
 const exactPath = (value: unknown): value is string => literal(value) && path.isAbsolute(value) && path.normalize(value) === value;
 const signature = (s: Awaited<ReturnType<typeof fs.lstat>>) => [s.dev, s.ino, s.uid, s.mode, s.size, s.mtimeMs, s.ctimeMs].join(':');
@@ -43,9 +43,9 @@ type Check = { seal: ManagedSeal; routeIdentity: string; candidate: Candidate; r
 export function prepareClaudeBridgeConnection(host: ClaudeBridgeConnectionHost) {
     const {runtimeConfigurationRequired} = host;
     const rawSaved: unknown = host.savedBridge;
-    const savedProfile = object(rawSaved) && object(rawSaved.profile) ? rawSaved.profile : undefined;
-    const savedExecutable = savedProfile && object(savedProfile.executable) ? savedProfile.executable : undefined;
-    const savedBridge = object(rawSaved) && savedProfile?.kind === 'installed-claude-bridge' && exactPath(savedProfile.cwd) && exactPath(savedProfile.agentDir) && savedExecutable && exactPath(savedExecutable.file) && typeof savedExecutable.sha256 === 'string' && /^[a-f0-9]{64}$/u.test(savedExecutable.sha256) && exactPath(rawSaved.nativeAccountDirectory) && (rawSaved.nativeAccountHome === undefined || exactPath(rawSaved.nativeAccountHome) && rawSaved.nativeAccountDirectory === path.join(rawSaved.nativeAccountHome, '.claude')) ? rawSaved as unknown as NonNullable<StartupConfiguration['bridge']> : undefined;
+    const savedProfile = isRecord(rawSaved) && isRecord(rawSaved.profile) ? rawSaved.profile : undefined;
+    const savedExecutable = savedProfile && isRecord(savedProfile.executable) ? savedProfile.executable : undefined;
+    const savedBridge = isRecord(rawSaved) && savedProfile?.kind === 'installed-claude-bridge' && exactPath(savedProfile.cwd) && exactPath(savedProfile.agentDir) && savedExecutable && exactPath(savedExecutable.file) && typeof savedExecutable.sha256 === 'string' && /^[a-f0-9]{64}$/u.test(savedExecutable.sha256) && exactPath(rawSaved.nativeAccountDirectory) && (rawSaved.nativeAccountHome === undefined || exactPath(rawSaved.nativeAccountHome) && rawSaved.nativeAccountDirectory === path.join(rawSaved.nativeAccountHome, '.claude')) ? rawSaved as unknown as NonNullable<StartupConfiguration['bridge']> : undefined;
     const leaves = new Map<string, { leaf: string; seal: ManagedSeal }>();
     const candidates = new Map<string, Candidate>(), routes = new Map<string, Route>(), checks = new Map<string, Check>(), repairs = new Map<string, Repair[]>();
     const current = (guard?: () => void, signal?: AbortSignal) => {
@@ -180,7 +180,7 @@ export function prepareClaudeBridgeConnection(host: ClaudeBridgeConnectionHost) 
         if (result.stdout.length > 128 * 1024) throw Error('Claude login status exceeds the supported bound');
         let raw: unknown;
         try { raw = parseUniqueJson(decode(result.stdout)); } catch { throw Error('Claude login status is unavailable or malformed; no account was selected'); }
-        if (!object(raw) || typeof raw.loggedIn !== 'boolean' || raw.loggedIn && !literal(raw.authMethod, 64) || !raw.loggedIn && raw.authMethod !== undefined && raw.authMethod !== null && !literal(raw.authMethod, 64)) throw Error('Claude returned unsupported login status; no account was selected');
+        if (!isRecord(raw) || typeof raw.loggedIn !== 'boolean' || raw.loggedIn && !literal(raw.authMethod, 64) || !raw.loggedIn && raw.authMethod !== undefined && raw.authMethod !== null && !literal(raw.authMethod, 64)) throw Error('Claude returned unsupported login status; no account was selected');
         const field = (key: string, max = 320): string | undefined => { const value = raw[key]; if (value === undefined || value === null) return undefined; if (!literal(value, max)) throw Error('Claude returned unsupported account metadata'); return value; };
         const email = field('email'), organization = field('orgName'), plan = field('subscriptionType', 64), organizationId = field('orgId', 128), apiProvider = field('apiProvider', 64);
         const account: Account = { loggedIn: raw.loggedIn, authMethod: literal(raw.authMethod, 64) ? raw.authMethod : 'none', ...(email ? { email } : {}), ...(organization ? { organization } : {}), ...(plan ? { plan } : {}) };
@@ -226,7 +226,7 @@ export function prepareClaudeBridgeConnection(host: ClaudeBridgeConnectionHost) 
             current(guard, signal); candidates.clear(); routes.clear(); checks.clear(); repairs.clear(); leaves.clear();
             const diagnostics: string[] = [], paths: { file: string; source: string }[] = [];
             const saved: unknown = savedBridge;
-            if (object(saved) && object(saved.profile) && object(saved.profile.executable) && exactPath(saved.profile.executable.file)) paths.push({ file: saved.profile.executable.file, source: 'Saved bridge client' });
+            if (isRecord(saved) && isRecord(saved.profile) && isRecord(saved.profile.executable) && exactPath(saved.profile.executable.file)) paths.push({ file: saved.profile.executable.file, source: 'Saved bridge client' });
             const entries = (host.operator.path ?? '').slice(0, 32768).split(path.delimiter).filter(exactPath).slice(0, 64);
             for (const directory of entries) paths.push({ file: path.join(directory, 'claude'), source: 'Original operator PATH' });
             if (exactPath(host.operator.home)) for (const relative of ['.local/bin/claude', '.claude/local/claude']) paths.push({ file: path.join(host.operator.home, relative), source: 'Native Claude installation' });
@@ -249,7 +249,7 @@ export function prepareClaudeBridgeConnection(host: ClaudeBridgeConnectionHost) 
                 if ([...routes.values()].some(value => value.directory === directory && value.home === nativeHome)) return;
                 const id = randomUUID(); routes.set(id, { id, directory, kind, ...(nativeHome === undefined ? {} : { home: nativeHome as string }), label: source + (kind === 'default-home' ? ' · native default login (HOME=' + nativeHome + ')' : ' · explicit account directory (CLAUDE_CONFIG_DIR=' + directory + ')') });
             };
-            if (object(saved)) addRoute(saved.nativeAccountDirectory, saved.nativeAccountHome, 'Saved Claude login');
+            if (isRecord(saved)) addRoute(saved.nativeAccountDirectory, saved.nativeAccountHome, 'Saved Claude login');
             if (Object.hasOwn(host.operator, 'configDirectory')) {
                 addRoute(host.operator.configDirectory, undefined, 'Original operator configuration');
                 if (!exactPath(host.operator.configDirectory)) diagnostics.push('Original CLAUDE_CONFIG_DIR is empty or unsupported; it was not treated as a default-home route.');

@@ -1,9 +1,9 @@
-import { createHash } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { validateManifest } from './capture.js';
 import { inspectCapturedInputSource } from './input-context.js';
 import type { Store } from './store.js';
+import { jsonSha256 } from '../shared/digest.js';
 
 const noNativeInput = (data: Record<string, unknown>) =>
     ['nativeInputObserved', 'modelDispatchAttempted', 'attainedNative'].every(key => !Object.hasOwn(data, key) || data[key] === false) &&
@@ -71,7 +71,7 @@ export function legacyInputHistory(store: Store, stateRoot: string, conversation
 }
 
 function runEvidence(run: any, input: any) {
-    return createHash('sha256').update(JSON.stringify([run, input.id, input.source, input.text, JSON.parse(input.data).context])).digest('hex');
+    return jsonSha256([run, input.id, input.source, input.text, JSON.parse(input.data).context]);
 }
 
 /** A retirement qualifies only the unchanged original run in a later recovery review. */

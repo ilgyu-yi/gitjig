@@ -5,6 +5,7 @@ import { validateModelChoice, type ModelChoiceInput } from './model-choice.js';
 import { captureNativeModelSelection } from '../pi/model-identity.js';
 import type { RunConversationOptions, ApplicationConversationOperation, ConversationModelMode } from './interaction-types.js';
 import type { Store } from './store.js';
+import { isRecord, isUuid } from '../shared/values.js';
 export interface ApplicationModelOperation {
     version: 1;
     baselineRevision: number;
@@ -45,7 +46,7 @@ export interface ApplicationRoleModelRequest {
     baseline: WorkModelBaseline;
     sessionPreferences?: SessionQueuePreferences;
 }
-export type ApplicationBaselineModelRequest = {
+type ApplicationBaselineModelRequest = {
     baseline: WorkModelBaseline;
     sessionPreferences?: SessionQueuePreferences;
 } & ({
@@ -66,13 +67,11 @@ export interface ApplicationModelResolver {
     }): Promise<PiModelSelection>;
     resolveBaseline?(request: ApplicationBaselineModelRequest): Promise<PiModelSelection>;
 }
-const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const positive = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
 const keys = (value: Record<string, unknown>, expected: string[]) => Object.keys(value).length === expected.length && expected.every(key => Object.hasOwn(value, key));
-const uuid = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(value);
 export function captureOrdinaryRoleBinding(value: unknown): OrdinaryRoleBinding {
     const fail = (): never => { throw Error('APPLICATION_MODEL_UNAVAILABLE: invalid ordinary role binding'); };
-    if (!record(value) || !keys(value, ['version', 'revision', 'sourceRunId', 'conversationId', 'mode']) || value.version !== 1 || !positive(value.revision) || !uuid(value.sourceRunId) || !uuid(value.conversationId) || !record(value.mode))
+    if (!isRecord(value) || !keys(value, ['version', 'revision', 'sourceRunId', 'conversationId', 'mode']) || value.version !== 1 || !positive(value.revision) || !isUuid(value.sourceRunId) || !isUuid(value.conversationId) || !isRecord(value.mode))
         return fail();
     const common = { version: 1 as const, revision: value.revision, sourceRunId: value.sourceRunId, conversationId: value.conversationId };
     if (value.mode.kind === 'application' && keys(value.mode, ['kind', 'baseline'])) {
@@ -151,7 +150,7 @@ export function assertOrdinaryEffectSource(store: Store, workId: string, identit
     const work = store.one('SELECT data FROM works WHERE id=?', workId);
     if (!work || JSON.parse(work.data).kind !== 'ordinary-conversation')
         return;
-    if (!record(identity) || !uuid(identity.runId) || !uuid(identity.conversationId) || !uuid(identity.initialInputId) || !positive(identity.generation))
+    if (!isRecord(identity) || !isUuid(identity.runId) || !isUuid(identity.conversationId) || !isUuid(identity.initialInputId) || !positive(identity.generation))
         throw Error('APPLICATION_MODEL_UNAVAILABLE: queued ordinary role identity missing');
     const selected = subjectRoleModel(store, workId), run = store.one('SELECT * FROM runs WHERE id=?', identity.runId), data = run ? JSON.parse(run.data) : null;
     const input = data ? store.one('SELECT * FROM conversation_inputs WHERE id=?', data.initialInputId ?? null) : undefined;
@@ -160,15 +159,15 @@ export function assertOrdinaryEffectSource(store: Store, workId: string, identit
         !selected.ordinary && Object.hasOwn(data ?? {}, 'ordinaryRoleBinding'))
         throw Error('APPLICATION_MODEL_UNAVAILABLE: queued ordinary role source changed');
 }
-export function captureApplicationConversation(value: unknown): ApplicationConversationOperation {
-    if (!record(value) || !keys(value, ['version', 'choiceRevision']) || value.version !== 1 || !positive(value.choiceRevision))
+function captureApplicationConversation(value: unknown): ApplicationConversationOperation {
+    if (!isRecord(value) || !keys(value, ['version', 'choiceRevision']) || value.version !== 1 || !positive(value.choiceRevision))
         throw Error('APPLICATION_MODEL_UNAVAILABLE: invalid conversation model binding');
     return Object.freeze({ version: 1, choiceRevision: value.choiceRevision });
 }
 export function captureConversationMode(value: unknown): ConversationModelMode {
-    if (record(value) && value.kind === 'application' && keys(value, ['kind', 'version', 'choiceRevision']))
+    if (isRecord(value) && value.kind === 'application' && keys(value, ['kind', 'version', 'choiceRevision']))
         return { kind: 'application', ...captureApplicationConversation({ version: value.version, choiceRevision: value.choiceRevision }) };
-    if (record(value) && value.kind === 'explicit' && keys(value, ['kind', 'provider', 'modelId'])) {
+    if (isRecord(value) && value.kind === 'explicit' && keys(value, ['kind', 'provider', 'modelId'])) {
         const choice = validateModelChoice({ kind: 'legacy-external', provider: value.provider as string, modelId: value.modelId as string });
         if (choice.kind === 'legacy-external')
             return { kind: 'explicit', provider: choice.provider, modelId: choice.modelId };
@@ -183,13 +182,13 @@ export function captureAssignmentModelBinding(value: unknown): {
         choiceRevision: number;
     };
 } {
-    if (!record(value) || value.version !== 1 || !keys(value, Object.hasOwn(value, 'inheritedFrom') ? ['version', 'mode', 'inheritedFrom'] : ['version', 'mode']))
+    if (!isRecord(value) || value.version !== 1 || !keys(value, Object.hasOwn(value, 'inheritedFrom') ? ['version', 'mode', 'inheritedFrom'] : ['version', 'mode']))
         throw Error('APPLICATION_MODEL_UNAVAILABLE: invalid assignment model binding');
     const mode = captureConversationMode(value.mode);
     if (!Object.hasOwn(value, 'inheritedFrom'))
         return { version: 1, mode };
     const source = value.inheritedFrom;
-    if (mode.kind !== 'application' || !record(source) || !keys(source, ['conversationId', 'choiceRevision']) || typeof source.conversationId !== 'string' || !positive(source.choiceRevision))
+    if (mode.kind !== 'application' || !isRecord(source) || !keys(source, ['conversationId', 'choiceRevision']) || typeof source.conversationId !== 'string' || !positive(source.choiceRevision))
         throw Error('APPLICATION_MODEL_UNAVAILABLE: invalid assignment model origin');
     return { version: 1, mode, inheritedFrom: { conversationId: source.conversationId, choiceRevision: source.choiceRevision } };
 }
@@ -208,14 +207,14 @@ export function captureConversationOptions(options: RunConversationOptions): Run
     return { ...common, model: captureNativeModelSelection(model) };
 }
 export function captureApplicationModelOperation(value: unknown): ApplicationModelOperation {
-    if (!record(value) || !keys(value, ['version', 'baselineRevision']) || value.version !== 1 || !positive(value.baselineRevision))
+    if (!isRecord(value) || !keys(value, ['version', 'baselineRevision']) || value.version !== 1 || !positive(value.baselineRevision))
         throw Error('APPLICATION_MODEL_UNAVAILABLE: invalid operation model binding');
     return Object.freeze({ version: 1, baselineRevision: value.baselineRevision });
 }
 /** Finite desired choice only; never serialize a runtime recipe or credential into work data. */
 export function captureWorkModelBaseline(value: unknown): WorkModelBaseline {
-    if (!record(value) || !keys(value, ['version', 'revision', 'choice', 'source']) || value.version !== 1 || !positive(value.revision) || !record(value.choice) ||
-        !keys(value.choice, ['kind', 'provider', 'modelId', 'thinkingLevel']) || !record(value.source))
+    if (!isRecord(value) || !keys(value, ['version', 'revision', 'choice', 'source']) || value.version !== 1 || !positive(value.revision) || !isRecord(value.choice) ||
+        !keys(value.choice, ['kind', 'provider', 'modelId', 'thinkingLevel']) || !isRecord(value.source))
         throw Error('APPLICATION_MODEL_UNAVAILABLE: invalid work model baseline');
     const choice = validateModelChoice(value.choice as ModelChoiceInput);
     if (choice.kind !== 'managed')

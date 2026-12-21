@@ -1,7 +1,7 @@
 import type { Store } from './store.js';
 import type { ContextOrigin, ContextFamily } from './context-origin.js';
 import { hash } from './change-files.js';
-const bounded = (column: string, max: number) => `CASE WHEN length(CAST(${column} AS BLOB))<=${max} THEN ${column} ELSE NULL END`;
+import { boundedSqlText } from './sql-bounds.js';
 const object = (raw: string) => {
     const value = JSON.parse(raw);
     if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -14,8 +14,8 @@ export function contextRecoveryIdentity(s: Store, cid: string, origin: ContextOr
         !origin.sourceWorkId || family.budgetAnchorWorkId !== origin.sourceWorkId || family.budgetLineage !== origin.sourceWorkId || family.delegationRootWorkId !== origin.sourceWorkId ||
         origin.continuation.kind !== 'ordinary-source' || origin.continuation.workId !== origin.sourceWorkId)
         throw Error('Select a direct retained clone/fork of an independent ordinary owner root');
-    const readWork = (id: string) => s.one(`SELECT id,project,source,predecessor,lineage,state,epoch,generation,${bounded('data', 1048576)} AS data FROM works WHERE id=?`, id);
-    const view = s.one(`SELECT conversation,work,native_id,${bounded('data', 65536)} AS data FROM conversation_state WHERE conversation=?`, cid);
+    const readWork = (id: string) => s.one(`SELECT id,project,source,predecessor,lineage,state,epoch,generation,${boundedSqlText('data', 1048576)} AS data FROM works WHERE id=?`, id);
+    const view = s.one(`SELECT conversation,work,native_id,${boundedSqlText('data', 65536)} AS data FROM conversation_state WHERE conversation=?`, cid);
     const work = view?.work ? readWork(view.work) : null, root = readWork(origin.sourceWorkId);
     if (!work?.data || !root?.data)
         throw Error('Original admitted context and source work are required');
@@ -25,7 +25,7 @@ export function contextRecoveryIdentity(s: Store, cid: string, origin: ContextOr
         [data, rootData].some(value => value.assignmentId != null || Object.hasOwn(value, 'invocation')) || Object.hasOwn(rootData, 'contextOrigin') || Object.hasOwn(rootData, 'contextContinuation') ||
         hash(data.contextOrigin) !== hash(origin) || data.contextFamilyRoot !== origin.familyRoot || hash(data.contextContinuation) !== hash({ version: 1, sourceWorkId: origin.sourceWorkId, sourceConversationId: origin.sourceConversationId, sourceEventId: origin.sourceEventId, effects: origin.effects.ceiling, sourceEpoch: origin.effects.sourceEpoch }))
         throw Error('Original context work/source correspondence unavailable');
-    const source = (id: string) => s.one(`SELECT id,conversation,${bounded('origin', 65536)} AS origin,${bounded('raw', 131072)} AS raw FROM sources WHERE id=?`, id);
+    const source = (id: string) => s.one(`SELECT id,conversation,${boundedSqlText('origin', 65536)} AS origin,${boundedSqlText('raw', 131072)} AS raw FROM sources WHERE id=?`, id);
     const event = source(origin.sourceEventId), owner = source(work.source), rootOwner = source(root.source);
     if (!event?.origin || !event.raw || event.conversation !== cid || object(event.origin).kind !== 'controller-context-' + origin.kind || hash(object(event.origin).contextOrigin) !== hash(origin))
         throw Error('Original immutable context event unavailable');
@@ -49,7 +49,7 @@ export function contextRecoveryIdentity(s: Store, cid: string, origin: ContextOr
 }
 /** A separate owner decision can bridge one direct edge, never its immutable origin. */
 export function contextAdmissionProof(s: Store, cid: string, origin: ContextOrigin, family: ContextFamily, historical = false) {
-    const view = s.one('SELECT work FROM conversation_state WHERE conversation=?', cid), row = view?.work ? s.one(`SELECT ${bounded('data', 1048576)} AS data FROM works WHERE id=?`, view.work) : null;
+    const view = s.one('SELECT work FROM conversation_state WHERE conversation=?', cid), row = view?.work ? s.one(`SELECT ${boundedSqlText('data', 1048576)} AS data FROM works WHERE id=?`, view.work) : null;
     if (!row?.data || !Object.hasOwn(object(row.data), 'contextAdmissionRecoverySource')) {
         if (s.one("SELECT id FROM sources WHERE conversation=? AND json_extract(origin,'$.kind')='owner-context-admission-recovery' LIMIT 1", cid))
             throw Error('Original context admission pointer unavailable');
@@ -63,7 +63,7 @@ export function contextAdmissionProof(s: Store, cid: string, origin: ContextOrig
         if (typeof pointer !== 'string' || seen.has(pointer) || ++count > 64)
             throw Error('Original context admission history unavailable');
         seen.add(pointer);
-        const source = s.one(`SELECT id,conversation,${bounded('origin', 65536)} AS origin,${bounded('raw', 131072)} AS raw FROM sources WHERE id=?`, pointer);
+        const source = s.one(`SELECT id,conversation,${boundedSqlText('origin', 65536)} AS origin,${boundedSqlText('raw', 131072)} AS raw FROM sources WHERE id=?`, pointer);
         if (!source?.origin || !source.raw || (bytes += Buffer.byteLength(source.origin) + Buffer.byteLength(source.raw)) > 1048576)
             throw Error('Original context admission history exceeds its bounded profile');
         const actor = object(source.origin), event = object(source.raw);
@@ -75,7 +75,7 @@ export function contextAdmissionProof(s: Store, cid: string, origin: ContextOrig
             throw Error('Original context admission event correspondence changed');
         for (const [index, h] of event.histories.entries()) {
             const expected = index === 0 ? saved.identity.rootNative : saved.identity.native;
-            const run = s.one(`SELECT work,${bounded('data', 65536)} AS data FROM runs WHERE id=?`, h.runId), data = run?.data ? object(run.data) : null;
+            const run = s.one(`SELECT work,${boundedSqlText('data', 65536)} AS data FROM runs WHERE id=?`, h.runId), data = run?.data ? object(run.data) : null;
             if (h.workId !== (index === 0 ? saved.root.id : saved.work.id) || run?.work !== h.workId || h.historyRef !== expected.historyRef || data?.historyRef !== h.historyRef || data.nativeSessionId !== expected.sessionId || hash(data.nativeCheckpoint) !== hash(h.checkpoint) || h.verified?.sessionId !== expected.sessionId || !Number.isSafeInteger(h.verified?.bytes) || h.verified.bytes < h.checkpoint.bytes || !/^[a-f0-9]{64}$/u.test(h.verified.sha256))
                 throw Error('Original context admission physical proof correspondence changed');
         }

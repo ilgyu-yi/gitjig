@@ -13,8 +13,8 @@ import os from 'node:os';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {openController} from '../../dist/controller/index.js';
-import {validateRuntimeProfile} from '../../dist/execution/container-scope.js';
 import {scripted,withValueCases} from './effect-fixture.mjs';
+import {validateRuntimeProfile} from '../../dist/execution/runtime-profile.js';
 const execute=promisify(execFile),git='/opt/homebrew/bin/git';
 
 const activeCase=process.env.GITJIG_SOURCE_OWNER_RUNTIME_CASE;

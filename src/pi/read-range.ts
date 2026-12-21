@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { sha256 } from '../shared/digest.js';
 
 export function firstOverlongReadLine(text: string, maxLineBytes: number): number | undefined {
     let start = 0;
@@ -21,5 +21,5 @@ export function renderedReadRange(text: string, args: { offset?: unknown; limit?
     const supplied = lines.slice((start as number) - 1, end).join('\n');
     const expected = end < lines.length ? `${supplied}\n\n[${lines.length - end} more lines in file. Use offset=${end + 1} to continue.]` : supplied;
     if (value.content[0].text !== expected) return null;
-    return { startLine: start as number, endLine: end, rangeSha256: createHash('sha256').update(supplied).digest('hex') };
+    return { startLine: start as number, endLine: end, rangeSha256: sha256(supplied) };
 }

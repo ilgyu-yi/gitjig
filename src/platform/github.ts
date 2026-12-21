@@ -3,7 +3,7 @@ import { nativeJsonTransport, type ReadLimits } from './github-transport.js';
 import { fixedClassicTransport } from './github-classic.js';
 export type { ReadResponse, ReadLimits } from './github-transport.js';
 export type { CompleteCollection } from './github-read-client.js';
-export interface GitHubReadOptions {
+interface GitHubReadOptions {
     token: string;
     limits?: Partial<ReadLimits>;
 }

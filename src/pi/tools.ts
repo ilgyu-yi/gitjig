@@ -32,7 +32,7 @@ export function projectBash(operations: PiProjectOperations, outerSignal?: Abort
             });
         } };
 }
-export interface ProjectReadObservation {
+interface ProjectReadObservation {
     readonly toolCallId: string;
     readonly args: { readonly path: string; readonly offset?: number; readonly limit?: number };
     readonly path: string;

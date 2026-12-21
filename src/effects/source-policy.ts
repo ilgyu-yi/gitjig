@@ -1,7 +1,7 @@
 import path from 'node:path';
 import fs, { constants, type Stats } from 'node:fs';
-import { createHash } from 'node:crypto';
 import type { SourceGitEnvironment, SourcePolicyFile, SourceBranchTarget } from './types.js';
+import { jsonSha256, sha256 } from '../shared/digest.js';
 
 /** Default selected operator configuration only. Unsupported redirections are never silently removed. */
 export function captureSourceGitEnvironment(source: Readonly<NodeJS.ProcessEnv>): Readonly<SourceGitEnvironment> {
@@ -27,7 +27,7 @@ export interface SourceConfigFacts {
 /** Called inside the existing supervisor BEFORE durable output is written. Raw configuration never enters a journal. */
 export function sourceConfigFacts(raw: Buffer, targetPath: string): SourceConfigFacts {
     const facts: SourceConfigFacts = { kind: 'source-git-policy-config/v1', state: 'unavailable',
-        rawSha256: createHash('sha256').update(raw).digest('hex'), rawBytes: raw.length, origins: [], denyCurrentBranch: null, unsupported: [] };
+        rawSha256: sha256(raw), rawBytes: raw.length, origins: [], denyCurrentBranch: null, unsupported: [] };
     try {
         const value = new TextDecoder('utf-8', { fatal: true }).decode(raw);
         if (value && !value.endsWith('\0')) return facts;
@@ -85,13 +85,13 @@ export function sourcePolicyFile(file: string, configurationAncestor = false): S
             const after = fs.fstatSync(fd);
             if (count !== opened.size || after.size !== opened.size || after.mtimeMs !== opened.mtimeMs || after.ctimeMs !== opened.ctimeMs)
                 throw Error('Source Git policy file changed while reading');
-            return { ...common, kind: 'file', sha256: createHash('sha256').update(bytes.subarray(0, count)).digest('hex') };
+            return { ...common, kind: 'file', sha256: sha256(bytes.subarray(0, count)) };
         } finally { fs.closeSync(fd); }
     }
 
 export function assertObservedSourcePolicy(target: SourceBranchTarget): void {
     if (target?.kind !== 'source-new-branch' || target.gitDirectory !== path.join(target.canonicalPath, '.git') || target.commonDirectory !== target.gitDirectory || !Array.isArray(target.identity) || target.identity.length > 4096 ||
         !target.identity.some(f => f.path === target.canonicalPath && f.kind === 'directory') || !target.identity.some(f => f.path === target.gitDirectory && f.kind === 'directory') ||
-        createHash('sha256').update(JSON.stringify(target.identity)).digest('hex') !== target.policyFingerprint ||
+        jsonSha256(target.identity) !== target.policyFingerprint ||
         JSON.stringify(target.identity.map(f => sourcePolicyFile(f.path, f.configurationAncestor === true))) !== JSON.stringify(target.identity)) throw Error('Observed source policy metadata changed or unavailable');
 }

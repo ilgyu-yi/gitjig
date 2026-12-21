@@ -7,12 +7,12 @@ import { validateManifest } from '../controller/capture.js';
 import { effective } from '../controller/change-files.js';
 import { validateDependencyLinks } from '../controller/capture-links.js';
 import type { CapturedTree, ObjectFormat, SourceBasisEntry, SourceSnapshotBlob, SourceWholeFileAddition } from './types.js';
+import { jsonSha256 } from '../shared/digest.js';
 
 export const sourceCaptureLimits = Object.freeze({ maxEntries: 100000, maxBytes: 512 * 1024 * 1024 });
-export const sourceHash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export const sourceStat = (s: Stats) => JSON.stringify([s.dev, s.ino, s.uid, s.nlink, s.mode, s.size, s.mtimeMs, s.ctimeMs]);
 export const administration = (name: string) => name === '.git' || name.startsWith('.git/');
-export interface SourceCaptureFile {
+interface SourceCaptureFile {
     path: string; sha256: string; size: number; effectiveMode: number; opaque: boolean; identity: string;
 }
 export interface SourceCapture {
@@ -27,7 +27,7 @@ function owned(stat: Stats) {
 /** Strict original full capture validation, independently of product selection. */
 export async function inspectSourceCapture(input: CapturedTree, maxEntries: number, maxBytes: number, signal: AbortSignal): Promise<SourceCapture> {
     validateManifest(input.manifest);
-    if (sourceHash(effective(input.manifest)) !== input.digest || input.manifest.entries > maxEntries || input.manifest.bytes > maxBytes)
+    if (jsonSha256(effective(input.manifest)) !== input.digest || input.manifest.entries > maxEntries || input.manifest.bytes > maxBytes)
         throw Error('Source capture effective identity/limit differs');
     if (!path.isAbsolute(input.root) || await fs.realpath(input.root) !== input.root) throw Error('Canonical source capture required');
     const identities = new Map<string, string>(), files = new Map<string, SourceCaptureFile>();

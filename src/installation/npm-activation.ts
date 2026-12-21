@@ -4,11 +4,12 @@ import { randomUUID } from 'node:crypto';
 import { acquireOwner, privateDirectory, type OwnerLease } from '../controller/ownership.js';
 import { inventoryTree, assetIdentity, type Asset } from './tree.js';
 import { readPrivateBytes } from './private-files.js';
+import { sameJson } from '../shared/values.js';
 
 type Snapshot = { kind: 'missing' } | { kind: 'directory' | 'link'; dev: number; ino: number; mode: number; target?: string };
 interface Candidate { format: 1; prefix: string; id: string; artifact: string; inventory: string; root: Snapshot }
 interface Pending { format: 1; prefix: string; candidate: Candidate; previous: Snapshot; bin: Snapshot; next: Snapshot; nextBin: Snapshot }
-export interface NpmActivationOptions {
+interface NpmActivationOptions {
     prefix: string;
     artifactHash: string;
     /** Confirms the one-time legacy stop/no-concurrent-launch precondition; no process census is implied. */
@@ -18,7 +19,6 @@ export interface NpmActivationOptions {
 }
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u;
 const digest = /^[a-f0-9]{64}$/u;
-const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const unavailable = (message: string) => Error('SOURCE_INSTALLATION_HELD: ' + message);
 async function directory(file: string, owned = false) {
     let created = false;
@@ -108,7 +108,7 @@ export async function activateNpmPayload(options: NpmActivationOptions) {
         await syncDirectory(path.dirname(root));
     }
     await directory(root, true);
-    if (!equal(await readJson(path.join(root, 'marker.json')), marker)) throw unavailable('Foreign version namespace: ' + root);
+    if (!sameJson(await readJson(path.join(root, 'marker.json')), marker)) throw unavailable('Foreign version namespace: ' + root);
     await privateDirectory(state);
     const release = await acquireOwner(state);
     try { return await activateOwned(options, prefix, root, state, release); }
@@ -129,11 +129,11 @@ async function activateOwned(options: NpmActivationOptions, prefix: string, root
         owner.assertCurrent();
         for (const directoryPath of [prefix, path.join(prefix, 'lib'), path.join(prefix, 'lib/node_modules'), path.join(prefix, 'bin'), root])
             if (await fs.realpath(directoryPath) !== directoryPath) throw unavailable('Installation layout changed: ' + directoryPath);
-        if (!equal(await readJson(path.join(root, 'marker.json')), {format: 1, prefix, kind: 'gitjig-source-npm'})) throw unavailable('Version namespace changed');
+        if (!sameJson(await readJson(path.join(root, 'marker.json')), {format: 1, prefix, kind: 'gitjig-source-npm'})) throw unavailable('Version namespace changed');
     };
     const validateCandidate = async (candidate: Candidate) => {
         try {
-            if (!equal(await readJson(receiptFile(candidate.id)), candidate) || !equal(await snapshot(version(candidate.id)), candidate.root) ||
+            if (!sameJson(await readJson(receiptFile(candidate.id)), candidate) || !sameJson(await snapshot(version(candidate.id)), candidate.root) ||
                 await fs.realpath(payload(candidate.id)) !== payload(candidate.id) ||
                 assetIdentity(await inventoryTree(version(candidate.id))) !== candidate.inventory)
                 throw Error('Receipt, directory or full payload inventory differs');
@@ -154,33 +154,33 @@ async function activateOwned(options: NpmActivationOptions, prefix: string, root
             throw unavailable('Pending command registration differs from the recorded program');
         let current = await snapshot(active);
         const currentBin = await snapshot(bin);
-        if (!equal(currentBin, pending.bin) && !equal(currentBin, pending.nextBin)) throw unavailable('Command path changed during activation: ' + bin);
-        if (!equal(current, pending.next)) {
+        if (!sameJson(currentBin, pending.bin) && !sameJson(currentBin, pending.nextBin)) throw unavailable('Command path changed during activation: ' + bin);
+        if (!sameJson(current, pending.next)) {
             if (pending.previous.kind === 'directory') {
                 const saved = await snapshot(legacy(id));
-                if (equal(current, pending.previous) && saved.kind === 'missing') {
+                if (sameJson(current, pending.previous) && saved.kind === 'missing') {
                     // Legacy migration alone has an explicit no-concurrent-launch precondition.
                     await fs.rename(active, legacy(id));
                     await syncDirectory(path.dirname(active));
                     await syncDirectory(root);
                     current = {kind: 'missing'};
-                } else if (!(current.kind === 'missing' && equal(saved, pending.previous))) throw unavailable('Legacy package changed during migration');
-            } else if (!equal(current, pending.previous)) throw unavailable('Active package changed during activation');
-            if (!equal(await snapshot(activeTemp(id)), pending.next)) throw unavailable('Prepared package link changed');
+                } else if (!(current.kind === 'missing' && sameJson(saved, pending.previous))) throw unavailable('Legacy package changed during migration');
+            } else if (!sameJson(current, pending.previous)) throw unavailable('Active package changed during activation');
+            if (!sameJson(await snapshot(activeTemp(id)), pending.next)) throw unavailable('Prepared package link changed');
             await assertLayout();
             await fs.rename(activeTemp(id), active);
             await syncDirectory(path.dirname(active));
             await syncDirectory(state);
         }
-        if (!equal(await snapshot(bin), pending.nextBin)) {
-            if (!equal(await snapshot(bin), pending.bin) || !equal(await snapshot(binTemp(id)), pending.nextBin)) throw unavailable('Prepared command link changed');
+        if (!sameJson(await snapshot(bin), pending.nextBin)) {
+            if (!sameJson(await snapshot(bin), pending.bin) || !sameJson(await snapshot(binTemp(id)), pending.nextBin)) throw unavailable('Prepared command link changed');
             await assertLayout();
             await fs.rename(binTemp(id), bin);
             await syncDirectory(path.dirname(bin));
             await syncDirectory(state);
         }
         await assertLayout();
-        if (!equal(await snapshot(active), pending.next) || !equal(await snapshot(bin), pending.nextBin)) throw unavailable('Activation readback changed');
+        if (!sameJson(await snapshot(active), pending.next) || !sameJson(await snapshot(bin), pending.nextBin)) throw unavailable('Activation readback changed');
         await fs.unlink(pendingFile);
         await syncDirectory(state);
     };
@@ -212,9 +212,9 @@ async function activateOwned(options: NpmActivationOptions, prefix: string, root
     await fs.chmod(version(id), 0o755);
     const stagedRoot = await snapshot(version(id));
     await options.install(version(id));
-    if (!equal(await snapshot(version(id)), stagedRoot)) throw unavailable('Staging directory changed');
+    if (!sameJson(await snapshot(version(id)), stagedRoot)) throw unavailable('Staging directory changed');
     await assertLayout();
-    if (!equal(await snapshot(active), previous) || !equal(await snapshot(bin), previousBin)) throw unavailable('Installation paths changed while staging; original paths were not replaced');
+    if (!sameJson(await snapshot(active), previous) || !sameJson(await snapshot(bin), previousBin)) throw unavailable('Installation paths changed while staging; original paths were not replaced');
     if (await fs.realpath(payload(id)) !== payload(id)) throw unavailable('Staged package is not canonical');
     // npm may sweep nested dependency .bin links while removing a linked package.
     // Expose only command metadata to npm; keep the actual dependency tree separate.
@@ -243,7 +243,7 @@ async function activateOwned(options: NpmActivationOptions, prefix: string, root
     await fs.symlink(binTarget, binTemp(id));
     const pending: Pending = {format: 1, prefix, candidate, previous, bin: previousBin, next: await snapshot(activeTemp(id)), nextBin: await snapshot(binTemp(id))};
     await assertLayout();
-    if (!equal(await snapshot(active), previous) || !equal(await snapshot(bin), previousBin)) throw unavailable('Installation paths changed before activation');
+    if (!sameJson(await snapshot(active), previous) || !sameJson(await snapshot(bin), previousBin)) throw unavailable('Installation paths changed before activation');
     await writeJson(pendingFile, pending);
     await finish(pending);
     return {prefix, entry: path.join(payload(id), 'dist/cli/entry.js'), versions: root, versionId: id, ...(recovered ? {recovered} : {})};

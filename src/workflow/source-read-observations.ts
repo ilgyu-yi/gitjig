@@ -1,21 +1,18 @@
-import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import type {SessionManager} from '@earendil-works/pi-coding-agent';
 import type {SourceExposure, RoleObservation} from './types.js';
+import { isSha256, jsonSha256, sha256 } from '../shared/digest.js';
 
 const profileType='gitjig.source-read-observation-profile/v1';
 const censusType='gitjig.source-read-observation-census/v1';
 const referenceKind='authenticated-native-source-read/v1';
-const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const textHash=(value:string)=>createHash('sha256').update(value).digest('hex');
 const object=(value:any)=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const exact=(value:any,keys:readonly string[])=>object(value)&&Object.keys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
 const identity=(value:any)=>typeof value==='string'&&value.length>0&&value.length<=4096;
-const sha=(value:any)=>typeof value==='string'&&/^[a-f0-9]{64}$/u.test(value);
 function fail():never {throw Error('SOURCE_READ_OBSERVATION_UNAVAILABLE: original authenticated Read correspondence unavailable');}
 type Entry={id:string;parentId?:string|null;type:string;customType?:string;data?:any;message?:any};
 type Args={path:string;offset?:number;limit?:number};
-export type SourceReadProof={kind:'registered-input';receiptEntryId:string;receipt:any}|{kind:'project-source';exposures:SourceExposure[]};
+type SourceReadProof={kind:'registered-input';receiptEntryId:string;receipt:any}|{kind:'project-source';exposures:SourceExposure[]};
 type Reference={version:1;id:string;launchId:string;sessionId:string;callEntryId:string;toolCallId:string;args:Args;resultSha256:string;resultBytes:number;renderedSha256:string;renderedBytes:number;proof:SourceReadProof};
 const custom=(entry:Entry|undefined,type:string)=>entry?.type==='custom'&&entry.customType===type;
 function readArgs(value:any):Args|null {
@@ -28,12 +25,12 @@ function rendered(value:any):{text:string;hash:string;bytes:number}|null {
     if(!(exact(value,['content','structuredContent'])||exact(value,['content','structuredContent','details'])&&value.details===undefined)||!Array.isArray(value.content)||value.content.length!==1||
         !exact(value.content[0],['type','text'])||value.content[0].type!=='text'||typeof value.content[0].text!=='string'||
         value.structuredContent!==value.content[0].text)return null;
-    return {text:value.structuredContent,hash:digest({content:value.content,structuredContent:value.structuredContent}),bytes:Buffer.byteLength(JSON.stringify(value))};
+    return {text:value.structuredContent,hash:jsonSha256({content:value.content,structuredContent:value.structuredContent}),bytes:Buffer.byteLength(JSON.stringify(value))};
 }
 function bindings(proof:SourceReadProof,launch:string,call:string):boolean {
-    const range=(value:any)=>object(value)&&value.launchId===launch&&value.toolCallId===call&&Number.isSafeInteger(value.startLine)&&value.startLine>=1&&Number.isSafeInteger(value.endLine)&&value.endLine>=value.startLine&&sha(value.rangeSha256);
-    if(proof?.kind==='registered-input')return exact(proof,['kind','receiptEntryId','receipt'])&&identity(proof.receiptEntryId)&&range(proof.receipt)&&proof.receipt.boundary==='host-rendered'&&identity(proof.receipt.manifestId)&&sha(proof.receipt.sha256);
-    return proof?.kind==='project-source'&&exact(proof,['kind','exposures'])&&Array.isArray(proof.exposures)&&proof.exposures.length>0&&proof.exposures.length<=64&&proof.exposures.every(value=>range(value)&&value.producer==='read'&&['base','candidate'].includes(value.side)&&identity(value.sourceId)&&identity(value.version)&&identity(value.path)&&sha(value.sourceSha256));
+    const range=(value:any)=>object(value)&&value.launchId===launch&&value.toolCallId===call&&Number.isSafeInteger(value.startLine)&&value.startLine>=1&&Number.isSafeInteger(value.endLine)&&value.endLine>=value.startLine&&isSha256(value.rangeSha256);
+    if(proof?.kind==='registered-input')return exact(proof,['kind','receiptEntryId','receipt'])&&identity(proof.receiptEntryId)&&range(proof.receipt)&&proof.receipt.boundary==='host-rendered'&&identity(proof.receipt.manifestId)&&isSha256(proof.receipt.sha256);
+    return proof?.kind==='project-source'&&exact(proof,['kind','exposures'])&&Array.isArray(proof.exposures)&&proof.exposures.length>0&&proof.exposures.length<=64&&proof.exposures.every(value=>range(value)&&value.producer==='read'&&['base','candidate'].includes(value.side)&&identity(value.sourceId)&&identity(value.version)&&identity(value.path)&&isSha256(value.sourceSha256));
 }
 function activeEntries(entries:Entry[],leaf:string):Set<string> {
     const map=new Map(entries.filter(entry=>entry.type!=='session').map(entry=>[entry.id,entry]));
@@ -43,8 +40,8 @@ function activeEntries(entries:Entry[],leaf:string):Set<string> {
     return active;
 }
 function resolve(entries:Entry[],reference:Reference,expected:{launchId:string;sessionId:string},leaf:string):string {
-    if(!exact(reference,['version','id','launchId','sessionId','callEntryId','toolCallId','args','resultSha256','resultBytes','renderedSha256','renderedBytes','proof'])||reference.version!==1||reference.launchId!==expected.launchId||reference.sessionId!==expected.sessionId||!identity(reference.id)||!identity(reference.callEntryId)||!identity(reference.toolCallId)||!readArgs(reference.args)||!sha(reference.resultSha256)||!sha(reference.renderedSha256)||!Number.isSafeInteger(reference.resultBytes)||reference.resultBytes<0||reference.resultBytes>2*1024*1024||!Number.isSafeInteger(reference.renderedBytes)||reference.renderedBytes<0||!bindings(reference.proof,expected.launchId,reference.toolCallId))fail();
-    const {id,...record}=reference;if(id!==digest(record))fail();
+    if(!exact(reference,['version','id','launchId','sessionId','callEntryId','toolCallId','args','resultSha256','resultBytes','renderedSha256','renderedBytes','proof'])||reference.version!==1||reference.launchId!==expected.launchId||reference.sessionId!==expected.sessionId||!identity(reference.id)||!identity(reference.callEntryId)||!identity(reference.toolCallId)||!readArgs(reference.args)||!isSha256(reference.resultSha256)||!isSha256(reference.renderedSha256)||!Number.isSafeInteger(reference.resultBytes)||reference.resultBytes<0||reference.resultBytes>2*1024*1024||!Number.isSafeInteger(reference.renderedBytes)||reference.renderedBytes<0||!bindings(reference.proof,expected.launchId,reference.toolCallId))fail();
+    const {id,...record}=reference;if(id!==jsonSha256(record))fail();
     const active=activeEntries(entries,leaf),callIndex=entries.findIndex(entry=>entry.id===reference.callEntryId),call=entries[callIndex];
     const calls=(entry:Entry)=>entry.type==='message'&&entry.message?.role==='assistant'&&Array.isArray(entry.message.content)?entry.message.content.filter((part:any)=>part?.type==='toolCall'&&part.id===reference.toolCallId):[];
     if(callIndex<0||!call||call.message?.stopReason!=='toolUse'||!active.has(call.id)||calls(call).length!==1||calls(call)[0].name!=='read'||!isDeepStrictEqual(readArgs(calls(call)[0].arguments),reference.args))fail();
@@ -54,7 +51,7 @@ function resolve(entries:Entry[],reference:Reference,expected:{launchId:string;s
     const result=results[0]!,message=result.message;
     if(message.toolName!=='read'||message.isError!==false||!Array.isArray(message.content)||message.content.length!==1||!exact(message.content[0],['type','text'])||message.content[0].type!=='text'||typeof message.content[0].text!=='string')fail();
     const text=message.content[0].text;
-    if(textHash(text)!==reference.renderedSha256||Buffer.byteLength(text)!==reference.renderedBytes||digest({content:message.content,structuredContent:text})!==reference.resultSha256||Buffer.byteLength(JSON.stringify({content:message.content,structuredContent:text}))!==reference.resultBytes)fail();
+    if(sha256(text)!==reference.renderedSha256||Buffer.byteLength(text)!==reference.renderedBytes||jsonSha256({content:message.content,structuredContent:text})!==reference.resultSha256||Buffer.byteLength(JSON.stringify({content:message.content,structuredContent:text}))!==reference.resultBytes)fail();
     const proof=reference.proof;
     if(proof.kind==='registered-input'){
         const receipt=entries.find(entry=>entry.id===proof.receiptEntryId);
@@ -72,7 +69,7 @@ export function assertSourceReadObservations(entries:Entry[],expected:{launchId:
     if(headers.length!==1||headers[0]!.id!==expected.sessionId||profiles.length!==1||seals.length!==1)fail();
     const profile=profiles[0]!,seal=seals[0]!,data=seal.data,active=activeEntries(entries,expected.checkpointLeafId);
     if(!exact(profile.data,['version','launchId','sessionId'])||profile.data.version!==1||profile.data.launchId!==expected.launchId||profile.data.sessionId!==expected.sessionId||
-        !exact(data,['version','launchId','sessionId','profileEntryId','selectedFinalEntryId','references','sha256'])||data.version!==1||data.launchId!==expected.launchId||data.sessionId!==expected.sessionId||data.profileEntryId!==profile.id||!Array.isArray(data.references)||data.references.length>1024||digest(data.references)!==data.sha256||!active.has(profile.id)||!active.has(seal.id)||entries.indexOf(profile)>=entries.indexOf(seal))fail();
+        !exact(data,['version','launchId','sessionId','profileEntryId','selectedFinalEntryId','references','sha256'])||data.version!==1||data.launchId!==expected.launchId||data.sessionId!==expected.sessionId||data.profileEntryId!==profile.id||!Array.isArray(data.references)||data.references.length>1024||jsonSha256(data.references)!==data.sha256||!active.has(profile.id)||!active.has(seal.id)||entries.indexOf(profile)>=entries.indexOf(seal))fail();
     if(data.selectedFinalEntryId!==null){
         const selected=entries.find(entry=>entry.id===data.selectedFinalEntryId);
         if(!identity(data.selectedFinalEntryId)||selected?.type!=='message'||selected.message?.role!=='assistant'||selected.message.stopReason!=='stop'||seal.parentId!==selected.id||entries.indexOf(seal)!==entries.indexOf(selected)+1)fail();
@@ -101,8 +98,8 @@ export class SourceReadObservations {
         if(!actual||!args||!bindings(proof,this.launchId,observation.toolCallId)||!call||!Array.isArray(call.message.content))return;
         const blocks=call.message.content.filter((part:any)=>part?.type==='toolCall'&&part.id===observation.toolCallId);
         if(blocks.length!==1||blocks[0].name!=='read'||!isDeepStrictEqual(readArgs(blocks[0].arguments),args))return;
-        const record={version:1 as const,launchId:this.launchId,sessionId:this.sessionId,callEntryId:call.id,toolCallId:observation.toolCallId,args,resultSha256:actual.hash,resultBytes:actual.bytes,renderedSha256:textHash(actual.text),renderedBytes:Buffer.byteLength(actual.text),proof:structuredClone(proof)};
-        const reference={...record,id:digest(record)};
+        const record={version:1 as const,launchId:this.launchId,sessionId:this.sessionId,callEntryId:call.id,toolCallId:observation.toolCallId,args,resultSha256:actual.hash,resultBytes:actual.bytes,renderedSha256:sha256(actual.text),renderedBytes:Buffer.byteLength(actual.text),proof:structuredClone(proof)};
+        const reference={...record,id:jsonSha256(record)};
         const bytes=Buffer.byteLength(JSON.stringify(reference));
         if(this.pending.length>=1024||bytes>64*1024||this.referenceBytes+bytes+128>2*1024*1024)return;
         this.referenceBytes+=bytes+128;
@@ -128,7 +125,7 @@ export class SourceReadObservations {
         if(Buffer.byteLength(JSON.stringify(references))>2*1024*1024)fail();
         const last=entries.at(-1);
         const selectedFinalEntryId=last?.type==='message'&&last.message?.role==='assistant'&&last.message.stopReason==='stop'?last.id:null;
-        this.manager.appendCustomEntry(censusType,{version:1,...expected,profileEntryId:this.profileEntryId,selectedFinalEntryId,references,sha256:digest(references)});
+        this.manager.appendCustomEntry(censusType,{version:1,...expected,profileEntryId:this.profileEntryId,selectedFinalEntryId,references,sha256:jsonSha256(references)});
         assertSourceReadObservations([this.manager.getHeader()!,...this.manager.getEntries()] as Entry[],{...expected,checkpointLeafId:this.manager.getLeafId()!});
     }
 }

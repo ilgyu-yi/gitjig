@@ -1,6 +1,5 @@
 import { runCensus, settledMergeHttpRun, settledRun, standardRunCleanup, unsettledLineageRun } from './run-census.js';
 import { originalGovernedAssignment as original, readAssignmentAuthority } from './assignment-recovery-history.js';
-export { historicalGovernedAssignment } from './assignment-recovery-history.js';
 import { validateRecoveredInheritedAssignment, contextAssignmentRecoveryScope } from './context-origin.js';
 import { randomUUID } from 'node:crypto';
 import type { Store } from './store.js';
@@ -12,7 +11,7 @@ import { workFamilyUnsettled } from './work-recovery.js';
 import { sameNativeIdentity } from './native-identity.js';
 import { coordinationBytes } from './coordination-limits.js';
 import { parseUniqueJson } from '../workflow/json.js';
-const bounded = (column: string, max: number) => `CASE WHEN length(CAST(${column} AS BLOB))<=${max} THEN ${column} ELSE NULL END`;
+import { boundedSqlText } from './sql-bounds.js';
 const object = (raw: string, unique = false) => {
     const value = (unique ? parseUniqueJson(raw) : JSON.parse(raw)) as Record<string, any> | null;
     if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -22,11 +21,11 @@ const object = (raw: string, unique = false) => {
 function blockedResumeFingerprint(store: Store, resultId: string, conversation: string, work: string,
     admittedDirections?: { pendingResumeInput: string | undefined }) {
     const state = store.one(`SELECT c.epoch,c.base,c.candidate,c.plan,c.verification,w.epoch AS workEpoch,w.generation,w.source,
-        ${bounded('c.data', 1024 * 1024)} AS data FROM change_state c JOIN works w ON w.id=c.work WHERE c.work=? AND c.phase='BLOCKED'`, work);
+        ${boundedSqlText('c.data', 1024 * 1024)} AS data FROM change_state c JOIN works w ON w.id=c.work WHERE c.work=? AND c.phase='BLOCKED'`, work);
     if (!state?.data) return null;
-    const result = store.one(`SELECT previous,${bounded('data', coordinationBytes)} AS data FROM conversation_results WHERE id=? AND conversation=? AND work=?`, resultId, conversation, work);
+    const result = store.one(`SELECT previous,${boundedSqlText('data', coordinationBytes)} AS data FROM conversation_results WHERE id=? AND conversation=? AND work=?`, resultId, conversation, work);
     if (!result?.data) return null;
-    const held = store.all(`SELECT conversation,revision,source,${bounded('data',65536)} AS data FROM conversation_directions
+    const held = store.all(`SELECT conversation,revision,source,${boundedSqlText('data',65536)} AS data FROM conversation_directions
         WHERE json_extract(data,'$.affectedWorkId')=? AND json_extract(data,'$.effectHold')=1 ORDER BY revision LIMIT 65`, work);
     if (!held.length) return hash([state, result]);
     if (!admittedDirections || held.length > 64) return null;
@@ -44,7 +43,7 @@ export function blockedAssignmentResumeFingerprint(store: Store, resultId: strin
 function directFailedAssignment(store: Store, workId: string) {
     const work = store.one('SELECT source,state,epoch,generation FROM works WHERE id=?', workId);
     if (work?.state !== 'ACTIVE') return;
-    const origin = store.one(`SELECT ${bounded('origin',65536)} AS origin FROM sources WHERE id=?`, work.source)?.origin;
+    const origin = store.one(`SELECT ${boundedSqlText('origin',65536)} AS origin FROM sources WHERE id=?`, work.source)?.origin;
     const invocation = origin && object(origin);
     if (invocation?.kind !== 'agent-governed-assignment' || typeof invocation.assignmentId !== 'string') return;
     const saved = original(store, invocation.assignmentId, false);
@@ -53,7 +52,7 @@ function directFailedAssignment(store: Store, workId: string) {
         saved.value.contextOrigin || saved.value.contextFamilyRoot || saved.data.contextAssignment || saved.data.contextReentry || saved.data.authorityRecovery) return;
     const resultId = store.one("SELECT json_extract(data,'$.resultId') AS resultId FROM conversation_assignments WHERE id=?", assignment.id)?.resultId;
     if (typeof resultId !== 'string' || !resultId || resultId.length > 512) return;
-    const row = store.one(`SELECT previous,${bounded('data',coordinationBytes)} AS data FROM conversation_results WHERE id=? AND conversation=? AND work=?`,
+    const row = store.one(`SELECT previous,${boundedSqlText('data',coordinationBytes)} AS data FROM conversation_results WHERE id=? AND conversation=? AND work=?`,
         resultId, assignment.target, workId);
     if (!row?.data) return;
     const publication = object(row.data), result = publication.result;
@@ -62,7 +61,7 @@ function directFailedAssignment(store: Store, workId: string) {
         result.reviewReady !== false || result.state === 'UNKNOWN' || result.recordedResult?.state === 'UNKNOWN' ||
         !Number.isSafeInteger(result.epoch) || result.epoch < 1 ||
         publication.publicationHash !== hash(result)) return;
-    const state = store.one(`SELECT epoch,phase,base,candidate,plan,verification,${bounded('data',1024 * 1024)} AS data FROM change_state WHERE work=?`, workId);
+    const state = store.one(`SELECT epoch,phase,base,candidate,plan,verification,${boundedSqlText('data',1024 * 1024)} AS data FROM change_state WHERE work=?`, workId);
     const target = store.one(`SELECT c.generation,s.direction,s.work FROM conversations c
         JOIN conversation_state s ON s.conversation=c.id WHERE c.id=?`, assignment.target);
     if (!state?.data || typeof state.base !== 'string' || target?.work !== workId) return;
@@ -142,7 +141,7 @@ export function assignmentResumeFingerprint(store: Store, resultId: string, conv
         const pendingResume = lastRequest?.resumeResultId === resultId ? lastRequest.inputId : null;
         if (store.one(`SELECT id FROM conversation_inputs WHERE conversation=? AND id<>COALESCE(?, '')
             AND state NOT IN ('CONSUMED','HANDLED','CANCELLED','CONFLICTED') LIMIT 1`, conversation, pendingResume)) return null;
-        const source = store.one(`SELECT conversation,${bounded('origin',65536)} AS origin FROM sources WHERE id=?`, refresh.sourceId);
+        const source = store.one(`SELECT conversation,${boundedSqlText('origin',65536)} AS origin FROM sources WHERE id=?`, refresh.sourceId);
         const origin = source?.origin && object(source.origin);
         const criteria = store.one(`SELECT work,kind,hash,predecessor,
             CASE WHEN length(CAST(data AS BLOB))<=2097152 THEN json_extract(data,'$.refreshSource') END AS source
@@ -186,7 +185,7 @@ function inheritOwnerSources(store: Store, id: string) {
         return null;
     const target = saved.assignment.target;
     for (const row of ownerSourcesSince(store, saved)) {
-        const parent = store.one(`SELECT ${bounded('d.data', 65536)} AS direction,s.raw FROM conversation_directions d JOIN sources s ON s.id=d.source WHERE d.conversation=? AND d.revision=? AND d.source=?`, saved.assignment.source_conversation, row.revision, row.source);
+        const parent = store.one(`SELECT ${boundedSqlText('d.data', 65536)} AS direction,s.raw FROM conversation_directions d JOIN sources s ON s.id=d.source WHERE d.conversation=? AND d.revision=? AND d.source=?`, saved.assignment.source_conversation, row.revision, row.source);
         if (!parent?.direction || Buffer.byteLength(parent.raw) !== row.bytes)
             throw Error('Recovered assignment later owner input changed');
         const view = store.one('SELECT direction FROM conversation_state WHERE conversation=?', target), conversation = store.one('SELECT generation FROM conversations WHERE id=?', target), inputId = randomUUID(), revision = view.direction + 1;
@@ -232,7 +231,7 @@ export function recoverGovernedAssignment(h: {
         const handle = h.interactions.getHandle(actor.conversationId);
         if (!handle || hash(handle.identity) !== hash(actor))
             throw Error('Assignment recovery requires the exact live coordinator');
-        const saved = original(s, input.assignmentId), { assignment, data, work, value } = saved, root = s.one(`SELECT id,project,source,lineage,predecessor,state,epoch,generation,${bounded('data', 1048576)} AS data FROM works WHERE id=?`, actor.workId), rootSource = root ? s.one(`SELECT conversation,${bounded('origin', 65536)} AS origin FROM sources WHERE id=?`, root.source) : null, rootData = root?.data ? object(root.data) : null;
+        const saved = original(s, input.assignmentId), { assignment, data, work, value } = saved, root = s.one(`SELECT id,project,source,lineage,predecessor,state,epoch,generation,${boundedSqlText('data', 1048576)} AS data FROM works WHERE id=?`, actor.workId), rootSource = root ? s.one(`SELECT conversation,${boundedSqlText('origin', 65536)} AS origin FROM sources WHERE id=?`, root.source) : null, rootData = root?.data ? object(root.data) : null;
         const inherited = data.contextAssignment ? contextAssignmentRecoveryScope(s, assignment.id) : null, authorityRoot = inherited?.identity.sourceRootWorkId ?? root?.id;
         const rootShape = inherited ? root?.id === inherited.coordinator.id && root.lineage === authorityRoot : root?.lineage === root?.id && !Object.hasOwn(rootData ?? {}, 'contextOrigin') && !Object.hasOwn(rootData ?? {}, 'contextContinuation');
         if (!rootData || !rootShape || rootData.kind !== 'ordinary-conversation' || root.predecessor || Object.hasOwn(rootData, 'invocation') || rootData.assignmentId || rootData.conversation !== actor.conversationId || rootSource?.conversation !== actor.conversationId || !rootSource.origin || object(rootSource.origin).kind !== 'owner-conversation-input' || object(rootSource.origin).uid !== process.getuid?.() || root.state !== 'ACTIVE' || data.source?.workId !== root.id || data.delegationRoot !== authorityRoot || h.delegation.rootWorkId !== authorityRoot || hash(rootData.delegation) !== hash(h.delegation) || hash(data.delegation) !== hash(h.delegation) || !h.delegation.projectIds.includes(work.project))
@@ -241,10 +240,10 @@ export function recoverGovernedAssignment(h: {
             throw Error('Original assignment use exceeds the captured ceiling');
         if (assignment.state !== 'CANCELLED' || work.state !== 'CANCELLED' || work.epoch !== input.expectedWorkEpoch || !Number.isSafeInteger(work.epoch + 1) || !Number.isSafeInteger(work.generation + 1) || work.lineage !== work.id || work.predecessor || (!inherited && (['contextOrigin', 'contextContinuation'].some(key => Object.hasOwn(value, key)) || data.contextAssignment || data.contextReentry)) || (inherited && (work.epoch !== inherited.withdrawal.childEpoch || Object.hasOwn(data, 'authorityRecovery') || Object.hasOwn(data, 'contextReentry'))))
             throw Error('Select the exact cancelled original governed assignment within its recovery profile');
-        const view = s.one(`SELECT conversation,work,resource,direction,native_id,archived,${bounded('data', 65536)} AS data FROM conversation_state WHERE conversation=?`, assignment.target), conversation = s.one('SELECT * FROM conversations WHERE id=?', assignment.target), state = view?.data ? object(view.data) : null, change = s.one(`SELECT phase,epoch,${bounded('data', 65536)} AS data FROM change_state WHERE work=?`, work.id);
+        const view = s.one(`SELECT conversation,work,resource,direction,native_id,archived,${boundedSqlText('data', 65536)} AS data FROM conversation_state WHERE conversation=?`, assignment.target), conversation = s.one('SELECT * FROM conversations WHERE id=?', assignment.target), state = view?.data ? object(view.data) : null, change = s.one(`SELECT phase,epoch,${boundedSqlText('data', 65536)} AS data FROM change_state WHERE work=?`, work.id);
         if (!state || !conversation || conversation.project !== work.project || view.work !== work.id || view.direction !== input.observedDirectionRevision || view.archived || state.lifecycle?.deleted || !['IDLE', 'QUEUED'].includes(view.resource) || ['role', 'nativeInputRecovery', ...inherited ? [] : ['contextOrigin', 'contextFamily']].some(key => Object.hasOwn(state, key)) || state.dialogs?.length || state.waitHandles?.length || state.continuationAuthorized || !change?.data || h.interactions.getHandle(assignment.target))
             throw Error('Original assigned conversation requires separate input, context or scheduler recovery');
-        const pending = s.all("SELECT id,state FROM conversation_inputs WHERE conversation=? AND state NOT IN ('CONSUMED','HANDLED','CANCELLED','CONFLICTED') AND NOT (state='DISPATCHED_WORKFLOW' AND mode='inherited-owner-source') LIMIT 2", assignment.target), goal = s.one("SELECT id FROM goals WHERE conversation=? AND state NOT IN ('COMPLETED','CANCELLED') LIMIT 1", assignment.target), runs = runCensus(s, work.id, (run, data) => settledRun(run) && (standardRunCleanup(data) || settledMergeHttpRun(s, run, data))), dependencies = s.all(`SELECT id,waiting,target,assignment,state,${bounded('data', 65536)} AS data FROM conversation_dependencies WHERE assignment=? LIMIT 65`, assignment.id), budgets = s.all('SELECT kind,lim,consumed,reserved FROM budgets WHERE lineage=? ORDER BY kind', work.lineage), family = s.all('SELECT id,epoch,generation,state FROM works WHERE lineage=? ORDER BY rowid LIMIT 129', work.lineage), familyHold = unsettledLineageRun(s, work.lineage), capacityHold = s.one("SELECT c.id FROM capacity_leases c JOIN works w ON w.id=c.work WHERE w.lineage=? AND c.state NOT IN ('RELEASED','CANCELLED') LIMIT 1", work.lineage);
+        const pending = s.all("SELECT id,state FROM conversation_inputs WHERE conversation=? AND state NOT IN ('CONSUMED','HANDLED','CANCELLED','CONFLICTED') AND NOT (state='DISPATCHED_WORKFLOW' AND mode='inherited-owner-source') LIMIT 2", assignment.target), goal = s.one("SELECT id FROM goals WHERE conversation=? AND state NOT IN ('COMPLETED','CANCELLED') LIMIT 1", assignment.target), runs = runCensus(s, work.id, (run, data) => settledRun(run) && (standardRunCleanup(data) || settledMergeHttpRun(s, run, data))), dependencies = s.all(`SELECT id,waiting,target,assignment,state,${boundedSqlText('data', 65536)} AS data FROM conversation_dependencies WHERE assignment=? LIMIT 65`, assignment.id), budgets = s.all('SELECT kind,lim,consumed,reserved FROM budgets WHERE lineage=? ORDER BY kind', work.lineage), family = s.all('SELECT id,epoch,generation,state FROM works WHERE lineage=? ORDER BY rowid LIMIT 129', work.lineage), familyHold = unsettledLineageRun(s, work.lineage), capacityHold = s.one("SELECT c.id FROM capacity_leases c JOIN works w ON w.id=c.work WHERE w.lineage=? AND c.state NOT IN ('RELEASED','CANCELLED') LIMIT 1", work.lineage);
         if (pending.length || goal || familyHold || capacityHold || h.busy(work.id) || s.one('SELECT COUNT(*) AS n FROM works WHERE lineage=?', work.lineage).n > 128 || workFamilyUnsettled(s, work.lineage, h.busy) || !runs.valid || budgets.length !== 2 || hash(budgets.map(row => row.kind)) !== hash(['execution', 'resolution']) || budgets.some(row => !Number.isSafeInteger(row.lim) || row.lim < 0 || !Number.isSafeInteger(row.consumed) || row.consumed < 0 || row.consumed > row.lim || row.reserved !== 0) || dependencies.length > 64 || dependencies.some(row => !row.data || row.state !== 'CANCELLED' || row.waiting !== assignment.source_conversation || row.target !== assignment.target))
             throw Error('Original task input, goal, producer, cleanup, dependency or allowance remains unsettled');
         return { saved, root, view, conversation, change, runs, dependencies, budgets, family, inherited: inherited?.identity ?? null };
@@ -275,7 +274,7 @@ export function recoverGovernedAssignment(h: {
 /** Ownership token for an asynchronous assignment tail; normal work capture may add work. */
 export function assignmentDispatchToken(store: Store, id: string) {
     const operands = "json_object('authorityRecovery',json_extract(data,'$.authorityRecovery'),'cancellationSource',json_extract(data,'$.cancellationSource'),'reentryCount',COALESCE(json_array_length(data,'$.reentries'),0),'lastReentry',json_extract(data,'$.reentries[#-1]'),'modelBinding',json_extract(data,'$.modelBinding'),'inputId',json_extract(data,'$.inputId'),'instructionsSource',json_extract(data,'$.instructionsSource'))";
-    const row = store.one(`SELECT source_conversation,target,CASE WHEN json_valid(data) THEN ${bounded(operands, 65536)} ELSE NULL END AS operands FROM conversation_assignments WHERE id=?`, id);
+    const row = store.one(`SELECT source_conversation,target,CASE WHEN json_valid(data) THEN ${boundedSqlText(operands, 65536)} ELSE NULL END AS operands FROM conversation_assignments WHERE id=?`, id);
     if (!row?.operands)
         throw Error('Original bounded assignment dispatch unavailable');
     return hash({ source: row.source_conversation, target: row.target, operands: object(row.operands) });
@@ -283,16 +282,16 @@ export function assignmentDispatchToken(store: Store, id: string) {
 
 function governedInputSource(store: Store, inputId: string, sourceId: string) {
     const input = store.one(`SELECT id,conversation,generation,work,source,state,mode,
-        ${bounded('text', 524288)} AS text,${bounded('data', 65536)} AS data FROM conversation_inputs WHERE id=?`, inputId ?? null);
-    const source = store.one(`SELECT id,conversation,${bounded('origin', 65536)} AS origin,
-        ${bounded('raw', 524288)} AS raw FROM sources WHERE id=?`, sourceId ?? null);
+        ${boundedSqlText('text', 524288)} AS text,${boundedSqlText('data', 65536)} AS data FROM conversation_inputs WHERE id=?`, inputId ?? null);
+    const source = store.one(`SELECT id,conversation,${boundedSqlText('origin', 65536)} AS origin,
+        ${boundedSqlText('raw', 524288)} AS raw FROM sources WHERE id=?`, sourceId ?? null);
     if (!input?.data || typeof input.text !== 'string' || !source?.origin || typeof source.raw !== 'string' || input.text !== source.raw)
         throw Error('Original assignment delivery bytes unavailable');
     return { input, source };
 }
 
 function governedAssignmentDelivery(store: Store, id: string) {
-    const assignment = store.one(`SELECT ${bounded('data', 65536)} AS data FROM conversation_assignments WHERE id=?`, id);
+    const assignment = store.one(`SELECT ${boundedSqlText('data', 65536)} AS data FROM conversation_assignments WHERE id=?`, id);
     if (!assignment?.data) throw Error('Original bounded assignment input unavailable');
     const data = object(assignment.data), entries = data.reentries ?? [];
     if (!Array.isArray(entries) || entries.length > 64) throw Error('Original bounded assignment input unavailable');
@@ -315,10 +314,10 @@ export function consumeGovernedAssignmentInput(store: Store, id: string, workId:
         const refuse = (): never => { throw Error('Original governed assignment input changed before admission'); };
         const delivery = governedAssignmentDelivery(store, id);
         if (delivery.dispatchToken !== captured.dispatchToken || hash(delivery) !== captured.fingerprint) refuse();
-        const assignment = store.one(`SELECT target,work,state,${bounded('data', 65536)} AS data FROM conversation_assignments WHERE id=?`, id);
+        const assignment = store.one(`SELECT target,work,state,${boundedSqlText('data', 65536)} AS data FROM conversation_assignments WHERE id=?`, id);
         const work = store.one('SELECT project,state FROM works WHERE id=?', workId);
         const target = assignment && store.one(`SELECT c.project,c.generation,s.work,s.direction,s.resource,s.archived,
-            ${bounded('s.data', 65536)} AS data FROM conversations c JOIN conversation_state s ON s.conversation=c.id WHERE c.id=?`, assignment.target);
+            ${boundedSqlText('s.data', 65536)} AS data FROM conversations c JOIN conversation_state s ON s.conversation=c.id WHERE c.id=?`, assignment.target);
         if (!assignment?.data || assignment.work !== workId || !['QUEUED', 'RUNNING'].includes(assignment.state) ||
             !work || ['CANCELLED', 'UNKNOWN', 'INTERRUPTED'].includes(work.state) || !target?.data || target.work !== workId ||
             target.project !== work.project || target.archived || target.resource !== 'IDLE' || object(target.data).lifecycle?.deleted) refuse();
@@ -331,7 +330,7 @@ export function consumeGovernedAssignmentInput(store: Store, id: string, workId:
             input.source !== sourceId || input.generation !== target.generation || object(input.data).assignment !== id) refuse();
         const origin = object(source.origin);
         if (reentry) {
-            const direction = store.one(`SELECT revision,${bounded('data', 65536)} AS data FROM conversation_directions WHERE conversation=? AND source=?`, assignment.target, sourceId);
+            const direction = store.one(`SELECT revision,${boundedSqlText('data', 65536)} AS data FROM conversation_directions WHERE conversation=? AND source=?`, assignment.target, sourceId);
             if (input.state !== 'DISPATCHED_WORKFLOW' || input.mode !== 'reentry' || input.work !== workId ||
                 origin.kind !== 'agent-governed-reentry' || origin.assignmentId !== id || origin.originalWork !== workId ||
                 !sameNativeIdentity(origin.actor, reentry.actor)) refuse();

@@ -3,13 +3,14 @@ import type { CurrentEvidence } from './effect-types.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { maximumGoalEvidenceBytes, operationalDefaults, wholeNumber } from '../app/operational-limits.js';
+import { jsonSha256, sha256 } from '../shared/digest.js';
 
 const parse = (value: string) => JSON.parse(value);
 export type GoalEvidenceVersion=2|3|4;
 export type GoalEvidenceAdmission = Readonly<{version: 1; maximumBytes: number}>;
 export type GoalCompletionReviewInput = Readonly<{version: 1; admission: GoalEvidenceAdmission; capsuleSha256: string}>;
-export const legacyGoalEvidenceBytes = 256 * 1024;
-export const goalCompletionReviewHeader = 'Independently assess this frozen goal completion proposal. Use only actual supplied/current evidence. Report pass only when every criterion is met and every pending finding is explicitly resolved. ' +
+const legacyGoalEvidenceBytes = 256 * 1024;
+const goalCompletionReviewHeader = 'Independently assess this frozen goal completion proposal. Use only actual supplied/current evidence. Report pass only when every criterion is met and every pending finding is explicitly resolved. ' +
     'Candidate checks, original-base observations and complete-manifest scope witnesses have distinct purposes. A baseline-observed receipt records the declared original-base observation, not candidate success. Assess the actual expected/observed evidence and distinct selected review/adjudication decisions against each criterion. A RESERVED GitHub PR handoff records preparation only. Follow any recorded handoff successor to its current outcome; a predecessor is historical. A landing criterion needs matching external merge evidence. Missing or omitted necessary evidence and references alone are not a pass. Evidence capsule:\n';
 
 export function goalEvidenceAdmission(maximumBytes = operationalDefaults.goalEvidenceBytes): GoalEvidenceAdmission {
@@ -37,7 +38,7 @@ export function goalCompletionReviewInput(value: unknown, admission: GoalEvidenc
     assertGoalEvidenceSize(value, captured);
     const capsule = JSON.stringify(value), text = goalCompletionReviewHeader + capsule;
     const completionReview: GoalCompletionReviewInput = Object.freeze({version: 1, admission: captured,
-        capsuleSha256: createHash('sha256').update(capsule).digest('hex')});
+        capsuleSha256: sha256(capsule)});
     return {text, completionReview};
 }
 /** Only the host-created completion-review input has this generated delivery
@@ -54,7 +55,7 @@ export function assertGoalCompletionReviewInput(text: string, value: unknown, ex
         throw Error('Goal completion review capsule exceeds its captured resource selection');
     const parsed = JSON.parse(capsule);
     if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object' || parsed.evidencePresentation?.version !== 4 ||
-        JSON.stringify(parsed) !== capsule || createHash('sha256').update(capsule).digest('hex') !== input.capsuleSha256)
+        JSON.stringify(parsed) !== capsule || sha256(capsule) !== input.capsuleSha256)
         throw Error('Goal completion review capsule differs from its captured delivery');
     if (expected && (parsed.goal !== expected.goalId || parsed.revision !== expected.revision))
         throw Error('Goal completion review capsule differs from its generated Goal and revision');
@@ -86,9 +87,9 @@ export function goalEvidenceProjection(store: Store, source: any, governed: read
         if(!base||base.kind!=='base'||candidate.kind!=='candidate'||candidate.id!==candidateId)throw Error('Selected goal BASE/candidate directory correspondence unavailable');
         const before=names(value.before),after=names(value.after),baseNames=names(parse(base.data).manifest?.directories,true),candidateNames=names(parse(candidate.data).manifest?.directories,true);
         if(JSON.stringify(before)!==JSON.stringify(baseNames)||JSON.stringify(after)!==JSON.stringify(candidateNames))throw Error('Selected goal directory inventory differs from immutable BASE/candidate');
-        const old=new Set(before),next=new Set(after),sha=(value:string[])=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+        const old=new Set(before),next=new Set(after);
         return {...delta,directories:{kind:'complete-directory-changes/v1',
-            before:{count:before.length,sha256:sha(before)},after:{count:after.length,sha256:sha(after)},
+            before:{count:before.length,sha256:jsonSha256(before)},after:{count:after.length,sha256:jsonSha256(after)},
             added:after.filter(name=>!old.has(name)),removed:before.filter(name=>!next.has(name))}};
     };
     const version = (id: string, work: string, selected?:{base:string;candidate:string;plan:string;verification:string}) => {
@@ -103,9 +104,8 @@ export function goalEvidenceProjection(store: Store, source: any, governed: read
             const plan=store.one("SELECT * FROM change_versions WHERE id=? AND work=? AND kind='plan'",selected.plan,work);
             if(!plan)throw Error('Selected goal canonical verification correspondence unavailable');
             const declaration=parse(plan.data).plan,canonical=declaration?.verification,
-                encoded=JSON.stringify(data.verification),canonicalEncoded=JSON.stringify(canonical),
-                digest=(value:string)=>createHash('sha256').update(value).digest('hex');
-            if(!declaration||plan.hash!==digest(JSON.stringify(declaration))||row.hash!==digest(encoded))
+                encoded=JSON.stringify(data.verification),canonicalEncoded=JSON.stringify(canonical);
+            if(!declaration||plan.hash!==sha256(JSON.stringify(declaration))||row.hash!==sha256(encoded))
                 throw Error('Selected goal canonical verification hash changed');
             if(encoded===canonicalEncoded)verification={verificationReference:{kind:'same-capsule-verification/v1',
                 planVersionId:plan.id,planHash:plan.hash,field:'plan.verification',sha256:row.hash,bytes:Buffer.byteLength(encoded)}};

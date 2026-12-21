@@ -1,12 +1,12 @@
 import fsSync, { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
 import { administration, sourceStat, type SourceCapture } from '../effects/source-snapshot-projection.js';
 import type { SourceSnapshotProjectionReceipt } from '../effects/types.js';
+import { sha256 } from '../shared/digest.js';
 
 export const sourcePublicationWindowBytes = 64 * 1024;
-export type SourcePublicationSection = 'product' | 'whole-file' | 'omissions';
+type SourcePublicationSection = 'product' | 'whole-file' | 'omissions';
 
 /** An ephemeral read scope over already verified original captures, never an action permission. */
 export function sourcePublicationReader(input: {
@@ -104,7 +104,7 @@ export function sourcePublicationReader(input: {
                     const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
                     if (sourceStat(await handle.stat()) !== file.identity) throw Error('Original publication file changed during read');
                     result = { path: file.path, offset, bytes: end, totalBytes: file.size, sha256: file.sha256,
-                        windowSha256: createHash('sha256').update(bytes).digest('hex'), text, nextOffset: offset + end < file.size ? offset + end : null };
+                        windowSha256: sha256(bytes), text, nextOffset: offset + end < file.size ? offset + end : null };
                 } finally { await handle.close(); }
                 // Close itself awaited; no result survives a stale scope or path swap.
                 fileMetadata(file.path); check(); return result;

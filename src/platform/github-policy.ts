@@ -13,7 +13,7 @@ export interface PolicyRequest {
         expectedCommit: string;
     };
 }
-export interface PolicyReceipt {
+interface PolicyReceipt {
     route: string;
     method: 'GET' | 'POST';
     status: number;
@@ -21,7 +21,7 @@ export interface PolicyReceipt {
     bodyBytes: number;
     requestId: string | null;
 }
-export interface PolicyRoute {
+interface PolicyRoute {
     /** Compatibility of the actually visible policy, not an absence/permission proof. */
     visiblePolicyFit: 'matched' | 'blocked' | 'unknown';
     state: 'blocked' | 'unknown';
@@ -105,10 +105,6 @@ function arrayItems(value: unknown): number {
     if (value && typeof value === 'object')
         return Object.values(value).reduce<number>((n, row) => n + arrayItems(row), 0);
     return 0;
-}
-export function openGitHubPolicyReader(options: Options) {
-    const limits = policyReadLimits(options.limits), start = nativeJsonTransport(options.token, limits);
-    return new PolicyReader(start, limits);
 }
 /** Internal owned fixture only; canonical validation still uses api.github.com identities. */
 export function createOwnedPolicyFixture(options: Options & {

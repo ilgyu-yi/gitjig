@@ -1,16 +1,15 @@
 import fs, { constants, type Stats } from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
 import type { NativeGitNamespaceProof, NativeGitOwnerIdentity, NativeGitInitializedProof, NativeGitFileMetadata, NativeGitDirectoryMetadata, ObjectFormat } from './types.js';
+import { sha256 } from '../shared/digest.js';
+import { sameJson } from '../shared/values.js';
 
-const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
-const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const keys = (v: unknown, fields: string[]) => !!v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).sort().join() === fields.sort().join();
 const directoryFields = ['device','inode','ownerUid','mode'];
 const fileFields = [...directoryFields,'nlink','size','mtimeMs','ctimeMs'];
 const controlFields = [...fileFields,'sha256'];
 const ownerFields = ['version','root','rootDevice','rootInode','repoDevice','repoInode','gitBinary','binaryDevice','binaryInode','objectFormat','metadataDate','configHash','attributesHash'];
-export function nativeDirectoryMetadata(stat: Stats): NativeGitDirectoryMetadata {
+function nativeDirectoryMetadata(stat: Stats): NativeGitDirectoryMetadata {
     return { device: String(stat.dev), inode: String(stat.ino), ownerUid: stat.uid, mode: stat.mode };
 }
 function metadata(stat: Stats): NativeGitFileMetadata {
@@ -34,14 +33,14 @@ function control(file: string, max: number, privateMode: boolean, flush: boolean
     const fd = fs.openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
         const initial = fs.fstatSync(fd);
-        if (!initial.isFile() || initial.nlink !== 1 || initial.uid !== process.getuid?.() || initial.mode & (privateMode ? 0o077 : 0o022) || initial.size > max || !equal(metadata(named), metadata(initial)))
+        if (!initial.isFile() || initial.nlink !== 1 || initial.uid !== process.getuid?.() || initial.mode & (privateMode ? 0o077 : 0o022) || initial.size > max || !sameJson(metadata(named), metadata(initial)))
             throw Error('Original initialized control file unavailable');
         const buffer = Buffer.alloc(initial.size + 1); let count = 0;
         while (count < buffer.length) { const n = fs.readSync(fd, buffer, count, buffer.length - count, count); if (!n) break; count += n; }
         if (flush) fs.fsyncSync(fd);
-        if (count !== initial.size || !equal(metadata(initial), metadata(fs.fstatSync(fd))) || !equal(metadata(initial), metadata(fs.lstatSync(file))))
+        if (count !== initial.size || !sameJson(metadata(initial), metadata(fs.fstatSync(fd))) || !sameJson(metadata(initial), metadata(fs.lstatSync(file))))
             throw Error('Original initialized control file changed');
-        return { bytes: buffer.subarray(0, count), proof: { ...metadata(initial), sha256: digest(buffer.subarray(0, count)) } };
+        return { bytes: buffer.subarray(0, count), proof: { ...metadata(initial), sha256: sha256(buffer.subarray(0, count)) } };
     } finally { fs.closeSync(fd); }
 }
 function binary(file: string) {
@@ -113,18 +112,18 @@ export function assertInitializedNativeGitProof(proof: NativeGitInitializedProof
     const root=expected.clientRoot,n=proof.namespace;
     const r=directory(root),runs=directory(path.join(root,'runs'));
     if(r.device!==n.device||r.inode!==n.inode||r.ownerUid!==n.ownerUid||runs.device!==n.runsDevice||runs.inode!==n.runsInode||runs.ownerUid!==n.runsOwnerUid||
-        !equal(directory(path.join(root,'client.git'),false),proof.repository)||!equal(directory(path.join(root,'home')),proof.home)||!equal(directory(path.join(root,'no-hooks')),proof.hooks)||
-        !equal(binary(expected.gitBinary),proof.binary))throw Error('Original initialized namespace changed');
+        !sameJson(directory(path.join(root,'client.git'),false),proof.repository)||!sameJson(directory(path.join(root,'home')),proof.home)||!sameJson(directory(path.join(root,'no-hooks')),proof.hooks)||
+        !sameJson(binary(expected.gitBinary),proof.binary))throw Error('Original initialized namespace changed');
     empty(path.join(root,'home'));empty(path.join(root,'no-hooks'));
     const marker=control(path.join(root,'native-owner.json'),16384,true,false),config=control(path.join(root,'client.git/config'),256*1024,false,false),attributes=control(path.join(root,'client.git/info/attributes'),1024,false,false);
-    if(!equal(marker.proof,proof.marker)||!equal(config.proof,proof.config)||!equal(attributes.proof,proof.attributes)||!equal(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(marker.bytes)),proof.owner))
+    if(!sameJson(marker.proof,proof.marker)||!sameJson(config.proof,proof.config)||!sameJson(attributes.proof,proof.attributes)||!sameJson(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(marker.bytes)),proof.owner))
         throw Error('Original initialized marker/control bytes changed');
 }
 /** Called only with the actual successful gated-fresh initialization's in-memory identity. */
 export function captureInitializedNativeGitProof(namespace: NativeGitNamespaceProof, owner: NativeGitOwnerIdentity): NativeGitInitializedProof {
     const root=namespace.clientRoot;
     const marker=control(path.join(root,'native-owner.json'),16384,true,true),config=control(path.join(root,'client.git/config'),256*1024,false,true),attributes=control(path.join(root,'client.git/info/attributes'),1024,false,true);
-    if(!equal(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(marker.bytes)),owner))throw Error('Successful initialized marker differs from original factory identity');
+    if(!sameJson(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(marker.bytes)),owner))throw Error('Successful initialized marker differs from original factory identity');
     syncDirectory(path.join(root,'client.git/info'));
     syncDirectory(path.join(root,'client.git'));
     syncDirectory(root);
