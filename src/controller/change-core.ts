@@ -408,21 +408,12 @@ export class ChangeCore {
         }
         void this.h.cancel(work.id).catch(() => handle.abort.abort());
     }
-    private captureCompanion<T extends {
-        applicationModel?: ApplicationModelOperation;
-    }>(options: T): T {
-        return {
-            ...options, ...(Object.hasOwn(options, 'applicationModel')
-                ? { applicationModel: captureApplicationModelOperation(options.applicationModel) }
-                : {})
-        };
-    }
     private captureOperation<T extends {
         applicationModel?: ApplicationModelOperation;
         model?: PiModelSelection;
         sessionPreferences?: import('../pi/session-preferences.js').SessionQueuePreferences;
     }>(options: T): T {
-        const captured = this.captureCompanion(options);
+        const captured = captureCompanion(options);
         if (Object.hasOwn(captured, 'applicationModel') && Object.hasOwn(captured, 'model'))
             throw Error('APPLICATION_MODEL_UNAVAILABLE: application operation cannot contain an explicit recipe');
         if (!Object.hasOwn(captured, 'applicationModel') && Object.hasOwn(captured, 'sessionPreferences'))
@@ -843,7 +834,7 @@ export class ChangeCore {
         this.restoreAcceptedPlan(work, digest => this.retrySourceCorresponds(work, digest, candidate.id), candidate.id);
     }
     async checks(options: CheckChangeOperation, only?: string[]) {
-        options = this.captureCompanion(options);
+        options = captureCompanion(options);
         const row = this.row(options.workId);
         if (row.data.pendingNit && this.continuationStage(options.workId, row) === 'confirm')
             throw Error('Confirm the authorized mechanical change to run its checks on the selected candidate.');
@@ -1434,7 +1425,7 @@ export class ChangeCore {
                 !this.sameNonCandidateBindings(work, ld.inputVersions) || ld.inputVersions.candidate !== row.candidate ||
                 rd.sourceInputHash !== hash(this.h.sourceImpacts(work).map(input => [input.input_id, input.revision, input.source]))) return;
             const output = this.s.one('SELECT * FROM role_outputs WHERE id=? AND launch=? AND status=?', reference.outputId, launch.id, 'usable');
-            if (!output || this.planningOutputHash(output) !== reference.outputHash) return;
+            if (!output || planningOutputHash(output) !== reference.outputHash) return;
             const questions = JSON.parse(output.data).protocol?.ownerDecisionRequired;
             if (!Array.isArray(questions) || !questions.length || questions.some(question => typeof question !== 'string')) return;
             const state = "CASE WHEN json_valid(s.data) THEN s.data ELSE '{}' END";
@@ -1454,18 +1445,15 @@ export class ChangeCore {
     /** Review adjudication and source fit record their owner questions as planning does (blockPlanning). */
     private blockForOwnerDecision(work: string, launchId: string, kind: 'review' | 'source-fit', continuation: string | null) {
         const output = this.s.one("SELECT * FROM role_outputs WHERE launch=? AND status='usable'", launchId);
-        const clarification = output ? { launchId, outputId: output.id, outputHash: this.planningOutputHash(output), phase: 'BLOCKED', kind } : null;
+        const clarification = output ? { launchId, outputId: output.id, outputHash: planningOutputHash(output), phase: 'BLOCKED', kind } : null;
         this.phase(work, 'BLOCKED', {
             blocked: [kind === 'review'
                 ? 'Owner decision required'
                 : 'Consequential source ambiguity requires owner clarification'],
             planningClarification: clarification, resumeStage: continuation,
-            nextAction: this.ownerQuestionAction(work, kind)
+            nextAction: ownerQuestionAction(work, kind)
         });
         return this.inspect(work);
-    }
-    private ownerQuestionAction(work: string, kind: 'review' | 'source-fit') {
-        return `Review the independent ${kind === 'review' ? 'review' : 'source input'} questions in /result or /work ${work}. Answer in the reply pane, or as work feedback when no reply pane is available; the same judgment is not repeated until an answer arrives or the work changes.`;
     }
     /**
      * Rerun gate: while the recorded owner question is current (same launch,
@@ -1485,7 +1473,7 @@ export class ChangeCore {
         if (!kind) return undefined;
         const launch = this.s.one('SELECT id FROM role_launches WHERE work=? ORDER BY rowid DESC LIMIT 1', work);
         const output = launch && this.s.one("SELECT * FROM role_outputs WHERE launch=? AND status='usable'", launch.id);
-        return output ? { launchId: launch.id, outputId: output.id, outputHash: this.planningOutputHash(output), phase: 'BLOCKED', kind } : undefined;
+        return output ? { launchId: launch.id, outputId: output.id, outputHash: planningOutputHash(output), phase: 'BLOCKED', kind } : undefined;
     }
     private coverageHoldReason(work: string, read = this.createVerificationRead(work)): string | null {
         const r = this.row(work);
@@ -1606,7 +1594,7 @@ export class ChangeCore {
         if (allowance) return allowance;
         const repeat = this.repeatedCheckReport(work);
         return repeat && this.inspectModelPrerequisites(work, prospectiveHeldInput).stage !== 'held'
-            ? { kind: 'repeated-check-report', checkId: repeat.checkId, nextAction: this.repeatedCheckReportAction(work, repeat.status) } : null;
+            ? { kind: 'repeated-check-report', checkId: repeat.checkId, nextAction: repeatedCheckReportAction(work, repeat.status) } : null;
     }
     private repeatedCheckReport(work: string): { checkId: string; status: 'unavailable' | 'fail' } | undefined {
         const row = this.row(work);
@@ -1616,10 +1604,6 @@ export class ChangeCore {
             for (const status of ['unavailable', 'fail'] as const)
                 if (this.repeatsCheckFailure(work, check, status))
                     return { checkId: check.id, status };
-    }
-    private repeatedCheckReportAction(work: string, status: 'unavailable' | 'fail') {
-        const result = status === 'unavailable' ? 'produced the same unusable output' : 'reported the same material failure';
-        return `Repair left the candidate unchanged and the required check ${result}. Inspect /work ${work} and review the retained evidence. The owner can authorize another attempt with /change resume ${work}.`;
     }
     /** Logical continuation is retained independently of a temporary source-fit failure. */
     private continuationStage(work: string, row = this.row(work)): string | undefined {
@@ -1823,7 +1807,7 @@ export class ChangeCore {
                     const recovery = r.data.resumeStage === 'plan' ? undefined : this.checkOutputRecovery(workId);
                     checkRecoveryHold = recovery?.hold;
                     if (recovery?.view) nextAction = this.repeatedCheckReport(workId)?.status === 'unavailable'
-                        ? this.repeatedCheckReportAction(workId, 'unavailable')
+                        ? repeatedCheckReportAction(workId, 'unavailable')
                         : recovery.view.nextAction + ` Inspect /work ${workId}; original evidence and consumed allowance remain retained.`;
                     else {
                         const scope = this.currentScopeFailure(workId);
@@ -1857,7 +1841,7 @@ export class ChangeCore {
         if (planningClarification && r.data.resumeStage === 'plan' && !planningClarification.stage)
             nextAction = `Review the independent planning questions in /result or /work ${workId}. Bring the questions to the owner before continuing the same task.`;
         else if (planningClarification?.stage)
-            nextAction = this.ownerQuestionAction(workId, planningClarification.stage);
+            nextAction = ownerQuestionAction(workId, planningClarification.stage);
         if (development.hold && !settlementHold && !lifecycleSettling && !activationHold && !criteriaHold && !materialReason)
             nextAction = development.nextAction;
         const status = {
@@ -2143,7 +2127,7 @@ export class ChangeCore {
                             if (ids.length < 2) ids.push(id);
                         }
                     }
-                    const passed = !baseline && this.checkReceiptPassed(row, check, selectedCandidate);
+                    const passed = !baseline && checkReceiptPassed(row, check, selectedCandidate);
                     const observations = candidate && !baseline && (passed || row?.status === 'fail') ?
                         this.recordedCheckObservations(check, candidate, bound, row, options.caseValues) : undefined;
                     return {
@@ -2726,30 +2710,6 @@ export class ChangeCore {
             refuse();
         return { selected: selected[0]!, source, claims, ...(projection ? { projection } : {}) };
     }
-    private corroboratedNativeMaterialFromEntries(output: any, launch: any, run: any,
-        origin: ReturnType<ChangeCore['corroboratedNativeMaterialOrigin']>, entries: any[]) {
-        const rd = JSON.parse(run.data), ld = JSON.parse(launch.data), selected = origin.selected, metadata = JSON.parse(selected.data);
-        const entryId = metadata.nativeSource?.kind === 'claude-sdk-assistant-json/v1' && origin.source.selector.startsWith('assistant-text:')
-            ? metadata.nativeSource.assistantEntryId : metadata.nativeSource?.resultEntryId;
-        if (metadata.terminal !== 'complete' || metadata.rawFinalTruncated !== false || metadata.omittedFindingCount !== 0 ||
-            metadata.historyRef !== rd.historyRef || !metadata.nativeEntryId || typeof selected.raw !== 'string' ||
-            Buffer.byteLength(selected.raw) > 128 * 1024 ||
-            entryId !== JSON.parse(output.data).nativeEntryId ||
-            rd.kind !== 'governed-role' || rd.launchId !== launch.id || rd.role !== launch.role || ld.nativeRoleIntent?.stage !== ld.stage)
-            throw Error('Result-text original selected corroboration unavailable');
-        if (readSelectedRoleOutput(entries, {
-            entryId: metadata.nativeEntryId, sessionId: rd.nativeSessionId, launchId: launch.id, role: launch.role,
-            checkpointLeafId: rd.nativeCheckpoint.leafId, nativeIntent: ld.nativeRoleIntent, stage: ld.stage
-        }, metadata.nativeSource) !== selected.raw ||
-            metadata.protocol != null && hash(capturedOutputNeedsDecoding(launch.role, ld)
-                ? parseCapturedRoleOutput(selected.raw, launch.role, ld).value
-                : parseUniqueJson(selected.raw)) !== hash(metadata.protocol)) throw Error('Result-text selected corroboration changed');
-        const matches = nativeRoleMaterial(entries, metadata.nativeSource.intentEntryId).materials.filter(material => material.selector === origin.source.selector && material.sourceEntryId === entryId);
-        if (matches.length !== 1) throw Error('Result-text original material unavailable');
-        const { raw, ...source } = matches[0]!, proof = { ...source, rawSha256: hash(raw), rawUtf8Bytes: Buffer.byteLength(raw) };
-        if (raw !== output.raw || hash(proof) !== hash(origin.source)) throw Error('Result-text original source/raw mismatch');
-        return proof;
-    }
     private async diagnosisOrigin(work: string, occurrenceId: string) {
         const origin = this.collectorDiagnosis(work, occurrenceId), { output, launch, metadata } = origin;
         const assessment = metadata.materialAssessment;
@@ -3299,7 +3259,7 @@ export class ChangeCore {
                     }
                     materialSource = proof; argumentSettlement = result.querySettlement;
                 } else materialSource = corroborated
-                    ? this.corroboratedNativeMaterialFromEntries(output, launch, run, corroborated, entries)
+                    ? corroboratedNativeMaterialFromEntries(output, launch, run, corroborated, entries)
                     : this.materialSourceFromEntries(output, launch, run, entries);
             } catch { throw Error('HISTORICAL_MATERIAL_PROOF_UNAVAILABLE'); }
         } else if (readSelectedRoleOutput(entries, {
@@ -4218,7 +4178,7 @@ export class ChangeCore {
             ? this.strategyWitnesses(work)
             : undefined;
         const verificationReviewRequirements = verificationWitnesses ? context.stage === 'fresh-review'
-            ? verificationWitnesses.filter(item => this.strategyReviewApplies(item, context.reviewKey))
+            ? verificationWitnesses.filter(item => strategyReviewApplies(item, context.reviewKey))
             : this.strategyReviewEvidence(work, 'accounting').map(item => ({
                 ...item,
                 witnessIds: [...item.witnessIds, ...item.reviews.map(review => review.launchId)]
@@ -6318,32 +6278,6 @@ export class ChangeCore {
             ...(qualified ? { baselineBasis: basis! } : {})
         };
     }
-    /** Every pending duplicate is explicit; this never deduplicates the raw ledger. */
-    private carryDecisionChains(proposals: ImplementationCarry[], decisions: NonNullable<RoleResult['decisions']>) {
-        const ids = new Set(proposals.map(item => item.occurrenceId));
-        if (ids.size !== proposals.length)
-            throw new Error('Duplicate implementation carry occurrence');
-        const byId = new Map(decisions.map(item => [item.occurrenceId, item]));
-        if (byId.size !== decisions.length)
-            throw new Error('Duplicate implementation carry decision');
-        for (const proposal of proposals) {
-            let id = proposal.occurrenceId;
-            const seen = new Set<string>();
-            while (true) {
-                if (!ids.has(id) || seen.has(id))
-                    throw new Error('Every pending equivalent member needs an explicit acyclic carry');
-                seen.add(id);
-                const decision = byId.get(id);
-                if (!decision || decision.resolution)
-                    throw new Error('Implementation carry needs current independent validity without repair');
-                if (decision.disposition === 'upheld')
-                    break;
-                if (decision.disposition !== 'equivalent' || !decision.equivalentTo)
-                    throw new Error('Implementation carry needs an upheld root or explicit equivalent chain');
-                id = decision.equivalentTo;
-            }
-        }
-    }
     private acceptedImplementationCarries(work: string, plan: PlanProposal, judge: string, protocol: RoleResult,
         proofs = new Map<string, BaseClassificationProof>()) {
         const proposals = implementationCarryProposals(protocol,
@@ -6352,7 +6286,7 @@ export class ChangeCore {
             return [];
         if (!protocol.planAccepted || protocol.ownerDecisionRequired?.length)
             throw new Error('Implementation carry requires an accepted independent current plan');
-        this.carryDecisionChains(proposals, protocol.decisions ?? []);
+        carryDecisionChains(proposals, protocol.decisions ?? []);
         const pending = this.pending(work);
         return proposals.map(proposal => {
             if (!pending.some(item => item.id === proposal.occurrenceId && item.kind === 'finding'))
@@ -6362,9 +6296,6 @@ export class ChangeCore {
                 sourceInputFingerprint: hash(this.h.sourceImpacts(work).map(input => [input.input_id, input.revision, input.source]))
             };
         });
-    }
-    private planningOutputHash(output: any) {
-        return hash([output.id, output.launch, output.raw, output.status, output.data]);
     }
     /** Resolve the literal amendment or its explicitly bound original proposal. */
     private acceptedPlanningProposal(work: string, judgeId: string, protocol: RoleResult, plannerLaunch?: string): PlanProposal | undefined {
@@ -6399,7 +6330,7 @@ export class ChangeCore {
             !proposal || hash(proposal) !== approval.proposalHash || !originalMetadata || !originalMetadata.protocol ||
             hash(originalMetadata.protocol) !== hash(parsed) ||
             originalMetadata.terminal !== 'complete' || originalMetadata.rawFinalTruncated !== false || originalMetadata.omittedFindingCount !== 0 ||
-            !originalMetadata.nativeEntryId || this.planningOutputHash(original) !== approval.plannerOutputHash)
+            !originalMetadata.nativeEntryId || planningOutputHash(original) !== approval.plannerOutputHash)
             throw Error('Bound proposal approval lost its selected original planner/input correspondence');
         const capability = readPlanningVerificationProfile('adjudicator', metadata);
         if (!capability) throw Error('Bound proposal approval lost its captured planning capability');
@@ -6433,7 +6364,7 @@ export class ChangeCore {
                     ...(judgment.decisionCarry?.version === 3 ? { baseSourceIds: other.baseSourceIds } : {})
                 }))))
             throw new Error('Implementation carry is not bound to the retained independent accepted plan');
-        this.carryDecisionChains(proposals, protocol.decisions ?? []);
+        carryDecisionChains(proposals, protocol.decisions ?? []);
         const resolved = this.resolveImplementationCarry(work, record, plan, judge, currentProof ?? record.baselineBasis);
         const requirements = r.data.requirementVersion ? this.version(r.data.requirementVersion) : null;
         if (!requirements || requirements.work !== work || requirements.kind !== 'requirements' || requirements.data.decisionLaunch !== judge ||
@@ -6620,7 +6551,7 @@ export class ChangeCore {
         const protocol = raw ? parseRoleOutput(raw, 'reviewer').value : undefined;
         if (raw !== output.raw || ld.stage !== 'fresh-review' || rd.cleanup !== 'removed' || ld.cleanup !== 'removed' ||
             ld.inputVersions?.candidate !== repair.candidate || ld.inputVersions?.plan !== old.id || ld.inputVersions?.verification !== oldVerification.id ||
-            !protocol || !this.matchesVerificationGapFinding(protocol, occurrence, launch.id, repair.requirementId) ||
+            !protocol || !matchesVerificationGapFinding(protocol, occurrence, launch.id, repair.requirementId) ||
             !protocol.verificationDecisions?.some(item => item.verdict === 'unavailable' && hash(item) === hash(context.assessment)))
             throw Error('Verification correction original reviewer judgment changed');
         const witnessDigest = () => hash((context.witnessIds as string[]).map(id => this.verificationRecord(work, id)));
@@ -7735,31 +7666,7 @@ export class ChangeCore {
             }
         };
     }
-    private planScopeAmendments(replan: NonNullable<ReturnType<ChangeCore['captureScopeReplan']>>, plan: PlanProposal,
-        context: Record<string, unknown>, protocol: RoleResult) {
-        if (hash(scopeAmendmentProfile('adjudicator', context)) !== hash(replan.profile) ||
-            hash(context.scopeReplanEvidence) !== hash(replan.evidence) || hash(context.scopeReplanOriginalPlan) !== hash(replan.original))
-            throw Error('Independent adjudication lost its original failed scope evidence');
-        validateScopeAmendmentDecisions(protocol.scopeAmendments, replan.profile, plan);
-        const affected = new Set(replan.profile.subjects.map(subject => subject.requirementId));
-        const retained = (candidate: PlanProposal) => {
-            const { strategies, ...verification } = candidate.verification;
-            const unchanged = strategies?.flatMap(verificationStrategyLeaves).filter(strategy =>
-                strategy.kind !== 'manifest-scope-duty' || !affected.has(strategy.requirementId));
-            return { requirements: candidate.requirements, verification, unchanged };
-        };
-        if (hash(retained(plan)) !== hash(retained(replan.original)))
-            throw Error('Scope replan must keep original requirements, checks, review and all other verification duties');
-        const acceptedScopes = plan.verification.strategies!.flatMap(verificationStrategyLeaves);
-        return replan.failures.map(failure => {
-            const decision = protocol.scopeAmendments!.find(item => item.evidenceId === failure.diagnostic.evidenceId)!;
-            if (decision.action === 'retain' && hash(acceptedScopes.find(item => item.kind === 'manifest-scope-duty' &&
-                item.requirementId === failure.strategy.requirementId)) !== hash(failure.strategy))
-                throw Error('Retaining a failed scope requires its exact original strategy');
-            return { decision, failure };
-        });
-    }
-    private applyScopeAmendments(work: string, plan: string, amendments: ReturnType<ChangeCore['planScopeAmendments']>) {
+    private applyScopeAmendments(work: string, plan: string, amendments: ReturnType<typeof planScopeAmendments>) {
         const premises = this.verificationPremises(work, false);
         for (const { decision, failure } of amendments) {
             const data = decision.action === 'retain'
@@ -7830,9 +7737,6 @@ export class ChangeCore {
             }
         }
         return true;
-    }
-    private strategyReviewApplies(witness: StrategyWitness, key: unknown) {
-        return witness.reviewKeys ? witness.reviewKeys.includes(String(key)) : witness.reviewKey === null || witness.reviewKey === key;
     }
     private strategyWitness(work: string, strategy: VerificationStrategy): StrategyWitness {
         const r = this.row(work), plan = this.version(r.plan).data.plan as PlanProposal;
@@ -8022,13 +7926,8 @@ export class ChangeCore {
             if (decision.verdict === 'unavailable')
                 unavailable ??= decision;
         }
-        if (unavailable && purpose === 'acceptance') throw new Error(this.verificationFitReason(unavailable));
+        if (unavailable && purpose === 'acceptance') throw new Error(verificationFitReason(unavailable));
         return unavailable;
-    }
-    private verificationFitReason(decision: NonNullable<RoleResult['verificationDecisions']>[number]) {
-        const excerpt = (value: string, limit: number) =>
-            JSON.stringify(value.slice(0, limit).replace(/[\p{Cc}\p{Cf}]/gu, ' ') + (value.length > limit ? '…' : ''));
-        return `Independent review could not establish verification for ${excerpt(decision.requirementId, 96)}. Reviewer reason: ${excerpt(decision.reason, 280)}`;
     }
     private pendingReviewFindingId(work: string, launches: readonly string[]): string | undefined {
         for (const launch of launches) {
@@ -8059,7 +7958,7 @@ export class ChangeCore {
         if (metadata === undefined || !this.sameNonCandidateBindings(work, metadata.inputVersions, r) || metadata.inputVersions.candidate !== r.candidate)
             throw new Error('Required strategy reviewer unavailable or stale');
         const outputs = this.s.all("SELECT * FROM role_outputs WHERE launch=? AND status='usable' LIMIT 2", launch.id),
-            expected = currentWitnesses.filter(item => this.strategyReviewApplies(item, position.key));
+            expected = currentWitnesses.filter(item => strategyReviewApplies(item, position.key));
         if (outputs.length !== 1) throw new Error('Required strategy reviewer output missing or ambiguous');
         const output = outputs[0]!;
         const collected = JSON.parse(output.data);
@@ -8090,7 +7989,7 @@ export class ChangeCore {
         premises?: ReturnType<ChangeCore['verificationPremises']>) {
         const witnesses = this.strategyWitnesses(work, read), reviews = this.selectedStrategyReviews(work, witnesses, read, purpose, premises);
         return witnesses.map(witness => ({
-            ...witness, reviews: reviews.filter(review => this.strategyReviewApplies(witness, review.position.key)).map(review => ({
+            ...witness, reviews: reviews.filter(review => strategyReviewApplies(witness, review.position.key)).map(review => ({
                 launchId: review.launchId, decision: review.protocol.verificationDecisions!.find(decision => decision.requirementId === witness.requirementId)!,
             }))
         }));
@@ -8293,7 +8192,7 @@ export class ChangeCore {
             const base = this.version(this.row(work).base);
             for (const amendment of plan.verification.checkAmendments) {
                 const check = plan.verification.checks.find(row => row.id === amendment.correctedCheckId);
-                if (check) this.validateAmendmentProbe(base, check, amendment, plan);
+                if (check) validateAmendmentProbe(base, check, amendment, plan);
             }
         }
         const missingCases = coverageIssue(plan);
@@ -8414,22 +8313,8 @@ export class ChangeCore {
             return { id: randomUUID(), ...proposal, old, corrected, planningJudge: judge };
         });
         const unaccounted = pending.filter(o => !accounted.has(o.id) && (o.kind !== 'check' || !amendments.some(amendment => amendment.obligationId === o.id)));
-        this.rejectUnaccountedPlanningObligations(unaccounted);
+        rejectUnaccountedPlanningObligations(unaccounted);
         return amendments;
-    }
-    private rejectUnaccountedPlanningObligations(unaccounted: ReturnType<ChangeCore['pending']>) {
-        if (!unaccounted.length) return;
-        const details = unaccounted.slice(0, 16).map(o => ({
-            id: o.id, kind: o.kind,
-            ...(o.disposition ? { disposition: o.disposition } : {}),
-            missing: o.kind === 'finding' ? 'independent resolution or eligible explicit BASE implementation carry'
-                : o.kind === 'check' ? 'eligible check amendment; original failure remains pending'
-                    : 'required diagnosis or recovery before planning admission'
-        }));
-        throw new Error(`Planning cannot defer unaccounted obligations: ${JSON.stringify({
-            total: unaccounted.length, obligations: details,
-            omitted: Math.max(0, unaccounted.length - details.length)
-        })}. Producer completion is not plan adoption. Inspect retained findings and dispositions; independently account for each listed obligation before requesting continuation. No retry or allowance renewal is implied.`);
     }
     private currentAmendments(work: string): ReturnType<ChangeCore['acceptedAmendments']> {
         const r = this.row(work);
@@ -8440,33 +8325,6 @@ export class ChangeCore {
         return this.currentAmendments(work)
             .map(amendment => ({ amendment, pendingResolution: pending.has(amendment.obligationId) }))
             .filter(({ amendment, pendingResolution }) => pendingResolution || amendment.negativeReplacement);
-    }
-    private validateAmendmentProbe(base: ReturnType<ChangeCore['version']>, check: CheckSpec, amendment: CheckAmendmentProposal, plan: PlanProposal) {
-        const present = new Set<string>(base.data.manifest.files.map((entry: { path: string }) => entry.path));
-        for (const overlay of amendment.fixturePaths) present.add(overlay);
-        const cases = check.cases ?? [];
-        const missing = [...new Set([...(check.expectationPaths ?? []), ...cases.flatMap(entry => [...entry.consumerPaths, ...entry.input.fixturePaths])])]
-            .filter(path => !present.has(path));
-        const replacement = amendment.negativeReplacement;
-        if (missing.length && !replacement)
-            throw new Error(`BASE amendment probe lacks fixed captured inputs: ${JSON.stringify(missing.slice(0, 4).map(path => path.slice(0, 96)))} (${missing.length} missing). Independently plan an exact faulty consumer replacement for a fixture defect, or retain the failure.`);
-        if (!replacement) return;
-        if (!missing.length || amendment.basis !== 'fixture-defect' || !(plan.verification.strategies ?? []).flatMap(verificationStrategyLeaves)
-            .some(strategy => strategy.kind === 'consumer-cases' && strategy.checkIds.includes(check.id)))
-            throw new Error('Candidate-derived amendment probe requires a required consumer check with missing BASE inputs and a fixture defect');
-        const relevant = amendment.negativeCaseIds?.length ? cases.filter(entry => amendment.negativeCaseIds!.includes(entry.id)) : cases;
-        if (!relevant.some(entry => entry.consumerPaths.includes(replacement.path)) ||
-            fixedCheckInputRoles(plan.verification.checks, replacement.path).length)
-            throw new Error('Amendment replacement must use a declared adverse consumer while keeping oracle and case fixtures fixed');
-    }
-    private assertAmendmentSubstitution(candidate: ReturnType<ChangeCore['version']>, probe: { hash: string; data: { manifest: Manifest } },
-        replacement: NonNullable<CheckAmendmentProposal['negativeReplacement']>) {
-        const difference = delta(candidate.data.manifest, probe.data.manifest), file = difference.files[0];
-        if (candidate.hash !== hash(effective(candidate.data.manifest)) || probe.hash !== hash(effective(probe.data.manifest)) ||
-            difference.files.length !== 1 || file?.path !== replacement.path || !file.before || file.after !== hash(replacement.text) ||
-            file.beforeExec !== file.afterExec || difference.dependencyLinks ||
-            hash(difference.directories.before) !== hash(difference.directories.after))
-            throw new Error('Adverse amendment probe does not match the accepted one-file substitution');
     }
     private candidateAmendmentWitness(work: string, amendment: ReturnType<ChangeCore['acceptedAmendments']>[number]) {
         const r = this.row(work), candidate = this.version(r.candidate);
@@ -8488,7 +8346,7 @@ export class ChangeCore {
             probe.data.base !== old.versions.base || probe.data.overlayCandidate !== candidate.id ||
             hash(probe.data.fixturePaths) !== hash(amendment.fixturePaths))
             throw new Error('Candidate-derived probe lost its accepted amendment binding');
-        this.assertAmendmentSubstitution(candidate, probe, amendment.negativeReplacement);
+        assertAmendmentSubstitution(candidate, probe, amendment.negativeReplacement);
         const healthy = this.amendmentCheckReport(work, r, amendment.corrected, candidate, 'required');
         const adverse = this.amendmentCheckReport(work, r, amendment.corrected, probe, 'fixture-amendment-negative');
         if (healthy?.status !== 'pass' || adverse?.status !== 'fail' || adverse.runtime !== healthy.runtime ||
@@ -8541,7 +8399,7 @@ export class ChangeCore {
             const target = path.join(this.h.options.installationHome, 'inputs', randomUUID()),
                 receipt = await freeze(staging, target, profile, this.operations.get(work)!.handle.abort.signal);
             this.guard(work);
-            if (replacement) this.assertAmendmentSubstitution(current, { hash: receipt.digest, data: { manifest: receipt.manifest } }, replacement);
+            if (replacement) assertAmendmentSubstitution(current, { hash: receipt.digest, data: { manifest: receipt.manifest } }, replacement);
             const probe = this.newVersion(work, 'fixture-probe', target, {
                 manifest: receipt.manifest, amendmentId: amendment.id, base: base.id, overlayCandidate: r.candidate, fixturePaths: amendment.fixturePaths,
                 ...(replacement ? { recipe: 'candidate-consumer-replacement', amendmentBinding: hash(amendment), verification: r.verification } : {})
@@ -8573,7 +8431,7 @@ export class ChangeCore {
         }
         if (witnesses.length) {
             const latest = this.row(work);
-            if (hash(this.checkBoundVersions(latest, latest.candidate)) !== hash(this.checkBoundVersions(r, current.id)))
+            if (hash(checkBoundVersions(latest, latest.candidate)) !== hash(checkBoundVersions(r, current.id)))
                 throw new Error('Amendment verification bindings changed during the probes');
             for (const { amendment, probe, healthySource, adverseSource } of witnesses) {
                 const check = amendment.corrected;
@@ -8819,7 +8677,7 @@ export class ChangeCore {
                     !metadata?.protocol || hash(metadata.protocol) !== hash(a.protocol) ||
                     hash(this.inputScopeReceipt(work, a.launchId, a.output, 'planner', 'planning', selectedEntryId)) !== hash(a.inputScope))
                     throw Error('Selected planner record changed before independent challenge');
-                const outputHash = this.planningOutputHash(output), scopeHash = hash(a.inputScope);
+                const outputHash = planningOutputHash(output), scopeHash = hash(a.inputScope);
                 const originalRun = this.s.one('SELECT * FROM runs WHERE id=?', a.runId),
                     sourceHash = originalRun && JSON.parse(originalRun.data).sourceInputHash;
                 const pendingChecks = () => this.pending(work).filter(item => item.kind === 'check');
@@ -8835,7 +8693,7 @@ export class ChangeCore {
                     const current = this.s.one('SELECT * FROM role_outputs WHERE id=?', a.output),
                         run = this.s.one('SELECT * FROM runs WHERE id=?', a.runId),
                         data = run && JSON.parse(run.data);
-                    if (premises() !== premisesHash || !current || this.planningOutputHash(current) !== outputHash || !run || !data ||
+                    if (premises() !== premisesHash || !current || planningOutputHash(current) !== outputHash || !run || !data ||
                         data.kind !== 'governed-role' || data.role !== 'planner' ||
                         data.launchId !== a.launchId || data.sourceInputHash !== sourceHash ||
                         hash(this.inputScopeReceipt(work, a.launchId, a.output, 'planner', 'planning', selectedEntryId)) !== scopeHash)
@@ -8845,10 +8703,10 @@ export class ChangeCore {
                 try {
                     this.planningValid(a.protocol.plan, work, planningProfile);
                     const proposed = new Set(a.protocol.plan.verification.checkAmendments?.map(amendment => amendment.obligationId));
-                    this.rejectUnaccountedPlanningObligations(pendingChecks().filter(item => !proposed.has(item.id)));
+                    rejectUnaccountedPlanningObligations(pendingChecks().filter(item => !proposed.has(item.id)));
                     proposalApproval = {
                         version: 1, plannerOutputId: a.output, proposalHash: hash(a.protocol.plan),
-                        plannerOutputHash: this.planningOutputHash(output)
+                        plannerOutputHash: planningOutputHash(output)
                     };
                 } catch (error) {
                     const message = error instanceof Error ? error.message : String(error);
@@ -8977,7 +8835,7 @@ export class ChangeCore {
             if (j.protocol.ownerDecisionRequired?.length) {
                 const output = this.s.one('SELECT * FROM role_outputs WHERE id=? AND launch=? AND status=?', j.output, j.launchId, 'usable');
                 return blockPlanning(['Error: Independent planning requires an explicit owner decision: ' + j.protocol.ownerDecisionRequired.join('; ')],
-                    output ? { launchId: j.launchId, outputId: j.output, outputHash: this.planningOutputHash(output) } : undefined);
+                    output ? { launchId: j.launchId, outputId: j.output, outputHash: planningOutputHash(output) } : undefined);
             }
             if (!j.protocol.planAccepted) {
                 const points = Array.from(j.protocol.summary);
@@ -8999,7 +8857,7 @@ export class ChangeCore {
             if (judgeRows() !== judgeHash) throw Error('Selected planning judgment changed before adoption');
             if (hash(this.acceptedPlanningProposal(work, j.launchId, j.protocol, a.launchId) ?? null) !== hash(accepted) || hash(this.verificationSupport(work).capability) !== hash(planningProfile))
                 throw Error('Selected planning approval changed before adoption');
-            const scopeAmendments = scopeReplan && this.planScopeAmendments(scopeReplan, accepted, originalJudge.context, j.protocol);
+            const scopeAmendments = scopeReplan && planScopeAmendments(scopeReplan, accepted, originalJudge.context, j.protocol);
             const historicalBaseline = readHistoricalBaselineInput('adjudicator', originalJudge.context);
             let historicalBaselineCarry: unknown;
             if ([14, 15].includes(planningProfile.version)) {
@@ -9114,12 +8972,6 @@ export class ChangeCore {
             return blockPlanning([String(error)]);
         }
     }
-    private matchesVerificationGapFinding(protocol: RoleResult, occurrence: { ordinal: number; data: string }, launchId: string, requirementId: string) {
-        const finding = protocol.findings?.[occurrence.ordinal];
-        if (finding?.requirementId !== requirementId || finding.severity !== 'blocking' || finding.repair !== 'substantive') return false;
-        const origin = JSON.parse(occurrence.data);
-        return origin.launchId === launchId && origin.role === 'reviewer' && hash(origin.finding) === hash(finding);
-    }
     private selectedVerificationGap(work: string) {
         const row = this.row(work);
         const read = this.createVerificationRead(work);
@@ -9134,7 +8986,7 @@ export class ChangeCore {
                     WHERE f.work=? AND f.output=? AND json_extract(o.data,'$.kind')='finding'
                     AND json_extract(o.data,'$.occurrence')=f.id AND json_extract(o.data,'$.state')='pending' ORDER BY f.ordinal`, work, review.outputId);
                 for (const occurrence of pending) {
-                    if (this.matchesVerificationGapFinding(review.protocol, occurrence, review.launchId, witness.requirementId))
+                    if (matchesVerificationGapFinding(review.protocol, occurrence, review.launchId, witness.requirementId))
                         return { findingId: occurrence.id as string, outputId: review.outputId, decision, witness };
                 }
             }
@@ -9199,7 +9051,7 @@ export class ChangeCore {
             };
         const gap = this.selectedVerificationGap(work);
         if (gap) return {
-            reason: this.verificationFitReason(gap.decision),
+            reason: verificationFitReason(gap.decision),
             nextAction: `Inspect the retained verification finding and passing check in /work ${work}. Repeating the unchanged repair does not change this evidence.`,
             continuation: null, evidence: hash(gap)
         };
@@ -9276,12 +9128,6 @@ export class ChangeCore {
     private pending(work: string) {
         return this.s.all('SELECT * FROM obligations WHERE work=?', work).filter(o => JSON.parse(o.data).state !== 'resolved').map(o => ({ id: o.id, ...JSON.parse(o.data) }));
     }
-    private checkBoundVersions(row: ReturnType<ChangeCore['row']>, candidate: string) {
-        return {
-            base: row.base, candidate, plan: row.plan, verification: row.verification,
-            requirements: row.data.requirementVersion, contracts: row.data.contractsVersion
-        };
-    }
     private assertCheckExpectations(r: ReturnType<ChangeCore['row']>, check: CheckSpec, candidateId: string, purpose: string) {
         if (purpose !== 'baseline' && Object.hasOwn(check, 'baselineExpectedFailures'))
             throw new Error('Expected assertion failures belong only to the original BASE observation');
@@ -9305,7 +9151,7 @@ export class ChangeCore {
         const verificationPremises = purpose === 'baseline' ? this.verificationPremises(work, false) : undefined;
         if (purpose === 'baseline' && (candidateId !== r.base || candidate.kind !== 'base'))
             throw new Error('Baseline execution requires the original immutable base');
-        const boundVersions = this.checkBoundVersions(r, candidateId);
+        const boundVersions = checkBoundVersions(r, candidateId);
         const staging = path.join(this.h.options.installationHome, 'inputs', randomUUID()),
             a = this.reserve(work, null, { checkId: check.id, purpose, boundVersions }, staging),
             handle = this.operations.get(work)!.handle;
@@ -9435,7 +9281,7 @@ export class ChangeCore {
     private requireConsumerPass(checkpoint: ReturnType<ChangeCore['row']>, check: CheckSpec,
         candidate: ReturnType<ChangeCore['version']>, row: { data: string; run: string; work: string; status: string }) {
         try {
-            const report = this.completeBoundCheckReport(check, candidate, this.checkBoundVersions(checkpoint, candidate.id), row);
+            const report = this.completeBoundCheckReport(check, candidate, checkBoundVersions(checkpoint, candidate.id), row);
             if (row.status !== 'pass' || report.failedAssertions.length || report.mismatchedCases.length)
                 throw new Error('Original report contains failed assertions or mismatched cases');
             return report;
@@ -9473,7 +9319,7 @@ export class ChangeCore {
         const output = launch && this.s.one("SELECT * FROM role_outputs WHERE id=? AND launch=? AND status='usable'", locator.output, launch.id);
         const run = launch && this.s.one('SELECT * FROM runs WHERE id=? AND work=?', launch.run, work);
         const metadata = launch && JSON.parse(launch.data), producer = run && JSON.parse(run.data);
-        const binding = hash({ versions: this.checkBoundVersions(r, r.candidate), check, healthy });
+        const binding = hash({ versions: checkBoundVersions(r, r.candidate), check, healthy });
         if (launch?.role !== 'reviewer' || launch.status !== 'COMPLETE' ||
             metadata.stage !== 'consumer-control-proposal' || metadata.consumerControlProposal?.binding !== binding ||
             metadata.cleanup !== 'removed' || !this.sameNonCandidateBindings(work, metadata.inputVersions) ||
@@ -9531,11 +9377,11 @@ export class ChangeCore {
         const previous = attempt ? priorMismatch() : undefined;
         if (attempt && !previous) return;
         const healthy = { id: row.id, run: row.run, source: hash([row.data, original.run]) };
-        const versions = this.checkBoundVersions(r, candidate.id);
+        const versions = checkBoundVersions(r, candidate.id);
         const assertInputs = () => {
             const current = this.row(work), receipt = this.selectedCheck(work, current.candidate, current.verification, check);
             if (!receipt || receipt.id !== healthy.id || receipt.run !== healthy.run ||
-                hash(this.checkBoundVersions(current, current.candidate)) !== hash(versions) ||
+                hash(checkBoundVersions(current, current.candidate)) !== hash(versions) ||
                 hash([receipt.data, this.requireConsumerPass(current, check, candidate, receipt).run]) !== healthy.source)
                 throw new Error('Healthy consumer report changed while obtaining an independent replacement');
             if (previous && priorMismatch()?.fingerprint !== previous.fingerprint)
@@ -9586,7 +9432,7 @@ export class ChangeCore {
             file?.path !== control.path || !file.before || file.after !== digest || file.beforeExec !== file.afterExec ||
             difference.dependencyLinks || hash(difference.directories.before) !== hash(difference.directories.after))
             throw new Error('Required consumer control changed outside the accepted replacement');
-        const report = this.completeBoundCheckReport(check, version, this.checkBoundVersions(r, version.id), adverse, 'consumer-control');
+        const report = this.completeBoundCheckReport(check, version, checkBoundVersions(r, version.id), adverse, 'consumer-control');
         if (hash(JSON.parse(original.run.data).runtimeProfile) !== hash(JSON.parse(report.run.data).runtimeProfile))
             throw new Error('Required consumer control used a different runtime');
         if (adverse.status !== (report.failedAssertions.length || report.mismatchedCases.length ? 'fail' : 'pass'))
@@ -9663,7 +9509,7 @@ export class ChangeCore {
             if (!only && r.plan) {
                 const plan = this.version(r.plan).data.plan as PlanProposal;
                 for (const { amendment } of this.amendmentCheckTargets(work))
-                    this.validateAmendmentProbe(this.version(amendment.old.versions.base), amendment.corrected, amendment, plan);
+                    validateAmendmentProbe(this.version(amendment.old.versions.base), amendment.corrected, amendment, plan);
             }
             if (!this.observeScopeStrategies(work)) return this.inspect(work);
             for (const check of this.requiredCandidateChecks(work, only)) {
@@ -9686,7 +9532,7 @@ export class ChangeCore {
                     this.phase(work, 'BLOCKED', {
                         blocked: [repeated ? `Required check ${check.id} produced the same unusable output after an unchanged repair` :
                             `Required check ${check.id} producer unavailable; no material assertion failure inferred`],
-                        nextAction: repeated ? this.repeatedCheckReportAction(work, 'unavailable') : recovery?.nextAction ??
+                        nextAction: repeated ? repeatedCheckReportAction(work, 'unavailable') : recovery?.nextAction ??
                             'Diagnose retained checker receipt; explicit run/resume retries the current check without inferring a software failure',
                         resumeStage: recovery ? 'repair' : 'checks'
                     });
@@ -9709,7 +9555,7 @@ export class ChangeCore {
                         }));
                     if (status === 'fail' && this.repeatsCheckFailure(work, check, 'fail'))
                         return this.blocked(work, `Unchanged candidate repeats the same material failure in required check ${check.id}`,
-                            this.repeatedCheckReportAction(work, 'fail'), 'repair');
+                            repeatedCheckReportAction(work, 'fail'), 'repair');
                     this.phase(work, 'REPAIR_REQUIRED', { blocked: [`Required check ${check.id}: ${status}`], nextAction: 'repairChange' });
                     return this.inspect(work);
                 }
@@ -9815,7 +9661,7 @@ export class ChangeCore {
                 if (this.pending(work).some(o => o.kind === 'reproduction-unresolved'))
                     throw new Error('Declared reproduction needs exact actual receipt on retained candidate before review replacement can complete');
                 if (typedReview) {
-                    const expected = this.strategyWitnesses(work, read).filter(item => this.strategyReviewApplies(item, key));
+                    const expected = this.strategyWitnesses(work, read).filter(item => strategyReviewApplies(item, key));
                     const decision = this.verificationDecisions(work, review.protocol, expected, read, 'accounting');
                     unavailable ??= decision;
                 }
@@ -9823,7 +9669,7 @@ export class ChangeCore {
                 this.phase(work, 'REVIEWING', { selection: selected });
             }
             if (unavailable && !this.pendingReviewFindingId(work, Object.values(selected)))
-                return this.blocked(work, this.verificationFitReason(unavailable),
+                return this.blocked(work, verificationFitReason(unavailable),
                     `Inspect the retained verification assessment in /work ${work} before changing the evidence or method.`, 'review');
             this.phase(work, 'RESOLVING', { blocked: [], selection: selected, nextAction: 'resolveChange' });
             return this.inspect(work);
@@ -9850,43 +9696,14 @@ export class ChangeCore {
             candidate, verification, check.id)
             .find(row => hash(JSON.parse(row.data).check) === hash(check));
     }
-    private settledCheckSource(check: CheckSpec, candidate: { id: string; hash: string }, bound: { verification: string }, row: { data: string },
-        run: { phase: string; reservation: string; data: string } | undefined,
-        purpose: 'required' | 'fixture-amendment-negative' | 'consumer-control' = 'required') {
-        if (!run || run.phase !== 'SETTLED' || run.reservation !== 'consumed')
-            throw Error('Original check execution is not settled');
-        const data = JSON.parse(row.data), producer = JSON.parse(run.data);
-        if (data.purpose !== purpose || data.cleanup !== 'removed' || producer.cleanup !== 'removed' ||
-            producer.kind !== 'governed-check' || producer.role !== null || !producer.runtimeProfile ||
-            data.inputHash !== hash({ candidate: candidate.hash, verification: bound.verification, check, runtime: producer.runtimeProfile }) ||
-            hash(data.boundVersions) !== hash(bound) ||
-            hash(data.target) !== hash({ kind: 'candidate', versionId: candidate.id, digest: candidate.hash }) ||
-            hash(data.argv) !== hash(['/bin/bash', '-lc', check.command]) || data.cwd !== '/work')
-            throw Error('Original check source binding is unavailable');
-        if (Object.hasOwn(data, 'error')) throw Error('Original check attempt has an unresolved execution error');
-        return data;
-    }
-    private readBoundCheckReport(check: CheckSpec, candidate: Parameters<typeof caseDescriptor>[1],
-        bound: unknown, runId: string, data: { actual?: { stdout?: unknown }; parsed?: unknown; caseDescriptor?: unknown; caseResults?: unknown }) {
-        if (typeof data.actual?.stdout !== 'string')
-            throw Error('Original check execution output is unavailable');
-        const parsed = parseCheckOutput(data.actual.stdout);
-        if (hash(parsed) !== hash(data.parsed))
-            throw Error('Original parsed check output does not match its source');
-        const descriptor = caseDescriptor(check, candidate, bound, runId);
-        const { comparison, diagnosis } = observeCheckOutput(check, descriptor, parsed.value);
-        if (comparison.descriptorHash !== hash(data.caseDescriptor) || hash(comparison) !== hash(data.caseResults))
-            throw Error('Original check descriptor or comparison is unavailable');
-        return { parsed, comparison, descriptor, diagnosis };
-    }
     private completeBoundCheckReport(check: CheckSpec, candidate: Parameters<typeof caseDescriptor>[1] & { id: string },
         bound: { verification: string }, row: { data: string; run: string; work: string },
         purpose: 'required' | 'fixture-amendment-negative' | 'consumer-control' = 'required') {
         const run = this.s.one('SELECT * FROM runs WHERE id=? AND work=?', row.run, row.work);
-        const data = this.settledCheckSource(check, candidate, bound, row, run, purpose);
+        const data = settledCheckSource(check, candidate, bound, row, run, purpose);
         if (data.actual?.exitCode !== 0 || data.actual.termination !== undefined)
             throw new Error('Original check did not complete with exit zero');
-        const { parsed, comparison, diagnosis } = this.readBoundCheckReport(check, candidate, bound, row.run, data);
+        const { parsed, comparison, diagnosis } = readBoundCheckReport(check, candidate, bound, row.run, data);
         if (!parsed.value || parsed.issues.length || !diagnosis.complete)
             throw new Error('Original check report is incomplete');
         const failedAssertions = parsed.value.assertions.filter(assertion => !assertion.passed).map(assertion => assertion.id);
@@ -9897,7 +9714,7 @@ export class ChangeCore {
         candidate: ReturnType<ChangeCore['version']>,
         purpose: 'required' | 'fixture-amendment-negative') {
         try {
-            const bound = this.checkBoundVersions(checkpoint, candidate.id);
+            const bound = checkBoundVersions(checkpoint, candidate.id);
             const row = this.selectedCheck(work, candidate.id, bound.verification, check);
             if (!row || (row.status !== 'pass' && row.status !== 'fail')) return;
             const { run, failedAssertions, mismatchedCases } = this.completeBoundCheckReport(check, candidate, bound, row, purpose);
@@ -10034,13 +9851,13 @@ export class ChangeCore {
             const read = (candidate: typeof selected) => {
                 const receipt = this.selectedCheck(work, candidate.id, row.verification, check);
                 if (receipt?.status !== status) return;
-                const bindings = this.checkBoundVersions(row, candidate.id);
+                const bindings = checkBoundVersions(row, candidate.id);
                 const run = this.s.one('SELECT * FROM runs WHERE id=? AND work=?', receipt.run, work);
-                const data = this.settledCheckSource(check, candidate, bindings, receipt, run);
+                const data = settledCheckSource(check, candidate, bindings, receipt, run);
                 const actual = data.actual;
                 if (!Number.isSafeInteger(actual?.exitCode) || actual.exitCode < 0 || actual.exitCode > 255 ||
                     actual.termination !== undefined) return;
-                const { parsed, diagnosis, descriptor } = this.readBoundCheckReport(check, candidate, bindings, receipt.run, data);
+                const { parsed, diagnosis, descriptor } = readBoundCheckReport(check, candidate, bindings, receipt.run, data);
                 if (diagnosis.complete !== (status === 'fail')) return;
                 const value = parsed.value;
                 let resultHash: string;
@@ -10099,12 +9916,12 @@ export class ChangeCore {
                     base: r.base, candidate: r.candidate, plan: r.plan, verification: r.verification,
                     requirements: r.data.requirementVersion, contracts: r.data.contractsVersion
                 };
-                const data = this.settledCheckSource(check, candidate, bound, row, run);
+                const data = settledCheckSource(check, candidate, bound, row, run);
                 if (!data.actual || typeof data.actual.stdout !== 'string') throw Error('Original check execution output is unavailable');
                 if (data.actual.termination !== undefined) continue;
                 if (!Number.isSafeInteger(data.actual.exitCode) || data.actual.exitCode < 0 || data.actual.exitCode > 255)
                     throw Error('Original check exit status is unavailable');
-                const { diagnosis } = this.readBoundCheckReport(check, candidate, bound, row.run, data);
+                const { diagnosis } = readBoundCheckReport(check, candidate, bound, row.run, data);
                 if (diagnosis.complete) throw Error('Unavailable check has no supported output-contract failure');
                 failures.push({
                     receiptId: row.id, runId: row.run, checkId: check.id, checkBinding: hash(check), candidateVersion: r.candidate,
@@ -10145,19 +9962,6 @@ export class ChangeCore {
         const assertAvailable = () => { if (hold) throw Error(hold); };
         assertCurrent(); return { view, hold, assertCurrent, assertAvailable };
     }
-    private checkReceiptPassed(row: any, check: any, candidate: () => ReturnType<ChangeCore['version']>): boolean {
-        if (!row || row.status !== 'pass') return false;
-        const data = JSON.parse(row.data);
-        try {
-            const descriptor = caseDescriptor(check, candidate(), data.boundVersions, row.run);
-            const comparison = compareCases(check, descriptor, data.parsed?.value ?? null);
-            return data.caseResults?.version === 1 && hash(data.caseDescriptor) === comparison.descriptorHash &&
-                hash(comparison) === hash(data.caseResults) && comparison.complete && !comparison.mismatches.length && data.cleanup === 'removed';
-        }
-        catch {
-            return false;
-        }
-    }
     private candidateChecksCurrent(work: string, read = this.createVerificationRead(work)) {
         const r = this.row(work);
         if (!r.candidate || !r.verification)
@@ -10168,7 +9972,7 @@ export class ChangeCore {
         const baseChecks = this.baselineCheckIds(work, read);
         const candidate = readOnce(() => this.version(r.candidate));
         return v.checks.every((check: any) => baseChecks.has(check.id) ? !!this.baselineReceipt(work, check) :
-            this.checkReceiptPassed(this.selectedCheck(work, r.candidate, r.verification, check), check, candidate));
+            checkReceiptPassed(this.selectedCheck(work, r.candidate, r.verification, check), check, candidate));
     }
     private checksCurrent(work: string, read = this.createVerificationRead(work)) {
         if (!this.candidateChecksCurrent(work, read)) return false;
@@ -10245,7 +10049,7 @@ export class ChangeCore {
                     `Inspect retained producer history and extraction issues in /work ${work}. Ordinary task continuation requires complete source accounting; a replacement result cannot reconstruct missing material`);
             const question = this.pendingOwnerQuestion(work, 'review');
             if (question)
-                return this.blocked(work, 'Owner decision required', this.ownerQuestionAction(work, 'review'), 'resolve');
+                return this.blocked(work, 'Owner decision required', ownerQuestionAction(work, 'review'), 'resolve');
             const coverage = await this.prevalidateVerificationPlanRepair(work);
             if (!Object.keys(r.data.selection ?? {}).length)
                 throw new Error('All required fresh review outputs required');
@@ -10319,7 +10123,7 @@ export class ChangeCore {
             }
             const pending = this.pending(work);
             if (unavailable && !this.pendingReviewFindingId(work, Object.values(r.data.selection)))
-                return this.blocked(work, this.verificationFitReason(unavailable),
+                return this.blocked(work, verificationFitReason(unavailable),
                     `Inspect the retained verification assessment in /work ${work} before changing the evidence or method.`, 'review');
             if (pending.length) {
                 this.phase(work, 'REPAIR_REQUIRED', { blocked: pending.map(o => o.id), nextAction: 'repairChange' });
@@ -10953,7 +10757,7 @@ export class ChangeCore {
             entryId: metadata.nativeEntryId, sessionId: rd.nativeSessionId, launchId: launch.id, role: launch.role,
             checkpointLeafId: rd.nativeCheckpoint?.leafId, nativeIntent: ld.nativeRoleIntent, stage: ld.stage
         }, metadata.nativeSource) !== primary.raw) refuse();
-        this.corroboratedNativeMaterialFromEntries(projection, launch, run, origin, entries);
+        corroboratedNativeMaterialFromEntries(projection, launch, run, origin, entries);
         const assertCurrent = () => { if (hash(before) !== hash(snapshot())) refuse(); };
         assertCurrent();
         return {
@@ -11657,7 +11461,7 @@ export class ChangeCore {
         return this.operation(options, 'source-fit', async () => {
             if (this.pendingOwnerQuestion(options.workId, 'source-fit'))
                 return this.blocked(options.workId, 'Consequential source ambiguity requires owner clarification',
-                    this.ownerQuestionAction(options.workId, 'source-fit'));
+                    ownerQuestionAction(options.workId, 'source-fit'));
             const row = this.row(options.workId);
             this.phase(options.workId, row.phase, { resumeStage: this.continuationStage(options.workId, row) ?? null });
             const judge = await this.role(options, 'adjudicator',
@@ -11833,5 +11637,218 @@ export class ChangeCore {
                 });
             });
         }
+    }
+}
+
+function captureCompanion<T extends {
+    applicationModel?: ApplicationModelOperation;
+}>(options: T): T {
+    return {
+        ...options, ...(Object.hasOwn(options, 'applicationModel')
+            ? { applicationModel: captureApplicationModelOperation(options.applicationModel) }
+            : {})
+    };
+}
+
+function ownerQuestionAction(work: string, kind: 'review' | 'source-fit') {
+    return `Review the independent ${kind === 'review' ? 'review' : 'source input'} questions in /result or /work ${work}. Answer in the reply pane, or as work feedback when no reply pane is available; the same judgment is not repeated until an answer arrives or the work changes.`;
+}
+
+function repeatedCheckReportAction(work: string, status: 'unavailable' | 'fail') {
+    const result = status === 'unavailable' ? 'produced the same unusable output' : 'reported the same material failure';
+    return `Repair left the candidate unchanged and the required check ${result}. Inspect /work ${work} and review the retained evidence. The owner can authorize another attempt with /change resume ${work}.`;
+}
+
+function corroboratedNativeMaterialFromEntries(output: any, launch: any, run: any,
+    origin: ReturnType<ChangeCore['corroboratedNativeMaterialOrigin']>, entries: any[]) {
+    const rd = JSON.parse(run.data), ld = JSON.parse(launch.data), selected = origin.selected, metadata = JSON.parse(selected.data);
+    const entryId = metadata.nativeSource?.kind === 'claude-sdk-assistant-json/v1' && origin.source.selector.startsWith('assistant-text:')
+        ? metadata.nativeSource.assistantEntryId : metadata.nativeSource?.resultEntryId;
+    if (metadata.terminal !== 'complete' || metadata.rawFinalTruncated !== false || metadata.omittedFindingCount !== 0 ||
+        metadata.historyRef !== rd.historyRef || !metadata.nativeEntryId || typeof selected.raw !== 'string' ||
+        Buffer.byteLength(selected.raw) > 128 * 1024 ||
+        entryId !== JSON.parse(output.data).nativeEntryId ||
+        rd.kind !== 'governed-role' || rd.launchId !== launch.id || rd.role !== launch.role || ld.nativeRoleIntent?.stage !== ld.stage)
+        throw Error('Result-text original selected corroboration unavailable');
+    if (readSelectedRoleOutput(entries, {
+        entryId: metadata.nativeEntryId, sessionId: rd.nativeSessionId, launchId: launch.id, role: launch.role,
+        checkpointLeafId: rd.nativeCheckpoint.leafId, nativeIntent: ld.nativeRoleIntent, stage: ld.stage
+    }, metadata.nativeSource) !== selected.raw ||
+        metadata.protocol != null && hash(capturedOutputNeedsDecoding(launch.role, ld)
+            ? parseCapturedRoleOutput(selected.raw, launch.role, ld).value
+            : parseUniqueJson(selected.raw)) !== hash(metadata.protocol)) throw Error('Result-text selected corroboration changed');
+    const matches = nativeRoleMaterial(entries, metadata.nativeSource.intentEntryId).materials.filter(material => material.selector === origin.source.selector && material.sourceEntryId === entryId);
+    if (matches.length !== 1) throw Error('Result-text original material unavailable');
+    const { raw, ...source } = matches[0]!, proof = { ...source, rawSha256: hash(raw), rawUtf8Bytes: Buffer.byteLength(raw) };
+    if (raw !== output.raw || hash(proof) !== hash(origin.source)) throw Error('Result-text original source/raw mismatch');
+    return proof;
+}
+
+/** Every pending duplicate is explicit; this never deduplicates the raw ledger. */
+function carryDecisionChains(proposals: ImplementationCarry[], decisions: NonNullable<RoleResult['decisions']>) {
+    const ids = new Set(proposals.map(item => item.occurrenceId));
+    if (ids.size !== proposals.length)
+        throw new Error('Duplicate implementation carry occurrence');
+    const byId = new Map(decisions.map(item => [item.occurrenceId, item]));
+    if (byId.size !== decisions.length)
+        throw new Error('Duplicate implementation carry decision');
+    for (const proposal of proposals) {
+        let id = proposal.occurrenceId;
+        const seen = new Set<string>();
+        while (true) {
+            if (!ids.has(id) || seen.has(id))
+                throw new Error('Every pending equivalent member needs an explicit acyclic carry');
+            seen.add(id);
+            const decision = byId.get(id);
+            if (!decision || decision.resolution)
+                throw new Error('Implementation carry needs current independent validity without repair');
+            if (decision.disposition === 'upheld')
+                break;
+            if (decision.disposition !== 'equivalent' || !decision.equivalentTo)
+                throw new Error('Implementation carry needs an upheld root or explicit equivalent chain');
+            id = decision.equivalentTo;
+        }
+    }
+}
+
+function planningOutputHash(output: any) {
+    return hash([output.id, output.launch, output.raw, output.status, output.data]);
+}
+
+function planScopeAmendments(replan: NonNullable<ReturnType<ChangeCore['captureScopeReplan']>>, plan: PlanProposal,
+    context: Record<string, unknown>, protocol: RoleResult) {
+    if (hash(scopeAmendmentProfile('adjudicator', context)) !== hash(replan.profile) ||
+        hash(context.scopeReplanEvidence) !== hash(replan.evidence) || hash(context.scopeReplanOriginalPlan) !== hash(replan.original))
+        throw Error('Independent adjudication lost its original failed scope evidence');
+    validateScopeAmendmentDecisions(protocol.scopeAmendments, replan.profile, plan);
+    const affected = new Set(replan.profile.subjects.map(subject => subject.requirementId));
+    const retained = (candidate: PlanProposal) => {
+        const { strategies, ...verification } = candidate.verification;
+        const unchanged = strategies?.flatMap(verificationStrategyLeaves).filter(strategy =>
+            strategy.kind !== 'manifest-scope-duty' || !affected.has(strategy.requirementId));
+        return { requirements: candidate.requirements, verification, unchanged };
+    };
+    if (hash(retained(plan)) !== hash(retained(replan.original)))
+        throw Error('Scope replan must keep original requirements, checks, review and all other verification duties');
+    const acceptedScopes = plan.verification.strategies!.flatMap(verificationStrategyLeaves);
+    return replan.failures.map(failure => {
+        const decision = protocol.scopeAmendments!.find(item => item.evidenceId === failure.diagnostic.evidenceId)!;
+        if (decision.action === 'retain' && hash(acceptedScopes.find(item => item.kind === 'manifest-scope-duty' &&
+            item.requirementId === failure.strategy.requirementId)) !== hash(failure.strategy))
+            throw Error('Retaining a failed scope requires its exact original strategy');
+        return { decision, failure };
+    });
+}
+
+function strategyReviewApplies(witness: StrategyWitness, key: unknown) {
+    return witness.reviewKeys ? witness.reviewKeys.includes(String(key)) : witness.reviewKey === null || witness.reviewKey === key;
+}
+
+function verificationFitReason(decision: NonNullable<RoleResult['verificationDecisions']>[number]) {
+    const excerpt = (value: string, limit: number) =>
+        JSON.stringify(value.slice(0, limit).replace(/[\p{Cc}\p{Cf}]/gu, ' ') + (value.length > limit ? '…' : ''));
+    return `Independent review could not establish verification for ${excerpt(decision.requirementId, 96)}. Reviewer reason: ${excerpt(decision.reason, 280)}`;
+}
+
+function rejectUnaccountedPlanningObligations(unaccounted: ReturnType<ChangeCore['pending']>) {
+    if (!unaccounted.length) return;
+    const details = unaccounted.slice(0, 16).map(o => ({
+        id: o.id, kind: o.kind,
+        ...(o.disposition ? { disposition: o.disposition } : {}),
+        missing: o.kind === 'finding' ? 'independent resolution or eligible explicit BASE implementation carry'
+            : o.kind === 'check' ? 'eligible check amendment; original failure remains pending'
+                : 'required diagnosis or recovery before planning admission'
+    }));
+    throw new Error(`Planning cannot defer unaccounted obligations: ${JSON.stringify({
+        total: unaccounted.length, obligations: details,
+        omitted: Math.max(0, unaccounted.length - details.length)
+    })}. Producer completion is not plan adoption. Inspect retained findings and dispositions; independently account for each listed obligation before requesting continuation. No retry or allowance renewal is implied.`);
+}
+
+function validateAmendmentProbe(base: ReturnType<ChangeCore['version']>, check: CheckSpec, amendment: CheckAmendmentProposal, plan: PlanProposal) {
+    const present = new Set<string>(base.data.manifest.files.map((entry: { path: string }) => entry.path));
+    for (const overlay of amendment.fixturePaths) present.add(overlay);
+    const cases = check.cases ?? [];
+    const missing = [...new Set([...(check.expectationPaths ?? []), ...cases.flatMap(entry => [...entry.consumerPaths, ...entry.input.fixturePaths])])]
+        .filter(path => !present.has(path));
+    const replacement = amendment.negativeReplacement;
+    if (missing.length && !replacement)
+        throw new Error(`BASE amendment probe lacks fixed captured inputs: ${JSON.stringify(missing.slice(0, 4).map(path => path.slice(0, 96)))} (${missing.length} missing). Independently plan an exact faulty consumer replacement for a fixture defect, or retain the failure.`);
+    if (!replacement) return;
+    if (!missing.length || amendment.basis !== 'fixture-defect' || !(plan.verification.strategies ?? []).flatMap(verificationStrategyLeaves)
+        .some(strategy => strategy.kind === 'consumer-cases' && strategy.checkIds.includes(check.id)))
+        throw new Error('Candidate-derived amendment probe requires a required consumer check with missing BASE inputs and a fixture defect');
+    const relevant = amendment.negativeCaseIds?.length ? cases.filter(entry => amendment.negativeCaseIds!.includes(entry.id)) : cases;
+    if (!relevant.some(entry => entry.consumerPaths.includes(replacement.path)) ||
+        fixedCheckInputRoles(plan.verification.checks, replacement.path).length)
+        throw new Error('Amendment replacement must use a declared adverse consumer while keeping oracle and case fixtures fixed');
+}
+
+function assertAmendmentSubstitution(candidate: ReturnType<ChangeCore['version']>, probe: { hash: string; data: { manifest: Manifest } },
+    replacement: NonNullable<CheckAmendmentProposal['negativeReplacement']>) {
+    const difference = delta(candidate.data.manifest, probe.data.manifest), file = difference.files[0];
+    if (candidate.hash !== hash(effective(candidate.data.manifest)) || probe.hash !== hash(effective(probe.data.manifest)) ||
+        difference.files.length !== 1 || file?.path !== replacement.path || !file.before || file.after !== hash(replacement.text) ||
+        file.beforeExec !== file.afterExec || difference.dependencyLinks ||
+        hash(difference.directories.before) !== hash(difference.directories.after))
+        throw new Error('Adverse amendment probe does not match the accepted one-file substitution');
+}
+
+function matchesVerificationGapFinding(protocol: RoleResult, occurrence: { ordinal: number; data: string }, launchId: string, requirementId: string) {
+    const finding = protocol.findings?.[occurrence.ordinal];
+    if (finding?.requirementId !== requirementId || finding.severity !== 'blocking' || finding.repair !== 'substantive') return false;
+    const origin = JSON.parse(occurrence.data);
+    return origin.launchId === launchId && origin.role === 'reviewer' && hash(origin.finding) === hash(finding);
+}
+
+function checkBoundVersions(row: ReturnType<ChangeCore['row']>, candidate: string) {
+    return {
+        base: row.base, candidate, plan: row.plan, verification: row.verification,
+        requirements: row.data.requirementVersion, contracts: row.data.contractsVersion
+    };
+}
+
+function settledCheckSource(check: CheckSpec, candidate: { id: string; hash: string }, bound: { verification: string }, row: { data: string },
+    run: { phase: string; reservation: string; data: string } | undefined,
+    purpose: 'required' | 'fixture-amendment-negative' | 'consumer-control' = 'required') {
+    if (!run || run.phase !== 'SETTLED' || run.reservation !== 'consumed')
+        throw Error('Original check execution is not settled');
+    const data = JSON.parse(row.data), producer = JSON.parse(run.data);
+    if (data.purpose !== purpose || data.cleanup !== 'removed' || producer.cleanup !== 'removed' ||
+        producer.kind !== 'governed-check' || producer.role !== null || !producer.runtimeProfile ||
+        data.inputHash !== hash({ candidate: candidate.hash, verification: bound.verification, check, runtime: producer.runtimeProfile }) ||
+        hash(data.boundVersions) !== hash(bound) ||
+        hash(data.target) !== hash({ kind: 'candidate', versionId: candidate.id, digest: candidate.hash }) ||
+        hash(data.argv) !== hash(['/bin/bash', '-lc', check.command]) || data.cwd !== '/work')
+        throw Error('Original check source binding is unavailable');
+    if (Object.hasOwn(data, 'error')) throw Error('Original check attempt has an unresolved execution error');
+    return data;
+}
+
+function readBoundCheckReport(check: CheckSpec, candidate: Parameters<typeof caseDescriptor>[1],
+    bound: unknown, runId: string, data: { actual?: { stdout?: unknown }; parsed?: unknown; caseDescriptor?: unknown; caseResults?: unknown }) {
+    if (typeof data.actual?.stdout !== 'string')
+        throw Error('Original check execution output is unavailable');
+    const parsed = parseCheckOutput(data.actual.stdout);
+    if (hash(parsed) !== hash(data.parsed))
+        throw Error('Original parsed check output does not match its source');
+    const descriptor = caseDescriptor(check, candidate, bound, runId);
+    const { comparison, diagnosis } = observeCheckOutput(check, descriptor, parsed.value);
+    if (comparison.descriptorHash !== hash(data.caseDescriptor) || hash(comparison) !== hash(data.caseResults))
+        throw Error('Original check descriptor or comparison is unavailable');
+    return { parsed, comparison, descriptor, diagnosis };
+}
+
+function checkReceiptPassed(row: any, check: any, candidate: () => ReturnType<ChangeCore['version']>): boolean {
+    if (!row || row.status !== 'pass') return false;
+    const data = JSON.parse(row.data);
+    try {
+        const descriptor = caseDescriptor(check, candidate(), data.boundVersions, row.run);
+        const comparison = compareCases(check, descriptor, data.parsed?.value ?? null);
+        return data.caseResults?.version === 1 && hash(data.caseDescriptor) === comparison.descriptorHash &&
+            hash(comparison) === hash(data.caseResults) && comparison.complete && !comparison.mismatches.length && data.cleanup === 'removed';
+    }
+    catch {
+        return false;
     }
 }
