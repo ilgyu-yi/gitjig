@@ -1,5 +1,8 @@
 import type { ConfigurationAttempt } from '../platform/github-configuration-types.js';
-import type { RepositoryTarget as ConfigurationTarget, RepositoryProfile as ConfigurationProfile, RepositoryPlan as ConfigurationPlan, RepositoryActivation } from '../platform/configuration-session.js';
+import type {
+    RepositoryTarget as ConfigurationTarget, RepositoryProfile as ConfigurationProfile, RepositoryPlan as ConfigurationPlan,
+    RepositoryActivation
+} from '../platform/configuration-session.js';
 import type { ReadLimits } from '../platform/github-transport.js';
 export interface RepositoryConfigurationCredential {
     token: string;

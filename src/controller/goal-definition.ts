@@ -1,6 +1,6 @@
 import type { GoalEndpoint } from './goal-types.js';
 
-export const goalEndpoints: readonly GoalEndpoint[] = Object.freeze(['response', 'review-ready-change', 'landed-change']);
+const goalEndpoints: readonly GoalEndpoint[] = Object.freeze(['response', 'review-ready-change', 'landed-change']);
 export function goalEndpoint(value: unknown): GoalEndpoint {
     if (!goalEndpoints.includes(value as GoalEndpoint))
         throw Error('Choose an explicit goal endpoint: response, review-ready-change or landed-change');

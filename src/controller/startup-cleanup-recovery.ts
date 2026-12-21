@@ -6,6 +6,7 @@ import { hash } from './change-files.js';
 import { privateFile } from './ownership.js';
 import { isWorkSettlementUnconfirmed } from './work-recovery.js';
 import { runCensus } from './run-census.js';
+import { boundedSqlText } from './sql-bounds.js';
 import { classifyCreateRejection, classifyLegacyCreateRejection, type CreateRejectionEvidence } from '../execution/create-rejection.js';
 const maxRecordBytes = 65536;
 // A startup run retains the complete captured manifest, unlike its small
@@ -13,7 +14,7 @@ const maxRecordBytes = 65536;
 const maxRunRecordBytes = 8 * 1024 * 1024;
 const maxRunHistoryBytes = 16 * 1024 * 1024;
 const clean = new Set(['removed', 'not-allocated', 'unbound']);
-const bounded = (column: string, max = maxRecordBytes) => `CASE WHEN length(CAST(${column} AS BLOB))<=${max} THEN ${column} ELSE NULL END`;
+const bounded = (column: string, maximum = maxRecordBytes) => boundedSqlText(column, maximum);
 type Row = Record<string, any>;
 export interface StartupCleanupSnapshot {
     work: Row;
@@ -130,11 +131,14 @@ export function assertStartupCleanupSnapshot(store: Store, captured: StartupClea
     if (!runs.valid)
         throw Error('Original startup history contains an unavailable record');
     const current = {
-        work: store.one(`SELECT id,project,source,predecessor,lineage,state,epoch,generation,current_result,${bounded('data', 1048576)} AS data FROM works WHERE id=?`, workId),
+        work: store.one(`SELECT id,project,source,predecessor,lineage,state,epoch,generation,current_result,${bounded('data', 1048576)} AS data FROM works WHERE id=?`,
+            workId),
         source: store.one(`SELECT id,conversation,${bounded('origin')} AS origin,${bounded('raw', 131072)} AS raw FROM sources WHERE id=?`, captured.source.id),
         conversation: store.one('SELECT * FROM conversations WHERE id=?', conversationId),
-        view: store.one(`SELECT conversation,native_id,work,direction,resource,human_used,archived,${bounded('data')} AS data FROM conversation_state WHERE conversation=?`, conversationId),
-        input: store.one(`SELECT id,conversation,generation,work,source,state,mode,${bounded('data')} AS data FROM conversation_inputs WHERE id=?`, captured.input.id),
+        view: store.one(`SELECT conversation,native_id,work,direction,resource,human_used,archived,${bounded('data')} AS data FROM conversation_state WHERE conversation=?`,
+            conversationId),
+        input: store.one(`SELECT id,conversation,generation,work,source,state,mode,${bounded('data')} AS data FROM conversation_inputs WHERE id=?`,
+            captured.input.id),
         inputSource: store.one(`SELECT id,conversation,${bounded('origin')} AS origin FROM sources WHERE id=?`, captured.inputSource.id),
         runDigest: runs.digest,
         observations: store.all(`SELECT id,run,${bounded('data')} AS data FROM observations WHERE run=? ORDER BY rowid LIMIT 2`, runId),
@@ -175,7 +179,8 @@ export async function inspectStartupCleanupRecovery(store: Store, home: string, 
         scope: 'Recover this same failed ordinary startup only. Preserve request, history, model, work identity and spent allowance. No request is retried or withdrawn automatically.',
     };
     try {
-        const work = store.one(`SELECT id,project,source,predecessor,lineage,state,epoch,generation,current_result,${bounded('data', 1048576)} AS data FROM works WHERE id=?`, workId);
+        const work = store.one(`SELECT id,project,source,predecessor,lineage,state,epoch,generation,current_result,${bounded('data', 1048576)} AS data FROM works WHERE id=?`,
+            workId);
         if (!work || !isWorkSettlementUnconfirmed(work.state) || work.lineage !== work.id || work.predecessor || work.current_result ||
             !Number.isSafeInteger(work.epoch) || work.epoch < 1 || !Number.isSafeInteger(work.generation) || work.generation < 1 || busy(workId))
             throw Error('Select an idle independent original ordinary work with unresolved startup cleanup');
@@ -189,7 +194,8 @@ export async function inspectStartupCleanupRecovery(store: Store, home: string, 
         if (origin.kind !== 'owner-conversation-input' || origin.uid !== process.getuid?.() || source.conversation !== conversationId || !source.raw?.trim())
             throw Error('Original owner input provenance is unavailable');
         const conversation = store.one('SELECT * FROM conversations WHERE id=?', conversationId);
-        const view = store.one(`SELECT conversation,native_id,work,direction,resource,human_used,archived,${bounded('data')} AS data FROM conversation_state WHERE conversation=?`, conversationId);
+        const view = store.one(`SELECT conversation,native_id,work,direction,resource,human_used,archived,${bounded('data')} AS data FROM conversation_state WHERE conversation=?`,
+            conversationId);
         const viewData = object(view?.data);
         if (!conversation || conversation.history || conversation.project !== work.project || view.work !== workId ||
             view.archived || view.native_id || !['IDLE', 'UNKNOWN'].includes(view.resource) || viewData.lifecycle?.deleted ||
@@ -217,10 +223,12 @@ export async function inspectStartupCleanupRecovery(store: Store, home: string, 
         const runs = runCensus(store, workId, (prior, priorData) => prior.id === run.id ||
             prior.phase === 'SETTLED' && ['consumed', 'released'].includes(prior.reservation) &&
             priorData.kind === 'ordinary-conversation' && priorData.conversation === conversationId &&
-            priorData.outcome === 'unavailable' && clean.has(priorData.cleanup) && noNativeExecution(priorData), maxRunRecordBytes);
+            priorData.outcome === 'unavailable' && clean.has(priorData.cleanup) && noNativeExecution(priorData),
+            maxRunRecordBytes);
         if (!runs.valid)
             throw Error('An earlier original run has execution or cleanup obligations or is unavailable');
-        const input = store.one(`SELECT id,conversation,generation,work,source,state,mode,${bounded('data')} AS data FROM conversation_inputs WHERE id=?`, runData.initialInputId);
+        const input = store.one(`SELECT id,conversation,generation,work,source,state,mode,${bounded('data')} AS data FROM conversation_inputs WHERE id=?`,
+            runData.initialInputId);
         const inputData = object(input?.data);
         const inputSource = store.one(`SELECT id,conversation,${bounded('origin')} AS origin FROM sources WHERE id=?`, input.source);
         const inputOrigin = object(inputSource?.origin);
@@ -271,7 +279,10 @@ export async function inspectStartupCleanupRecovery(store: Store, home: string, 
             !Number.isSafeInteger(budget.lim) || !Number.isSafeInteger(budget.consumed) || budget.consumed < 0 ||
             budget.consumed > budget.lim || budget.reserved !== 0))
             throw Error('Original spent allowance or shared reservations are unsettled');
-        captured = { work, source, conversation, view, input, inputSource, run, runDigest: runs.digest, observations, observation, journal, leases, budgets, evidence };
+        captured = {
+            work, source, conversation, view, input, inputSource, run, runDigest: runs.digest, observations, observation, journal, leases,
+            budgets, evidence
+        };
     }
     catch (error) {
         holds.push(error instanceof Error ? error.message : 'Original startup cleanup evidence unavailable');

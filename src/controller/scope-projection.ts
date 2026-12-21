@@ -102,19 +102,20 @@ function candidateAncestry(work: string, base: Version, candidate: Version, vers
 function matchingProjectionReceipts(store: StoreRead, projected: Version, previous: Version, base: Version, integration: ReceiptRow | undefined) {
     const native = projected.data.native;
     const receipts: ReceiptRow[] = integration && Number.isSafeInteger(integration.sequence) && integration.sequence > 0
-        ? store.all("SELECT rowid AS sequence,* FROM effect_receipts WHERE operation=? AND kind='projection' AND rowid<? ORDER BY rowid", projected.data.producer!, integration.sequence)
+        ? store.all("SELECT rowid AS sequence,* FROM effect_receipts WHERE operation=? AND kind='projection' AND rowid<? ORDER BY rowid",
+            projected.data.producer!, integration.sequence)
         : [];
     // Parse every prior receipt before selecting the oldest match. Later malformed
     // prior records must still refuse; receipts after integration cannot rewrite it.
     return receipts.filter(row => {
         const result: ProjectionResult = JSON.parse(row.data);
         const receipt = result.kind === 'projected' ? result.receipt : undefined;
-        return Number.isSafeInteger(row.sequence) && row.sequence > 0 && row.sequence < integration!.sequence
-            && result.kind === 'projected' && receipt?.operationId === projected.data.producer
-            && receipt!.sourceVersions?.base === base.id && receipt!.sourceVersions?.candidate === previous.id
-            && receipt!.sourceDigests?.base === base.hash && receipt!.sourceDigests?.candidate === previous.hash
-            && receipt!.basisCommit === native?.basisCommit && receipt!.projectedCommit === native?.headCommit
-            && receipt!.projectedTree === native?.tree;
+        return Number.isSafeInteger(row.sequence) && row.sequence > 0 && row.sequence < integration!.sequence &&
+            result.kind === 'projected' && receipt?.operationId === projected.data.producer &&
+            receipt!.sourceVersions?.base === base.id && receipt!.sourceVersions?.candidate === previous.id &&
+            receipt!.sourceDigests?.base === base.hash && receipt!.sourceDigests?.candidate === previous.hash &&
+            receipt!.basisCommit === native?.basisCommit && receipt!.projectedCommit === native?.headCommit &&
+            receipt!.projectedTree === native?.tree;
     });
 }
 function manifestFiles(manifest: Manifest) {
@@ -137,7 +138,8 @@ function synchronizedSourceEntries(store: StoreRead, projected: Version, previou
     if (!receipt?.data || receipt.operation !== operation.id || receipt.kind !== 'source-publication-advancement' || receipt.sequence <= integration.sequence)
         throw Error('Exact synchronized source receipt unavailable');
     const advanced = JSON.parse(receipt.data), op = JSON.parse(operation.data);
-    const run = store.one(`SELECT work,phase,reservation,CASE WHEN length(CAST(data AS BLOB))<=65536 THEN data END AS data FROM runs WHERE id=?`, advanced.runId);
+    const run = store.one(`SELECT work,phase,reservation,CASE WHEN length(CAST(data AS BLOB))<=65536 THEN data END AS data FROM runs WHERE id=?`,
+        advanced.runId);
     const runData = typeof run?.data === 'string' && JSON.parse(run.data);
     const pull = registeredSourcePull(store, operation.target, operation.work, { id: advanced.mergeTargetId, observationId: advanced.mergeObservationId });
     const previousPublication = readSourcePublication(store, operation.work, operation.target, advanced.previousOperationId);
@@ -155,13 +157,21 @@ function synchronizedSourceEntries(store: StoreRead, projected: Version, previou
         runData.sourcePublicationAdvancement?.id !== receipt.id || runData.sourcePublicationAdvancement.hash !== hash(advanced))
         throw Error('Synchronized source correspondence with original publication, PR base or settled proof unavailable');
 
-    const peer: PeerReceiver = { previousOperationId: advanced.previousOperationId, before: previousPublication.integration.files, after: advanced.files, author: previous.data.manifest };
-    return { peer, proof: { id: receipt.id, hash: hash(receipt.data),
-        runId: advanced.runId, prior: advanced.previousCommit, base: synced.base, head: advanced.currentCommit } };
+    const peer: PeerReceiver = {
+        previousOperationId: advanced.previousOperationId, before: previousPublication.integration.files,
+        after: advanced.files, author: previous.data.manifest
+    };
+    return {
+        peer, proof: {
+            id: receipt.id, hash: hash(receipt.data),
+            runId: advanced.runId, prior: advanced.previousCommit, base: synced.base, head: advanced.currentCommit
+        }
+    };
 }
 
 /** Read immutable ancestry and receipts. Current operation phase cannot rewrite a historical projection. */
-export function nativeAdministrativeScopeView(store: StoreRead, work: string, base: Version, candidate: Version, version: VersionReader, ordinarySatisfied = false): ScopeBaseView | undefined {
+export function nativeAdministrativeScopeView(store: StoreRead, work: string, base: Version, candidate: Version, version: VersionReader,
+    ordinarySatisfied = false): ScopeBaseView | undefined {
     if (base.work !== work || base.kind !== 'base' || candidate.work !== work || candidate.kind !== 'candidate')
         throw Error('Scope projection selected versions belong to another work or kind');
     const administration = hasAdministration(base.data.manifest);
@@ -170,8 +180,8 @@ export function nativeAdministrativeScopeView(store: StoreRead, work: string, ba
     if (!projections.length) return undefined;
     const synchronized = projections.some(value => !!value.data.native?.sourceAdvancement);
     if (!administration && !synchronized) {
-        if (projections.every(value => value.data.derived === 'base-integration'
-            || ordinarySatisfied && value.data.derived === 'publication-projection')) return undefined;
+        if (projections.every(value => value.data.derived === 'base-integration' ||
+            ordinarySatisfied && value.data.derived === 'publication-projection')) return undefined;
         throw Error('Unqualified native context projection requires original evidence inspection; no author repair inferred');
     }
 
@@ -184,27 +194,27 @@ export function nativeAdministrativeScopeView(store: StoreRead, work: string, ba
         const operation = store.one('SELECT * FROM effect_operations WHERE id=? AND work=?', projected.data.producer!, work);
         const integration: ReceiptRow | undefined = native && store.one('SELECT rowid AS sequence,* FROM effect_receipts WHERE id=?', native.receiptId);
         const result: IntegrationResult | undefined = integration && JSON.parse(integration.data);
-        if (projected.data.derived !== 'publication-projection' || previous.kind !== 'candidate' || previous.work !== work
-            || !operation || operation.work !== work || !native || operation.target !== native.targetId || native.baseVersion !== base.id
-            || !integration || integration.operation !== operation.id || integration.kind !== 'integration'
-            || result?.kind !== 'candidate' || result.tree !== native.tree || result.commit !== native.integrationCommit
-            || result.head !== native.headCommit)
+        if (projected.data.derived !== 'publication-projection' || previous.kind !== 'candidate' || previous.work !== work ||
+            !operation || operation.work !== work || !native || operation.target !== native.targetId || native.baseVersion !== base.id ||
+            !integration || integration.operation !== operation.id || integration.kind !== 'integration' ||
+            result?.kind !== 'candidate' || result.tree !== native.tree || result.commit !== native.integrationCommit ||
+            result.head !== native.headCommit)
             throw Error('Native scope projection receipt correspondence unavailable');
         const source = native.sourceAdvancement ? synchronizedSourceEntries(store, projected, previous, operation, integration, result) : undefined;
         const projection = source ? undefined : matchingProjectionReceipts(store, projected, previous, base, integration)[0];
         if (!source && !projection)
             throw Error('Native scope projection receipt correspondence unavailable');
-        if (hash(manifestFiles(projected.data.manifest)) !== hash(integrationFiles(result))
-            || (projected.data.manifest.dependencyLinks?.length ?? 0)
-            || !source && entryIdentity(previous.data.manifest, false) !== entryIdentity(projected.data.manifest, false)
-            || projected.data.manifest.files.some(file => administrative(file.path))
-            || projected.data.manifest.directories.some(directory => administrative(directory.path)))
+        if (hash(manifestFiles(projected.data.manifest)) !== hash(integrationFiles(result)) ||
+            (projected.data.manifest.dependencyLinks?.length ?? 0) ||
+            !source && entryIdentity(previous.data.manifest, false) !== entryIdentity(projected.data.manifest, false) ||
+            projected.data.manifest.files.some(file => administrative(file.path)) ||
+            projected.data.manifest.directories.some(directory => administrative(directory.path)))
             throw Error('Native scope projection is not an exact administrative elision');
-        if (administration && !roots.length && (!base.data.manifest.directories.some(directory => directory.path === '.git')
-            || entryIdentity(base.data.manifest, true) !== entryIdentity(previous.data.manifest, true)))
+        if (administration && !roots.length && (!base.data.manifest.directories.some(directory => directory.path === '.git') ||
+            entryIdentity(base.data.manifest, true) !== entryIdentity(previous.data.manifest, true)))
             throw Error('Native scope projection cannot hide an authored administrative change');
-        if (roots.length && (previous.data.manifest.files.some(file => administrative(file.path))
-            || previous.data.manifest.directories.some(directory => administrative(directory.path))))
+        if (roots.length && (previous.data.manifest.files.some(file => administrative(file.path)) ||
+            previous.data.manifest.directories.some(directory => administrative(directory.path))))
             throw Error('Native scope projection cannot hide recreated administration');
 
         if (source) peerReceivers.push(source.peer);
@@ -228,7 +238,7 @@ export function nativeAdministrativeScopeView(store: StoreRead, work: string, ba
 }
 
 type ScopeEntry = { kind: 'file'; entry: Manifest['files'][number] } | { kind: 'directory'; entry: Manifest['directories'][number] } |
-    { kind: 'link'; entry: NonNullable<Manifest['dependencyLinks']>[number] };
+{ kind: 'link'; entry: NonNullable<Manifest['dependencyLinks']>[number] };
 function manifestEntries(manifest: Pick<Manifest, 'files' | 'directories' | 'dependencyLinks'>) {
     return new Map<string, ScopeEntry>([
         ...manifest.files.map(entry => [entry.path, { kind: 'file', entry }] as const),

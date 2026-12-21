@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { Store } from '../../dist/controller/store.js';
 import { observeCapturedInputPresentation, observeHostInputPresentation, readCapturedInputPresentation, readNativeInputPresentation } from '../../dist/controller/captured-input-presentation.js';
-import { explicitWaitResultPrefix } from '../../dist/controller/consumed-wait.js';
+import { explicitWaitResultPrefix } from '../../dist/controller/wait-input.js';
 
 test('captured-input display follows the actual appended SDK message only', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'gitjig-captured-presentation-'));

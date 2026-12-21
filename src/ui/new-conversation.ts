@@ -32,7 +32,9 @@ interface NewConversationHost extends UiChoiceHost {
 export async function newConversationAction(host: NewConversationHost, scope: NewConversationScope, target: string): Promise<'completed' | 'cancelled'> {
     if (!host.ready())
         return 'cancelled';
-    const source = host.controller.inspectConversation(target), model = host.controller.getConversationModelChoice(target), language = host.controller.getConversationLanguage(target);
+    const source = host.controller.inspectConversation(target),
+        model = host.controller.getConversationModelChoice(target),
+        language = host.controller.getConversationLanguage(target);
     const t = translator(resolveUiLanguage(language.replyLanguage, host.hostLanguage ?? hostUiLanguage()).locale);
     const argument = typeof scope === 'string' ? scope : '';
     if (argument && !['project', 'root'].includes(argument))
@@ -41,7 +43,9 @@ export async function newConversationAction(host: NewConversationHost, scope: Ne
         const now = host.controller.inspectConversation(target);
         // Independent entry copies no source turns; ordinary response progress
         // does not change the selected scope or the new context's defaults.
-        if (!host.isCurrent(target) || now.projectId !== source.projectId || now.archived || now.deleted || host.controller.getConversationLanguage(target).revision !== language.revision || host.controller.getConversationModelChoice(target).revision !== model.revision)
+        if (!host.isCurrent(target) || now.projectId !== source.projectId || now.archived || now.deleted ||
+            host.controller.getConversationLanguage(target).revision !== language.revision ||
+            host.controller.getConversationModelChoice(target).revision !== model.revision)
             throw Error(t('newConversation.sourceChanged'));
         if (typeof scope !== 'string') {
             scope.validateSource();

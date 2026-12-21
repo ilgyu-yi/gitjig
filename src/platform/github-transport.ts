@@ -1,9 +1,9 @@
 import http from 'node:http';
 import https from 'node:https';
-import { createHash } from 'node:crypto';
 import { isUtf8 } from 'node:buffer';
 import { parseUniqueJson } from '../workflow/json.js';
 import { operationalDefaults } from '../app/operational-limits.js';
+import { sha256 } from '../shared/digest.js';
 
 export function hostedOperationSignal(caller?: AbortSignal): AbortSignal {
     const deadline = AbortSignal.timeout(operationalDefaults.hostedOperationMs);
@@ -149,8 +149,10 @@ function nativeFixedJsonTransport(token: string, limits: ReadLimits, allowed: re
                                 visibility[key] = value;
                         }
                         finish(undefined, {
-                            status: response.statusCode ?? 0, data, bodyHash: createHash('sha256').update(bytes).digest('hex'),
-                            bodyBytes: bytes.length, requestId: typeof response.headers['x-github-request-id'] === 'string' ? response.headers['x-github-request-id'] : null,
+                            status: response.statusCode ?? 0, data, bodyHash: sha256(bytes),
+                            bodyBytes: bytes.length, requestId: typeof response.headers['x-github-request-id'] === 'string'
+                                ? response.headers['x-github-request-id']
+                                : null,
                             link: typeof response.headers.link === 'string' ? response.headers.link : null, visibility,
                         });
                     });

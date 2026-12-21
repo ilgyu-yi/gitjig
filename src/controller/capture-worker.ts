@@ -1,9 +1,14 @@
-import { captureNormalization, dependencyLinkNormalization, entryOrder, inDependencyTree, UnsupportedProjectLink, validateDependencyLinks, type DependencyLink } from './capture-links.js';
+import {
+    captureNormalization, dependencyLinkNormalization, entryOrder, inDependencyTree, UnsupportedProjectLink, validateDependencyLinks,
+    type DependencyLink
+} from './capture-links.js';
 import { parentPort, workerData } from 'node:worker_threads';
 import fs from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { jsonSha256 } from '../shared/digest.js';
+import { sameJson } from '../shared/values.js';
 const { source, target, maxEntries, maxBytes } = workerData as {
     source: string;
     target: string;
@@ -87,7 +92,8 @@ async function scan(copy: boolean) {
                         await output.writeFile(chunk);
                 }
                 const after = await file.stat(), now = await fs.lstat(name);
-                if (after.size !== size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs || now.ino !== before.ino || now.dev !== before.dev)
+                if (after.size !== size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs || now.ino !== before.ino ||
+                    now.dev !== before.dev)
                     throw new Error(`source changed during capture: ${rel}`);
                 if (output && ((await output.stat()).mode & 0o777) !== effectiveMode)
                     throw new Error(`capture output mode changed: ${rel}`);
@@ -105,21 +111,26 @@ async function scan(copy: boolean) {
     directories.sort(entryOrder);
     dependencyLinks.sort(entryOrder);
     validateDependencyLinks(dependencyLinks, files, directories);
-    return { entries, bytes, files, directories, ...(dependencyLinks.length ? { dependencyLinks } : {}), normalization: dependencyLinks.length ? dependencyLinkNormalization : captureNormalization };
+    return {
+        entries, bytes, files, directories, ...(dependencyLinks.length ? { dependencyLinks } : {}),
+        normalization: dependencyLinks.length ? dependencyLinkNormalization : captureNormalization
+    };
 }
 parentPort!.once('message', async (message) => {
     if (message !== 'GO')
         return;
     try {
         const first = await scan(true), second = await scan(false);
-        if (JSON.stringify(first) !== JSON.stringify(second))
+        if (!sameJson(first, second))
             throw new Error('source census/content changed');
-        const digest = createHash('sha256').update(JSON.stringify(first)).digest('hex');
+        const digest = jsonSha256(first);
         parentPort!.postMessage({ ok: true, manifest: { ...first, digest, passes: 2 } });
     }
     catch (error) {
-        parentPort!.postMessage({ ok: false, error: String(error),
-            ...error instanceof UnsupportedProjectLink ? { unsupportedLink: error.entry } : {} });
+        parentPort!.postMessage({
+            ok: false, error: String(error),
+            ...error instanceof UnsupportedProjectLink ? { unsupportedLink: error.entry } : {}
+        });
     }
     finally {
         parentPort!.close();

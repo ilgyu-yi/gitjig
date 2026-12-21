@@ -26,7 +26,7 @@ export interface CompleteCollection {
 }
 /** Internal constructor allows an owned native HTTP fixture, never a project callback. */
 export class GitHubReadClient {
-    constructor(private origin: string, private read: ReadTransport, private limits: ReadLimits, private classic?: ClassicTransport) { }
+    constructor(private origin: string, private read: ReadTransport, private limits: ReadLimits, private classic?: ClassicTransport) {}
     classicTargetProtection(owner: string, repo: string, name: string, repositoryNodeId: string, signal?: AbortSignal) {
         segment(owner);
         segment(repo);
@@ -77,14 +77,15 @@ export class GitHubReadClient {
         const initial = new URL(path, this.origin);
         let current = initial, total: number | null = null, bytes = 0;
         const pages: ReadResponse[] = [], items: unknown[] = [], seen = new Set<number>();
-        for (;;) {
+        for (; ;) {
             if (pages.length >= this.limits.pages)
                 throw Error('GitHub check inventory exceeds supported page bound');
             const response = await this.read(current, signal), body = response.data as {
                 total_count?: unknown;
                 check_runs?: unknown;
             };
-            if (response.status !== 200 || !body || typeof body !== 'object' || Array.isArray(body) || !Number.isSafeInteger(body.total_count) || Number(body.total_count) < 0 || !Array.isArray(body.check_runs))
+            if (response.status !== 200 || !body || typeof body !== 'object' || Array.isArray(body) || !Number.isSafeInteger(body.total_count) ||
+                Number(body.total_count) < 0 || !Array.isArray(body.check_runs))
                 throw Error('Complete native check inventory unavailable');
             if (total !== null && total !== body.total_count)
                 throw Error('Native check inventory changed during pagination');
@@ -119,7 +120,7 @@ export class GitHubReadClient {
         const pages: ReadResponse[] = [];
         const items: unknown[] = [];
         let bytes = 0;
-        for (;;) {
+        for (; ;) {
             if (pages.length >= this.limits.pages)
                 throw Error('GitHub collection exceeds supported page limit; complete observation unavailable');
             const response = await this.read(current, signal);

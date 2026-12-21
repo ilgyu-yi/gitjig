@@ -8,6 +8,7 @@ import type { PublicationView } from '../controller/publication-types.js';
 import { chooseUiItem, type UiChoiceHost } from './choices.js';
 import { uiText, type MessageId, type UiLocale } from './i18n.js';
 import { escapeDisplayControls, escapeJsonControls, quoteText } from './inspection-text.js';
+import { sameJson } from '../shared/values.js';
 interface Host extends RecoveryNavigation, UiChoiceHost, ReviewPageHost {
     locale?: UiLocale;
     guard(): void;
@@ -50,16 +51,18 @@ export async function browsePublications(host: Host, controller: Controller, ope
             controller.listPublications({ limit: 25, ...before ? { before } : {} });
         const rows = page.operations.map(row => ({
             value: 'operation:' + row.operationId,
-            label: row.state === 'RETAINED' ? `${row.target.owner}/${row.target.repository} · ${row.action}:${row.purpose} · recorded ${row.recordedPhase} · ${row.operationId}` : `Unavailable retained operation · ${row.operationId}`,
+            label: row.state === 'RETAINED'
+                ? `${row.target.owner}/${row.target.repository} · ${row.action}:${row.purpose} · recorded ${row.recordedPhase} · ${row.operationId}`
+                : `Unavailable retained operation · ${row.operationId}`,
         }));
         const picked = operationId ? rows[0]?.value : await chooseUiItem(host,
             'Retained publications · recorded facts, no recovery or send' + (rows.length ? '' : ' · none on this page'), [
-                ...rows,
-                ...(page.nextCursor ? [{ value: 'older', label: 'Older publications' }] : []),
-                ...(newer.length ? [{ value: 'newer', label: 'Newer publications' }] : []),
-                { value: 'refresh', label: 'Refresh retained list' },
-                { value: 'back', label: 'Back' },
-            ], focusedOperation);
+            ...rows,
+            ...(page.nextCursor ? [{ value: 'older', label: 'Older publications' }] : []),
+            ...(newer.length ? [{ value: 'newer', label: 'Newer publications' }] : []),
+            { value: 'refresh', label: 'Refresh retained list' },
+            { value: 'back', label: 'Back' },
+        ], focusedOperation);
         host.guard();
         if (!picked || picked === 'back')
             return completed;
@@ -82,7 +85,7 @@ export async function browsePublications(host: Host, controller: Controller, ope
         focusedOperation = picked;
         const inspect = () => controller.inspectRetainedPublication(selected.operationId);
         const { entry, view: opened } = inspect();
-        if (JSON.stringify(entry) !== JSON.stringify(selected))
+        if (!sameJson(entry, selected))
             throw Error('Original publication changed; reopen its retained list');
         if (!opened || entry.state !== 'RETAINED') {
             await host.show('Unavailable original publication · no repair performed', JSON.stringify(entry, null, 2));
@@ -108,7 +111,11 @@ export async function browsePublications(host: Host, controller: Controller, ope
                 uiText(locale, 'publication.record.title', { id: escapeDisplayControls(selected.operationId) }),
                 `${escapeDisplayControls(repository.owner + '/' + repository.repository)} · ${view.action}:${view.purpose}`,
                 uiText(locale, 'publication.field.phase', { phase: view.phase }),
-                uiText(locale, 'publication.field.transport', { outcome: uiText(locale, view.transportOutcome === null ? 'integration.transport.none' : transport[view.transportOutcome]) }),
+                uiText(locale, 'publication.field.transport', {
+                    outcome: uiText(locale, view.transportOutcome === null
+                        ? 'integration.transport.none'
+                        : transport[view.transportOutcome])
+                }),
                 uiText(locale, 'publication.field.observation', { outcome: observed }),
             ];
         };
@@ -166,7 +173,8 @@ export async function browsePublications(host: Host, controller: Controller, ope
                     : !availableWorkAllowance(context.execution) ? uiText(locale, 'publication.reviewExhausted') : undefined;
                 const summary = [
                     ...(hold ? [hold] : []),
-                    uiText(locale, 'publication.reviewDestination', { repository: quoteText(`${repository.host}/${repository.owner}/${repository.repository}`) }),
+                    uiText(locale, 'publication.reviewDestination',
+                        { repository: quoteText(`${repository.host}/${repository.owner}/${repository.repository}`) }),
                     uiText(locale, 'publication.originalOperation', { id: quoteText(selected.operationId) }),
                     uiText(locale, 'publication.reviewWork', { id: quoteText(view.workId) }),
                     effect,
@@ -175,9 +183,9 @@ export async function browsePublications(host: Host, controller: Controller, ope
                 const accepted = await showReviewText(host, uiText(locale, `publication.reviewTitle.${kind}`),
                     summary.join('\n') + '\n\n' + escapeJsonControls(JSON.stringify(details, null, 2)), current,
                     uiText(locale, 'review.only'), locale, {
-                        next: uiText(locale, 'review.next'),
-                        finish: uiText(locale, hold ? 'review.recovery' : 'review.confirm'),
-                    });
+                    next: uiText(locale, 'review.next'),
+                    finish: uiText(locale, hold ? 'review.recovery' : 'review.confirm'),
+                });
                 if (!accepted)
                     return;
                 if (hold)
@@ -197,7 +205,9 @@ export async function browsePublications(host: Host, controller: Controller, ope
                 { value: 'inspect', label: uiText(locale, 'publication.choice.inspect') },
                 ...canReadResult(view) ? [{ value: 'read', label: uiText(locale, 'publication.choice.read') }] : [],
                 ...host.dispatch && view.phase === 'RESERVED' && unsent ? [{ value: 'send', label: uiText(locale, 'publication.choice.send') }] : [],
-                ...host.resumePreparation && view.phase === 'REFUSED' && view.purpose === 'contribution-summary' && unsent ? [{ value: 'resume', label: uiText(locale, 'publication.choice.resume') }] : [],
+                ...host.resumePreparation && view.phase === 'REFUSED' && view.purpose === 'contribution-summary' && unsent
+                    ? [{ value: 'resume', label: uiText(locale, 'publication.choice.resume') }]
+                    : [],
             ]);
             fresh();
             if (!action || action === 'back') {
@@ -212,11 +222,12 @@ export async function browsePublications(host: Host, controller: Controller, ope
             if (action === 'resume' && host.resumePreparation) {
                 const context = controller.inspectPublicationPreparation(selected.operationId), current = () => {
                     fresh();
-                    if (JSON.stringify(controller.inspectPublicationPreparation(selected.operationId)) !== JSON.stringify(context))
+                    if (!sameJson(controller.inspectPublicationPreparation(selected.operationId), context))
                         throw Error('Original summary preparation revision, scope or allowance changed; reopen its recovery review');
                 };
                 const scope = 'Resume the same unsent owner operation/work/target/grant. The current complete host summary may be a newer revision on the same native parent. One admitted preflight consumes remaining original execution allowance. No allowance reset, work revival or POST. Sending requires separate review.';
-                const decision = await confirmAction('prepare', uiText(locale, 'publication.reviewEffect.prepare'), context.context, { scope, ...context }, current, {
+                const decision = await confirmAction('prepare', uiText(locale, 'publication.reviewEffect.prepare'), context.context,
+                    { scope, ...context }, current, {
                     title: 'Explicit original preparation recovery',
                     back: 'Back without preparing',
                     proceed: 'Prepare current summary on this original',
@@ -227,14 +238,18 @@ export async function browsePublications(host: Host, controller: Controller, ope
                     continue;
                 }
                 current();
-                const result = await host.resumePreparation({ operationId: selected.operationId, resourceId: context.current.resourceId, revisionId: context.current.revisionId, targetId: context.targetId }, current);
+                const result = await host.resumePreparation({
+                    operationId: selected.operationId, resourceId: context.current.resourceId,
+                    revisionId: context.current.revisionId, targetId: context.targetId
+                },
+                    current);
                 await showOutcome('Original summary preparation recovery retained · inspect phase · not sent', result, true);
                 continue;
             }
             if (action === 'send' && host.dispatch) {
                 const context = controller.inspectPublicationDispatch(selected.operationId), current = () => {
                     fresh();
-                    if (JSON.stringify(controller.inspectPublicationDispatch(selected.operationId)) !== JSON.stringify(context))
+                    if (!sameJson(controller.inspectPublicationDispatch(selected.operationId), context))
                         throw Error('Original publication payload, authorization or allowance changed; reopen its send review');
                 };
                 // The sealed carrier already contains the exact approved body.
@@ -242,7 +257,9 @@ export async function browsePublications(host: Host, controller: Controller, ope
                 const scope = 'Creates the specified remote resource/comment and may notify people. This is publication only, not reviewed software completion or landing. One admitted dispatch consumes the original execution allowance, including no-handoff refusal or uncertain outcome. Never automatically resend an uncertain attempt.';
                 const verb = uiText(locale, `publication.reviewAction.${view.action}`);
                 const destination = action.kind === 'create-comment' ? `${verb} #${action.parent.number}` : verb;
-                const visibility = uiText(locale, context.visibility === 'public' ? 'publication.reviewVisibility.public' : 'publication.reviewVisibility.private');
+                const visibility = uiText(locale, context.visibility === 'public'
+                    ? 'publication.reviewVisibility.public'
+                    : 'publication.reviewVisibility.private');
                 const effect = uiText(locale, 'publication.reviewEffect.send', { action: destination, visibility });
                 const decision = await confirmAction('send', effect, context.context, { scope, ...metadata, action: operands, payloadUtf8 }, current, {
                     title: 'Confirm exact original publication write',
@@ -262,11 +279,12 @@ export async function browsePublications(host: Host, controller: Controller, ope
             if (action === 'read' && host.reconcile) {
                 const context = controller.inspectPublicationReconciliation(selected.operationId), current = () => {
                     fresh();
-                    if (JSON.stringify(controller.inspectPublicationReconciliation(selected.operationId)) !== JSON.stringify(context))
+                    if (!sameJson(controller.inspectPublicationReconciliation(selected.operationId), context))
                         throw Error('Original publication allowance or producer state changed; reopen its reconciliation action');
                 };
                 const scope = 'Native reads only. One accepted attempt consumes the original execution allowance even if cancelled or unavailable. No resend, replacement operation, new grant, work revival or allowance reset. Confirmed resource correspondence does not change original transport uncertainty.';
-                const decision = await confirmAction('read', uiText(locale, 'publication.reviewEffect.read'), context, { scope, entry: original.entry, context }, current, {
+                const decision = await confirmAction('read', uiText(locale, 'publication.reviewEffect.read'), context,
+                    { scope, entry: original.entry, context }, current, {
                     title: 'Explicit original-publication action',
                     back: 'Back without reconciliation',
                     proceed: 'Reconcile original with read requests',
@@ -286,8 +304,14 @@ export async function browsePublications(host: Host, controller: Controller, ope
             }
             if (action !== 'inspect')
                 throw Error('Unknown retained publication action');
-            const text = JSON.stringify({ scope: 'Recorded original publication only. Matching resource and confirmed phase do not establish current authority, causal transport success or software completion. Reconciliation requires its separate explicit read action; dispatch requires its separate exact-carrier review action.', entry: original.entry, publication: original.view }, null, 2);
-            await host.show('Original publication · phase, transport and observation remain separate', text.length > 32768 ? text.slice(0, 32768) + '\n[Shortened; use publication inspect --operation ' + selected.operationId + ' for full bounded detail]' : text);
+            const text = JSON.stringify({
+                scope: 'Recorded original publication only. Matching resource and confirmed phase do not establish current authority, causal transport success or software completion. Reconciliation requires its separate explicit read action; dispatch requires its separate exact-carrier review action.',
+                entry: original.entry, publication: original.view
+            },
+                null, 2);
+            await host.show('Original publication · phase, transport and observation remain separate', text.length > 32768
+                ? text.slice(0, 32768) + '\n[Shortened; use publication inspect --operation ' + selected.operationId + ' for full bounded detail]'
+                : text);
             fresh();
         }
         if (operationId) return completed;

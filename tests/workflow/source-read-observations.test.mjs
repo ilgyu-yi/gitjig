@@ -8,9 +8,10 @@ import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
 import {createAssistantMessageEventStream} from '@earendil-works/pi-ai/compat';
 import {initializePiHost} from '../../dist/pi/index.js';
 import {prepareSourceDelivery} from '../../dist/workflow/source-delivery.js';
-import {runRole,hashText} from '../../dist/workflow/index.js';
+import {runRole} from '../../dist/workflow/index.js';
 import {readNativeHistorySnapshot,readSelectedRoleOutput,readExpandedNativeCheckpointEntries} from '../../dist/controller/history.js';
 import {SourceReadObservations,assertSourceReadObservations,assertSourceReadSelectedFinal,readSourceReadObservationResult} from '../../dist/workflow/source-read-observations.js';
+import {sha256} from '../../dist/shared/digest.js';
 const usage={input:0,output:0,cacheRead:0,cacheWrite:0,totalTokens:0,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}};
 const profile='gitjig.source-read-observation-profile/v1',census='gitjig.source-read-observation-census/v1';
 
@@ -18,7 +19,7 @@ test('actual native authenticated source Reads beyond observation bound retain o
  const root=await temporaryDirectory('source-read-observations');let passed=false;t.after(()=>passed?fs.rm(root,{recursive:true,force:true}):console.error('Retained failed source Read fixture: '+root));
  const artifactRoot=path.join(root,'artifacts'),stateRoot=path.join(root,'state'),workspaceRoot=path.join(root,'work');for(const directory of [artifactRoot,stateRoot,workspaceRoot])await fs.mkdir(directory,{mode:0o700});
  const previousTmp=process.env.TMPDIR;process.env.TMPDIR=artifactRoot;t.after(()=>{if(previousTmp===undefined)delete process.env.TMPDIR;else process.env.TMPDIR=previousTmp;});const host=await initializePiHost({artifactRoot,stateRoot});
- const sources=Array.from({length:12},(_,index)=>{const content=Array.from({length:20},(_,line)=>`${index}:${line}:`+'x'.repeat(40000)).join('\n');return{id:`candidate:source-${index}.txt`,version:'C1',side:'candidate',path:`source-${index}.txt`,content,sha256:hashText(content),exposeInPrompt:false};});
+ const sources=Array.from({length:12},(_,index)=>{const content=Array.from({length:20},(_,line)=>`${index}:${line}:`+'x'.repeat(40000)).join('\n');return{id:`candidate:source-${index}.txt`,version:'C1',side:'candidate',path:`source-${index}.txt`,content,sha256:sha256(content),exposeInPrompt:false};});
  const context={candidateVersion:'C1',stage:'fresh-review'};const delivery=prepareSourceDelivery(sources,{workId:'source-reference-work',epoch:1,role:'reviewer',stage:context.stage,artifactRoot,context});for(const item of delivery.evidence)await fs.writeFile(item.manifest.path,item.contents,{mode:0o600});
  const requiredScope=sources.map(source=>({sourceId:source.id,startLine:1,endLine:20})),raw=JSON.stringify({version:1,summary:'Assessed every actual source line.',findings:[],assessedScope:requiredScope});
  const files=new Map(sources.map(source=>[path.join(workspaceRoot,source.path),source.content]));
@@ -49,7 +50,7 @@ test('actual native authenticated source Reads beyond observation bound retain o
  const invented=structuredClone(owned);invented.find(entry=>entry.message?.role==='toolResult').message.content[0].text+='invented';Object.freeze(invented);
  assert.throws(()=>readSelectedRoleOutput(invented,expected),/SOURCE_READ_OBSERVATION/,'Caller freezing a mutated array cannot register it as an authenticated issued view');
  const changedWire=structuredClone(owned);changedWire.find(entry=>entry.message?.role==='toolResult').message.content[0].text+='new authenticated wire';const changedText=changedWire.map(entry=>JSON.stringify(entry)+'\n').join(''),changedFile=path.join(root,'changed-prefix.jsonl');await fs.writeFile(changedFile,changedText,{mode:0o600});
- const changedCheckpoint={...execution.nativeCheckpoint,bytes:Buffer.byteLength(changedText),sha256:hashText(changedText)},changedOwned=readExpandedNativeCheckpointEntries(changedFile,changedCheckpoint);
+ const changedCheckpoint={...execution.nativeCheckpoint,bytes:Buffer.byteLength(changedText),sha256:sha256(changedText)},changedOwned=readExpandedNativeCheckpointEntries(changedFile,changedCheckpoint);
  assert.throws(()=>readSelectedRoleOutput(changedOwned,expected),/SOURCE_READ_OBSERVATION/,'New actual bytes cannot borrow an earlier positive source-read census fact');
  assert.equal(snapshot.entries.filter(entry=>entry.customType===profile).length,1);assert.equal(snapshot.entries.filter(entry=>entry.customType===census).length,1);
  const ends=execution.events.filter(event=>event.type==='tool_execution_end');assert.equal(ends.length,240);assert.ok(ends.every(event=>event.result.kind==='authenticated-native-source-read/v1'));

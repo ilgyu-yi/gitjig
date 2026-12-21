@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
-import { createHash } from 'node:crypto';
+import { jsonSha256, sha256 } from '../shared/digest.js';
 const criteriaFiles = ['MISSION.md', 'PRINCIPLES.md', 'DESIGN.md', 'CONTRACTS.md'] as const;
 const select = (text: string, prefix: string, ids: string[]) => {
     const sections = text.split(/(?=^## )/m);
@@ -19,13 +19,15 @@ function criteriaFrom(texts: Record<string, string>) {
         const text = texts[name]!;
         if (!text?.trim())
             throw new Error(`Required owned workflow criteria empty: ${name}`);
-        const selected = name === 'DESIGN.md' ? select(text, 'D', ['2', '4', '5', '6', '7', '10']) : name === 'CONTRACTS.md' ? select(text, 'C', ['0', '1', '2', '3', '4', '8', '9', '10']) : text;
+        const selected = name === 'DESIGN.md'
+            ? select(text, 'D', ['2', '4', '5', '6', '7', '10'])
+            : name === 'CONTRACTS.md' ? select(text, 'C', ['0', '1', '2', '3', '4', '8', '9', '10']) : text;
         if (!selected)
             throw new Error(`Required owned workflow criteria missing: ${name}`);
-        assets[name] = { sha256: createHash('sha256').update(text).digest('hex'), selected };
+        assets[name] = { sha256: sha256(text), selected };
     }
     const text = 'Product normative workflow criteria. These govern this product; the adopter is not required to author these files. Owner task requirements/rules remain separate authoritative inputs.\n' + Object.entries(assets).map(([name, a]) => `\n# ${name}\n${a.selected}`).join('\n');
-    return { text, assets, hash: createHash('sha256').update(JSON.stringify(assets)).digest('hex') };
+    return { text, assets, hash: jsonSha256(assets) };
 }
 export async function loadCriteria() {
     const texts: Record<string, string> = {};

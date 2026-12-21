@@ -2,7 +2,7 @@ import { en } from './locales/en.js';
 import { ko } from './locales/ko.js';
 /** Product copy only. Opaque source data and protocol values are not translated. */
 export type UiLocale = 'en' | 'ko';
-export interface UiLanguage {
+interface UiLanguage {
     locale: UiLocale;
     source: 'conversation' | 'system' | 'fallback';
     requested: string;
@@ -25,11 +25,11 @@ type Placeholders<S extends string> = S extends `${string}{${infer Name}}${infer
 type MessageValues<K extends MessageId> = [
     Placeholders<typeof en[K]>
 ] extends [
-    never
-] ? [
-] : [
-    Record<Placeholders<typeof en[K]>, string | number>
-];
+        never
+    ] ? [
+    ] : [
+        Record<Placeholders<typeof en[K]>, string | number>
+    ];
 export function uiText<K extends MessageId>(locale: UiLocale, id: K, ...values: MessageValues<K>): string {
     const args = values[0] as Record<string, string | number> | undefined;
     return (locale === 'ko' ? ko[id] : en[id]).replace(/\{(\w+)\}/gu, (_match, name: string) => {

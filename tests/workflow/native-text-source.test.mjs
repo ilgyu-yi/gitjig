@@ -5,12 +5,13 @@ import {createHash,randomUUID} from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {SessionManager,parseSessionEntries} from '@earendil-works/pi-coding-agent';
-import {NativeRoleCollector,nativeRoleEntries,nativeRoleIntentReceipt,nativeRoleSourceMaterialId,nativeRoleMaterial} from '../../dist/workflow/native-role-output.js';
+import {NativeRoleCollector,nativeRoleIntentReceipt,nativeRoleSourceMaterialId,nativeRoleMaterial} from '../../dist/workflow/native-role-output.js';
 import {nativeCheckpoint,readSelectedRoleOutput} from '../../dist/controller/history.js';
 import {parseRoleOutput} from '../../dist/workflow/protocol.js';
 import {structuredOutputContext} from '../../dist/pi/structured-output.js';
 import {nativeEvidencePolicy} from '../../dist/workflow/native-evidence-budget.js';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
+import {nativeRoleEntries} from '../../dist/workflow/native-role-records.js';
 const sha=s=>createHash('sha256').update(s).digest('hex');
 const value={version:1,summary:'Exact original text',findings:[],assessedScope:[]};
 function captured(raw=JSON.stringify(value),assistantBeforeStop=true,inputBeforeIntent=false,{policy,hookMiB=0,counterMiB=0}={}){

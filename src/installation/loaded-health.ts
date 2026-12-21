@@ -6,14 +6,15 @@ import { privateDirectory, privateFile, acquireOwner } from '../controller/owner
 import { installedHandshake } from './handshake.js';
 import { installationWorkerFailureExit } from './child.js';
 /** Standalone loaded diagnostic uses the same owner lock, a fresh namespace and no live Store. */
-export async function runLoadedHealth(home: string) {
+async function runLoadedHealth(home: string) {
     await privateDirectory(home);
     await privateDirectory(path.join(home, 'state'));
     const release = await acquireOwner(path.join(home, 'state'));
     try {
         await privateFile(path.join(home, 'binding.json'));
         const binding = JSON.parse(await fs.readFile(path.join(home, 'binding.json'), 'utf8'));
-        if (binding.format !== 1 || typeof binding.payloadId !== 'string' || !/^[a-f0-9]{64}$/.test(binding.payloadId) || await fs.realpath(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')) !== path.join(home, 'versions', binding.payloadId))
+        if (binding.format !== 1 || typeof binding.payloadId !== 'string' || !/^[a-f0-9]{64}$/.test(binding.payloadId) ||
+            await fs.realpath(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')) !== path.join(home, 'versions', binding.payloadId))
             throw Error('Loaded health module differs from selected installed version');
         try {
             await fs.lstat(path.join(home, 'activation.json'));

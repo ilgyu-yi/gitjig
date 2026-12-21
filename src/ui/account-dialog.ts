@@ -88,8 +88,13 @@ export class AccountDialog implements Component, Focusable {
             const abort = () => entry.finish(undefined, cancelled());
             const masked = prompt.type !== 'select' && (this.options.forceSecret || prompt.type === 'secret' || prompt.type === 'manual_code');
             const input = prompt.type === 'select' ? undefined : new Input();
-            const entry: Pending = { component: input ?? new Text(''), input, masked,
-                label: masked ? (prompt.type === 'manual_code' ? uiText(this.options.locale ?? 'en', 'account.code') : uiText(this.options.locale ?? 'en', 'account.secret')) : clean(prompt.message),
+            const entry: Pending = {
+                component: input ?? new Text(''), input, masked,
+                label: masked
+                    ? (prompt.type === 'manual_code'
+                        ? uiText(this.options.locale ?? 'en', 'account.code')
+                        : uiText(this.options.locale ?? 'en', 'account.secret'))
+                    : clean(prompt.message),
                 finish: (value, error) => {
                     if (done)
                         return;
@@ -104,13 +109,14 @@ export class AccountDialog implements Component, Focusable {
                     entry.component = new Text('');
                     if (this.pending === entry)
                         this.pending = undefined;
-                    this.status = uiText(this.options.locale ?? 'en',this.signal.aborted ? 'account.stopping' : 'account.completing');
+                    this.status = uiText(this.options.locale ?? 'en', this.signal.aborted ? 'account.stopping' : 'account.completing');
                     this.changed();
                     if (error !== undefined)
                         reject(error);
                     else
                         resolve(value ?? '');
-                } };
+                }
+            };
             if (prompt.type === 'select') {
                 const labels = prompt.options.map((option, index) => `${index + 1}. ${clean(option.label)}`);
                 entry.component = new ExtensionSelectorComponent(clean(prompt.message), labels, label => {
@@ -137,7 +143,7 @@ export class AccountDialog implements Component, Focusable {
     cancel(): void {
         if (this.disposed)
             return;
-        this.status = uiText(this.options.locale ?? 'en','account.stopping');
+        this.status = uiText(this.options.locale ?? 'en', 'account.stopping');
         this.stopping.abort();
         this.changed();
     }

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import ts from 'typescript';
 import {Store} from '../../dist/controller/store.js';
 import {ChangeCore} from '../../dist/controller/change-core.js';
 import {hash} from '../../dist/controller/change-files.js';
@@ -28,15 +29,25 @@ const obligationDischarges = [
     { kind: 'interrupted-producer', prefix: 'interrupted-', discharge: 'Explicit drive recovers the interrupted producer evidence' },
 ];
 
-test('every obligation insert site is listed with its discharge', async () => {
-    const source = await fs.readFile(path.join(repository, 'src/controller/change-core.ts'), 'utf8');
+// Each obligation insert call: its literal id prefix or identifier, and the literal kind it records, if any.
+function obligationInsertSites(source) {
+    const tree = ts.createSourceFile('change-core.ts', source, ts.ScriptTarget.Latest, true);
     const sites = [];
-    for (const [index, line] of source.split('\n').entries()) {
-        const insert = /INTO obligations VALUES\(\?,\?,\?\)',\s*(`([^`$]*)\$\{|([A-Za-z_.]+))/.exec(line);
-        if (!insert) continue;
-        const kind = /kind: (?:[A-Za-z_.]+ \? )?'([a-z-]+)'/.exec(line)?.[1];
-        sites.push({line: index + 1, prefix: insert[2], identifier: insert[3], kind});
-    }
+    const visit = node => {
+        const [sql, id, ...rest] = ts.isCallExpression(node) ? node.arguments : [];
+        if (sql && ts.isStringLiteralLike(sql) && sql.text.includes('INTO obligations VALUES(?,?,?)') && id) {
+            const prefix = ts.isTemplateExpression(id) ? id.head.text : ts.isNoSubstitutionTemplateLiteral(id) || ts.isStringLiteral(id) ? id.text : undefined;
+            const kind = /kind: (?:[A-Za-z_.]+ \? )?'([a-z-]+)'/.exec(rest.map(arg => arg.getText(tree)).join(', ').replace(/\s+/g, ' '))?.[1];
+            sites.push({line: tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1, prefix, identifier: prefix === undefined ? id.getText(tree) : undefined, kind});
+        }
+        ts.forEachChild(node, visit);
+    };
+    visit(tree);
+    return sites;
+}
+
+test('every obligation insert site is listed with its discharge', async () => {
+    const sites = obligationInsertSites(await fs.readFile(path.join(repository, 'src/controller/change-core.ts'), 'utf8'));
     assert.ok(sites.length >= 10, `found ${sites.length} insert sites`);
     for (const site of sites) {
         const match = obligationDischarges.find(entry =>

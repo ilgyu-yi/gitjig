@@ -9,6 +9,7 @@ import { showExactInspection, showExactReview, showReviewText, type ReviewPageHo
 import { availableWorkAllowance, workAllowanceText } from './work-allowance-presentation.js';
 import type { EffectView } from '../controller/effect-types.js';
 import type { Controller } from '../controller/controller.js';
+import { sameJson } from '../shared/values.js';
 type Reauthorization = Awaited<ReturnType<Controller['reauthorizeOwnerIntegration']>>;
 const retained = ({ entry, view }: ReturnType<Controller['inspectRetainedIntegration']>) =>
     entry.state === 'RETAINED' && view ? { entry, view } : undefined;
@@ -68,9 +69,10 @@ export async function browseIntegrations(host: Host, controller: Controller, ini
     };
     const choose = (title: string, values: string[], context: readonly string[] = []) => chooseUiItem(host,
         [title, ...context].map(line => boundedDisplay(line) ?? uiText(locale, 'integration.pickerTitleOmitted')).join('\n'),
-        values.map((value, index) => ({ value,
-            label: boundedDisplay(choiceMessages[value] ? uiText(locale, choiceMessages[value]) : value)
-                ?? uiText(locale, 'integration.pickerRowOmitted', { ordinal: index + 1 }),
+        values.map((value, index) => ({
+            value,
+            label: boundedDisplay(choiceMessages[value] ? uiText(locale, choiceMessages[value]) : value) ??
+                uiText(locale, 'integration.pickerRowOmitted', { ordinal: index + 1 }),
         })));
 
     const inspect = (id: string) => controller.inspectRetainedIntegration(id, true);
@@ -86,7 +88,8 @@ export async function browseIntegrations(host: Host, controller: Controller, ini
         const rowLabel = (row: typeof page.operations[number]) => {
             if (row.state !== 'RETAINED')
                 return uiText(locale, 'integration.unavailable', { id: row.operationId });
-            const request = truncateToWidth(plainTerminalText(row.requestPreview ?? '').replace(/\p{Bidi_Control}/gu, '').replace(/\s+/gu, ' ').trim(), 42, '…');
+            const request = truncateToWidth(plainTerminalText(row.requestPreview ?? '').replace(/\p{Bidi_Control}/gu, '').replace(/\s+/gu, ' ').trim(),
+                42, '…');
             const status = integrationStatus({ phase: row.recordedPhase }, locale);
             const prefix = [status, row.operationId, row.family, ...(request ? [request] : [])];
             const branch = [...prefix, row.ref].join(' · ');
@@ -131,7 +134,7 @@ export async function browseIntegrations(host: Host, controller: Controller, ini
             focusedOperation = picked;
         const inspected = inspect(selected.operationId);
         const entry = inspected.entry;
-        if (JSON.stringify(entry) !== JSON.stringify(selected)) {
+        if (!sameJson(entry, selected)) {
             if (!initial && selected.state === 'RETAINED' && entry.state === 'RETAINED' &&
                 receiverIdentity(entry) === receiverIdentity(selected)) {
                 const id = boundedDisplay(entry.operationId) ?? uiText(locale, 'integration.pickerTitleOmitted');
@@ -203,8 +206,8 @@ export async function browseIntegrations(host: Host, controller: Controller, ini
         };
         while (true) {
             const status = integrationStatus(original.view, locale);
-            const menu = pinnedOperationId ? uiText(locale, 'integration.pinnedMenu', {id: selected.operationId}) :
-                uiText(locale, 'integration.menu', {id: selected.operationId});
+            const menu = pinnedOperationId ? uiText(locale, 'integration.pinnedMenu', { id: selected.operationId }) :
+                uiText(locale, 'integration.menu', { id: selected.operationId });
             const workLine = uiText(locale, 'integration.field.work') + ' · ' + original.view.workId;
             const refLine = uiText(locale, 'integration.field.ref') + ' · ' + original.entry.ref;
             const receiverLine = uiText(locale, 'integration.field.receiver') + ' · ' + original.entry.endpoint;
@@ -258,11 +261,17 @@ export async function browseIntegrations(host: Host, controller: Controller, ini
                 }
                 if (!reason.trim() || Buffer.byteLength(reason) > 4096)
                     throw Error('Enter a bounded owner reauthorization reason');
-                if (!await showExactReview(host, 'Review exact original authority reauthorization', { scope: 'Retain the same original operation, work, renewed grant, client identity and spent allowances. Archive the previous complete operation and authority as history. Require genuine current procedure evidence. Clear old live projection and hosted authority, then record PREPARED only. No native request, preparation, model turn or send. Explicit native preparation and a separate send decision remain required.', context, reason }, fresh, 'reauthorization only', locale)) {
+                if (!await showExactReview(host, 'Review exact original authority reauthorization',
+                    {
+                        scope: 'Retain the same original operation, work, renewed grant, client identity and spent allowances. Archive the previous complete operation and authority as history. Require genuine current procedure evidence. Clear old live projection and hosted authority, then record PREPARED only. No native request, preparation, model turn or send. Explicit native preparation and a separate send decision remain required.',
+                        context, reason
+                    },
+                    fresh, 'reauthorization only', locale)) {
                     current();
                     continue;
                 }
-                const decision = await choose('Confirm exact original authority reauthorization', ['Back without reauthorization', 'Reauthorize this unsent original']);
+                const decision = await choose('Confirm exact original authority reauthorization',
+                    ['Back without reauthorization', 'Reauthorize this unsent original']);
                 fresh();
                 if (!decision || decision === 'Back without reauthorization') {
                     current();
@@ -277,12 +286,30 @@ export async function browseIntegrations(host: Host, controller: Controller, ini
                 continue;
             }
             if (action === 'Review original integration preparation' && host.prepare) {
-                const context = controller.inspectIntegrationPreparation(selected.operationId), baseline = controller.getWorkApplicationModelBaseline(context.reviewed.work.id), fresh = () => {
-                    host.guard();
-                    if (controller.inspectIntegrationPreparation(selected.operationId).contextFingerprint !== context.contextFingerprint)
-                        throw Error('Original integration preparation context changed; reopen its review');
-                };
-                if (!await showExactReview(host, 'Review original integration preparation', { scope: 'Prepare only; never sends a branch update. Uses original work/grant and retained subject model binding where available; unbound legacy work needs an explicitly supplied invocation recipe. Native projection may adopt a derived candidate and run actual model-backed checks/review, consuming original execution and resolution allowances. Failed or incomplete procedure does not become ready. No new work/grant or allowance reset. Existing initialized client identity must match.', subjectModel: baseline ? { binding: 'captured application baseline', provider: baseline.choice.provider, modelId: baseline.choice.modelId, thinkingLevel: baseline.choice.thinkingLevel } : host.preparationModel ? { binding: 'Explicit legacy invocation recipe; historical match checked only where a subject binding exists', ...host.preparationModel } : 'Explicit legacy model profile required', ...context }, fresh, 'candidate preparation', locale)) {
+                const context = controller.inspectIntegrationPreparation(selected.operationId),
+                    baseline = controller.getWorkApplicationModelBaseline(context.reviewed.work.id),
+                    fresh = () => {
+                        host.guard();
+                        if (controller.inspectIntegrationPreparation(selected.operationId).contextFingerprint !== context.contextFingerprint)
+                            throw Error('Original integration preparation context changed; reopen its review');
+                    };
+                if (!await showExactReview(host, 'Review original integration preparation',
+                    {
+                        scope: 'Prepare only; never sends a branch update. Uses original work/grant and retained subject model binding where available; unbound legacy work needs an explicitly supplied invocation recipe. Native projection may adopt a derived candidate and run actual model-backed checks/review, consuming original execution and resolution allowances. Failed or incomplete procedure does not become ready. No new work/grant or allowance reset. Existing initialized client identity must match.',
+                        subjectModel: baseline
+                            ? {
+                                binding: 'captured application baseline', provider: baseline.choice.provider, modelId: baseline.choice.modelId,
+                                thinkingLevel: baseline.choice.thinkingLevel
+                            }
+                            : host.preparationModel
+                                ? {
+                                    binding: 'Explicit legacy invocation recipe; historical match checked only where a subject binding exists',
+                                    ...host.preparationModel
+                                }
+                                : 'Explicit legacy model profile required',
+                        ...context
+                    },
+                    fresh, 'candidate preparation', locale)) {
                     current();
                     continue;
                 }
@@ -313,12 +340,13 @@ export async function browseIntegrations(host: Host, controller: Controller, ini
             }
             if (action === 'Review and send original prepared integration' && host.dispatch) {
                 let suggested: SendGitProfile;
-                const context = controller.inspectIntegrationDispatch(selected.operationId), fresh = () => {
-                    host.guard();
-                    if (JSON.stringify(inspect(selected.operationId)) !== snapshot || controller.inspectIntegrationDispatch(selected.operationId).contextFingerprint !== context.contextFingerprint)
-                        throw Error('Original integration send context changed; reopen its review');
-                    if (suggested && !suggested.isCurrent()) throw Error(uiText(locale, 'integration.git.changed'));
-                };
+                const context = controller.inspectIntegrationDispatch(selected.operationId),
+                    fresh = () => {
+                        host.guard();
+                        if (JSON.stringify(inspect(selected.operationId)) !== snapshot || controller.inspectIntegrationDispatch(selected.operationId).contextFingerprint !== context.contextFingerprint)
+                            throw Error('Original integration send context changed; reopen its review');
+                        if (suggested && !suggested.isCurrent()) throw Error(uiText(locale, 'integration.git.changed'));
+                    };
                 const { reviewed } = context, { execution, holds } = context.context;
                 const blockers = availableWorkAllowance(execution) > 0 ? holds
                     : [...holds, uiText(locale, 'integration.reviewAllowanceExhausted')];
@@ -345,9 +373,9 @@ export async function browseIntegrations(host: Host, controller: Controller, ini
                 ].join('\n') + '\n\n' + escapeJsonControls(JSON.stringify(context, null, 2));
                 const continueReview = await showReviewText(host, uiText(locale, 'integration.sendReviewTitle'), detail, fresh,
                     uiText(locale, 'integration.reviewSuffix'), locale, {
-                        next: uiText(locale, 'integration.reviewNext'),
-                        finish: uiText(locale, blockers.length ? 'integration.reviewRecovery' : 'integration.sendReviewProceed'),
-                    });
+                    next: uiText(locale, 'integration.reviewNext'),
+                    finish: uiText(locale, blockers.length ? 'integration.reviewRecovery' : 'integration.sendReviewProceed'),
+                });
                 if (!continueReview) {
                     current();
                     continue;
@@ -379,11 +407,12 @@ export async function browseIntegrations(host: Host, controller: Controller, ini
                 continue;
             }
             if (action === 'Reconcile original integration · read only' && host.reconcile) {
-                const context = controller.inspectIntegrationReconciliation(selected.operationId), fresh = () => {
-                    host.guard();
-                    if (JSON.stringify(inspect(selected.operationId)) !== snapshot || controller.inspectIntegrationReconciliation(selected.operationId).fingerprint !== context.fingerprint)
-                        throw Error('Original integration read context changed; reopen its review');
-                };
+                const context = controller.inspectIntegrationReconciliation(selected.operationId),
+                    fresh = () => {
+                        host.guard();
+                        if (JSON.stringify(inspect(selected.operationId)) !== snapshot || controller.inspectIntegrationReconciliation(selected.operationId).fingerprint !== context.fingerprint)
+                            throw Error('Original integration read context changed; reopen its review');
+                    };
                 const { execution, holds } = context;
                 const blockers = availableWorkAllowance(execution) > 0 ? holds
                     : [...holds, uiText(locale, 'integration.reviewAllowanceExhausted')];
@@ -403,9 +432,9 @@ export async function browseIntegrations(host: Host, controller: Controller, ini
                 const detail = summary + '\n\n' + escapeJsonControls(JSON.stringify({ scope, entry, context }, null, 2));
                 const reviewed = await showReviewText(host, uiText(locale, 'integration.readReviewTitle'), detail, fresh,
                     uiText(locale, 'integration.reviewSuffix'), locale, {
-                        next: uiText(locale, 'integration.reviewNext'),
-                        finish: uiText(locale, blockers.length ? 'integration.reviewRecovery' : 'integration.readReviewProceed'),
-                    });
+                    next: uiText(locale, 'integration.reviewNext'),
+                    finish: uiText(locale, blockers.length ? 'integration.reviewRecovery' : 'integration.readReviewProceed'),
+                });
                 if (!reviewed) {
                     current();
                     continue;
@@ -430,7 +459,8 @@ export async function browseIntegrations(host: Host, controller: Controller, ini
                 if (result !== undefined) {
                     completed = true;
                     const interrupted = result === 'interrupted';
-                    if (!await showOutcome(uiText(locale, interrupted ? 'integration.readInterrupted' : 'integration.readOutcomeTitle'), interrupted ? original.view : result, true))
+                    if (!await showOutcome(uiText(locale, interrupted ? 'integration.readInterrupted' : 'integration.readOutcomeTitle'),
+                        interrupted ? original.view : result, true))
                         break;
                 }
                 else current();

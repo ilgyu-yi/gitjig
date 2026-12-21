@@ -10,9 +10,10 @@ import { ApplicationSettings } from './settings.js';
 import { InvalidConfigurationJsonError, decodeObject, directory, existingDirectory, readConfigurationBytes, readObject, writeObject } from './storage.js';
 import { ownSelectedProvider } from '../pi/selected-provider.js';
 import { advanceSourceEpoch } from './source-generations.js';
-import { admitCredentials, admitModelConfiguration, isObject, literalValue, configuredCredentialType, metadataCredentials } from './model-config.js';
+import { admitCredentials, admitModelConfiguration, literalValue, configuredCredentialType, metadataCredentials } from './model-config.js';
 import { ApplicationModels } from './models.js';
 import { recommendedModel } from '../pi/recommended-models.js';
+import { isRecord } from '../shared/values.js';
 export interface AccountView {
     provider: string;
     methods: {
@@ -23,7 +24,7 @@ export interface AccountView {
     configured: boolean;
     verification: 'not-checked';
 }
-export interface AccountResult {
+interface AccountResult {
     provider: string;
     operation: 'login' | 'logout';
     committed: boolean;
@@ -128,13 +129,13 @@ export class ApplicationAccounts {
         if (!entry)
             throw new Error('Unknown provider; list accounts to select a configured or built-in provider');
         const credential = inputs.credentials[provider];
-        const providerConfig = isObject(inputs.config.providers) ? inputs.config.providers[provider] : undefined;
+        const providerConfig = isRecord(inputs.config.providers) ? inputs.config.providers[provider] : undefined;
         return {
             provider, methods: [
                 ...(entry.auth.apiKey?.login ? [{ type: 'api_key' as const, label: entry.auth.apiKey.name }] : []),
                 ...(entry.auth.oauth ? [{ type: 'oauth' as const, label: entry.auth.oauth.loginLabel ?? entry.auth.oauth.name }] : []),
-            ], stored: isObject(credential) ? credential.type as 'api_key' | 'oauth' : null,
-            configured: isObject(providerConfig) && typeof providerConfig.apiKey === 'string', verification: 'not-checked'
+            ], stored: isRecord(credential) ? credential.type as 'api_key' | 'oauth' : null,
+            configured: isRecord(providerConfig) && typeof providerConfig.apiKey === 'string', verification: 'not-checked'
         };
     }
     /** Current local metadata only; does not initialize a model runtime or probe authentication. */
@@ -143,7 +144,8 @@ export class ApplicationAccounts {
     }
     accountPresences(providers: readonly string[]): Record<string, boolean> {
         const inputs = this.inputs();
-        return Object.fromEntries([...new Set(providers)].map(provider => [provider, configuredCredentialType(inputs.config, inputs.credentials, provider) !== undefined]));
+        return Object.fromEntries([...new Set(providers)].map(provider => [provider,
+            configuredCredentialType(inputs.config, inputs.credentials, provider) !== undefined]));
     }
     /** Latest change to saved credentials or provider keys, used only to tell whether sign-in happened after an observed refusal.
      * File-level, so any provider's sign-in or a token refresh also counts; that only withholds a reconnect recommendation. */
@@ -171,7 +173,9 @@ export class ApplicationAccounts {
             this.controller.assertApplicationMutationAllowed();
             this.inputs();
             validate?.();
-            const models = new ApplicationModels(this.controller), choice = await models.choice(provider, model), sourceCurrent = await models.prepareChoiceGuard(choice);
+            const models = new ApplicationModels(this.controller),
+                choice = await models.choice(provider, model),
+                sourceCurrent = await models.prepareChoiceGuard(choice);
             const assertCurrent = () => {
                 sourceCurrent();
                 validate?.();
@@ -187,7 +191,7 @@ export class ApplicationAccounts {
     customizedProviders() {
         return this.serial(async () => {
             const { config } = this.inputs();
-            return isObject(config.providers) ? Object.keys(config.providers) : [];
+            return isRecord(config.providers) ? Object.keys(config.providers) : [];
         });
     }
     /** A first sign-in's model: Pi recommends one for the provider, the application catalogue lists it,
@@ -198,7 +202,7 @@ export class ApplicationAccounts {
     }
     private async firstSignInModel(provider: string, config: Record<string, unknown>, projectId?: string) {
         const modelId = recommendedModel(provider);
-        if (!modelId || isObject(config.providers) && Object.hasOwn(config.providers, provider))
+        if (!modelId || isRecord(config.providers) && Object.hasOwn(config.providers, provider))
             return undefined;
         const saved = readObject(join(this.settings.directory, 'settings.json'), true);
         if (Object.hasOwn(saved, 'defaultProvider') || Object.hasOwn(saved, 'defaultModel'))
@@ -328,7 +332,9 @@ export class ApplicationAccounts {
                     // Exact private backup precedes the guarded atomic replacement. No catalogue/account startup is required.
                     writeObject(selected.file, kind === 'models' ? { providers: {} } : {}, assertCurrent);
                     return {
-                        file: selected.file, backup, scope: kind === 'models' ? 'Custom model endpoints, model definitions and embedded keys removed; built-in catalogue restored. Stored accounts and current model choice are kept.' : 'Stored account credentials removed. Model definitions and current model choice are kept; log in again before execution.'
+                        file: selected.file, backup, scope: kind === 'models'
+                            ? 'Custom model endpoints, model definitions and embedded keys removed; built-in catalogue restored. Stored accounts and current model choice are kept.'
+                            : 'Stored account credentials removed. Model definitions and current model choice are kept; log in again before execution.'
                     };
                 }, true)
             };
@@ -348,7 +354,9 @@ export class ApplicationAccounts {
         return this.changeAccount(provider, 'login', type, interaction);
     }
     logout(provider: string, signal?: AbortSignal): Promise<AccountResult> {
-        return this.changeAccount(provider, 'logout', undefined, signal ? { signal, prompt: async () => { throw Error('No logout prompt'); }, notify() { } } : undefined);
+        return this.changeAccount(provider, 'logout', undefined, signal
+            ? { signal, prompt: async () => { throw Error('No logout prompt'); }, notify() {} }
+            : undefined);
     }
     private changeAccount(provider: string, operation: 'login' | 'logout', type?: AuthType, interaction?: AuthInteraction): Promise<AccountResult> {
         return this.serial(async () => {
@@ -403,7 +411,9 @@ export class ApplicationAccounts {
                     synchronized = false;
                 }
                 else
-                    throw new Error(signal.aborted ? 'Account operation cancelled; original authentication and storage are settling' : 'Account operation failed; inspect application account state before retrying');
+                    throw new Error(signal.aborted
+                        ? 'Account operation cancelled; original authentication and storage are settling'
+                        : 'Account operation failed; inspect application account state before retrying');
             }
             finally {
                 await drain();

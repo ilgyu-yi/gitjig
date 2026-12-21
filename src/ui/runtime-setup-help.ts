@@ -22,7 +22,8 @@ export function runtimePrerequisites(directory?: string, locale: UiLocale = 'en'
     ].join('\n\n');
 }
 /** Owner-operated shell guidance only; this function never executes or builds. */
-export function runtimeImageBuildHelp(input: RuntimeDiscoveryInput, recipe = fileURLToPath(new URL('../../runtime/', import.meta.url)), locale: UiLocale = 'en') {
+export function runtimeImageBuildHelp(input: RuntimeDiscoveryInput, recipe = fileURLToPath(new URL('../../runtime/', import.meta.url)),
+    locale: UiLocale = 'en') {
     if (!input.dockerContext || [recipe, input.dockerBinary, input.dockerConfigDirectory, input.dockerContext].some(value => /[\x00-\x1f\x7f-\x9f\u2028\u2029]/u.test(value)))
         throw Error('Build guidance requires printable single-line paths and an explicit context');
     const t = translator(locale);

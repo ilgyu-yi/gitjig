@@ -7,7 +7,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import cp from 'node:child_process';
-const forkRecoveryFixture=cp.fork.bind(cp);
 import net from 'node:net';
 import {registerHooks,syncBuiltinESMExports} from 'node:module';
 import {pathToFileURL} from 'node:url';
@@ -16,6 +15,7 @@ import {EventEmitter} from 'node:events';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
 import {mixedPlan,initialVerificationProfile} from './mixed-verification-fixture.mjs';
 import {readFixtureMetadataContext,writeFixtureVerificationDomain} from './current-verification-fixture.mjs';
+const forkRecoveryFixture=cp.fork.bind(cp);
 
 let registered=false;
 export async function registerNativeFormatCases({ordinaryStatusOnly}){
@@ -147,7 +147,7 @@ const load=relative=>import(new URL('../../dist/'+relative,import.meta.url));
 const {createOwnedClaudeHost}=await load('pi/claude-host.js'),{initializePiHost}=await load('pi/index.js'),{runRole}=await load('workflow/adapter.js');
 const {parseSessionEntries}=await import('@earendil-works/pi-coding-agent');
 const {readSelectedRoleOutput}=await load('controller/history.js');
-const {nativeRoleMaterial,nativeRoleEntries}=await load('workflow/native-role-output.js');
+const {nativeRoleMaterial}=await load('workflow/native-role-output.js'),{nativeRoleEntries}=await load('workflow/native-role-records.js');
 const {openController:initializeController}=await load('controller/index.js');
 const initialController=await initializeController({installationHome:appHome});
 // Configure the owned metadata-only application recipe before any retained
@@ -1683,12 +1683,12 @@ check('shared inline current finding bodies cross native SDK with original inten
   launch.format(JSON.stringify(output));launch.finish(output);
  },{role:'adjudicator',inputBundle});
  assert.equal(f.result.usable,true,JSON.stringify(f.result.issues));assert.deepEqual(inputBundle,before);
- const {hashText}=await load('workflow/exposure.js');assert.equal(f.intentReceipt.inputDigest,hashText(JSON.stringify(inputBundle)));
+ const {sha256}=await load('shared/digest.js');assert.equal(f.intentReceipt.inputDigest,sha256(JSON.stringify(inputBundle)));
  const g=await ledger(f,{stage:'planning-adjudication'});try{
   const original=fs.readFileSync(f.result.historyRef),historical=await g.core.historicalPlanningProducer('W',g.output);
   assert.deepEqual(historical.context,inputBundle.context);
   assert.deepEqual(historical.witness.initialView.findingBodySuppliedIds,occurrences.map(row=>row.id));
-  assert.equal(historical.witness.initialView.textSha256,hashText(wireText));assert.equal(historical.witness.checkpoint.sha256,f.result.nativeCheckpoint.sha256);
+  assert.equal(historical.witness.initialView.textSha256,sha256(wireText));assert.equal(historical.witness.checkpoint.sha256,f.result.nativeCheckpoint.sha256);
   assert.deepEqual(fs.readFileSync(f.result.historyRef),original);
  }finally{g.store.close();}
 });
@@ -1710,12 +1710,12 @@ check('v3 typed finding values cross original SDK frames with exact independent 
   assert.equal(JSON.stringify(decoded),JSON.stringify(inputBundle.context));launch.format(JSON.stringify(output));launch.finish(output);
  },{role:'adjudicator',inputBundle});
  assert.equal(f.result.usable,true,JSON.stringify(f.result.issues));assert.equal(JSON.stringify(inputBundle),before);
- const {hashText}=await load('workflow/exposure.js');assert.equal(f.intentReceipt.inputDigest,hashText(before));
+ const {sha256}=await load('shared/digest.js');assert.equal(f.intentReceipt.inputDigest,sha256(before));
  const missing=await ledger(f,{stage:'planning-adjudication'});try{await assert.rejects(()=>missing.core.historicalPlanningProducer('W',missing.output),/HISTORICAL_INITIAL_INPUT_UNAVAILABLE/);}finally{missing.store.close();}
  const g=await ledger(f,capture);try{
   const original=fs.readFileSync(f.result.historyRef),historical=await g.core.historicalPlanningProducer('W',g.output);
   assert.equal(JSON.stringify(historical.context),JSON.stringify(inputBundle.context));assert.deepEqual(historical.witness.initialView.findingBodySuppliedIds,occurrences.map(r=>r.id));
-  assert.equal(historical.witness.initialView.textSha256,hashText(wireText));assert.deepEqual(fs.readFileSync(f.result.historyRef),original);
+  assert.equal(historical.witness.initialView.textSha256,sha256(wireText));assert.deepEqual(fs.readFileSync(f.result.historyRef),original);
  }finally{g.store.close();}
 });
 for(const stage of ['planning-adjudication','review-adjudication'])check('exact old requirements cross owned SDK and reconstruct original full historical hash: '+stage,async t=>{

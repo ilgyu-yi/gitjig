@@ -42,7 +42,8 @@ function text(value: unknown): value is string {
 const integer = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0;
 function checkpoint(value: unknown): asserts value is Checkpoint {
     record(value, ['sessionId', 'leafId', 'bytes', 'sha256']);
-    if (!text(value.sessionId) || !text(value.leafId) || !integer(value.bytes) || value.bytes < 1 || value.bytes > 32 * 1024 * 1024 || !/^[a-f0-9]{64}$/u.test(value.sha256))
+    if (!text(value.sessionId) || !text(value.leafId) || !integer(value.bytes) || value.bytes < 1 || value.bytes > 32 * 1024 * 1024 ||
+        !/^[a-f0-9]{64}$/u.test(value.sha256))
         throw new Error('Invalid native seed checkpoint');
 }
 function nativePath(root: string, file: string) {
@@ -55,14 +56,17 @@ export function validateNativeSeed(value: unknown, expected: Destination, stateR
     record(value.destination, ['conversationId', 'sessionId', 'historyRef', 'checkpoint']);
     const source = value.source, destination = value.destination;
     if (value.format !== 'gitjig-native-seed-1' || !text(value.operationId) || !integer(value.createdAt) || !['clone', 'fork'].includes(value.kind) ||
-        !text(source.conversationId) || !integer(source.generation) || !(source.projectId === null || text(source.projectId)) || !integer(source.modelRevision) ||
-        !text(source.sessionId) || !text(source.historyRef) || !text(source.selectedLeaf) || !text(destination.conversationId) || !text(destination.sessionId) || !text(destination.historyRef))
+        !text(source.conversationId) || !integer(source.generation) || !(source.projectId === null || text(source.projectId)) ||
+        !integer(source.modelRevision) ||
+        !text(source.sessionId) || !text(source.historyRef) || !text(source.selectedLeaf) || !text(destination.conversationId) ||
+        !text(destination.sessionId) || !text(destination.historyRef))
         throw new Error('Invalid native seed provenance');
     checkpoint(source.checkpoint);
     checkpoint(destination.checkpoint);
     if (source.checkpoint.sessionId !== source.sessionId || destination.checkpoint.sessionId !== destination.sessionId ||
         source.conversationId === destination.conversationId || source.sessionId === destination.sessionId || source.historyRef === destination.historyRef ||
-        destination.conversationId !== expected.conversationId || destination.sessionId !== expected.nativeSessionId || destination.historyRef !== expected.historyRef)
+        destination.conversationId !== expected.conversationId || destination.sessionId !== expected.nativeSessionId ||
+        destination.historyRef !== expected.historyRef)
         throw new Error('Native seed destination identity mismatch');
     nativePath(stateRoot, source.historyRef);
     nativePath(stateRoot, destination.historyRef);
@@ -72,7 +76,8 @@ async function ownedHistory(root: string, file: string) {
     nativePath(root, file);
     for (const directory of new Set([root, path.dirname(file)])) {
         const info = await fs.lstat(directory);
-        if (!info.isDirectory() || info.isSymbolicLink() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0 || await fs.realpath(directory) !== directory)
+        if (!info.isDirectory() || info.isSymbolicLink() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0 ||
+            await fs.realpath(directory) !== directory)
             throw new Error('Native seed history parent is not canonical owner-only state');
     }
     await privateFile(file);
@@ -150,13 +155,20 @@ export async function prepareNativeSeed(input: {
             throw error;
         }
         await ownedHistory(input.stateRoot, output);
-        const receipt: NativeSeed = { format: 'gitjig-native-seed-1', operationId, createdAt: Date.now(), kind: input.kind, source: input.source,
-            destination: { conversationId: input.destinationId, sessionId: manager.getSessionId(), historyRef: output, checkpoint: await nativeCheckpoint(output) } };
-        await openNativeSeedHistory(receipt, { conversationId: input.destinationId, nativeSessionId: receipt.destination.sessionId, historyRef: output }, input.stateRoot);
+        const receipt: NativeSeed = {
+            format: 'gitjig-native-seed-1', operationId, createdAt: Date.now(), kind: input.kind, source: input.source,
+            destination: {
+                conversationId: input.destinationId, sessionId: manager.getSessionId(), historyRef: output,
+                checkpoint: await nativeCheckpoint(output)
+            }
+        };
+        await openNativeSeedHistory(receipt,
+            { conversationId: input.destinationId, nativeSessionId: receipt.destination.sessionId, historyRef: output }, input.stateRoot);
         exact(await nativeCheckpoint(input.source.historyRef, input.source.checkpoint), input.source.checkpoint);
         return receipt;
     }
     catch (error) {
-        throw new Error(`Native seed preparation unavailable; retained operation ${operation}: ${error instanceof Error ? error.message : 'unknown failure'}`, { cause: error });
+        throw new Error(`Native seed preparation unavailable; retained operation ${operation}: ${error instanceof Error ? error.message : 'unknown failure'}`,
+            { cause: error });
     }
 }

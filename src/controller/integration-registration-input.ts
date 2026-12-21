@@ -1,4 +1,5 @@
 import type { RegisterLocalTarget } from './effect-types.js';
+import { jsonByteLength } from '../shared/values.js';
 
 export function isReceiverLiteralPath(value: unknown): value is string {
     return typeof value === 'string' && value.length > 0 && value.length <= 4096 &&
@@ -38,7 +39,7 @@ type InputIssue = 'size' | NonNullable<ReturnType<typeof fieldIssue>>;
 
 /** Request-only validation. Git establishes ref syntax, object format and ancestry at admission. */
 export function captureLocalReceiverInput(request: RegisterLocalTarget): { issue: InputIssue } | { request: RegisterLocalTarget } {
-    if (Buffer.byteLength(JSON.stringify(request)) > 131072)
+    if (jsonByteLength(request) > 131072)
         return { issue: 'size' };
     const captured = structuredClone(request);
     const issue = fieldIssue(captured);

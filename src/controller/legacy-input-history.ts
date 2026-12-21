@@ -1,9 +1,10 @@
-import { createHash } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { validateManifest } from './capture.js';
 import { inspectCapturedInputSource } from './input-context.js';
 import type { Store } from './store.js';
+import { jsonSha256 } from '../shared/digest.js';
+import { sameJson } from '../shared/values.js';
 
 const noNativeInput = (data: Record<string, unknown>) =>
     ['nativeInputObserved', 'modelDispatchAttempted', 'attainedNative'].every(key => !Object.hasOwn(data, key) || data[key] === false) &&
@@ -49,14 +50,15 @@ export function legacyInputHistory(store: Store, stateRoot: string, conversation
             data.ordinaryRoleBinding?.version !== 1 || data.ordinaryRoleBinding.revision !== 1 ||
             data.ordinaryRoleBinding.sourceRunId !== run.id || data.ordinaryRoleBinding.conversationId !== conversation.id)
             return 'held';
-        const recorded = store.all("SELECT id FROM runs WHERE work=? OR json_extract(data,'$.conversation')=? OR json_extract(data,'$.historyRef')=? LIMIT 2", work.id, conversation.id, conversation.history);
+        const recorded = store.all("SELECT id FROM runs WHERE work=? OR json_extract(data,'$.conversation')=? OR json_extract(data,'$.historyRef')=? LIMIT 2",
+            work.id, conversation.id, conversation.history);
         const leases = store.all('SELECT work,epoch,state FROM capacity_leases WHERE run=? LIMIT 2', run.id);
         if (recorded.length !== 1 || recorded[0].id !== run.id || leases.length !== 1 || leases[0].work !== work.id ||
             leases[0].epoch !== run.epoch || leases[0].state !== 'RELEASED' || nativeBoundaryRecorded(store, run.id))
             return 'held';
         const { row, origin, value } = inspectCapturedInputSource(store, input.id);
         if (row.source !== input.source || origin.kind !== 'owner-conversation-input' || origin.uid !== process.getuid?.() ||
-            !value?.files.length || !value.references.length || JSON.stringify(value) !== JSON.stringify(data.inputContext) ||
+            !value?.files.length || !value.references.length || !sameJson(value, data.inputContext) ||
             !value.references.every(reference => value.files.some(file => file.path === reference.path)))
             return 'held';
         validateManifest(data.manifest);
@@ -71,7 +73,7 @@ export function legacyInputHistory(store: Store, stateRoot: string, conversation
 }
 
 function runEvidence(run: any, input: any) {
-    return createHash('sha256').update(JSON.stringify([run, input.id, input.source, input.text, JSON.parse(input.data).context])).digest('hex');
+    return jsonSha256([run, input.id, input.source, input.text, JSON.parse(input.data).context]);
 }
 
 /** A retirement qualifies only the unchanged original run in a later recovery review. */

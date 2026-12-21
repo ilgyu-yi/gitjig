@@ -14,8 +14,8 @@ import {roleFraming} from '../../dist/workflow/role-framing.js';
 import {writeFixtureVerificationDomain} from './current-verification-fixture.mjs';
 import {verificationReviewRequirements,requirementSourceIds} from '../../dist/workflow/role-input.js';
 import {verificationCommandContract,verificationReportExample,buildCaseDescriptor,buildAssertionRoster} from '../../dist/workflow/verification-contract.js';
-import {consumerControlInputConflict} from '../../dist/workflow/verification-strategy.js';
-import {coverageIssue,compareCases,checkOutputDiagnosis} from '../../dist/controller/check-cases.js';
+import {consumerControlInputConflict,coverageIssue} from '../../dist/workflow/verification-strategy.js';
+import {compareCases,checkOutputDiagnosis} from '../../dist/controller/check-cases.js';
 import {common,mixedPlan,initialVerificationProfile} from './mixed-verification-fixture.mjs';
 const parsed=plan=>parseRoleOutput(JSON.stringify({...common,plan}),'planner');
 test('control substitution keeps fixed inputs but allows the runtime to load the consumer',()=>{

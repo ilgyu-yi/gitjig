@@ -3,8 +3,9 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { absent, ownerDirectory, writeRecord, type OwnerBinding, type Terminal } from './native-owner-records.js';
+import { sha256 } from '../shared/digest.js';
+import { jsonByteLength } from '../shared/values.js';
 const [root, nonce, sessionId, purpose, hostText, digest] = process.argv.slice(2);
 let binding: OwnerBinding | undefined, directory: string | undefined, child: ChildProcess | undefined;
 let configured = false, stopping = false, finished = false, uncertain = false, created = false, exited = false;
@@ -12,11 +13,13 @@ let reason = 'NATIVE_EXIT', exitCode: number | null = null, signalCode: NodeJS.S
 let killTimer: ReturnType<typeof setTimeout> | undefined, deadline: ReturnType<typeof setTimeout> | undefined;
 let configTimer: ReturnType<typeof setTimeout> | undefined, poll: ReturnType<typeof setInterval> | undefined;
 let lifeline: net.Socket | undefined;
-const notify = (value: unknown) => { if (process.connected)
-    try {
-        process.send?.(value, () => { });
-    }
-    catch { } };
+const notify = (value: unknown) => {
+    if (process.connected)
+        try {
+            process.send?.(value, () => {});
+        }
+        catch {}
+};
 process.on('error', () => { uncertain = true; stop('HOST_CONTROL_ERROR'); });
 const groupGone = () => !child?.pid || absent(child.pid, true);
 function signalGroup(signal: NodeJS.Signals) {
@@ -47,8 +50,13 @@ function finish(force = false) {
             if ((error as NodeJS.ErrnoException).code !== 'EBADF')
                 stdioReleased = false;
         }
-    const terminal: Terminal | undefined = binding ? { ...binding, nativeCreated: created, nativePid: created ? child!.pid! : null, pgid: created ? child!.pid! : null,
-        exitCode, signal: signalCode, exited, stdioReleased, groupAbsent, cleanup: !uncertain && stdioReleased && groupAbsent && (!created || exited) ? 'confirmed' : 'unknown', reason, finishedAt: Date.now() } : undefined;
+    const terminal: Terminal | undefined = binding ? {
+        ...binding, nativeCreated: created, nativePid: created ? child!.pid! : null, pgid: created ? child!.pid! : null,
+        exitCode, signal: signalCode, exited, stdioReleased, groupAbsent, cleanup: !uncertain && stdioReleased && groupAbsent && (!created || exited)
+            ? 'confirmed'
+            : 'unknown',
+        reason, finishedAt: Date.now()
+    } : undefined;
     let durable = false;
     try {
         if (directory && terminal) {
@@ -81,10 +89,14 @@ function stop(why: string) {
         finish();
 }
 try {
-    if (!root || !nonce || !sessionId || !['provider', 'summary'].includes(purpose!) || !/^[a-f0-9]{64}$/.test(digest!) || !Number.isSafeInteger(Number(hostText)) || Number(hostText) < 1)
+    if (!root || !nonce || !sessionId || !['provider', 'summary'].includes(purpose!) || !/^[a-f0-9]{64}$/.test(digest!) ||
+        !Number.isSafeInteger(Number(hostText)) || Number(hostText) < 1)
         throw Error('BOOTSTRAP_INVALID');
     directory = ownerDirectory(root, nonce);
-    binding = { version: 1, nonce, sessionId, purpose: purpose as 'provider' | 'summary', uid: process.getuid!(), hostPid: Number(hostText), guardianPid: process.pid, executableSha256: digest!, createdAt: Date.now() };
+    binding = {
+        version: 1, nonce, sessionId, purpose: purpose as 'provider' | 'summary', uid: process.getuid!(), hostPid: Number(hostText),
+        guardianPid: process.pid, executableSha256: digest!, createdAt: Date.now()
+    };
     writeRecord(directory, 'admission.json', binding);
     lifeline = new net.Socket({ fd: 3, readable: true, writable: false });
     lifeline.on('end', () => stop('HOST_LIFELINE_EOF'));
@@ -116,10 +128,14 @@ try {
         void (async () => {
             try {
                 const input = message.options;
-                if (!input || Object.keys(input).some(k => !['command', 'args', 'cwd', 'env'].includes(k)) || typeof input.command !== 'string' || !path.isAbsolute(input.command) || !Array.isArray(input.args) || input.args.some((x: unknown) => typeof x !== 'string') || typeof input.cwd !== 'string' || !path.isAbsolute(input.cwd) || !input.env || typeof input.env !== 'object' || Array.isArray(input.env) || Object.values(input.env).some(v => typeof v !== 'string') || Buffer.byteLength(JSON.stringify(input)) > 512 * 1024)
+                if (!input || Object.keys(input).some(k => !['command', 'args', 'cwd', 'env'].includes(k)) || typeof input.command !== 'string' ||
+                    !path.isAbsolute(input.command) || !Array.isArray(input.args) || input.args.some((x: unknown) => typeof x !== 'string') ||
+                    typeof input.cwd !== 'string' || !path.isAbsolute(input.cwd) || !input.env || typeof input.env !== 'object' ||
+                    Array.isArray(input.env) || Object.values(input.env).some(v => typeof v !== 'string') || jsonByteLength(input) > 512 * 1024)
                     throw Error('CONFIGURATION_INVALID');
                 const info = fs.lstatSync(input.command);
-                if (!info.isFile() || info.isSymbolicLink() || fs.realpathSync(input.command) !== input.command || (info.mode & 0o022) || !(info.mode & 0o111) || createHash('sha256').update(fs.readFileSync(input.command)).digest('hex') !== binding!.executableSha256)
+                if (!info.isFile() || info.isSymbolicLink() || fs.realpathSync(input.command) !== input.command || (info.mode & 0o022) ||
+                    !(info.mode & 0o111) || sha256(fs.readFileSync(input.command)) !== binding!.executableSha256)
                     throw Error('EXECUTABLE_CHANGED');
                 if (stopping || process.ppid !== binding!.hostPid) {
                     stop('HOST_ALREADY_GONE');
@@ -128,8 +144,10 @@ try {
                 child = spawn(input.command, input.args, { cwd: input.cwd, env: input.env, detached: true, stdio: [0, 1, 2] });
                 created = Number.isSafeInteger(child.pid) && child.pid! > 0;
                 child.once('error', () => { uncertain = true; stop('NATIVE_SPAWN_ERROR'); });
-                child.once('exit', (code, signal) => { exited = true; exitCode = code; signalCode = signal; notify({ type: 'native-exit', code, signal }); if (!groupGone())
-                    stop('LEADER_EXIT_WITH_GROUP'); finish(); });
+                child.once('exit', (code, signal) => {
+                    exited = true; exitCode = code; signalCode = signal; notify({ type: 'native-exit', code, signal }); if (!groupGone())
+                        stop('LEADER_EXIT_WITH_GROUP'); finish();
+                });
                 if (created) {
                     try {
                         writeRecord(directory!, 'birth.json', { ...binding!, nativePid: child.pid!, pgid: child.pid!, startedAt: Date.now() });

@@ -1,7 +1,7 @@
 import { constants, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { isRecord } from '../shared/values.js';
 type JsonObject = Record<string, unknown>;
-const object = (value: unknown): value is JsonObject => !!value && typeof value === 'object' && !Array.isArray(value);
 export class InvalidConfigurationJsonError extends Error {
     constructor() { super('Application configuration requires valid JSON; repair the selected file'); }
 }
@@ -65,7 +65,7 @@ export function decodeObject(bytes: Buffer | undefined): JsonObject {
     catch {
         throw new InvalidConfigurationJsonError();
     }
-    if (!object(value))
+    if (!isRecord(value))
         throw new InvalidConfigurationJsonError();
     return value;
 }

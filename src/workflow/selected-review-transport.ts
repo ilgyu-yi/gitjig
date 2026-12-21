@@ -1,9 +1,10 @@
-import { createHash } from 'node:crypto';
 import { maximumRolePromptBytes, wholeNumber } from '../app/operational-limits.js';
 import { parseUniqueJson } from './json.js';
 import { restoreMetadataIdentities } from './metadata-identities.js';
 import { readRolePromptAdmission } from './role-prompt-admission.js';
 import type { Role } from './types.js';
+import { isRecord, jsonByteLength } from '../shared/values.js';
+import { isSha256, sha256 } from '../shared/digest.js';
 
 const legacyWireLimit = 256 * 1024;
 const legacyLogicalLimit = 2 * 1024 * 1024;
@@ -29,11 +30,8 @@ const wireFields = [...reviewFields, 'logicalSha256'];
 const exposureFields = ['launchId', 'sourceId', 'version', 'side', 'path', 'startLine', 'endLine', 'sourceSha256', 'rangeSha256', 'producer'];
 const exposureFieldsWithToolCall = [...exposureFields, 'toolCallId'];
 
-function isObject(value: unknown): value is Record<string, unknown> {
-    return !!value && typeof value === 'object' && !Array.isArray(value);
-}
 function hasExactKeys(value: unknown, keys: string[]): value is Record<string, unknown> {
-    return isObject(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+    return isRecord(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 }
 function isDenseArray(value: unknown): value is unknown[] {
     if (!Array.isArray(value) || value.length > arrayLimit || Object.keys(value).length !== value.length) return false;
@@ -42,18 +40,17 @@ function isDenseArray(value: unknown): value is unknown[] {
 }
 const isText = (value: unknown): value is string =>
     typeof value === 'string' && value.length > 0 && Buffer.byteLength(value) <= 32768;
-const isHash = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value);
 const isSide = (value: unknown): value is SourceSide => value === 'base' || value === 'candidate';
 const isProducer = (value: unknown): value is ExposureProducer => value === 'prompt' || value === 'read';
 const isToolCall = (value: unknown): value is string => typeof value === 'string' && Buffer.byteLength(value) <= 32768;
 
 function sortedJson(value: unknown): unknown {
     if (Array.isArray(value)) return value.map(sortedJson);
-    if (isObject(value)) return Object.fromEntries(Object.keys(value).sort().map(key => [key, sortedJson(value[key])]));
+    if (isRecord(value)) return Object.fromEntries(Object.keys(value).sort().map(key => [key, sortedJson(value[key])]));
     return value;
 }
 const canonical = (value: unknown) => JSON.stringify(sortedJson(value));
-const digest = (value: unknown) => createHash('sha256').update(canonical(value)).digest('hex');
+const digest = (value: unknown) => sha256(canonical(value));
 
 function invalid(): never {
     throw Error('SELECTED_REVIEW_EVIDENCE_UNAVAILABLE: original selected-review transport unavailable or changed; no evidence omitted');
@@ -83,7 +80,7 @@ function jsonBytes(value: unknown, limit: number, exceeds = invalid): number {
     }
     function measureString(text: string) {
         if (Buffer.byteLength(text) > limit) exceeds();
-        add(Buffer.byteLength(JSON.stringify(text)));
+        add(jsonByteLength(text));
     }
     function visit(node: unknown, depth: number) {
         if (depth > 100) invalid();
@@ -95,7 +92,7 @@ function jsonBytes(value: unknown, limit: number, exceeds = invalid): number {
             return;
         }
         if (typeof node === 'boolean') { add(node ? 4 : 5); return; }
-        if ((!isObject(node) && !Array.isArray(node)) || active.has(node) || Object.getOwnPropertySymbols(node).length) invalid();
+        if ((!isRecord(node) && !Array.isArray(node)) || active.has(node) || Object.getOwnPropertySymbols(node).length) invalid();
         active.add(node);
         if (Array.isArray(node)) {
             if (node.length > limit || !isDenseArray(node)) invalid();
@@ -122,7 +119,7 @@ function wireBytes(wire: unknown, profile: SelectedReviewTransport, limit: numbe
 }
 
 function reviewWithScopes(value: unknown): Review {
-    if (!isObject(value) || !isText(value.launchId) || typeof value.raw !== 'string' || Buffer.byteLength(value.raw) > 128 * 1024 ||
+    if (!isRecord(value) || !isText(value.launchId) || typeof value.raw !== 'string' || Buffer.byteLength(value.raw) > 128 * 1024 ||
         !isDenseArray(value.requiredScope) || value.requiredScope.length > rangeLimit ||
         !isDenseArray(value.assessedScope) || value.assessedScope.length > rangeLimit) invalid();
     return value as Review;
@@ -130,7 +127,7 @@ function reviewWithScopes(value: unknown): Review {
 function readEnvelope(value: unknown, version: number, compact: boolean) {
     if (!hasExactKeys(value, compact ? wireFields : reviewFields) || value.version !== version ||
         typeof value.semantics !== 'string' || !isText(value.binding) ||
-        (compact && !isHash(value.logicalSha256)) || !isDenseArray(value.reviews) || value.reviews.length > 64) invalid();
+        (compact && !isSha256(value.logicalSha256)) || !isDenseArray(value.reviews) || value.reviews.length > 64) invalid();
     return { body: value as ReviewEnvelope, reviews: value.reviews };
 }
 
@@ -143,8 +140,8 @@ function encodeReview(value: unknown): Review & { exposures: { version: 1; sourc
         const hasToolCall = Object.hasOwn(exposure ?? {}, 'toolCallId');
         if (!hasExactKeys(exposure, hasToolCall ? exposureFieldsWithToolCall : exposureFields) || exposure.launchId !== review.launchId) invalid();
         const { sourceId, version, side, path, sourceSha256, rangeSha256, producer, startLine, endLine, toolCallId } = exposure;
-        if (!isText(sourceId) || !isText(version) || !isSide(side) || !isText(path) || !isHash(sourceSha256) ||
-            !isHash(rangeSha256) || !isProducer(producer) ||
+        if (!isText(sourceId) || !isText(version) || !isSide(side) || !isText(path) || !isSha256(sourceSha256) ||
+            !isSha256(rangeSha256) || !isProducer(producer) ||
             !wholeNumber(startLine) || !wholeNumber(endLine, startLine) || (hasToolCall && !isToolCall(toolCallId))) invalid();
 
         const source: SourceTuple = [sourceId, version, side, path, sourceSha256];
@@ -190,7 +187,7 @@ function measureExpandedReview(value: unknown, expandedBytes: number, wireLimit:
 
     const sources = exposures.sources.map((source): SourceTuple => {
         if (!isDenseArray(source) || source.length !== 5 || !isText(source[0]) || !isText(source[1]) ||
-            !isSide(source[2]) || !isText(source[3]) || !isHash(source[4])) invalid();
+            !isSide(source[2]) || !isText(source[3]) || !isSha256(source[4])) invalid();
         return source as SourceTuple;
     });
     const sourceBytes = sources.map(source => jsonBytes(exposureSource(review.launchId, source), logicalLimit));
@@ -199,7 +196,7 @@ function measureExpandedReview(value: unknown, expandedBytes: number, wireLimit:
     const rows = exposures.rows.map((row): ExposureRow => {
         if (!isDenseArray(row) || !(row.length === 6 && row[5] === 0 || row.length === 7 && row[5] === 1) ||
             !wholeNumber(row[0], 0, sources.length - 1) || !wholeNumber(row[1]) || !wholeNumber(row[2], row[1]) ||
-            !isHash(row[3]) || !isProducer(row[4]) || (row[5] === 1 && !isToolCall(row[6]))) invalid();
+            !isSha256(row[3]) || !isProducer(row[4]) || (row[5] === 1 && !isToolCall(row[6]))) invalid();
         const receipt = row as ExposureRow;
         expandedBytes += sourceBytes[receipt[0]]! + jsonBytes(exposureRange(receipt), logicalLimit) - 1;
         if (expandedBytes > logicalLimit) invalid();

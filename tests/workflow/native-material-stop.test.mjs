@@ -2,9 +2,10 @@ import test,{after} from 'node:test';import assert from 'node:assert/strict';imp
 import {SessionManager} from '@earendil-works/pi-coding-agent';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
 import {initializePiHost} from '../../dist/pi/host.js';
-import {NativeRoleCollector,nativeRoleEntries,nativeRoleMaterial,nativeRoleIntentReceipt,readStoppedSubmissionPrefix,readHistoricalSubmissionAttempt} from '../../dist/workflow/native-role-output.js';
+import {NativeRoleCollector,nativeRoleMaterial,nativeRoleIntentReceipt,readStoppedSubmissionPrefix,readHistoricalSubmissionAttempt} from '../../dist/workflow/native-role-output.js';
 import {nativeSubmissionToolName} from '../../dist/workflow/native-submission-source.js';
 import {expandNativeTransport} from '../../dist/workflow/native-transport.js';
+import {nativeRoleEntries} from '../../dist/workflow/native-role-records.js';
 const root=await temporaryDirectory('native-material-stop'),stateRoot=path.join(root,'state'),artifactRoot=path.join(root,'artifacts');
 for(const dir of [stateRoot,artifactRoot])await fs.mkdir(dir,{mode:0o700});process.env.TMPDIR=artifactRoot;
 const host=await initializePiHost({stateRoot,artifactRoot}),sha=bytes=>createHash('sha256').update(bytes).digest('hex');

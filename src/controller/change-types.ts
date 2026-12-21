@@ -20,12 +20,12 @@ export interface PlanningFailureView {
     role: 'planner' | 'challenger' | 'adjudicator';
     launchId: string;
 }
-export interface PlanningClarificationView {
+interface PlanningClarificationView {
     /** Absent for planning; the later independent judgment that asked the owner otherwise. */
     stage?: 'review' | 'source-fit';
     outputId: string;
-    questions: {entries: string[]; total: number; omitted: number};
-    reply?: {conversationId: string; generation: number; directionRevision: number};
+    questions: { entries: string[]; total: number; omitted: number };
+    reply?: { conversationId: string; generation: number; directionRevision: number };
 }
 /** Original local role request count; display attribution grants no continuation. */
 export interface RoleRequestLimitView {
@@ -41,7 +41,7 @@ export interface ProviderFailureView {
     usageLimit: ProviderUsageLimit;
 }
 /** Read-only projection of the exact current failed predicate. */
-export interface ScopeFailureView {
+interface ScopeFailureView {
     evidenceId: string;
     requirementId: string;
     allowedChangePaths: { entries: string[]; omitted: number };
@@ -111,7 +111,7 @@ export interface VerificationEvidenceView {
         strategyDigest: string;
         reviewKey?: string | null;
         reviewKeys?: string[];
-        parts?: {kind:'consumer-cases'|'base-execution-duty'|'manifest-scope-duty';strategyDigest:string;reviewKeys:string[];witnessAvailability:'recorded'|'unavailable';witnessIds:string[];reason?:string;scope?:{witnessId:string;predicate:string;actual:{satisfied:boolean;changedCount:number;violationCount:number};adverse:{satisfied:boolean}}}[];
+        parts?: { kind: 'consumer-cases' | 'base-execution-duty' | 'manifest-scope-duty'; strategyDigest: string; reviewKeys: string[]; witnessAvailability: 'recorded' | 'unavailable'; witnessIds: string[]; reason?: string; scope?: { witnessId: string; predicate: string; actual: { satisfied: boolean; changedCount: number; violationCount: number }; adverse: { satisfied: boolean } } }[];
         witnessAvailability: 'recorded' | 'unavailable';
         witnessIds: string[];
         reviewLaunchIds: string[];
@@ -172,7 +172,7 @@ export interface ChangeView {
 export type DriveChangeOptions = ChangeOperation & {
     maximumSteps?: number;
 };
-export interface ChangeSummary {
+interface ChangeSummary {
     workId: string;
     projectId: string;
     state: string;
@@ -229,7 +229,7 @@ export interface RecordedCheckFailures {
     }[];
 }
 
-export type RecordedCheckCaseValue = {kind: 'return' | 'rejection'; value: string | null};
+export type RecordedCheckCaseValue = { kind: 'return' | 'rejection'; value: string | null };
 
 export interface ChangeResultOptions {
     caseValues?: boolean;
@@ -268,34 +268,34 @@ export interface ChangeResultView {
     sharedAllowance?: { execution: BudgetView; resolution: BudgetView };
     pendingFindings?: number;
     nextAction: string;
-    heldDirections?: {entries: {inputId: string; directionRevision: number; sourceOrigin: string}[]; omitted: number};
-    candidate: {versionId: string; path: string; hash: string; copyCompatibility?: FolderCopyCompatibility} | null;
+    heldDirections?: { entries: { inputId: string; directionRevision: number; sourceOrigin: string }[]; omitted: number };
+    candidate: { versionId: string; path: string; hash: string; copyCompatibility?: FolderCopyCompatibility } | null;
     changes: {
         availability: 'recorded' | 'no-candidate' | 'unavailable';
-        entries: {path: string; kind: 'added' | 'modified' | 'removed' | 'mode-changed' | 'link-added' | 'link-modified' | 'link-removed' | 'directory-added' | 'directory-removed'}[];
+        entries: { path: string; kind: 'added' | 'modified' | 'removed' | 'mode-changed' | 'link-added' | 'link-modified' | 'link-removed' | 'directory-added' | 'directory-removed' }[];
         total: number | null;
         omitted: number;
         reason?: string;
     };
     checks: {
         availability: 'recorded' | 'not-planned' | 'unavailable';
-        entries: {checkId: string; receiptId: string | null; runId: string | null; status: 'pass' | 'fail' | 'unavailable' | 'stale' | 'missing' | 'baseline-observed'; passed: boolean; target?: 'base' | 'candidate'; purpose?: 'baseline' | 'required'; observed?: boolean; unavailableReason?: 'output-contract'; outputIssues?: Partial<Record<RecordedCheckOutputIssue, number>>; outputIssueIds?: Partial<Record<RecordedCheckOutputIssue, string[]>>; stderrExcerpt?: { text: string; shortened: boolean }; observedCounts?: {assertions: number; cases: number}; failures?: RecordedCheckFailures; consumerControl?: 'pending' | 'matched' | 'prediction-mismatch' | 'held'; consumerControlExpectedPass?: true; consumerControlReceiptId?: string; production?: {exitCode: number | null; termination: 'timeout' | 'aborted' | 'output-limit' | null; report: 'accepted' | 'rejected' | 'unknown'}; cleanup: string | null; durationMs: number | null}[];
+        entries: { checkId: string; receiptId: string | null; runId: string | null; status: 'pass' | 'fail' | 'unavailable' | 'stale' | 'missing' | 'baseline-observed'; passed: boolean; target?: 'base' | 'candidate'; purpose?: 'baseline' | 'required'; observed?: boolean; unavailableReason?: 'output-contract'; outputIssues?: Partial<Record<RecordedCheckOutputIssue, number>>; outputIssueIds?: Partial<Record<RecordedCheckOutputIssue, string[]>>; stderrExcerpt?: { text: string; shortened: boolean }; observedCounts?: { assertions: number; cases: number }; failures?: RecordedCheckFailures; consumerControl?: 'pending' | 'matched' | 'prediction-mismatch' | 'held'; consumerControlExpectedPass?: true; consumerControlReceiptId?: string; production?: { exitCode: number | null; termination: 'timeout' | 'aborted' | 'output-limit' | null; report: 'accepted' | 'rejected' | 'unknown' }; cleanup: string | null; durationMs: number | null }[];
         total: number | null;
         omitted: number;
         reason?: string;
     };
     retainedCheckFailures?: {
-        entries: {checkId: string; receiptId: string; failures: RecordedCheckFailures}[];
+        entries: { checkId: string; receiptId: string; failures: RecordedCheckFailures }[];
         omitted: number;
         unavailable: number;
     };
     reviews: {
         availability: 'recorded' | 'not-planned' | 'unavailable';
-        entries: {key: string; launchId: string | null; runId: string | null; state: 'selected' | 'carried' | 'stale' | 'missing' | 'unavailable'; outcome: 'clear' | 'findings' | 'unavailable'; findingCount: number | null; outputId: string | null}[];
+        entries: { key: string; launchId: string | null; runId: string | null; state: 'selected' | 'carried' | 'stale' | 'missing' | 'unavailable'; outcome: 'clear' | 'findings' | 'unavailable'; findingCount: number | null; outputId: string | null }[];
         total: number | null;
         omitted: number;
         reason?: string;
     };
-    provenance: {baseVersion: string | null; candidateVersion: string | null; planVersion: string | null; verificationVersion: string | null};
+    provenance: { baseVersion: string | null; candidateVersion: string | null; planVersion: string | null; verificationVersion: string | null };
     limitations: string[];
 }

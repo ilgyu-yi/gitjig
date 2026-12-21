@@ -114,7 +114,7 @@ export class ControllerError extends Error {
 }
 export class ManagedReviewChanged extends ControllerError {
     constructor(workId: string, readonly reason: 'runtime' | 'draft' | 'allowance') {
-        const subject = {runtime: 'Active runtime', draft: 'Original draft', allowance: 'Shared allowances'}[reason];
+        const subject = { runtime: 'Active runtime', draft: 'Original draft', allowance: 'Shared allowances' }[reason];
         super('MANAGED_REVIEW_CHANGED', `${subject} changed before resume or replan`, 'Reopen the original work review before confirming again', workId);
     }
 }

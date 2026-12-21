@@ -1,8 +1,8 @@
 import { createNativePublicOwnerCapabilityObserver } from './github-capability.js';
-import { createHash } from 'node:crypto';
 import { nextGitHubPage } from './github-read-client.js';
 import { hostedOperationSignal, hostedPreflightFreshnessMs, nativeJsonTransport, type NativeJsonTransport, type ReadLimits, type ReadResponse } from './github-transport.js';
 import { acceptanceContextResources, type CreatedAcceptanceContext } from './hosted-context.js';
+import { sha256, jsonSha256 } from '../shared/digest.js';
 export type PublicationAction = {
     kind: 'create-issue';
     title: string;
@@ -45,7 +45,7 @@ export interface PublicationInput {
     action: PublicationAction;
     carrierPolicy: CarrierPolicy;
 }
-export interface SealedPublicationPayload {
+interface SealedPublicationPayload {
     payloadUtf8: Uint8Array;
     payloadHash: string;
     payloadBytes: number;
@@ -67,7 +67,7 @@ export interface PublicationResource {
     parentNumber?: number;
     url: string;
 }
-export interface PublicationResponseReceipt {
+interface PublicationResponseReceipt {
     route: string;
     status: number;
     requestId: string | null;
@@ -117,7 +117,6 @@ interface Saved {
     preflightExpiresAt: number;
     used: boolean;
 }
-const digest = (bytes: string | Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const object = (value: unknown): Record<string, unknown> => {
     if (!value || typeof value !== 'object' || Array.isArray(value))
         throw Error('Publication identity object unavailable');
@@ -139,7 +138,9 @@ const segment = (value: string) => {
     return encodeURIComponent(value);
 };
 function ref(value: string): string {
-    if (!value || value.length > 1024 || /[\x00-\x20\x7f~^:?*\[\\]/.test(value) || value.startsWith('/') || value.endsWith('/') || value.includes('..') || value.includes('@{') || value.split('/').some(part => !part || part.startsWith('.') || part.endsWith('.lock') || part.endsWith('.')))
+    if (!value || value.length > 1024 || /[\x00-\x20\x7f~^:?*\[\\]/.test(value) || value.startsWith('/') || value.endsWith('/') ||
+        value.includes('..') || value.includes('@{') ||
+        value.split('/').some(part => !part || part.startsWith('.') || part.endsWith('.lock') || part.endsWith('.')))
         throw Error('Unsupported publication branch ref');
     return value;
 }
@@ -153,9 +154,12 @@ export function validatePublicationTargetPolicy(t: PublicationTarget, p: Carrier
     id(t.actorUserId);
     text(t.repositoryNodeId);
     repositoryPath(t);
-    if (!p.version || !Array.isArray(p.allowedMentions) || !Array.isArray(p.knownPrivateLiterals) || p.knownPrivateLiterals.some(s => typeof s !== 'string' || !s) || p.allowedMentions.some(s => !/^[A-Za-z0-9][A-Za-z0-9-]*(?:\/[A-Za-z0-9][A-Za-z0-9_-]*)?$/.test(s)))
+    if (!p.version || !Array.isArray(p.allowedMentions) || !Array.isArray(p.knownPrivateLiterals) ||
+        p.knownPrivateLiterals.some(s => typeof s !== 'string' || !s) ||
+        p.allowedMentions.some(s => !/^[A-Za-z0-9][A-Za-z0-9-]*(?:\/[A-Za-z0-9][A-Za-z0-9_-]*)?$/.test(s)))
         throw Error('Publication carrier policy unavailable');
-    if (!Number.isSafeInteger(p.maxTitleBytes) || p.maxTitleBytes < 1 || p.maxTitleBytes > 1024 || !Number.isSafeInteger(p.maxBodyBytes) || p.maxBodyBytes < 1 || p.maxBodyBytes > 128 * 1024)
+    if (!Number.isSafeInteger(p.maxTitleBytes) || p.maxTitleBytes < 1 || p.maxTitleBytes > 1024 || !Number.isSafeInteger(p.maxBodyBytes) ||
+        p.maxBodyBytes < 1 || p.maxBodyBytes > 128 * 1024)
         throw Error('Publication carrier limits unsupported');
 }
 function carrier(input: PublicationInput): {
@@ -168,7 +172,8 @@ function carrier(input: PublicationInput): {
         throw Error('Host operation identity unsupported');
     validatePublicationTargetPolicy(t, p);
     const check = (value: string, title = false) => {
-        if (typeof value !== 'string' || /[\uD800-\uDFFF]/u.test(value) || /[\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(value) || (title && /[\n\t]/.test(value)))
+        if (typeof value !== 'string' || /[\uD800-\uDFFF]/u.test(value) || /[\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(value) ||
+            (title && /[\n\t]/.test(value)))
             throw Error('Publication carrier has unsupported controls');
         if (Buffer.byteLength(value) > (title ? p.maxTitleBytes : p.maxBodyBytes))
             throw Error('Publication carrier exceeds supported bounds');
@@ -219,13 +224,18 @@ function carrier(input: PublicationInput): {
     return { bytes, body, route };
 }
 function receipt(route: string, response: ReadResponse): PublicationResponseReceipt {
-    return { route, status: response.status, requestId: response.requestId, bodyHash: response.bodyHash, bodyBytes: response.bodyBytes, data: structuredClone(response.data) };
+    return {
+        route, status: response.status, requestId: response.requestId, bodyHash: response.bodyHash, bodyBytes: response.bodyBytes,
+        data: structuredClone(response.data)
+    };
 }
 /** Pure final carrier identity before owner/J authorization; never a send permit. */
 export function sealPublicationPayload(input: PublicationInput): SealedPublicationPayload {
     const captured = structuredClone(input), sealed = carrier(captured);
-    return { payloadUtf8: Uint8Array.from(sealed.bytes), payloadHash: digest(sealed.bytes), payloadBytes: sealed.bytes.length,
-        targetDigest: digest(JSON.stringify(captured.target)), policyVersion: captured.carrierPolicy.version };
+    return {
+        payloadUtf8: Uint8Array.from(sealed.bytes), payloadHash: sha256(sealed.bytes), payloadBytes: sealed.bytes.length,
+        targetDigest: jsonSha256(captured.target), policyVersion: captured.carrierPolicy.version
+    };
 }
 /** Normal fixed-canonical PUBLIC personal-owner action client; no origin/permit slot. */
 export function openGitHubPublication(options?: {
@@ -244,7 +254,8 @@ export function createOwnedPublicOwnerPublicationClient(options: {
     limits?: Partial<ReadLimits>;
 }) {
     const origin = new URL(options.origin);
-    if (origin.protocol !== 'http:' || origin.hostname !== '127.0.0.1' || !origin.port || origin.pathname !== '/' || origin.search || origin.hash || origin.username || origin.password)
+    if (origin.protocol !== 'http:' || origin.hostname !== '127.0.0.1' || !origin.port || origin.pathname !== '/' || origin.search || origin.hash ||
+        origin.username || origin.password)
         throw Error('Owned public-owner fixture required');
     const limits = publicationLimits(options.limits), native = nativeJsonTransport(options.token, limits);
     return publicationFacade(new FinitePublisher('https://api.github.com', (url, request, signal) => {
@@ -285,7 +296,9 @@ export function openDisabledPublicationClient(options: {
     const client = new FinitePublisher('https://api.github.com', nativeJsonTransport(options.token, limits), limits);
     const disabled = (): never => { throw Error('HOSTED_PUBLICATION_DISABLED: authorized same-credential capability acceptance is unavailable'); };
     return {
-        preparePublication(_input: PublicationInput, _signal: AbortSignal): Promise<PreparedPublication> { return Promise.reject(Error('HOSTED_PUBLICATION_DISABLED: authorized same-credential capability acceptance is unavailable')); },
+        preparePublication(_input: PublicationInput, _signal: AbortSignal): Promise<PreparedPublication> {
+            return Promise.reject(Error('HOSTED_PUBLICATION_DISABLED: authorized same-credential capability acceptance is unavailable'));
+        },
         inspectPreparedPayload(_handle: PreparedPublication): {
             jsonUtf8: Uint8Array<ArrayBuffer>;
             sha256: string;
@@ -301,14 +314,21 @@ export function createOwnedPublicationFixture(options: {
     limits?: Partial<ReadLimits>;
 }) {
     const origin = new URL(options.origin);
-    if (origin.protocol !== 'http:' || origin.hostname !== '127.0.0.1' || !origin.port || origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash)
+    if (origin.protocol !== 'http:' || origin.hostname !== '127.0.0.1' || !origin.port || origin.username || origin.password ||
+        origin.pathname !== '/' || origin.search || origin.hash)
         throw Error('Owned loopback fixture required');
     const limits = publicationLimits(options.limits);
     return new FinitePublisher(origin.origin, nativeJsonTransport(options.token, limits), limits);
 }
 function publicationLimits(input?: Partial<ReadLimits>): ReadLimits {
-    const limits: ReadLimits = { requestTimeoutMs: 1000, responseBytes: 1024 * 1024, pages: 100, collectionBytes: 8 * 1024 * 1024, collectionItems: 10000, ...input };
-    const max: ReadLimits = { requestTimeoutMs: 120000, responseBytes: 16 * 1024 * 1024, pages: 1000, collectionBytes: 64 * 1024 * 1024, collectionItems: 100000 };
+    const limits: ReadLimits = {
+        requestTimeoutMs: 1000, responseBytes: 1024 * 1024, pages: 100, collectionBytes: 8 * 1024 * 1024,
+        collectionItems: 10000, ...input
+    };
+    const max: ReadLimits = {
+        requestTimeoutMs: 120000, responseBytes: 16 * 1024 * 1024, pages: 1000, collectionBytes: 64 * 1024 * 1024,
+        collectionItems: 100000
+    };
     if (Object.keys(limits).some(k => !Object.hasOwn(max, k)))
         throw Error('Unsupported publication limit');
     for (const key of Object.keys(max) as (keyof ReadLimits)[])
@@ -319,7 +339,8 @@ function publicationLimits(input?: Partial<ReadLimits>): ReadLimits {
 class FinitePublisher {
     readonly #publicOwner: boolean;
     private readonly prepared = new WeakMap<PreparedPublication, Saved>();
-    constructor(private readonly origin: string, private readonly start: NativeJsonTransport, private readonly limits: ReadLimits, publicOwner = false) { this.#publicOwner = publicOwner; }
+    constructor(private readonly origin: string, private readonly start: NativeJsonTransport, private readonly limits: ReadLimits,
+        publicOwner = false) { this.#publicOwner = publicOwner; }
     private async get(route: string, receipts: PublicationResponseReceipt[], signal: AbortSignal): Promise<unknown> {
         const result = await this.start(new URL(route, this.origin), { method: 'GET' }, signal).response;
         receipts.push(receipt(route, result));
@@ -340,7 +361,11 @@ class FinitePublisher {
                 receipts.push(receipt(url.pathname + url.search, result));
                 return result;
             }, this.limits.requestTimeoutMs);
-            const observation = await observer.observePublicationCapability({ expectedUserId: t.actorUserId, target: { ...t, visibility: 'public' }, action: a.kind }, signal);
+            const observation = await observer.observePublicationCapability({
+                expectedUserId: t.actorUserId, target: { ...t, visibility: 'public' },
+                action: a.kind
+            },
+                signal);
             if (observation.state !== 'matched')
                 throw Error('Normal public-owner publication unavailable: ' + observation.conditions.join('; '));
         }
@@ -351,7 +376,9 @@ class FinitePublisher {
         if (a.kind === 'create-draft-pr') {
             const head = object(await this.get(repo + '/git/ref/heads/' + encodeURIComponent(a.headRef), receipts, signal));
             const base = object(await this.get(repo + '/git/ref/heads/' + encodeURIComponent(a.baseRef), receipts, signal));
-            if (head.ref !== 'refs/heads/' + a.headRef || object(head.object).sha !== a.headCommit || object(head.object).type !== 'commit' || base.ref !== 'refs/heads/' + a.baseRef || object(base.object).type !== 'commit' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(text(object(base.object).sha)))
+            if (head.ref !== 'refs/heads/' + a.headRef || object(head.object).sha !== a.headCommit || object(head.object).type !== 'commit' ||
+                base.ref !== 'refs/heads/' + a.baseRef || object(base.object).type !== 'commit' ||
+                !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(text(object(base.object).sha)))
                 throw Error('Draft publication head/base unavailable');
         }
     }
@@ -359,7 +386,10 @@ class FinitePublisher {
         const t = input.target, a = input.action, repo = repositoryPath(t);
         const current = object(await this.get(repo, receipts, signal));
         this.validateRepo(current, t);
-        if (this.#publicOwner && requireWriteProfile && (current.visibility !== 'public' || current.private !== false || current.fork !== false || object(current.owner).type !== 'User' || object(current.owner).id !== t.actorUserId || object(current.owner).login !== t.owner || object(current.permissions).admin !== true || current.archived !== false || current.disabled !== false))
+        if (this.#publicOwner && requireWriteProfile &&
+            (current.visibility !== 'public' || current.private !== false || current.fork !== false || object(current.owner).type !== 'User' ||
+                object(current.owner).id !== t.actorUserId || object(current.owner).login !== t.owner ||
+                object(current.permissions).admin !== true || current.archived !== false || current.disabled !== false))
             throw Error('Normal PUBLIC personal nonfork repository profile changed');
         if (a.kind === 'create-comment') {
             const parent = object(await this.get(repo + `/${a.parent.kind === 'issue' ? 'issues' : 'pulls'}/${a.parent.number}`, receipts, signal));
@@ -383,8 +413,13 @@ class FinitePublisher {
         await this.preflight(captured, preflight, signal);
         if (signal.aborted)
             throw Error('Publication preparation cancelled');
-        const handle: PreparedPublication = Object.freeze({ operationId: captured.operationId, actionKind: captured.action.kind, targetDigest: digest(JSON.stringify(captured.target)), payloadHash: digest(sealed.bytes), payloadBytes: sealed.bytes.length, policyVersion: captured.carrierPolicy.version });
-        this.prepared.set(handle, { input: captured, ...sealed, signal, preflight, preflightExpiresAt: performance.now() + hostedPreflightFreshnessMs, used: false });
+        const handle: PreparedPublication = Object.freeze({
+            operationId: captured.operationId, actionKind: captured.action.kind,
+            targetDigest: jsonSha256(captured.target), payloadHash: sha256(sealed.bytes), payloadBytes: sealed.bytes.length,
+            policyVersion: captured.carrierPolicy.version
+        });
+        this.prepared.set(handle,
+            { input: captured, ...sealed, signal, preflight, preflightExpiresAt: performance.now() + hostedPreflightFreshnessMs, used: false });
         return handle;
     }
     inspectPreparedPayload(handle: PreparedPublication) {
@@ -399,7 +434,10 @@ class FinitePublisher {
             throw Error('Foreign or consumed publication handle');
         saved.used = true;
         const receipts = [...saved.preflight];
-        const base = { operationId: saved.input.operationId, payloadHash: handle.payloadHash, resource: null, receipts, request: null as PublicationAttempt['request'], creationHint: null as PublicationResource | null };
+        const base = {
+            operationId: saved.input.operationId, payloadHash: handle.payloadHash, resource: null, receipts,
+            request: null as PublicationAttempt['request'], creationHint: null as PublicationResource | null
+        };
         if (saved.signal.aborted)
             return Promise.resolve({ ...base, handoff: 'not-started', outcome: 'refused', reason: 'Cancelled before native invocation' });
         if (performance.now() >= saved.preflightExpiresAt)
@@ -408,13 +446,19 @@ class FinitePublisher {
         const dispatchSignal = saved.signal;
         const started = this.start(new URL(saved.route, this.origin), { method: 'POST', body: saved.bytes }, dispatchSignal);
         if (started.handoff === 'request-created')
-            base.request = { method: 'POST', route: saved.route, payloadHash: handle.payloadHash, payloadBytes: saved.bytes.length, invokedAt: new Date().toISOString() };
+            base.request = {
+                method: 'POST', route: saved.route, payloadHash: handle.payloadHash, payloadBytes: saved.bytes.length,
+                invokedAt: new Date().toISOString()
+            };
         return (async () => {
             try {
                 const result = await started.response;
                 receipts.push(receipt(saved.route, result));
                 if (result.status !== 201)
-                    return { ...base, handoff: started.handoff, outcome: 'unknown', reason: 'Unsupported creation response; no numeric status proves absence' } as PublicationAttempt;
+                    return {
+                        ...base, handoff: started.handoff, outcome: 'unknown',
+                        reason: 'Unsupported creation response; no numeric status proves absence'
+                    } as PublicationAttempt;
                 const created = this.validateResource(result.data, saved.input, saved.body);
                 base.creationHint = created;
                 const detail = await this.get(this.detailRoute(saved.input, created), receipts, dispatchSignal);
@@ -422,22 +466,31 @@ class FinitePublisher {
                 if (created.id !== readback.id || created.nodeId !== readback.nodeId)
                     throw Error('Created resource changed on readback');
                 await this.refreshTarget(saved.input, receipts, dispatchSignal);
-                return { ...base, handoff: started.handoff, outcome: 'confirmed', resource: readback, reason: 'Exact201 and typed resource readback observed' } as PublicationAttempt;
+                return {
+                    ...base, handoff: started.handoff, outcome: 'confirmed', resource: readback,
+                    reason: 'Exact201 and typed resource readback observed'
+                } as PublicationAttempt;
             }
             catch {
-                return { ...base, handoff: started.handoff, outcome: 'unknown', reason: 'Publication response/readback incomplete or identity unavailable' } as PublicationAttempt;
+                return {
+                    ...base, handoff: started.handoff, outcome: 'unknown',
+                    reason: 'Publication response/readback incomplete or identity unavailable'
+                } as PublicationAttempt;
             }
         })();
     }
     private detailRoute(input: PublicationInput, resource: PublicationResource) {
         const a = input.action, repo = repositoryPath(input.target);
-        return a.kind === 'create-comment' ? repo + '/issues/comments/' + resource.id : repo + (a.kind === 'create-issue' ? '/issues/' : '/pulls/') + resource.number;
+        return a.kind === 'create-comment'
+            ? repo + '/issues/comments/' + resource.id
+            : repo + (a.kind === 'create-issue' ? '/issues/' : '/pulls/') + resource.number;
     }
     private validateHint(input: PublicationInput, value: PublicationResource): PublicationResource {
         const resource = object(value), a = input.action, t = input.target;
         const resourceId = id(resource.id), nodeId = text(resource.nodeId);
         if (a.kind === 'create-comment') {
-            if (resource.parentNumber !== a.parent.number || resource.number !== undefined || resource.url !== `https://github.com/${t.owner}/${t.repository}/${a.parent.kind === 'issue' ? 'issues' : 'pull'}/${a.parent.number}#issuecomment-${resourceId}`)
+            if (resource.parentNumber !== a.parent.number || resource.number !== undefined ||
+                resource.url !== `https://github.com/${t.owner}/${t.repository}/${a.parent.kind === 'issue' ? 'issues' : 'pull'}/${a.parent.number}#issuecomment-${resourceId}`)
                 throw Error('Retained creation hint parent/target unavailable');
             return { id: resourceId, nodeId, parentNumber: a.parent.number, url: resource.url };
         }
@@ -452,12 +505,15 @@ class FinitePublisher {
         if (object(r.user).id !== t.actorUserId || r.body !== body)
             throw Error('Publication author/payload changed');
         if (a.kind === 'create-comment') {
-            if (r.issue_url !== `https://api.github.com${repo}/issues/${a.parent.number}` || r.url !== `https://api.github.com${repo}/issues/comments/${resourceId}` || r.html_url !== `https://github.com/${t.owner}/${t.repository}/${a.parent.kind === 'issue' ? 'issues' : 'pull'}/${a.parent.number}#issuecomment-${resourceId}`)
+            if (r.issue_url !== `https://api.github.com${repo}/issues/${a.parent.number}` ||
+                r.url !== `https://api.github.com${repo}/issues/comments/${resourceId}` ||
+                r.html_url !== `https://github.com/${t.owner}/${t.repository}/${a.parent.kind === 'issue' ? 'issues' : 'pull'}/${a.parent.number}#issuecomment-${resourceId}`)
                 throw Error('Publication comment identity changed');
             return { id: resourceId, nodeId, parentNumber: a.parent.number, url: r.html_url };
         }
         const number = id(r.number), api = `https://api.github.com${repo}/${a.kind === 'create-issue' ? 'issues' : 'pulls'}/${number}`;
-        if (r.title !== a.title || r.url !== api || r.html_url !== `https://github.com/${t.owner}/${t.repository}/${a.kind === 'create-issue' ? 'issues' : 'pull'}/${number}`)
+        if (r.title !== a.title || r.url !== api ||
+            r.html_url !== `https://github.com/${t.owner}/${t.repository}/${a.kind === 'create-issue' ? 'issues' : 'pull'}/${number}`)
             throw Error('Publication resource target changed');
         if (a.kind === 'create-issue') {
             if (r.pull_request !== undefined || r.repository_url !== `https://api.github.com${repo}`)
@@ -478,7 +534,7 @@ class FinitePublisher {
         let complete = false;
         try {
             const sealed = carrier(input);
-            if (digest(sealed.bytes) !== captured.payloadHash || !sealed.bytes.equals(Buffer.from(captured.payloadUtf8)))
+            if (sha256(sealed.bytes) !== captured.payloadHash || !sealed.bytes.equals(Buffer.from(captured.payloadUtf8)))
                 throw Error('Retained publication bytes changed');
             await this.preflight(input, receipts, signal, false);
             if (captured.creationHint !== undefined) {
@@ -487,10 +543,15 @@ class FinitePublisher {
                 if (actual.id !== hint.id || actual.nodeId !== hint.nodeId)
                     throw Error('Retained creation hint resource identity changed');
                 await this.refreshTarget(input, receipts, signal, false);
-                return { operationId, outcome: 'confirmed', complete: true, exactMatches: 1, resource: actual, receipts, reason: 'Validated native201 hint and exact full resource readback; collection not required' };
+                return {
+                    operationId, outcome: 'confirmed', complete: true, exactMatches: 1, resource: actual, receipts,
+                    reason: 'Validated native201 hint and exact full resource readback; collection not required'
+                };
             }
             const a = input.action, repo = repositoryPath(input.target);
-            const route = a.kind === 'create-comment' ? repo + `/issues/${a.parent.number}/comments?per_page=100&page=1` : repo + (a.kind === 'create-issue' ? '/issues' : '/pulls') + '?state=all&per_page=100&page=1';
+            const route = a.kind === 'create-comment'
+                ? repo + `/issues/${a.parent.number}/comments?per_page=100&page=1`
+                : repo + (a.kind === 'create-issue' ? '/issues' : '/pulls') + '?state=all&per_page=100&page=1';
             const initial = new URL(route, this.origin);
             let current: URL | null = initial, bytes = 0, items = 0, pages = 0;
             const candidates: unknown[] = [], ids = new Set<number>();
@@ -521,7 +582,10 @@ class FinitePublisher {
             }
             complete = true;
             if (candidates.length > 2)
-                return { operationId, outcome: 'unknown', complete, exactMatches: null, resource: null, receipts, reason: 'Multiple marker candidates; no unbounded detail scan or retry' };
+                return {
+                    operationId, outcome: 'unknown', complete, exactMatches: null, resource: null, receipts,
+                    reason: 'Multiple marker candidates; no unbounded detail scan or retry'
+                };
             const matches: PublicationResource[] = [];
             let conflict = false;
             for (const candidate of candidates) {
@@ -537,15 +601,27 @@ class FinitePublisher {
                 }
             }
             if (conflict)
-                return { operationId, outcome: 'unknown', complete, exactMatches: matches.length, resource: null, receipts, reason: 'Conflicting marker or detail/identity unavailable' };
+                return {
+                    operationId, outcome: 'unknown', complete, exactMatches: matches.length, resource: null, receipts,
+                    reason: 'Conflicting marker or detail/identity unavailable'
+                };
             if (matches.length === 1) {
                 await this.refreshTarget(input, receipts, signal, false);
-                return { operationId, outcome: 'confirmed', complete, exactMatches: 1, resource: matches[0]!, receipts, reason: 'One exact resource in complete bounded lookup; no exclusive sender causality claim' };
+                return {
+                    operationId, outcome: 'confirmed', complete, exactMatches: 1, resource: matches[0]!, receipts,
+                    reason: 'One exact resource in complete bounded lookup; no exclusive sender causality claim'
+                };
             }
-            return { operationId, outcome: 'unknown', complete, exactMatches: matches.length, resource: null, receipts, reason: 'Zero/multiple matches cannot authorize retry' };
+            return {
+                operationId, outcome: 'unknown', complete, exactMatches: matches.length, resource: null, receipts,
+                reason: 'Zero/multiple matches cannot authorize retry'
+            };
         }
         catch {
-            return { operationId, outcome: 'unknown', complete: false, exactMatches: null, resource: null, receipts, reason: 'Retained identity or complete targeted lookup unavailable' };
+            return {
+                operationId, outcome: 'unknown', complete: false, exactMatches: null, resource: null, receipts,
+                reason: 'Retained identity or complete targeted lookup unavailable'
+            };
         }
     }
 }

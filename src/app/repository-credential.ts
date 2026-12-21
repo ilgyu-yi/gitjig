@@ -8,7 +8,9 @@ export async function readRepositoryCredential(file: string, projectRoots: reado
         token: unknown;
     }).token !== 'string')
         throw Error(label + ' requires only an explicit token');
-    return { token: (value as {
+    return {
+        token: (value as {
             token: string;
-        }).token };
+        }).token
+    };
 }

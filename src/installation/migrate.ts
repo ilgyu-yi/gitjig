@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { Store } from '../controller/store.js';
 import { installationWorkerFailureExit } from './child.js';
-export async function migrateClone(file: string) {
+async function migrateClone(file: string) {
     if (!path.isAbsolute(file) || await fs.realpath(file) !== file)
         throw Error('Canonical owned migration clone required');
     const s = await fs.lstat(file);
@@ -15,7 +15,10 @@ export async function migrateClone(file: string) {
         if (integrity.length !== 1 || Object.values(integrity[0]!)[0] !== 'ok' || store.db.prepare('PRAGMA foreign_key_check').all().length)
             throw Error('Migrated clone integrity failed');
         store.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-        return { schema: store.db.prepare('PRAGMA user_version').get(), integrity: 'ok', workCount: store.db.prepare('SELECT COUNT(*) AS count FROM works').get() };
+        return {
+            schema: store.db.prepare('PRAGMA user_version').get(), integrity: 'ok',
+            workCount: store.db.prepare('SELECT COUNT(*) AS count FROM works').get()
+        };
     }
     finally {
         store.close();

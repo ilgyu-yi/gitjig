@@ -2,11 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import {createScope, validateRuntimeProfile} from '../../dist/execution/container-scope.js';
+import {createScope} from '../../dist/execution/container-scope.js';
 import {initializePiHost} from '../../dist/pi/index.js';
 import {PiArtifacts} from '../../dist/pi/host.js';
 import {createProjectTools} from '../../dist/pi/tools.js';
 import {runtimeFixtureProfile, runtimeFixtureConfig} from './profile.mjs';
+import {validateRuntimeProfile} from '../../dist/execution/runtime-profile.js';
 
 const modes=[{readOnly:false,input:false},{readOnly:true,input:false},{readOnly:true,input:true}];
 test('actual executor facts agree with project/scratch/input mounts', {timeout: 90000}, async t => {

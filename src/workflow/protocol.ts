@@ -2,14 +2,24 @@ import { captureHistoricalBaselineInput, captureHistoricalBaselineDecision } fro
 import { isPlanningGrammar, type PlanningGrammar } from './types.js';
 import { assertPlanningRepairSubjects, capturePlanningRepair, isVerificationPlanRepair } from './planning-repair.js';
 import { captureScopeAmendment, validateScopeAmendmentDecisions } from './scope-amendment.js';
-import {hasCompleteStrategyAccounting,verificationStrategyLeaves,verificationStrategySupported} from './verification-strategy.js';
-import { optionalReviewSubjects, assertSupportedRoleProfile, captureDecisionCarry, captureDiagnosisEligibility, captureDecisionReferences, captureProposalApproval, captureReviewResolution, captureSourceFitReferences, assertSourceFitTuples, sourceFitRequirementDomain } from './role-input.js';
+import { hasCompleteStrategyAccounting, verificationStrategyLeaves, verificationStrategySupported } from './verification-strategy.js';
+import {
+    optionalReviewSubjects, assertSupportedRoleProfile, captureDecisionCarry, captureDiagnosisEligibility, captureDecisionReferences,
+    captureProposalApproval, captureReviewResolution, captureSourceFitReferences, assertSourceFitTuples, sourceFitRequirementDomain
+} from './role-input.js';
 import { isOwnedRelativeInputPath } from './owned-input-path.js';
-import { roleOutputSchema, withHistoricalBaselineDecision, checkShape, checkAmendmentShape, protocolShapes as shapes, roleShapes, protocolEnums, scopeAmendmentShape, sourceQualifiedImplementationShape, type Shape } from './role-output-shape.js';
+import {
+    roleOutputSchema, withHistoricalBaselineDecision, checkShape, checkAmendmentShape, protocolShapes as shapes, roleShapes, protocolEnums,
+    scopeAmendmentShape, sourceQualifiedImplementationShape, type Shape
+} from './role-output-shape.js';
 import { parseUniqueJson, wholeJsonFence } from './json.js';
 import { captureSubjectActionProfile, decodeSubjectActionOutput } from './subject-actions.js';
 import { assertImplementationAccounting, retainedDispositionRequests } from './adjudication-accounting.js';
-import type { Role, RoleResult, CheckOutput, PlanProposal, Finding, SourceFitRequirement, RoleOutputConstraints, ImplementationCarry, VerificationStrategy, Disposition } from './types.js';
+import type {
+    Role, RoleResult, CheckOutput, PlanProposal, Finding, SourceFitRequirement, RoleOutputConstraints, ImplementationCarry,
+    VerificationStrategy, Disposition
+} from './types.js';
+import { jsonByteLength } from '../shared/values.js';
 export const MAX_FINAL_BYTES = 128 * 1024;
 const roles = protocolEnums.roles;
 type ObjectValue = Record<string, unknown>;
@@ -17,7 +27,7 @@ function fail(message: string): never { throw new Error(message); }
 function missingStrategyDetails(proposal: PlanProposal, collection: string): string {
     const covered = new Set(proposal.verification.strategies?.map(strategy => strategy.requirementId));
     const missing = proposal.requirements.filter(requirement => !covered.has(requirement.id));
-    const shown = missing.slice(0, 8).map(({id}) => {
+    const shown = missing.slice(0, 8).map(({ id }) => {
         const points = Array.from(id);
         return { value: points.slice(0, 64).join(''), omittedCodePoints: Math.max(0, points.length - 64) };
     });
@@ -158,7 +168,8 @@ function check(value: unknown, grammar: PlanningGrammar = 1) {
     texts(r.fixturePaths);
     if ('baselineExpectedFailures' in r) {
         uniqueTexts(r.baselineExpectedFailures, 'expected BASE failure assertion ID');
-        if (!(r.baselineExpectedFailures as string[]).length || (r.baselineExpectedFailures as string[]).some(id => !(r.assertions as string[]).includes(id))) fail('Expected BASE failures require a nonempty subset of declared assertions');
+        if (!(r.baselineExpectedFailures as string[]).length || (r.baselineExpectedFailures as string[]).some(id => !(r.assertions as string[]).includes(id)))
+            fail('Expected BASE failures require a nonempty subset of declared assertions');
     }
     if ('expectationPaths' in r)
         relativePaths(r.expectationPaths, 'check.expectationPaths');
@@ -186,7 +197,7 @@ function plan(value: unknown, grammar: PlanningGrammar = 1, field = 'plan'): ass
         });
     }
     if ('strategies' in v) {
-        array(v.strategies, value=>verificationStrategy(value,grammar));
+        array(v.strategies, value => verificationStrategy(value, grammar));
         const requirements = new Set((r.requirements as { id: string }[]).map(requirement => requirement.id)), seen = new Set<string>();
         for (const [index, strategy] of (v.strategies as { requirementId: string }[]).entries()) {
             if (seen.has(strategy.requirementId)) fail(`verification.strategies[${index}].requirementId repeats an earlier strategy requirement`);
@@ -223,9 +234,21 @@ function verificationStrategy(value: unknown, grammar: PlanningGrammar = 1) {
     if (typeof kind !== 'string' || !Object.hasOwn(shapes.strategyShapes, kind)) fail('Unsupported verification strategy');
     const r = object(value, shapes.strategyShapes[kind as keyof typeof shapes.strategyShapes]);
     text(r.requirementId);
-    if (kind === 'all-of') { if(grammar<2)fail('Composite strategy requires captured version2 grammar');for (const leaf of verificationStrategyLeaves(r as unknown as VerificationStrategy)) verificationStrategy(leaf,grammar); return; }
-    if (kind === 'consumer-cases') { uniqueTexts(r.checkIds, 'strategy check'); if (!(r.checkIds as unknown[]).length) fail('Strategy requires actual checks'); }
-    else if (kind === 'base-execution-duty') { text(r.checkId); uniqueTexts(r.caseIds, 'baseline case'); text(r.reviewKey); if (!(r.caseIds as unknown[]).length) fail('Baseline requires concrete subject cases'); }
+    if (kind === 'all-of') {
+        if (grammar < 2) fail('Composite strategy requires captured version2 grammar');
+        for (const leaf of verificationStrategyLeaves(r as unknown as VerificationStrategy)) verificationStrategy(leaf, grammar);
+        return;
+    }
+    if (kind === 'consumer-cases') {
+        uniqueTexts(r.checkIds, 'strategy check');
+        if (!(r.checkIds as unknown[]).length) fail('Strategy requires actual checks');
+    }
+    else if (kind === 'base-execution-duty') {
+        text(r.checkId);
+        uniqueTexts(r.caseIds, 'baseline case');
+        text(r.reviewKey);
+        if (!(r.caseIds as unknown[]).length) fail('Baseline requires concrete subject cases');
+    }
     else { relativePaths(r.allowedChangePaths, 'strategy.allowedChangePaths'); relativePaths(r.unchangedPaths, 'strategy.unchangedPaths'); text(r.reviewKey); }
 }
 function verificationDecision(value: unknown) {
@@ -301,7 +324,7 @@ export function assertFindingCore(value: unknown): asserts value is Pick<Finding
 export function assertDispositionEvidence(decision: Disposition, finding: unknown, synthetic: boolean, diagnosisWitness?: Disposition['diagnosis']): void {
     const pendingJudgment = !synthetic && (decision.disposition === 'equivalent' ||
         decision.disposition === 'upheld' && (decision.resolution === 'pending' ||
-            (finding as {severity?:unknown} | null)?.severity === 'blocking' && decision.resolution === undefined));
+            (finding as { severity?: unknown } | null)?.severity === 'blocking' && decision.resolution === undefined));
     if (!decision.witnesses.length && pendingJudgment) {
         try { assertFindingCore(finding); }
         catch { throw Error(`Pending disposition requires retained ordinary finding: ${decision.occurrenceId}`); }
@@ -323,7 +346,7 @@ type ReadonlyDiagnosisWitness = Omit<NonNullable<Disposition['diagnosis']>, 'mat
 export function dispositionAccountingState(decision: Disposition, finding: unknown,
     proof: { repair?: boolean; diagnosis?: boolean }): 'pending' | 'resolved' | 'unknown' {
     if (decision.disposition === 'upheld' && decision.resolution === 'pending') return 'pending';
-    const optional = (finding as {severity?: unknown} | null)?.severity === 'optional';
+    const optional = (finding as { severity?: unknown } | null)?.severity === 'optional';
     if (decision.disposition === 'rejected' || decision.disposition === 'deferred' && optional ||
         decision.disposition === 'upheld' && optional && !decision.repair) return 'resolved';
     const effective = decision.disposition === 'upheld' && decision.resolution === 'diagnosed' ? proof.diagnosis :
@@ -367,11 +390,18 @@ function scope(value: unknown) {
     if ((r.startLine as number) > (r.endLine as number))
         fail('Reversed scope');
 }
-function decision(value: unknown, localCarry?: RoleOutputConstraints['decisionCarry'], planningRepair?: RoleOutputConstraints['planningRepair'], reviewResolution?: RoleOutputConstraints['reviewResolution'], field = 'decision') {
+function decision(value: unknown, localCarry?: RoleOutputConstraints['decisionCarry'], planningRepair?: RoleOutputConstraints['planningRepair'],
+    reviewResolution?: RoleOutputConstraints['reviewResolution'], field = 'decision') {
     const repairShape = planningRepair?.version === 2 ? shapes.coveragePlanRepair : shapes.planRepair;
-    const r = object(value, { ...shapes.decision, properties: { ...shapes.decision.properties,
-        ...(localCarry ? localCarry.version === 1 ? { implementationCarry: shapes.decisionImplementationCarry } : { implementation: shapes.implementationAction } : {}),
-        ...(planningRepair ? { repair: repairShape } : {}) } }, field);
+    const r = object(value, {
+        ...shapes.decision, properties: {
+            ...shapes.decision.properties,
+            ...(localCarry
+                ? localCarry.version === 1 ? { implementationCarry: shapes.decisionImplementationCarry } : { implementation: shapes.implementationAction }
+                : {}),
+            ...(planningRepair ? { repair: repairShape } : {})
+        }
+    }, field);
     const verificationRepair = isVerificationPlanRepair(r as unknown as Disposition, planningRepair);
     if (Object.hasOwn(r, 'repair')) {
         const repair = object(r.repair, repairShape);
@@ -383,24 +413,27 @@ function decision(value: unknown, localCarry?: RoleOutputConstraints['decisionCa
             fail('Plan repair requires an exact captured subject and its applicable upheld resolution');
     }
     if (Object.hasOwn(r, 'implementationCarry')) {
-        if (!['upheld', 'equivalent'].includes(String(r.disposition)) || Object.hasOwn(r, 'resolution')) fail('Implementation carry needs independent validity without repair or diagnosis');
+        if (!['upheld', 'equivalent'].includes(String(r.disposition)) || Object.hasOwn(r, 'resolution'))
+            fail('Implementation carry needs independent validity without repair or diagnosis');
         const carry = object(r.implementationCarry, shapes.decisionImplementationCarry);
         text(carry.baselineVersion); uniqueTexts(carry.requirementIds, 'implementation carry requirement');
         if (!(carry.requirementIds as string[]).length) fail('Implementation carry needs current requirements');
     }
     if (Object.hasOwn(r, 'implementation')) {
-        if (!['upheld', 'equivalent'].includes(String(r.disposition)) || Object.hasOwn(r, 'resolution')) fail('Omit implementation unless this decision is upheld or equivalent and has no resolution');
+        if (!['upheld', 'equivalent'].includes(String(r.disposition)) || Object.hasOwn(r, 'resolution'))
+            fail('Omit implementation unless this decision is upheld or equivalent and has no resolution');
         const action = r.implementation as Record<string, unknown>;
         const choice = object(action, action?.kind === 'none' ? shapes.noImplementation : localCarry?.version === 3
-            ? sourceQualifiedImplementationShape(localCarry.baselineVersion,localCarry.baseSourceIds) : shapes.assignedImplementation);
+            ? sourceQualifiedImplementationShape(localCarry.baselineVersion, localCarry.baseSourceIds) : shapes.assignedImplementation);
         one(choice.kind, ['none', 'assign-to-plan']);
         if (choice.kind === 'assign-to-plan') {
             text(choice.baselineVersion); uniqueTexts(choice.requirementIds, 'implementation action requirement');
             if (!(choice.requirementIds as string[]).length) fail('Implementation assignment needs current requirements');
             if (localCarry?.version === 3) {
-                uniqueTexts(choice.baseSourceIds,'BASE source');
+                uniqueTexts(choice.baseSourceIds, 'BASE source');
                 if (choice.baselineVersion !== localCarry.baselineVersion || !(choice.baseSourceIds as string[]).length ||
-                    (choice.baseSourceIds as string[]).some(id=>!localCarry.baseSourceIds.includes(id))) fail('Implementation assignment needs original inline BASE sources');
+                    (choice.baseSourceIds as string[]).some(id => !localCarry.baseSourceIds.includes(id)))
+                    fail('Implementation assignment needs original inline BASE sources');
             }
         }
     }
@@ -410,7 +443,8 @@ function decision(value: unknown, localCarry?: RoleOutputConstraints['decisionCa
     texts(r.witnesses);
     if ('equivalentTo' in r)
         text(r.equivalentTo);
-    if ('resolution' in r && (r.disposition !== 'upheld' || typeof r.resolution !== 'string' || ![...((reviewResolution?.version ?? 0) >= 3 || verificationRepair ? ['pending'] : []), 'repaired', 'diagnosed'].includes(String(r.resolution))))
+    if ('resolution' in r && (r.disposition !== 'upheld' || typeof r.resolution !== 'string' ||
+        ![...((reviewResolution?.version ?? 0) >= 3 || verificationRepair ? ['pending'] : []), 'repaired', 'diagnosed'].includes(String(r.resolution))))
         fail('Resolution lifecycle requires upheld validity');
     const diagnosisField = field === 'decisionActions entry' ? 'Diagnosis in a decisionActions entry' : field + '.diagnosis';
     if (r.resolution === 'diagnosed') {
@@ -426,10 +460,18 @@ function decision(value: unknown, localCarry?: RoleOutputConstraints['decisionCa
     if (r.disposition === 'equivalent' && !r.equivalentTo)
         fail('Equivalent disposition needs target');
 }
-function inputDecision(value: unknown) { const r = object(value, shapes.inputDecision); text(r.inputId); integer(r.directionRevision); one(r.impact, protocolEnums.impact); text(r.reason); uniqueTexts(r.requirementIds, 'input decision requirement ID'); }
+function inputDecision(value: unknown) {
+    const r = object(value, shapes.inputDecision);
+    text(r.inputId);
+    integer(r.directionRevision);
+    one(r.impact, protocolEnums.impact);
+    text(r.reason);
+    uniqueTexts(r.requirementIds, 'input decision requirement ID');
+}
 function payloadDecision(value: unknown) {
     const r = object(value, shapes.payloadDecision);
-    if (typeof r.payloadHash !== 'string' || !/^[a-f0-9]{64}$/.test(r.payloadHash) || typeof r.sourceFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(r.sourceFingerprint))
+    if (typeof r.payloadHash !== 'string' || !/^[a-f0-9]{64}$/.test(r.payloadHash) || typeof r.sourceFingerprint !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(r.sourceFingerprint))
         fail('Payload decision needs exact SHA256 identities');
     one(r.verdict, protocolEnums.payloadVerdict);
     text(r.reason);
@@ -444,7 +486,8 @@ function nit(value: unknown) {
         fail('Nit needs consumer checks');
 }
 /** Explicit wire members only; keep the original protocol untouched. */
-export function implementationCarryProposals(result: Pick<RoleResult, 'implementationCarries' | 'implementationCarryGroups' | 'decisions'>, decisionCarry?: RoleOutputConstraints['decisionCarry']): ImplementationCarry[] {
+export function implementationCarryProposals(result: Pick<RoleResult, 'implementationCarries' | 'implementationCarryGroups' | 'decisions'>,
+    decisionCarry?: RoleOutputConstraints['decisionCarry']): ImplementationCarry[] {
     if (!result || typeof result !== 'object' || Array.isArray(result)) fail('Implementation carry declarations unavailable');
     if (decisionCarry !== undefined) captureDecisionCarry(decisionCarry);
     const proposals: ImplementationCarry[] = [], seen = new Set<string>();
@@ -455,10 +498,12 @@ export function implementationCarryProposals(result: Pick<RoleResult, 'implement
         if (!(shared.requirementIds as string[]).length || seen.has(occurrenceId as string) || proposals.length >= 1024)
             fail('Implementation carry needs unique members, current requirements and at most1024 total members');
         seen.add(occurrenceId as string);
-        const proposal = { occurrenceId: occurrenceId as string, baselineVersion: shared.baselineVersion as string,
+        const proposal = {
+            occurrenceId: occurrenceId as string, baselineVersion: shared.baselineVersion as string,
             requirementIds: [...shared.requirementIds as string[]], reason: shared.reason as string,
-            ...(decisionCarry?.version===3?{baseSourceIds:[...shared.baseSourceIds as string[]]}:{}) };
-        expandedBytes += Buffer.byteLength(JSON.stringify(proposal)) + (proposals.length ? 1 : 0);
+            ...(decisionCarry?.version === 3 ? { baseSourceIds: [...shared.baseSourceIds as string[]] } : {})
+        };
+        expandedBytes += jsonByteLength(proposal) + (proposals.length ? 1 : 0);
         if (expandedBytes > MAX_FINAL_BYTES) fail('Expanded implementation carry proposals exceed128KiB');
         proposals.push(proposal);
     };
@@ -483,11 +528,13 @@ export function implementationCarryProposals(result: Pick<RoleResult, 'implement
 }
 /** Validate the frozen approval operand, not a manufactured producer result. */
 export function assertApprovedProposal(approval: NonNullable<RoleOutputConstraints['proposalApproval']>, constraints: RoleOutputConstraints): void {
-    plan(approval.proposal,constraints.planningProfile?.version??constraints.strategyGrammarVersion??1,'bound proposal');
+    plan(approval.proposal, constraints.planningProfile?.version ?? constraints.strategyGrammarVersion ?? 1, 'bound proposal');
     const proposal = approval.proposal, profile = constraints.planningProfile, strategies = proposal.verification.strategies;
-    if (!profile?.supported || profile.baseline.priorDuty && !profile.baseline.newObservation && !profile.baseline.crossPlanReuse || proposal.ambiguities.length ||
-        !strategies || strategies.length !== proposal.requirements.length || new Set(strategies.map(s => s.requirementId)).size !== proposal.requirements.length ||
-        proposal.requirements.some(r => !strategies.some(s => s.requirementId === r.id)) || strategies.some(s => !verificationStrategySupported(s,profile)) ||
+    if (!profile?.supported || profile.baseline.priorDuty && !profile.baseline.newObservation && !profile.baseline.crossPlanReuse ||
+        proposal.ambiguities.length ||
+        !strategies || strategies.length !== proposal.requirements.length ||
+        new Set(strategies.map(s => s.requirementId)).size !== proposal.requirements.length ||
+        proposal.requirements.some(r => !strategies.some(s => s.requirementId === r.id)) || strategies.some(s => !verificationStrategySupported(s, profile)) ||
         constraints.sourceIds && proposal.requirements.some(r => !constraints.sourceIds!.includes(r.source)))
         fail('Bound proposal approval requires a complete current proposal and supported source/strategy domains');
 }
@@ -503,12 +550,17 @@ export function parseRoleOutput(raw: string, role: Role, sourceFit: readonly Sou
             if (sourceFit.length) assertSourceFitTuples(sourceFit, sourceFitReferences.inputs);
             sourceFit = sourceFitReferences.inputs;
         }
-        const grammar=planningProfile?.version??constraints.strategyGrammarVersion??1;
-        const historicalBaseline = constraints.historicalBaselineInput === undefined ? undefined : captureHistoricalBaselineInput(constraints.historicalBaselineInput);
-        if (([14,15].includes(grammar)) !== Boolean(historicalBaseline)) fail('Historical BASE declaration requires its original grammar14 capture');
-        if(historicalBaseline&&historicalBaseline.version!==(grammar===14?1:2))fail('Historical BASE declaration version differs from its captured grammar');
-        if (historicalBaseline && (!planningProfile || !['planner','challenger','adjudicator'].includes(role))) fail('Historical BASE declaration requires planning');
-        if(!isPlanningGrammar(grammar)||constraints.strategyGrammarVersion!==undefined&&constraints.strategyGrammarVersion!==grammar)fail('Strategy grammar capture unavailable or conflicting');
+        const grammar = planningProfile?.version ?? constraints.strategyGrammarVersion ?? 1;
+        const historicalBaseline = constraints.historicalBaselineInput === undefined
+            ? undefined
+            : captureHistoricalBaselineInput(constraints.historicalBaselineInput);
+        if (([14, 15].includes(grammar)) !== Boolean(historicalBaseline)) fail('Historical BASE declaration requires its original grammar14 capture');
+        if (historicalBaseline && historicalBaseline.version !== (grammar === 14 ? 1 : 2))
+            fail('Historical BASE declaration version differs from its captured grammar');
+        if (historicalBaseline && (!planningProfile || !['planner', 'challenger', 'adjudicator'].includes(role)))
+            fail('Historical BASE declaration requires planning');
+        if (!isPlanningGrammar(grammar) || constraints.strategyGrammarVersion !== undefined && constraints.strategyGrammarVersion !== grammar)
+            fail('Strategy grammar capture unavailable or conflicting');
         const planningRepair = constraints.planningRepair === undefined ? undefined : capturePlanningRepair(constraints.planningRepair);
         if (planningRepair && role !== 'adjudicator') fail('Planning repair requires adjudication');
         const scopeAmendment = constraints.scopeAmendment === undefined ? undefined : captureScopeAmendment(constraints.scopeAmendment);
@@ -519,9 +571,12 @@ export function parseRoleOutput(raw: string, role: Role, sourceFit: readonly Sou
         if (approval) { if (role !== 'adjudicator') fail('Bound proposal approval requires adjudication'); assertApprovedProposal(approval, constraints); }
         const decisionReferences = constraints.decisionReferences === undefined ? undefined : captureDecisionReferences(constraints.decisionReferences);
         if (decisionReferences && role !== 'adjudicator') fail('Decision references require adjudication');
-        if (decisionCarry && decisionCarry.version >= 2 && decisionReferences?.version !== 3) fail('Implementation action grammar needs original version3 references');
+        if (decisionCarry && decisionCarry.version >= 2 && decisionReferences?.version !== 3)
+            fail('Implementation action grammar needs original version3 references');
         if (planningRepair) assertPlanningRepairSubjects(planningRepair, decisionReferences);
-        const diagnosisEligibility = constraints.diagnosisEligibility === undefined ? undefined : captureDiagnosisEligibility(constraints.diagnosisEligibility, decisionReferences);
+        const diagnosisEligibility = constraints.diagnosisEligibility === undefined
+            ? undefined
+            : captureDiagnosisEligibility(constraints.diagnosisEligibility, decisionReferences);
         if (diagnosisEligibility && role !== 'adjudicator') fail('Current diagnosis eligibility requires adjudication');
         one(role, roles);
         assertSupportedRoleProfile(constraints as Record<string, unknown>);
@@ -572,14 +627,17 @@ export function parseRoleOutput(raw: string, role: Role, sourceFit: readonly Sou
         }
         if (reviewResolution) {
             const wire = object(decoded, roleShapes[role]);
-            if (['acceptedPlan', 'planAccepted', 'criteriaDecision', 'historicalBaselineDecision', 'payloadDecision', 'implementationCarries', 'implementationCarryGroups'].some(key => Object.hasOwn(wire, key)))
+            if (['acceptedPlan', 'planAccepted', 'criteriaDecision', 'historicalBaselineDecision', 'payloadDecision', 'implementationCarries',
+                'implementationCarryGroups'].some(key => Object.hasOwn(wire, key)))
                 fail('Review resolution output contains another stage field');
             if (!Array.isArray(wire.decisions)) fail('Review resolution requires decisions');
             for (const [index, value] of wire.decisions.entries()) {
                 const row = object(value, shapes.decision, decisionField(index));
                 if (row.disposition === 'upheld' && !Object.hasOwn(row, 'resolution')) {
-                    if (!optionalSubjects.has(row.occurrenceId as string)) fail('Upheld review decision requires explicit pending, repaired or diagnosed resolution');
-                    if (!Array.isArray(row.witnesses) || !row.witnesses.length) fail('Optional upheld observation without further action requires retained witnesses');
+                    if (!optionalSubjects.has(row.occurrenceId as string))
+                        fail('Upheld review decision requires explicit pending, repaired or diagnosed resolution');
+                    if (!Array.isArray(row.witnesses) || !row.witnesses.length)
+                        fail('Optional upheld observation without further action requires retained witnesses');
                 }
                 if (row.resolution === 'pending') {
                     if (row.disposition !== 'upheld') fail('Pending resolution requires upheld validity');
@@ -604,7 +662,9 @@ export function parseRoleOutput(raw: string, role: Role, sourceFit: readonly Sou
             if (new Set(ids).size !== ids.length) fail('Duplicate verification decision');
         }
         if (verificationFit !== undefined) {
-            if (!Object.hasOwn(r, 'verificationDecisions') || !Array.isArray(r.verificationDecisions) || r.verificationDecisions.length !== verificationFit.length) fail('Required independent verification decisions incomplete');
+            if (!Object.hasOwn(r, 'verificationDecisions') || !Array.isArray(r.verificationDecisions) ||
+                r.verificationDecisions.length !== verificationFit.length)
+                fail('Required independent verification decisions incomplete');
             for (const [index, required] of verificationFit.entries()) {
                 const decision = (r.verificationDecisions as RoleResult['verificationDecisions'])!.find(item => item.requirementId === required.requirementId);
                 const source = `context.verificationReviewRequirements[${index}]`;
@@ -616,40 +676,50 @@ export function parseRoleOutput(raw: string, role: Role, sourceFit: readonly Sou
         }
         if (sourceIds) for (const candidate of [r.plan, r.acceptedPlan, approval?.proposal]) {
             if (candidate && typeof candidate === 'object' && Array.isArray((candidate as ObjectValue).requirements))
-                for (const requirement of (candidate as { requirements: { source: string }[] }).requirements) if (!sourceIds.includes(requirement.source)) fail('Requirement source is not an exact supplied identity');
+                for (const requirement of (candidate as { requirements: { source: string }[] }).requirements)
+                    if (!sourceIds.includes(requirement.source))
+                        fail('Requirement source is not an exact supplied identity');
         }
         if (planningProfile && (role === 'planner' || role === 'adjudicator')) {
             const field = role === 'planner' ? 'plan' : Object.hasOwn(r, 'acceptedPlan') ? 'acceptedPlan' : 'bound proposal';
             const proposal = (field === 'bound proposal' ? approval?.proposal : r[field]) as PlanProposal | undefined;
             // Report malformed proposals before contextual coverage: a blocking finding
             // cannot repair duplicate strategies or an invalid plan shape.
-            if (proposal) plan(proposal,grammar,field);
-            if (role === 'adjudicator' && planningProfile.supported && typeof r.planAccepted !== 'boolean') fail('Current planning adjudication requires an explicit decision');
+            if (proposal) plan(proposal, grammar, field);
+            if (role === 'adjudicator' && planningProfile.supported && typeof r.planAccepted !== 'boolean')
+                fail('Current planning adjudication requires an explicit decision');
             if (planningProfile.supported && (role === 'planner' || r.planAccepted === true)) {
-                if (!proposal || !Object.hasOwn(proposal.verification ?? {}, 'strategies')) fail('Current supported planning requires explicit strategy accounting');
+                if (!proposal || !Object.hasOwn(proposal.verification ?? {}, 'strategies'))
+                    fail('Current supported planning requires explicit strategy accounting');
                 const strategies = proposal.verification.strategies;
-                if (Array.isArray(strategies) && strategies.some(strategy => !verificationStrategySupported(strategy,planningProfile))) fail('Verification strategy kind is unavailable in this current capability');
-                if (role === 'adjudicator' && planningProfile.baseline.priorDuty && !planningProfile.baseline.newObservation && !planningProfile.baseline.crossPlanReuse) fail('Original before-edit duty lacks supported historical mapping; acceptance unavailable');
+                if (Array.isArray(strategies) && strategies.some(strategy => !verificationStrategySupported(strategy, planningProfile)))
+                    fail('Verification strategy kind is unavailable in this current capability');
+                if (role === 'adjudicator' && planningProfile.baseline.priorDuty && !planningProfile.baseline.newObservation &&
+                    !planningProfile.baseline.crossPlanReuse)
+                    fail('Original before-edit duty lacks supported historical mapping; acceptance unavailable');
                 const complete = hasCompleteStrategyAccounting(proposal);
                 if (!complete && (role !== 'planner' || !(r.findings as RoleResult['findings']).some(finding => finding.severity === 'blocking'))) {
                     const collection = role === 'planner' ? `plan.${grammar >= 6 ? 'verificationRequirements' : 'requirements'}`
                         : Object.hasOwn(r, 'acceptedPlan') ? `acceptedPlan.${grammar >= 6 ? 'verificationRequirements' : 'requirements'}`
-                        : 'proposalApproval.proposal.requirements (canonical retained proposal)';
+                            : 'proposalApproval.proposal.requirements (canonical retained proposal)';
                     fail(`Accepted strategy accounting incomplete; ${missingStrategyDetails(proposal, collection)} Acceptance requires complete coverage; unavailable planner proposals need a retained blocking finding.`);
                 }
-            } else if (!planningProfile.supported && proposal && Object.hasOwn(proposal.verification ?? {}, 'strategies')) fail('Current mixed planning capability unavailable; historical records are not migrated');
+            } else if (!planningProfile.supported && proposal && Object.hasOwn(proposal.verification ?? {}, 'strategies'))
+                fail('Current mixed planning capability unavailable; historical records are not migrated');
         }
         if (role === 'planner') {
-            plan(r.plan,grammar);
+            plan(r.plan, grammar);
         }
         if (role === 'challenger') {
             texts(r.alternatives);
         }
         if (role === 'adjudicator') {
-            if (decisionCarry && (Object.hasOwn(r, 'implementationCarries') || Object.hasOwn(r, 'implementationCarryGroups'))) fail('Decision-local format uses each decision, not legacy carry arrays');
+            if (decisionCarry && (Object.hasOwn(r, 'implementationCarries') || Object.hasOwn(r, 'implementationCarryGroups')))
+                fail('Decision-local format uses each decision, not legacy carry arrays');
             if (!checkedPlanningDecisions) array(r.decisions, validateDecision);
             retainedDispositionRequests(r as unknown as RoleResult, decisionReferences);
-            const known = decisionReferences ? new Set(decisionReferences.occurrenceIds) : null, synthetic = new Set(decisionReferences?.diagnosisOccurrenceIds ?? []);
+            const known = decisionReferences ? new Set(decisionReferences.occurrenceIds) : null,
+                synthetic = new Set(decisionReferences?.diagnosisOccurrenceIds ?? []);
             if (known) {
                 // Same conditions as the commit-time refusals in ChangeCore.dispositions
                 // ('Disposition duplicate/unknown occurrence', 'Equivalence target invalid'),
@@ -658,7 +728,8 @@ export function parseRoleOutput(raw: string, role: Role, sourceFit: readonly Sou
                 for (const [index, value] of (r.decisions as NonNullable<RoleResult['decisions']>).entries()) {
                     if (!known.has(value.occurrenceId)) fail(`decisions[${index}].occurrenceId is not a supplied identity`);
                     const earlier = firstDecision.get(value.occurrenceId);
-                    if (earlier !== undefined) fail(`decisions[${index}].occurrenceId duplicates decisions[${earlier}]; give one decision per supplied identity`);
+                    if (earlier !== undefined)
+                        fail(`decisions[${index}].occurrenceId duplicates decisions[${earlier}]; give one decision per supplied identity`);
                     firstDecision.set(value.occurrenceId, index);
                     if (value.disposition === 'equivalent' && value.equivalentTo === value.occurrenceId)
                         fail(`decisions[${index}].equivalentTo names its own occurrence; an equivalence needs a different supplied identity`);
@@ -667,7 +738,8 @@ export function parseRoleOutput(raw: string, role: Role, sourceFit: readonly Sou
                     if (value.disposition === 'equivalent' && synthetic.has(value.occurrenceId))
                         fail(`decisions[${index}] cannot equate a producer diagnosis with a material claim`);
                     if (synthetic.has(value.occurrenceId) && value.repair !== undefined) fail('A synthetic diagnosis cannot declare plan repair');
-                    if (synthetic.has(value.occurrenceId) && value.implementation !== undefined) fail('A synthetic diagnosis cannot declare an implementation action');
+                    if (synthetic.has(value.occurrenceId) && value.implementation !== undefined)
+                        fail('A synthetic diagnosis cannot declare an implementation action');
                     if (decisionReferences && decisionReferences.version >= 2 && synthetic.has(value.occurrenceId) && value.resolution === 'repaired')
                         fail(`decisions[${index}] cannot repair a synthetic diagnosis with code changes; preserve prior diagnoses or use an exact current eligible diagnosis`);
                     if (diagnosisEligibility && value.resolution === 'diagnosed') {
@@ -718,7 +790,7 @@ export function parseRoleOutput(raw: string, role: Role, sourceFit: readonly Sou
             if ('planAccepted' in r && typeof r.planAccepted !== 'boolean')
                 fail('planAccepted must be boolean');
             if ('acceptedPlan' in r)
-                plan(r.acceptedPlan,grammar,'acceptedPlan');
+                plan(r.acceptedPlan, grammar, 'acceptedPlan');
             if ('ownerDecisionRequired' in r)
                 texts(r.ownerDecisionRequired);
             if (sourceFitReferences) {

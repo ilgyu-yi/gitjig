@@ -14,7 +14,7 @@ export function hasResultFileComparison(result: ChangeResultView) {
 
 export async function inspectResultFiles(host: UiChoiceHost & ReviewPageHost, controller: Controller, result: ChangeResultView,
     fresh: () => void, locale: UiLocale) {
-    const {baseVersion, candidateVersion} = result.provenance;
+    const { baseVersion, candidateVersion } = result.provenance;
     if (!baseVersion || !candidateVersion || !hasResultFileComparison(result)) return;
     const t = translator(locale);
     const side = (entry: RetainedChangeFileSide) => {
@@ -36,7 +36,7 @@ export async function inspectResultFiles(host: UiChoiceHost & ReviewPageHost, co
         value: 'file:' + path, path, label: quoteText(path) + ' · ' + kinds.join(' · '),
     }));
     const title = [t('result.fileChanges'), t('result.fileChangeScope'),
-        ...(result.changes.omitted ? [t('result.fileOmitted', { count: result.changes.omitted })] : [])].join('\n');
+    ...(result.changes.omitted ? [t('result.fileOmitted', { count: result.changes.omitted })] : [])].join('\n');
     const choices = [{ value: 'back', label: t('result.returnToResult') }, ...entries];
     let previous: string | undefined;
     while (true) {
@@ -48,8 +48,8 @@ export async function inspectResultFiles(host: UiChoiceHost & ReviewPageHost, co
         previous = selected.value;
         const relative = selected.path;
         const path = quoteText(relative);
-        const scope = t('result.fileComparisonScope', {base: baseVersion, candidate: candidateVersion});
-        const comparison = await controller.inspectRetainedChangeFile({workId: result.workId, baseVersion, candidateVersion, path: relative})
+        const scope = t('result.fileComparisonScope', { base: baseVersion, candidate: candidateVersion });
+        const comparison = await controller.inspectRetainedChangeFile({ workId: result.workId, baseVersion, candidateVersion, path: relative })
             .catch(() => undefined);
         fresh();
         if (!comparison) {
@@ -58,7 +58,7 @@ export async function inspectResultFiles(host: UiChoiceHost & ReviewPageHost, co
             continue;
         }
         const { before, after, content } = comparison;
-        const heading = [path, t('result.fileBefore', {value: side(before)}), t('result.fileAfter', {value: side(after)}), scope].join('\n');
+        const heading = [path, t('result.fileBefore', { value: side(before) }), t('result.fileAfter', { value: side(after) }), scope].join('\n');
         let details: string;
         if (content.kind === 'text') {
             let escaped = false;

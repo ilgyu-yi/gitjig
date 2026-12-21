@@ -28,12 +28,16 @@ export async function privateDirectory(directory: string, { create = true } = {}
         // An empty directory that only has group/other access was most likely prepared by hand for this purpose.
         const emptyOwned = stat.isDirectory() && !stat.isSymbolicLink() && stat.uid === process.getuid?.() &&
             await fs.readdir(directory).then(entries => entries.length === 0, () => false);
-        const permissionHint = emptyOwned ? ` This empty directory is yours but allows group/other access (mode ${(stat.mode & 0o777).toString(8)}). If you created it only for gitjig, run chmod 700 on it, or remove it and let gitjig create it.` : '';
-        throw new ControllerError('UNOWNED_STATE', `State directory ${directory} is not an owner-private directory`, `Inspect this path's type, owner and permissions. Use a dedicated directory owned by the current user with no group/other access; do not replace or chmod unrelated storage.${permissionHint}`);
+        const permissionHint = emptyOwned
+            ? ` This empty directory is yours but allows group/other access (mode ${(stat.mode & 0o777).toString(8)}). If you created it only for gitjig, run chmod 700 on it, or remove it and let gitjig create it.`
+            : '';
+        throw new ControllerError('UNOWNED_STATE', `State directory ${directory} is not an owner-private directory`,
+            `Inspect this path's type, owner and permissions. Use a dedicated directory owned by the current user with no group/other access; do not replace or chmod unrelated storage.${permissionHint}`);
     }
     const canonical = await fs.realpath(directory);
     if (canonical !== directory)
-        throw new ControllerError('UNOWNED_STATE', `State directory ${directory} is not canonical`, `The resolved path is ${canonical}. Use the canonical path for this directory. For the application home, supply its canonical path with --home; do not substitute an internal state/artifacts directory. Leaf symlinks remain unsupported`);
+        throw new ControllerError('UNOWNED_STATE', `State directory ${directory} is not canonical`,
+            `The resolved path is ${canonical}. Use the canonical path for this directory. For the application home, supply its canonical path with --home; do not substitute an internal state/artifacts directory. Leaf symlinks remain unsupported`);
     return created ? stat : undefined;
 }
 export async function privateFile(file: string) {
@@ -69,7 +73,8 @@ export async function acquireOwner(state: string): Promise<OwnerLease> {
         guardHandle = await fs.open(guard, 'wx', 0o600);
     }
     catch {
-        throw new ControllerError('OWNER_BUSY', `Recovery guard ${guard} is held or unresolved`, `Verify old controller/guard producer stopped before explicit maintenance of ${guard}`);
+        throw new ControllerError('OWNER_BUSY', `Recovery guard ${guard} is held or unresolved`,
+            `Verify old controller/guard producer stopped before explicit maintenance of ${guard}`);
     }
     type Identity = {
         dev: number;
@@ -131,7 +136,8 @@ export async function acquireOwner(state: string): Promise<OwnerLease> {
         }
         catch (e) {
             if ((e as NodeJS.ErrnoException).code !== 'ENOENT')
-                throw new ControllerError('OWNER_BUSY', `Application home owner at ${lock} is live or unresolved`, `Close the live owner or inspect ${lock} and verify its producer has stopped before explicit maintenance. Do not delete ownership records for a running process`);
+                throw new ControllerError('OWNER_BUSY', `Application home owner at ${lock} is live or unresolved`,
+                    `Close the live owner or inspect ${lock} and verify its producer has stopped before explicit maintenance. Do not delete ownership records for a running process`);
         }
         ownerHandle = await fs.open(lock, 'wx', 0o600);
         ownerIdentity = await ownerHandle.stat();
@@ -156,15 +162,18 @@ export async function acquireOwner(state: string): Promise<OwnerLease> {
         throw new AggregateError(failures, 'Application home ownership initialization failed');
     }
     let released = false, claim: object | undefined;
-    const unavailable = () => new ControllerError('OWNER_BUSY', `Application home owner at ${lock} is no longer current`, 'Retain original ownership records and use the current exclusive application-home owner');
+    const unavailable = () => new ControllerError('OWNER_BUSY', `Application home owner at ${lock} is no longer current`,
+        'Retain original ownership records and use the current exclusive application-home owner');
     const assertState = () => {
         const stat = fsSync.lstatSync(stateDirectory!);
         if (!stat.isDirectory() || stat.isSymbolicLink() || stat.dev !== stateIdentity!.dev || stat.ino !== stateIdentity!.ino ||
             stat.uid !== process.getuid?.() || stat.mode & 0o077 || fsSync.realpathSync(stateDirectory!) !== stateDirectory)
             throw unavailable();
     };
-    const witness = Object.freeze<OwnerWitness>({ stateDirectory: stateDirectory!, stateDevice: String(stateIdentity!.dev), stateInode: String(stateIdentity!.ino),
-        ownerDevice: String(ownerIdentity!.dev), ownerInode: String(ownerIdentity!.ino), ownerUid: process.getuid!(), pid: process.pid, nonce });
+    const witness = Object.freeze<OwnerWitness>({
+        stateDirectory: stateDirectory!, stateDevice: String(stateIdentity!.dev), stateInode: String(stateIdentity!.ino),
+        ownerDevice: String(ownerIdentity!.dev), ownerInode: String(ownerIdentity!.ino), ownerUid: process.getuid!(), pid: process.pid, nonce
+    });
     const expected = Buffer.from(JSON.stringify({ pid: process.pid, nonce }));
     const ownerMatches = (stat: fsSync.Stats) => stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1 && stat.uid === witness.ownerUid &&
         stat.dev === ownerIdentity!.dev && stat.ino === ownerIdentity!.ino && !(stat.mode & 0o077);

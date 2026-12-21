@@ -19,6 +19,7 @@ import type { UiLocale } from '../ui/i18n.js';
 import type { UiChoice } from '../ui/choices.js';
 import { quoteText } from '../ui/inspection-text.js';
 import { directory, readConfigurationBytes, writeObject } from './storage.js';
+import { isRecord } from '../shared/values.js';
 export interface StartupConfiguration {
     version: 1;
     runtime?: RuntimeProfile;
@@ -74,8 +75,8 @@ function activationFor(saved: StartupConfiguration | undefined, prepared: Prepar
         bridge: sameSelection(saved.bridge, prepared.configuration.bridge) ? 'current' : 'relaunch',
     };
 }
-const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
-const runtimeFields = ['dockerBinary', 'dockerContext', 'dockerConfigDirectory', 'image', 'uid', 'gid', 'memoryMiB', 'cpus', 'pidsLimit', 'scratchMiB', 'maxOutputBytes', 'defaultTimeoutMs'];
+const runtimeFields = ['dockerBinary', 'dockerContext', 'dockerConfigDirectory', 'image', 'uid', 'gid', 'memoryMiB', 'cpus', 'pidsLimit',
+    'scratchMiB', 'maxOutputBytes', 'defaultTimeoutMs'];
 type AuthorityPathLabel = 'runtime.dockerBinary' | 'runtime.dockerConfigDirectory' | 'bridge.profile.cwd' | 'bridge.profile.agentDir' |
     'bridge.profile.executable.file' | 'bridge.nativeAccountDirectory' | 'bridge.nativeAccountHome (.claude.json)' |
     'runtime setup path' | 'bridge connection path';
@@ -104,12 +105,13 @@ async function privateDirectory(file: string) {
 /** Supported stored fields, not evidence that their external prerequisites are available. */
 function startupFields(value: unknown): StartupConfiguration {
     value = structuredClone(value);
-    if (!object(value) || value.version !== 1 || Object.keys(value).some(key => !['version', 'runtime', 'bridge'].includes(key)))
+    if (!isRecord(value) || value.version !== 1 || Object.keys(value).some(key => !['version', 'runtime', 'bridge'].includes(key)))
         throw Error('Startup setup requires version1 and only optional runtime/bridge');
     const result: StartupConfiguration = { version: 1 };
     if (value.runtime !== undefined) {
         const runtime = value.runtime;
-        if (!object(runtime) || Object.keys(runtime).some(key => !runtimeFields.includes(key)) || typeof runtime.dockerBinary !== 'string' || typeof runtime.dockerContext !== 'string' || typeof runtime.image !== 'string' ||
+        if (!isRecord(runtime) || Object.keys(runtime).some(key => !runtimeFields.includes(key)) || typeof runtime.dockerBinary !== 'string' ||
+            typeof runtime.dockerContext !== 'string' || typeof runtime.image !== 'string' ||
             runtime.dockerConfigDirectory !== undefined && typeof runtime.dockerConfigDirectory !== 'string' ||
             runtimeFields.slice(4).some(key => runtime[key] !== undefined && typeof runtime[key] !== 'number'))
             throw Error('Invalid finite execution startup setup');
@@ -117,11 +119,14 @@ function startupFields(value: unknown): StartupConfiguration {
     }
     if (value.bridge !== undefined) {
         const bridge = value.bridge;
-        if (!object(bridge) || Object.keys(bridge).some(key => !['profile', 'nativeAccountDirectory', 'nativeAccountHome'].includes(key)) || typeof bridge.nativeAccountDirectory !== 'string' ||
+        if (!isRecord(bridge) || Object.keys(bridge).some(key => !['profile', 'nativeAccountDirectory', 'nativeAccountHome'].includes(key)) ||
+            typeof bridge.nativeAccountDirectory !== 'string' ||
             bridge.nativeAccountHome !== undefined && typeof bridge.nativeAccountHome !== 'string')
             throw Error('Bridge startup requires profile and explicit nativeAccountDirectory');
-        result.bridge = Object.freeze({ profile: parseNativeClaudeProfileShape(bridge.profile), nativeAccountDirectory: bridge.nativeAccountDirectory,
-            ...(bridge.nativeAccountHome !== undefined ? { nativeAccountHome: bridge.nativeAccountHome } : {}) });
+        result.bridge = Object.freeze({
+            profile: parseNativeClaudeProfileShape(bridge.profile), nativeAccountDirectory: bridge.nativeAccountDirectory,
+            ...(bridge.nativeAccountHome !== undefined ? { nativeAccountHome: bridge.nativeAccountHome } : {})
+        });
     }
     return Object.freeze(result);
 }
@@ -173,7 +178,7 @@ function snapshot(home: string): { bytes: Buffer | undefined; value?: Record<str
         return { bytes };
     try {
         const value = parseUniqueJson(bytes.toString('utf8'));
-        if (object(value))
+        if (isRecord(value))
             return { bytes, value };
     }
     catch { /* Invalid saved content remains available for exact repair. */ }
@@ -196,7 +201,7 @@ export async function prepareApplicationStartup(home: string, projectRoots: read
     if (saved.invalid)
         throw Error('Saved startup setup requires repair; use setup inspect/save/clear');
     const value = saved.value ?? { version: 1 };
-    if (!object(value))
+    if (!isRecord(value))
         throw Error('Saved startup setup requires repair; use setup inspect/save/clear');
     const selected: Record<string, unknown> = { ...value, ...(options.runtime ? { runtime: options.runtime } : {}) };
     if (options.bridge === false)
@@ -204,18 +209,24 @@ export async function prepareApplicationStartup(home: string, projectRoots: read
     if (options.ignoreRuntime)
         delete selected.runtime;
     const configuration = await validateStartupConfiguration(selected, projectRoots, home);
-    return Object.freeze({ configuration, sources: Object.freeze({ runtime: configuration.runtime ? options.runtime ? 'invocation' : 'saved' : 'none', bridge: configuration.bridge ? 'saved' : 'none' }) });
+    return Object.freeze({
+        configuration,
+        sources: Object.freeze({
+            runtime: configuration.runtime ? options.runtime ? 'invocation' : 'saved' : 'none',
+            bridge: configuration.bridge ? 'saved' : 'none'
+        })
+    });
 }
 /** Whether the saved runtime names a Docker executable or configuration directory that no longer exists, for example after a package upgrade. */
 export async function savedRuntimeRouteVanished(home: string): Promise<boolean> {
     let runtime: unknown;
     try {
         const saved = snapshot(home);
-        if (saved.invalid || !object(saved.value)) return false;
+        if (saved.invalid || !isRecord(saved.value)) return false;
         startupFields(saved.value); // Only a well-formed saved setup qualifies; any other defect keeps its refusal.
         runtime = saved.value.runtime;
     } catch { return false; }
-    if (!object(runtime)) return false;
+    if (!isRecord(runtime)) return false;
     for (const file of [runtime.dockerBinary, runtime.dockerConfigDirectory]) {
         if (typeof file !== 'string' || !isAbsolute(file)) continue;
         // Follow links like the runtime editor does: a link whose target was removed by an upgrade has vanished too.
@@ -229,7 +240,7 @@ export async function savedRuntimeRouteVanished(home: string): Promise<boolean> 
 export async function savedRuntimeRouteOnlyDefect(home: string, projectRoots: readonly string[]): Promise<boolean> {
     if (!await savedRuntimeRouteVanished(home)) return false;
     const saved = snapshot(home);
-    if (saved.invalid || !object(saved.value)) return false;
+    if (saved.invalid || !isRecord(saved.value)) return false;
     const rest = Object.fromEntries(Object.entries(saved.value).filter(([key]) => key !== 'runtime'));
     return validateStartupConfiguration(rest, projectRoots, home).then(() => true, () => false);
 }
@@ -247,9 +258,11 @@ export async function inspectRuntimeConfiguration(home: string, projectRoots: re
             : { state: 'unconfigured', source: 'none', profile: null, reason: null, recovery: null };
     }
     catch {
-        return { state: 'unavailable', source: 'saved', profile: null,
+        return {
+            state: 'unavailable', source: 'saved', profile: null,
             reason: 'Saved runtime configuration could not be read or validated.',
-            recovery: 'Inspect saved settings with setup inspect and repair them with setup edit/save, or provide a complete explicit runtime profile.' };
+            recovery: 'Inspect saved settings with setup inspect and repair them with setup edit/save, or provide a complete explicit runtime profile.'
+        };
     }
 }
 const instances = new WeakMap<Controller, ApplicationStartup>();
@@ -273,13 +286,15 @@ export class ApplicationStartup {
         }
         return value;
     }
-    async close(): Promise<void> { this.closing = true; for (const discovery of this.discoveries)
-        discovery.abort(); await this.tail.catch(() => { }); if (this.discoveryCleanupFailure)
-        throw this.discoveryCleanupFailure; }
+    async close(): Promise<void> {
+        this.closing = true; for (const discovery of this.discoveries)
+            discovery.abort(); await this.tail.catch(() => {}); if (this.discoveryCleanupFailure)
+            throw this.discoveryCleanupFailure;
+    }
     private serial<T>(action: () => Promise<T>): Promise<T> {
         if (this.closing)
             return Promise.reject(Error('Startup setup is closing'));
-        const task = this.tail.catch(() => { }).then(action);
+        const task = this.tail.catch(() => {}).then(action);
         this.tail = task;
         return task;
     }
@@ -346,16 +361,24 @@ export class ApplicationStartup {
         const home = this.controller.applicationHome(), before = snapshot(home), roots = this.controller.listProjects().map(project => project.sourceRoot);
         const assertCurrent = () => {
             const current = readStartupBytes(home);
-            if (this.closing || this.controller.applicationHome() !== home || !sameProjectRoots(this.controller, roots) || !sameStartupFile(current, before.bytes))
+            if (this.closing || this.controller.applicationHome() !== home || !sameProjectRoots(this.controller, roots) ||
+                !sameStartupFile(current, before.bytes))
                 throw Error('Saved startup changed while editing; reopen /setup before saving');
         };
         assertCurrent();
-        return { value: before.value, invalid: before.invalid, assertCurrent,
+        return {
+            value: before.value, invalid: before.invalid, assertCurrent,
             save: (value: unknown, guard?: () => unknown, reviewed?: StartupConfiguration) => this.saveChecked(value, before, () => { assertCurrent(); return guard?.(); }, false, reviewed),
             saveRuntime: (value: unknown, guard?: () => unknown, reviewed?: StartupConfiguration) => this.saveChecked(value, before, () => { assertCurrent(); return guard?.(); }, true, reviewed),
-            validate: async (value: unknown, guard?: () => unknown) => { assertCurrent(); if (guard && guard() !== undefined)
-                throw Error('Synchronous startup validation required'); const valid = await validateStartupConfiguration(value, roots, home); assertCurrent(); if (guard && guard() !== undefined)
-                throw Error('Synchronous startup validation required'); return valid; } };
+            validate: async (value: unknown, guard?: () => unknown) => {
+                assertCurrent(); if (guard && guard() !== undefined)
+                    throw Error('Synchronous startup validation required');
+                const valid = await validateStartupConfiguration(value, roots, home);
+                assertCurrent();
+                if (guard && guard() !== undefined)
+                    throw Error('Synchronous startup validation required'); return valid;
+            }
+        };
     }
     /** Explicit whole-object replacement/repair; invalid JSON is not unsafe file ownership. */
     prepareEdit() {
@@ -397,7 +420,8 @@ export class ApplicationStartup {
             if (guard() !== undefined)
                 throw Error('Synchronous runtime setup guard required');
         };
-        const suggestPaths = (guard: () => void) => this.serial(async () => suggestRuntimePaths({ guard: guarded(guard), checkPath, searchPath: this.runtimeEnvironment.PATH }, undefined, join(this.runtimeEnvironment.HOME!, '.docker')));
+        const suggestPaths = (guard: () => void) => this.serial(async () => suggestRuntimePaths({ guard: guarded(guard), checkPath, searchPath: this.runtimeEnvironment.PATH },
+            undefined, join(this.runtimeEnvironment.HOME!, '.docker')));
         const discoveryRouteInputs = (kind: 'contexts' | 'images', input: RuntimeDiscoveryInput, guard: () => void) => {
             const captured = structuredClone(input);
             return this.serial(() => resolveRuntimeRoute(kind, captured, { guard: guarded(guard), checkPath }));
@@ -417,7 +441,7 @@ export class ApplicationStartup {
         const prepareNative = async (input: RuntimeDiscoveryInput & {
             image?: string;
         }, guard: () => void, signal: AbortSignal, output: (text: string) => void, inspectOnly = false, extraPackages = '',
-        onCheckedRoute?: (verify: () => Promise<void>) => void) => {
+            onCheckedRoute?: (verify: () => Promise<void>) => void) => {
             const reviewed = structuredClone(input);
             const captured = await runtimeRouteInputs(reviewed, guard);
             return this.serial(async () => {
@@ -434,14 +458,15 @@ export class ApplicationStartup {
                         return current;
                     });
                     check();
-                    const result: RuntimeProfile = await helper[inspectOnly ? 'checkRuntime' : 'buildImage']({ ...captured, ...(inspectOnly ? { image: reviewed.image } : {}) }, {
-                        home: this.controller.applicationHome(), cwd: this.controller.applicationHome(), extraPackages,
-                        env: helper.preparationEnvironment(this.runtimeEnvironment),
-                        signal: AbortSignal.any([signal, abort.signal]), guard: check, onOutput: output, checkPath, reviewedDockerRoute: reviewed,
-                        onCheckedRoute: onCheckedRoute && ((verify: (guards: { guard: () => void; checkPath: (file: string) => void }) => Promise<void>) => {
-                            onCheckedRoute(() => verify({ guard: check, checkPath }));
-                        }),
-                    });
+                    const result: RuntimeProfile = await helper[inspectOnly ? 'checkRuntime' : 'buildImage']({ ...captured, ...(inspectOnly ? { image: reviewed.image } : {}) },
+                        {
+                            home: this.controller.applicationHome(), cwd: this.controller.applicationHome(), extraPackages,
+                            env: helper.preparationEnvironment(this.runtimeEnvironment),
+                            signal: AbortSignal.any([signal, abort.signal]), guard: check, onOutput: output, checkPath, reviewedDockerRoute: reviewed,
+                            onCheckedRoute: onCheckedRoute && ((verify: (guards: { guard: () => void; checkPath: (file: string) => void }) => Promise<void>) => {
+                                onCheckedRoute(() => verify({ guard: check, checkPath }));
+                            }),
+                        });
                     check();
                     return result;
                 }
@@ -544,7 +569,8 @@ export class ApplicationStartup {
         };
         return {
             defaultDockerConfigDirectory: join(this.runtimeEnvironment.HOME!, '.docker'),
-            runtime: edit.configuration.runtime, appliesRuntime, assertCurrent: edit.assertCurrent, checkPath, discoveryRouteInputs, discover, suggestPaths, runtimeRouteInputs, checkRuntimeInputs, buildImage, checkRuntime, prepareInteractive,
+            runtime: edit.configuration.runtime, appliesRuntime, assertCurrent: edit.assertCurrent, checkPath, discoveryRouteInputs, discover,
+            suggestPaths, runtimeRouteInputs, checkRuntimeInputs, buildImage, checkRuntime, prepareInteractive,
             validate: (runtime: RuntimeProfile, guard?: () => unknown) => edit.validate({ ...edit.configuration, runtime }, guard),
             save: (runtime: RuntimeProfile, guard?: () => unknown, reviewed?: StartupConfiguration) => (appliesRuntime ? edit.saveRuntime : edit.save)({ ...edit.configuration, runtime }, guard, reviewed),
         };
@@ -553,7 +579,7 @@ export class ApplicationStartup {
     async prepareBridgeConnection(operator: Readonly<ClaudeOperatorEnvironment>) {
         const prepared = await this.serial(async () => {
             const edit = this.captureEdit();
-            if (edit.invalid || edit.value !== undefined && !object(edit.value))
+            if (edit.invalid || edit.value !== undefined && !isRecord(edit.value))
                 throw Error('Saved setup requires explicit JSON repair with /setup save or /setup clear');
             const raw = edit.value ?? { version: 1 };
             const { bridge: savedBridge, ...remaining } = raw as Record<string, unknown>;
@@ -603,20 +629,29 @@ export class ApplicationStartup {
         });
     }
     async prepareBridgeEdit() {
-        const edit = await this.prepareFields('bridge'), value = (bridge: StartupConfiguration['bridge']) => { const result = { ...edit.configuration }; if (bridge)
-            result.bridge = bridge;
-        else
-            delete result.bridge; return result; };
-        return { bridge: edit.configuration.bridge, runtime: edit.configuration.runtime, assertCurrent: edit.assertCurrent, validate: (bridge: StartupConfiguration['bridge'], guard?: () => unknown) => edit.validate(value(bridge), guard), save: (bridge: StartupConfiguration['bridge'], guard?: () => unknown) => edit.save(value(bridge), guard) };
+        const edit = await this.prepareFields('bridge'), value = (bridge: StartupConfiguration['bridge']) => {
+            const result = { ...edit.configuration }; if (bridge)
+                result.bridge = bridge;
+            else
+                delete result.bridge; return result;
+        };
+        return {
+            bridge: edit.configuration.bridge, runtime: edit.configuration.runtime, assertCurrent: edit.assertCurrent,
+            validate: (bridge: StartupConfiguration['bridge'], guard?: () => unknown) => edit.validate(value(bridge), guard),
+            save: (bridge: StartupConfiguration['bridge'], guard?: () => unknown) => edit.save(value(bridge), guard)
+        };
     }
     save(value: unknown) { return this.saveChecked(value); }
-    private saveChecked(value: unknown, expected?: ReturnType<typeof snapshot>, validate?: () => unknown, applyRuntime = false, reviewed?: StartupConfiguration) {
+    private saveChecked(value: unknown, expected?: ReturnType<typeof snapshot>, validate?: () => unknown, applyRuntime = false,
+        reviewed?: StartupConfiguration) {
         const captured = structuredClone(value);
         const reviewedValues = reviewed && structuredClone(reviewed);
         return this.serial(async () => {
             if (validate && validate() !== undefined)
                 throw Error('Synchronous startup validation required');
-            const home = this.controller.applicationHome(), before = readStartupBytes(home), roots = this.controller.listProjects().map(project => project.sourceRoot);
+            const home = this.controller.applicationHome(),
+                before = readStartupBytes(home),
+                roots = this.controller.listProjects().map(project => project.sourceRoot);
             if (expected && !sameStartupFile(before, expected.bytes))
                 throw Error('Saved startup changed while editing; reopen /setup before saving');
             const configuration = await validateStartupConfiguration(captured, roots, home);
@@ -654,8 +689,10 @@ export class ApplicationStartup {
             const guidance = startupActivationSteps(activation).map(step => startupStepText[step]);
             if (applyRuntime)
                 guidance.unshift('Runtime saved and applied for subsequent operations. Existing operations retain their captured runtime.');
-            return { savedScope: 'application', activeExecutionChanged: false, runtimeApplied: applyRuntime, activation,
-                nextAction: guidance.join(' ') || 'Current startup selections are unchanged.' };
+            return {
+                savedScope: 'application', activeExecutionChanged: false, runtimeApplied: applyRuntime, activation,
+                nextAction: guidance.join(' ') || 'Current startup selections are unchanged.'
+            };
         });
     }
     clear() { return this.save({ version: 1 }); }

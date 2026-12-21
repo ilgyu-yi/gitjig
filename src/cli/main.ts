@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { matchesExternalModel } from '../controller/model-choice.js';
-import {maximumAllowance} from '../app/operational-limits.js';
+import { maximumAllowance } from '../app/operational-limits.js';
 import { homedir } from 'node:os';
 import { captureSourceGitRoute } from '../effects/source-policy.js';
 import { captureClaudeOperatorEnvironment } from '../app/bridge-connection.js';
@@ -10,6 +10,7 @@ import { changeCommandResult, changeReplanExitCode } from './change-result.js';
 import { resolveApplicationHome } from '../app/home.js';
 import { initializeApplicationEnvironment } from '../app/environment.js';
 import { assertCompatibleNode } from '../app/runtime-requirements.js';
+import { isRecord } from '../shared/values.js';
 import type { CommandKey } from '../ui/command-key.js';
 import type { RuntimeProfile, ObservationResult } from '../controller/types.js';
 import type { ChangeView } from '../controller/change-types.js';
@@ -28,7 +29,11 @@ function runtimeProfile(options: ReadonlyMap<string, string>): RuntimeProfile | 
     const dockerBinary = required(options, 'docker-binary');
     if (!isAbsolute(dockerBinary))
         throw new UsageError('--docker-binary must be absolute');
-    return { dockerBinary, dockerContext: required(options, 'docker-context'), image: required(options, 'image'), ...(options.has('docker-config-directory') ? { dockerConfigDirectory: required(options, 'docker-config-directory') } : {}) };
+    return {
+        dockerBinary, dockerContext: required(options, 'docker-context'), image: required(options, 'image'), ...(options.has('docker-config-directory')
+            ? { dockerConfigDirectory: required(options, 'docker-config-directory') }
+            : {})
+    };
 }
 function boundedOption(options: ReadonlyMap<string, string>, key: string): number | undefined {
     if (!options.has(key))
@@ -104,8 +109,10 @@ async function main(args: readonly string[]): Promise<number> {
     }
     assertCompatibleNode();
     if (command === 'repo recommend') {
-        const { recommendedConfiguration } = await import('./configuration-recommendation.js');
-        console.log(JSON.stringify(recommendedConfiguration(required(options, 'branch'), (options.get('provider') ?? 'github') as 'github' | 'gitea' | 'gitlab', (options.get('mode') ?? 'update') as 'update' | 'create'), null, 2));
+        const { recommendedConfiguration } = await import('../platform/repository-recommendation.js');
+        console.log(JSON.stringify(recommendedConfiguration(required(options, 'branch'),
+            (options.get('provider') ?? 'github') as 'github' | 'gitea' | 'gitlab', (options.get('mode') ?? 'update') as 'update' | 'create'),
+            null, 2));
         return 0;
     }
     if (command === 'local recommend') {
@@ -121,7 +128,7 @@ async function main(args: readonly string[]): Promise<number> {
             const backups = await import('../app/reset-backups.js');
             const result = command === 'reset backups' ? await backups.listResetBackups(installationHome)
                 : command === 'reset backup-delete' ? await backups.deleteResetBackup(installationHome, required(options, 'backup'), required(options, 'confirm'))
-                : await backups.recoverResetBackupDeletion(installationHome);
+                    : await backups.recoverResetBackupDeletion(installationHome);
             console.log(JSON.stringify(result, null, 2));
             return 0;
         }
@@ -137,7 +144,11 @@ async function main(args: readonly string[]): Promise<number> {
             const ui = await import('./reset.js');
             return ui.interactiveMaintenance(installationHome, { action: 'reset', scope, disposition });
         }
-        const result = command === 'reset preview' ? await reset.prepareApplicationReset(installationHome, scope, disposition ?? 'backup') : command === 'reset apply' ? await reset.applyApplicationReset(installationHome, scope, required(options, 'confirm'), disposition ?? 'backup') : await reset.recoverApplicationReset(installationHome);
+        const result = command === 'reset preview'
+            ? await reset.prepareApplicationReset(installationHome, scope, disposition ?? 'backup')
+            : command === 'reset apply'
+                ? await reset.applyApplicationReset(installationHome, scope, required(options, 'confirm'), disposition ?? 'backup')
+                : await reset.recoverApplicationReset(installationHome);
         console.log(JSON.stringify(result, null, 2));
         return 0;
     }
@@ -197,7 +208,7 @@ async function main(args: readonly string[]): Promise<number> {
     let goalCriteria: string[] | undefined;
     let requestedGoalEndpoint: import('../controller/goal-types.js').GoalEndpoint | undefined;
     if (command === 'goal create' || command === 'goal revise') {
-        const {goalEndpoint} = await import('../controller/goal-definition.js');
+        const { goalEndpoint } = await import('../controller/goal-definition.js');
         requestedGoalEndpoint = goalEndpoint(required(options, 'endpoint'));
         required(options, 'objective');
         let values: unknown;
@@ -227,10 +238,13 @@ async function main(args: readonly string[]): Promise<number> {
                 throw new UsageError('GitHub inspection uses fixed GitHub.com; --api-base belongs to Gitea/GitLab only');
         }
         else {
-            const base = required(options, 'api-base'), { repositoryApiBase } = await import('../platform/repository-inspect-transport.js'), { validateRepositoryInspectionTarget } = await import('../platform/repository-inspect.js');
+            const base = required(options, 'api-base'),
+                { repositoryApiBase } = await import('../platform/repository-inspect-transport.js'),
+                { validateRepositoryInspectionTarget } = await import('../platform/repository-inspect.js');
             try {
                 repositoryApiBase(repositoryProvider as 'gitea' | 'gitlab', base);
-                validateRepositoryInspectionTarget(repositoryProvider as 'gitea' | 'gitlab', required(options, 'owner'), required(options, 'repo'), options.get('branch'));
+                validateRepositoryInspectionTarget(repositoryProvider as 'gitea' | 'gitlab', required(options, 'owner'), required(options, 'repo'),
+                    options.get('branch'));
             }
             catch (error) {
                 throw new UsageError(error instanceof Error ? error.message : 'Invalid repository inspection target');
@@ -248,7 +262,12 @@ async function main(args: readonly string[]): Promise<number> {
             throw new UsageError('--base requires one literal Git branch name');
         }
     }
-    const mergeRegistrationRequest = command === 'merge register-target' ? Object.freeze({ resourceId: required(options, 'resource'), sourceBranchTargetId: required(options, 'source-target'), baseRef: required(options, 'base') }) : undefined;
+    const mergeRegistrationRequest = command === 'merge register-target'
+        ? Object.freeze({
+            resourceId: required(options, 'resource'), sourceBranchTargetId: required(options, 'source-target'),
+            baseRef: required(options, 'base')
+        })
+        : undefined;
     const contributionNetwork = ['repo track', 'repo parent', 'repo refresh'].includes(command);
     if (contributionNetwork)
         required(options, 'credential-profile');
@@ -263,9 +282,12 @@ async function main(args: readonly string[]): Promise<number> {
         throw new UsageError('--number must be positive');
     if (['repo parent', 'repo contributions', 'repo summary'].includes(command))
         required(options, 'resource');
-    const contributionRevision = command === 'repo parent' ? nonnegativeInteger(required(options, 'revision'), 'revision') : command === 'repo summary' && options.has('revision') ? nonnegativeInteger(required(options, 'revision'), 'revision') : undefined;
+    const contributionRevision = command === 'repo parent'
+        ? nonnegativeInteger(required(options, 'revision'), 'revision')
+        : command === 'repo summary' && options.has('revision') ? nonnegativeInteger(required(options, 'revision'), 'revision') : undefined;
     const resourceIds = command === 'repo refresh' && options.has('resources') ? required(options, 'resources').split(',') : undefined;
-    if (resourceIds && (resourceIds.length > 4 || new Set(resourceIds).size !== resourceIds.length || resourceIds.some(id => !id || !/^[A-Za-z0-9_-]{1,100}$/.test(id))))
+    if (resourceIds && (resourceIds.length > 4 || new Set(resourceIds).size !== resourceIds.length ||
+        resourceIds.some(id => !id || !/^[A-Za-z0-9_-]{1,100}$/.test(id))))
         throw new UsageError('--resources requires one to four distinct resource IDs');
     const observedRegistration = command === 'repo register-target' && !options.has('target-profile');
     if (command === 'repo register-target') {
@@ -299,7 +321,9 @@ async function main(args: readonly string[]): Promise<number> {
             }
         }
     }
-    const configurationListLimit = ['repo targets', 'repo plans'].includes(command) && options.has('limit') ? nonnegativeInteger(required(options, 'limit'), 'limit') : undefined;
+    const configurationListLimit = ['repo targets', 'repo plans'].includes(command) && options.has('limit')
+        ? nonnegativeInteger(required(options, 'limit'), 'limit')
+        : undefined;
     if (configurationListLimit !== undefined && (configurationListLimit < 1 || configurationListLimit > 100))
         throw new UsageError('--limit must be between 1 and 100');
     if (configurationNetwork)
@@ -351,7 +375,9 @@ async function main(args: readonly string[]): Promise<number> {
         required(options, 'operation');
     if (['effect register-target', 'effect prepare-integration', 'effect dispatch', 'effect reconcile'].includes(command) && !effectProfile)
         throw new UsageError('Native effect entry requires explicit GIT options; use --help');
-    const effectLimit = ['effect delegate-integration', 'publication delegate'].includes(command) ? nonnegativeInteger(required(options, 'operation-limit'), 'operation-limit') : undefined;
+    const effectLimit = ['effect delegate-integration', 'publication delegate'].includes(command)
+        ? nonnegativeInteger(required(options, 'operation-limit'), 'operation-limit')
+        : undefined;
     if (effectLimit !== undefined && (effectLimit < 1 || effectLimit > 100))
         throw new UsageError('--operation-limit must be between 1 and 100');
     const effectScope = options.get('scope');
@@ -366,7 +392,8 @@ async function main(args: readonly string[]): Promise<number> {
         required(options, 'project');
         required(options, 'message');
     }
-    if (['change activate', 'change inspect', 'change run', 'change resume', 'change replan', 'change extend-resolution', 'change refresh-criteria', 'change allowance', 'change configure-allowance'].includes(command))
+    if (['change activate', 'change inspect', 'change run', 'change resume', 'change replan', 'change extend-resolution', 'change refresh-criteria',
+        'change allowance', 'change configure-allowance'].includes(command))
         required(options, 'work');
     const developmentPolicy = command === 'change configure-allowance' ? {
         version: 1 as const,
@@ -379,7 +406,8 @@ async function main(args: readonly string[]): Promise<number> {
         required(options, 'reason');
         if (!/^[a-f0-9]{64}$/u.test(required(options, 'fingerprint')))
             throw new UsageError('--fingerprint must be the exact policy fingerprint from change allowance');
-        if (developmentPolicy.baseRepairs > maximumAllowance || developmentPolicy.conditionalRepairs > 1 || developmentPolicy.technicalReentries > maximumAllowance)
+        if (developmentPolicy.baseRepairs > maximumAllowance || developmentPolicy.conditionalRepairs > 1 ||
+            developmentPolicy.technicalReentries > maximumAllowance)
             throw new UsageError(`Development policy requires --base-repairs and --technical-reentries 0..${maximumAllowance}, --conditional-repairs 0|1`);
     }
     if (command === 'change activate') {
@@ -396,7 +424,8 @@ async function main(args: readonly string[]): Promise<number> {
         required(options, 'project');
         required(options, 'command');
     }
-    if (['local inspect', 'local protection', 'local protect', 'local git', 'local conventions', 'local configure', 'local prepare', 'local evidence', 'local candidate', 'local audit', 'local candidates', 'local candidate-check'].includes(command))
+    if (['local inspect', 'local protection', 'local protect', 'local git', 'local conventions', 'local configure', 'local prepare',
+        'local evidence', 'local candidate', 'local audit', 'local candidates', 'local candidate-check'].includes(command))
         required(options, 'project');
     if (['local evidence', 'local candidate'].includes(command))
         required(options, 'work');
@@ -416,18 +445,25 @@ async function main(args: readonly string[]): Promise<number> {
         required(options, 'project');
         required(options, 'message');
     }
-    if (['conversation inspect', 'conversation parent', 'conversation project', 'conversation archive', 'conversation restore', 'conversation reclaim', 'conversation delete'].includes(command))
+    if (['conversation inspect', 'conversation parent', 'conversation project', 'conversation archive', 'conversation restore',
+        'conversation reclaim', 'conversation delete'].includes(command))
         required(options, 'conversation');
     const relationRevision = command === 'conversation parent' ? nonnegativeInteger(required(options, 'revision'), 'revision') : undefined;
     const scopeGeneration = command === 'conversation project' ? nonnegativeInteger(required(options, 'generation'), 'generation') : undefined;
     if (command === 'conversation project')
         required(options, 'project');
-    const lifecycleGeneration = ['conversation archive', 'conversation restore', 'conversation reclaim', 'conversation delete'].includes(command) ? nonnegativeInteger(required(options, 'generation'), 'generation') : undefined;
+    const lifecycleGeneration = ['conversation archive', 'conversation restore', 'conversation reclaim', 'conversation delete'].includes(command)
+        ? nonnegativeInteger(required(options, 'generation'), 'generation')
+        : undefined;
     const resourceMode = options.get('completed-resource-mode') ?? 'immediate';
     if (!['immediate', 'finite'].includes(resourceMode))
         throw new UsageError('completed-resource-mode must be immediate or finite');
-    const resourceIdleMs = options.has('completed-resource-idle-ms') ? nonnegativeInteger(required(options, 'completed-resource-idle-ms'), 'completed-resource-idle-ms') : 0;
-    const resourceLimit = options.has('completed-resource-limit') ? nonnegativeInteger(required(options, 'completed-resource-limit'), 'completed-resource-limit') : 0;
+    const resourceIdleMs = options.has('completed-resource-idle-ms')
+        ? nonnegativeInteger(required(options, 'completed-resource-idle-ms'), 'completed-resource-idle-ms')
+        : 0;
+    const resourceLimit = options.has('completed-resource-limit')
+        ? nonnegativeInteger(required(options, 'completed-resource-limit'), 'completed-resource-limit')
+        : 0;
     if (resourceIdleMs > 86400000 || resourceLimit > 16)
         throw new UsageError('completed-resource-idle-ms requires0..86400000 and limit0..16');
     const delegatedProjects = options.has('delegate-projects') ? required(options, 'delegate-projects').split(',') : undefined;
@@ -467,10 +503,14 @@ async function main(args: readonly string[]): Promise<number> {
     if (changeListLimit !== undefined && (changeListLimit < 1 || changeListLimit > 100))
         throw new UsageError('--limit must be between 1 and 100');
     let profile = runtimeProfile(options);
-    const mergeListLimit = ['merge list', 'merge targets'].includes(command) && options.has('limit') ? nonnegativeInteger(required(options, 'limit'), 'limit') : undefined;
+    const mergeListLimit = ['merge list', 'merge targets'].includes(command) && options.has('limit')
+        ? nonnegativeInteger(required(options, 'limit'), 'limit')
+        : undefined;
     if (mergeListLimit !== undefined && (mergeListLimit < 1 || mergeListLimit > 100))
         throw new UsageError('--limit must be between 1 and 100');
-    const integrationListLimit = ['effect list', 'effect targets'].includes(command) && options.has('limit') ? nonnegativeInteger(required(options, 'limit'), 'limit') : undefined;
+    const integrationListLimit = ['effect list', 'effect targets'].includes(command) && options.has('limit')
+        ? nonnegativeInteger(required(options, 'limit'), 'limit')
+        : undefined;
     if (integrationListLimit !== undefined && (integrationListLimit < 1 || integrationListLimit > 100))
         throw new UsageError('--limit must be between1 and100');
     const publicationListLimit = command === 'publication list' && options.has('limit') ? nonnegativeInteger(required(options, 'limit'), 'limit') : undefined;
@@ -479,41 +519,52 @@ async function main(args: readonly string[]): Promise<number> {
     const invocationRuntime = profile, launchMode = startupMode(command), managementOnly = launchMode !== 'full';
     let preparedStartup: import('../app/startup.js').PreparedStartup | undefined, startupDiagnostic: string | undefined, runtimeRouteVanished = false;
     const { openController, ControllerError } = await import('../controller/index.js');
-    const controller = await openController({ installationHome, sourceGitRoute, completedResources: { mode: resourceMode as 'immediate' | 'finite', idleMs: resourceIdleMs, maxRetained: resourceLimit }, ...(profile ? { runtimeProfile: profile } : {}),
+    const controller = await openController({
+        installationHome, sourceGitRoute,
+        completedResources: { mode: resourceMode as 'immediate' | 'finite', idleMs: resourceIdleMs, maxRetained: resourceLimit },
+        ...(profile ? { runtimeProfile: profile } : {}),
         ...(effectProfile ? { effectsProfile: effectProfile } : {}), ...(effectDelegations ? { effectDelegations } : {}),
-        ...(delegatedProjects !== undefined || maxAssignments !== undefined ? { interactionDelegation: {
+        ...(delegatedProjects !== undefined || maxAssignments !== undefined ? {
+            interactionDelegation: {
                 ...(delegatedProjects === undefined ? {} : { projectIds: delegatedProjects }), ...(maxAssignments === undefined ? {} : { maxAssignments }),
-            } } : {}),
-    }, { managementOnly, prepareStartup: async (context) => {
+            }
+        } : {}),
+    }, {
+        managementOnly, prepareStartup: async (context) => {
             if (launchMode === 'none')
                 return {};
             const { prepareApplicationStartup, savedRuntimeRouteOnlyDefect } = await import('../app/startup.js');
             const { validateApplicationStartup } = await import('./application-startup.js');
             // The UI opens without a saved runtime whose Docker path vanished; the saved file is kept for automatic repair.
-            if (command === 'conversation ui' && !invocationRuntime && await savedRuntimeRouteOnlyDefect(context.installationHome, context.projectRoots).catch(() => false)) {
+            if (command === 'conversation ui' && !invocationRuntime &&
+                await savedRuntimeRouteOnlyDefect(context.installationHome, context.projectRoots).catch(() => false)) {
                 try {
-                    preparedStartup = await prepareApplicationStartup(context.installationHome, context.projectRoots, { bridge: !options.has('model-profile'), ignoreRuntime: true });
+                    preparedStartup = await prepareApplicationStartup(context.installationHome, context.projectRoots,
+                        { bridge: !options.has('model-profile'), ignoreRuntime: true });
                     await validateApplicationStartup(preparedStartup, context.installationHome);
                     runtimeRouteVanished = true;
                     return {};
                 } catch { preparedStartup = undefined; } // Another unavailable setting keeps the original refusal and its repair route.
             }
             try {
-                preparedStartup = await prepareApplicationStartup(context.installationHome, context.projectRoots, { ...(invocationRuntime ? { runtime: invocationRuntime } : {}), bridge: !options.has('model-profile'), ignoreRuntime: managementOnly });
+                preparedStartup = await prepareApplicationStartup(context.installationHome, context.projectRoots,
+                    { ...(invocationRuntime ? { runtime: invocationRuntime } : {}), bridge: !options.has('model-profile'), ignoreRuntime: managementOnly });
                 await validateApplicationStartup(preparedStartup, context.installationHome);
                 return preparedStartup.configuration.runtime ? { runtimeProfile: preparedStartup.configuration.runtime } : {};
             }
             catch (error) {
                 if (!managementOnly) {
                     if (command === 'conversation ui' && error instanceof Error && !('recovery' in error))
-                        Object.defineProperty(error, 'recovery', { value: 'Run gitjig setup edit to repair saved settings without starting work. Use the same --home value if supplied. Settings and original work are retained.' });
+                        Object.defineProperty(error, 'recovery',
+                            { value: 'Run gitjig setup edit to repair saved settings without starting work. Use the same --home value if supplied. Settings and original work are retained.' });
                     throw error;
                 }
                 preparedStartup = undefined;
                 startupDiagnostic = 'Saved startup is unavailable; inspect or repair with setup commands';
                 return {};
             }
-        } });
+        }
+    });
     profile = controller.options.runtimeProfile;
     const abort = new AbortController();
     const onSignal = () => abort.abort();
@@ -524,13 +575,17 @@ async function main(args: readonly string[]): Promise<number> {
     // Closing the terminal takes the same abort-and-close path, so close() still settles owned work.
     process.on('SIGHUP', onSignal);
     try {
-        if (['local check', 'conversation start', 'work resume', 'change start', 'change run', 'change resume', 'change replan', 'effect prepare-integration'].includes(command) && !profile)
+        if (['local check', 'conversation start', 'work resume', 'change start', 'change run', 'change resume', 'change replan',
+            'effect prepare-integration'].includes(command) && !profile)
             throw new UsageError('Execution requires saved setup or complete RUNTIME options; use setup inspect or --help.');
         const { adoptApplicationStartup } = await import('./application-startup.js');
         await adoptApplicationStartup(preparedStartup, controller, runtimeEnvironment);
         let mergeRegistrationFingerprint: string | undefined;
-        const freshMergeRegistration = () => { abort.signal.throwIfAborted(); if (!mergeRegistrationRequest || controller.inspectMergeRegistration(mergeRegistrationRequest).fingerprint !== mergeRegistrationFingerprint)
-            throw Error('Original PR registration operands changed; inspect their current retained identities before retrying'); };
+        const freshMergeRegistration = () => {
+            abort.signal.throwIfAborted();
+            if (!mergeRegistrationRequest || controller.inspectMergeRegistration(mergeRegistrationRequest).fingerprint !== mergeRegistrationFingerprint)
+                throw Error('Original PR registration operands changed; inspect their current retained identities before retrying');
+        };
         if (mergeRegistrationRequest) {
             mergeRegistrationFingerprint = controller.inspectMergeRegistration(mergeRegistrationRequest).fingerprint;
             const credential = await githubCredential(required(options, 'credential-profile'), controller.listProjects().map(project => project.sourceRoot));
@@ -539,9 +594,11 @@ async function main(args: readonly string[]): Promise<number> {
             freshMergeRegistration();
         }
         if (contributionNetwork)
-            controller.configureContributionReader(await githubCredential(required(options, 'credential-profile'), controller.listProjects().map(project => project.sourceRoot)));
+            controller.configureContributionReader(await githubCredential(required(options, 'credential-profile'),
+                controller.listProjects().map(project => project.sourceRoot)));
         if (configurationNetwork) {
-            await controller.configureRepositoryConfigurationCredential(await githubCredential(required(options, 'credential-profile'), controller.listProjects().map(project => project.sourceRoot)));
+            await controller.configureRepositoryConfigurationCredential(await githubCredential(required(options, 'credential-profile'),
+                controller.listProjects().map(project => project.sourceRoot)));
         }
         if ((command.startsWith('publication ') || command === 'conversation ui') && options.has('credential-profile')) {
             const credential = await githubCredential(required(options, 'credential-profile'), controller.listProjects().map(project => project.sourceRoot));
@@ -554,11 +611,13 @@ async function main(args: readonly string[]): Promise<number> {
             }
         }
         if (['effect register-target', 'effect prepare-integration', 'effect dispatch', 'effect reconcile'].includes(command) && options.has('credential-profile')) {
-            controller.configureHostedIntegrationCredential(await githubCredential(required(options, 'credential-profile'), controller.listProjects().map(project => project.sourceRoot)));
+            controller.configureHostedIntegrationCredential(await githubCredential(required(options, 'credential-profile'),
+                controller.listProjects().map(project => project.sourceRoot)));
         }
         if (['conversation ui', 'change activate'].includes(command) && options.has('delegate-publications')) {
             const { readPublicationDelegations } = await import('./publication-profile.js');
-            await controller.configurePublicationDelegations(await readPublicationDelegations(required(options, 'delegate-publications'), controller.listProjects().map(project => project.sourceRoot)));
+            await controller.configurePublicationDelegations(await readPublicationDelegations(required(options, 'delegate-publications'),
+                controller.listProjects().map(project => project.sourceRoot)));
         }
         const { ApplicationStartup } = await import('../app/startup.js');
         const startup = ApplicationStartup.open(controller, preparedStartup, runtimeEnvironment);
@@ -575,7 +634,10 @@ async function main(args: readonly string[]): Promise<number> {
         };
         const newApplicationBaseline = async (project: string) => {
             const models = await appModels();
-            const explicit = options.has('provider') ? await models.choice(required(options, 'provider'), required(options, 'model'), options.get('thinking') as import('@earendil-works/pi-ai').ModelThinkingLevel | undefined, project) : undefined;
+            const explicit = options.has('provider')
+                ? await models.choice(required(options, 'provider'), required(options, 'model'),
+                    options.get('thinking') as import('@earendil-works/pi-ai').ModelThinkingLevel | undefined, project)
+                : undefined;
             return models.baseline(project, explicit);
         };
         const retainedChangeOperation = async (workId: string): Promise<import('../controller/change-types.js').ChangeOperation> => {
@@ -590,7 +652,8 @@ async function main(args: readonly string[]): Promise<number> {
             if (!options.has('model-profile'))
                 throw new UsageError('This work requires its explicit --model-profile; application defaults cannot convert retained work');
             const { selectControllerModel } = await import('./selected-model.js');
-            return controller.retainedWorkModelOperation(workId, await selectControllerModel(required(options, 'model-profile'), controller, runtimeEnvironment));
+            return controller.retainedWorkModelOperation(workId,
+                await selectControllerModel(required(options, 'model-profile'), controller, runtimeEnvironment));
         };
         switch (command) {
             case 'goal list':
@@ -600,31 +663,57 @@ async function main(args: readonly string[]): Promise<number> {
                 result = controller.inspectGoal(required(options, 'goal'));
                 break;
             case 'goal create':
-                result = controller.createGoal({ endpoint: requestedGoalEndpoint!, conversationId: required(options, 'conversation'), objective: required(options, 'objective'), criteria: goalCriteria!, ...(options.has('turn-limit') ? { turnLimit: nonnegativeInteger(required(options, 'turn-limit'), 'turn-limit') } : {}) });
+                result = controller.createGoal({
+                    endpoint: requestedGoalEndpoint!, conversationId: required(options, 'conversation'),
+                    objective: required(options, 'objective'), criteria: goalCriteria!, ...(options.has('turn-limit')
+                        ? { turnLimit: nonnegativeInteger(required(options, 'turn-limit'), 'turn-limit') }
+                        : {})
+                });
                 break;
             case 'goal revise':
-                result = controller.reviseGoal({ endpoint: requestedGoalEndpoint!, goalId: required(options, 'goal'), expectedRevision: nonnegativeInteger(required(options, 'revision'), 'revision'), objective: required(options, 'objective'), criteria: goalCriteria!, reason: required(options, 'reason') });
+                result = controller.reviseGoal({
+                    endpoint: requestedGoalEndpoint!, goalId: required(options, 'goal'),
+                    expectedRevision: nonnegativeInteger(required(options, 'revision'), 'revision'), objective: required(options, 'objective'),
+                    criteria: goalCriteria!, reason: required(options, 'reason')
+                });
                 break;
             case 'goal extend':
-                result = controller.extendGoal({ goalId: required(options, 'goal'), expectedRevision: nonnegativeInteger(required(options, 'revision'), 'revision'), units: nonnegativeInteger(required(options, 'units'), 'units'), reason: required(options, 'reason') });
+                result = controller.extendGoal({
+                    goalId: required(options, 'goal'),
+                    expectedRevision: nonnegativeInteger(required(options, 'revision'), 'revision'),
+                    units: nonnegativeInteger(required(options, 'units'), 'units'), reason: required(options, 'reason')
+                });
                 break;
             case 'goal reopen':
-                result = controller.reopenGoal({goalId:required(options,'goal'),expectedRevision:nonnegativeInteger(required(options,'revision'),'revision'),reason:required(options,'reason')});
+                result = controller.reopenGoal({
+                    goalId: required(options, 'goal'),
+                    expectedRevision: nonnegativeInteger(required(options, 'revision'), 'revision'), reason: required(options, 'reason')
+                });
                 break;
             case 'goal pause':
             case 'goal cancel':
-                result = await controller.pauseGoal({ goalId: required(options, 'goal'), expectedRevision: nonnegativeInteger(required(options, 'revision'), 'revision'), reason: required(options, 'reason'), cancel: command === 'goal cancel' });
+                result = await controller.pauseGoal({
+                    goalId: required(options, 'goal'),
+                    expectedRevision: nonnegativeInteger(required(options, 'revision'), 'revision'), reason: required(options, 'reason'),
+                    cancel: command === 'goal cancel'
+                });
                 break;
             case 'goal run':
             case 'goal resume': {
                 const goal = controller.inspectGoal(required(options, 'goal'));
                 const models = await appModels();
-                const request = options.has('model-profile') ? { model: await (await import('./selected-model.js')).selectControllerModel(required(options, 'model-profile'), controller, runtimeEnvironment) } : models.conversationOperation(goal.conversationId);
-                const started = controller.startGoal({ goalId: goal.goalId, expectedRevision: nonnegativeInteger(required(options, 'revision'), 'revision'), ...request, ...(options.has('input') ? { reconcileInputId: required(options, 'input') } : {}) });
+                const request = options.has('model-profile')
+                    ? { model: await (await import('./selected-model.js')).selectControllerModel(required(options, 'model-profile'), controller, runtimeEnvironment) }
+                    : models.conversationOperation(goal.conversationId);
+                const started = controller.startGoal({
+                    goalId: goal.goalId,
+                    expectedRevision: nonnegativeInteger(required(options, 'revision'), 'revision'), ...request,
+                    ...(options.has('input') ? { reconcileInputId: required(options, 'input') } : {})
+                });
                 // A failed interrupt ends the wait through the ordinary error path so close() still quiesces; never an unhandled rejection.
-                let interruptFailed: (error: unknown) => void = () => { };
+                let interruptFailed: (error: unknown) => void = () => {};
                 const failed = new Promise<never>((_, reject) => { interruptFailed = reject; });
-                failed.catch(() => { });
+                failed.catch(() => {});
                 const interrupt = () => { controller.interruptGoal(started.goalId).catch(interruptFailed); };
                 abort.signal.addEventListener('abort', interrupt, { once: true });
                 if (abort.signal.aborted)
@@ -650,18 +739,21 @@ async function main(args: readonly string[]): Promise<number> {
                 break;
             case 'setup save': {
                 const { readOwnerJson } = await import('../app/owner-json.js');
-                result = await startup.save(await readOwnerJson(required(options, 'file'), controller.listProjects().map(project => project.sourceRoot), 'Startup setup', 128 * 1024));
+                result = await startup.save(await readOwnerJson(required(options, 'file'),
+                    controller.listProjects().map(project => project.sourceRoot), 'Startup setup', 128 * 1024));
                 break;
             }
             case 'models roles':
             case 'models role-set':
             case 'models role-reset': {
-                const { ApplicationModels, applicationModelRoles } = await import('../app/models.js');
+                const [{ ApplicationModels }, { applicationModelRoles }] = await Promise.all([import('../app/models.js'), import('../app/model-roles.js')]);
                 const models = new ApplicationModels(controller);
                 if (command !== 'models roles') {
-                    const role = required(options, 'role') as import('../app/models.js').ApplicationModelRole;
+                    const role = required(options, 'role') as import('../app/model-roles.js').ApplicationModelRole;
                     const thinking = options.get('thinking') as import('@earendil-works/pi-ai').ModelThinkingLevel | undefined;
-                    await models.setRole(role, command === 'models role-reset' ? null : await models.choice(required(options, 'provider'), required(options, 'model'), thinking));
+                    await models.setRole(role, command === 'models role-reset'
+                        ? null
+                        : await models.choice(required(options, 'provider'), required(options, 'model'), thinking));
                 }
                 const preferences = models.rolePreferences();
                 result = applicationModelRoles.map(role => ({ role, selection: preferences[role] ?? { kind: 'inherited-work-baseline' } }));
@@ -715,9 +807,9 @@ async function main(args: readonly string[]): Promise<number> {
                 }
                 else {
                     const { readOwnerJson } = await import('../app/owner-json.js');
-                    const { isObject } = await import('../app/model-config.js');
-                    const candidate = await readOwnerJson(required(options, 'file'), controller.listProjects().map(project => project.sourceRoot), 'Model configuration', 128 * 1024);
-                    if (!isObject(candidate))
+                    const candidate = await readOwnerJson(required(options, 'file'), controller.listProjects().map(project => project.sourceRoot),
+                        'Model configuration', 128 * 1024);
+                    if (!isRecord(candidate))
                         throw new UsageError('Model configuration requires a JSON object');
                     result = await accounts.configure(candidate);
                 }
@@ -738,7 +830,10 @@ async function main(args: readonly string[]): Promise<number> {
                     catch {
                         throw new UsageError('Preference value must be JSON (quote a string value)');
                     }
-                    result = { savedScope: 'application', activeExecutionChanged: false, settings: await settings.setPreference(required(options, 'key'), value) };
+                    result = {
+                        savedScope: 'application', activeExecutionChanged: false,
+                        settings: await settings.setPreference(required(options, 'key'), value)
+                    };
                 }
                 else
                     result = settings.inspect(options.get('project'));
@@ -746,11 +841,20 @@ async function main(args: readonly string[]): Promise<number> {
             }
             case 'repo track': {
                 const { readContributionRepository } = await import('./contribution-profile.js');
-                result = await controller.trackRepositoryResource({ repository: await readContributionRepository(required(options, 'repository-profile'), controller.listProjects().map(project => project.sourceRoot)), kind: required(options, 'kind') as 'issue' | 'pull-request', number: contributionNumber! }, abort.signal);
+                result = await controller.trackRepositoryResource({
+                    repository: await readContributionRepository(required(options, 'repository-profile'),
+                        controller.listProjects().map(project => project.sourceRoot)),
+                    kind: required(options, 'kind') as 'issue' | 'pull-request', number: contributionNumber!
+                },
+                    abort.signal);
                 break;
             }
             case 'repo parent':
-                result = await controller.setResourceSummaryParent({ childId: required(options, 'resource'), parentId: options.has('parent') ? required(options, 'parent') : null, expectedRevision: contributionRevision! }, abort.signal);
+                result = await controller.setResourceSummaryParent({
+                    childId: required(options, 'resource'),
+                    parentId: options.has('parent') ? required(options, 'parent') : null, expectedRevision: contributionRevision!
+                },
+                    abort.signal);
                 break;
             case 'repo refresh':
                 result = await controller.refreshContributions({ ...resourceIds ? { resourceIds } : {}, signal: abort.signal });
@@ -762,15 +866,29 @@ async function main(args: readonly string[]): Promise<number> {
                 result = controller.inspectContributions({ resourceId: required(options, 'resource') });
                 break;
             case 'repo summary':
-                result = controller.prepareContributionSummary({ resourceId: required(options, 'resource'), ...contributionRevision !== undefined ? { expectedRevision: contributionRevision } : {} });
+                result = controller.prepareContributionSummary({
+                    resourceId: required(options, 'resource'), ...contributionRevision !== undefined
+                        ? { expectedRevision: contributionRevision }
+                        : {}
+                });
                 break;
             case 'repo register-target': {
                 const roots = controller.listProjects().map(project => project.sourceRoot);
                 if (observedRegistration) {
-                    const credential = await githubCredential(required(options, 'credential-profile'), roots, 'Repository credential profile'), input = { owner: required(options, 'owner'), repository: required(options, 'repo'), signal: abort.signal };
+                    const credential = await githubCredential(required(options, 'credential-profile'), roots, 'Repository credential profile'),
+                        input = { owner: required(options, 'owner'), repository: required(options, 'repo'), signal: abort.signal };
                     const { observeNativeConfigurationTarget, observeGitHubConfigurationTarget } = await import('../platform/repository-identity.js');
-                    const target = repositoryProvider === 'github' ? await observeGitHubConfigurationTarget((await import('../platform/github.js')).openGitHubReadClient(credential), input) : await observeNativeConfigurationTarget({ ...credential, provider: repositoryProvider as 'gitea' | 'gitlab', apiBase: required(options, 'api-base') }, input);
-                    result = { ...controller.registerRepositoryConfigurationTarget({ target }), target, scope: 'Observed identity registration only; no write permission or agent standing is established' };
+                    const target = repositoryProvider === 'github'
+                        ? await observeGitHubConfigurationTarget((await import('../platform/github.js')).openGitHubReadClient(credential), input)
+                        : await observeNativeConfigurationTarget({
+                            ...credential, provider: repositoryProvider as 'gitea' | 'gitlab',
+                            apiBase: required(options, 'api-base')
+                        },
+                            input);
+                    result = {
+                        ...controller.registerRepositoryConfigurationTarget({ target }), target,
+                        scope: 'Observed identity registration only; no write permission or agent standing is established'
+                    };
                 }
                 else {
                     const { readConfigurationTarget } = await import('./configuration-profile.js');
@@ -779,16 +897,29 @@ async function main(args: readonly string[]): Promise<number> {
                 break;
             }
             case 'repo targets':
-                result = controller.listRepositoryConfigurationTargets({ ...configurationListLimit !== undefined ? { limit: configurationListLimit } : {}, ...options.has('before') ? { before: required(options, 'before') } : {} });
+                result = controller.listRepositoryConfigurationTargets({
+                    ...configurationListLimit !== undefined ? { limit: configurationListLimit } : {},
+                    ...options.has('before') ? { before: required(options, 'before') } : {}
+                });
                 break;
             case 'repo plans':
-                result = controller.listRepositoryConfigurationPlans({ ...configurationListLimit !== undefined ? { limit: configurationListLimit } : {}, ...options.has('before') ? { before: required(options, 'before') } : {}, ...options.has('target') ? { targetId: required(options, 'target') } : {} });
+                result = controller.listRepositoryConfigurationPlans({
+                    ...configurationListLimit !== undefined ? { limit: configurationListLimit } : {},
+                    ...options.has('before') ? { before: required(options, 'before') } : {},
+                    ...options.has('target') ? { targetId: required(options, 'target') } : {}
+                });
                 break;
             case 'repo preview': {
                 const { readConfigurationProfile } = await import('./configuration-profile.js');
-                result = await controller.previewRepositoryConfiguration({ targetId: required(options, 'target'), profile: await readConfigurationProfile(required(options, 'profile'), controller.listProjects().map(project => project.sourceRoot)),
+                result = await controller.previewRepositoryConfiguration({
+                    targetId: required(options, 'target'),
+                    profile: await readConfigurationProfile(required(options, 'profile'), controller.listProjects().map(project => project.sourceRoot)),
                     ...(options.has('continuation-plan') ? { continuationPlanId: required(options, 'continuation-plan') } : {}),
-                    ...(options.has('owned-creation-operation') ? { ownedCreationOperationId: required(options, 'owned-creation-operation') } : {}), signal: abort.signal });
+                    ...(options.has('owned-creation-operation')
+                        ? { ownedCreationOperationId: required(options, 'owned-creation-operation') }
+                        : {}),
+                    signal: abort.signal
+                });
                 break;
             }
             case 'repo apply':
@@ -801,17 +932,27 @@ async function main(args: readonly string[]): Promise<number> {
                 result = await controller.auditRepositoryConfiguration({ planId: required(options, 'plan'), signal: abort.signal });
                 break;
             case 'repo guide':
-                result = await controller.guideRepositoryConfiguration({ targetId: required(options, 'target'), branch: required(options, 'branch'), signal: abort.signal });
+                result = await controller.guideRepositoryConfiguration({
+                    targetId: required(options, 'target'), branch: required(options, 'branch'),
+                    signal: abort.signal
+                });
                 break;
             case 'repo plan':
                 result = controller.inspectRepositoryConfiguration(required(options, 'plan'));
                 break;
             case 'repo inspect': {
-                const credential = await githubCredential(required(options, 'credential-profile'), controller.listProjects().map(project => project.sourceRoot), 'Repository credential profile');
+                const credential = await githubCredential(required(options, 'credential-profile'),
+                    controller.listProjects().map(project => project.sourceRoot), 'Repository credential profile');
                 if (repositoryProvider !== 'github') {
                     const { openRepositoryInspector } = await import('../platform/repository-inspect.js');
-                    const client = openRepositoryInspector({ provider: repositoryProvider as 'gitea' | 'gitlab', apiBase: required(options, 'api-base'), token: credential.token });
-                    result = await client.inspect({ owner: required(options, 'owner'), repository: required(options, 'repo'), ...(options.has('branch') ? { branch: required(options, 'branch') } : {}), signal: abort.signal });
+                    const client = openRepositoryInspector({
+                        provider: repositoryProvider as 'gitea' | 'gitlab',
+                        apiBase: required(options, 'api-base'), token: credential.token
+                    });
+                    result = await client.inspect({
+                        owner: required(options, 'owner'), repository: required(options, 'repo'),
+                        ...(options.has('branch') ? { branch: required(options, 'branch') } : {}), signal: abort.signal
+                    });
                     break;
                 }
                 const { openGitHubReadClient } = await import('../platform/github.js');
@@ -822,12 +963,14 @@ async function main(args: readonly string[]): Promise<number> {
             }
             case 'publication register-target': {
                 const { readPublicationTarget } = await import('./publication-profile.js');
-                result = await controller.registerPublicationTarget(await readPublicationTarget(required(options, 'target-profile'), controller.listProjects().map(project => project.sourceRoot)));
+                result = await controller.registerPublicationTarget(await readPublicationTarget(required(options, 'target-profile'),
+                    controller.listProjects().map(project => project.sourceRoot)));
                 break;
             }
             case 'publication delegate': {
                 const { readPublicationGrant } = await import('./publication-profile.js');
-                result = await controller.delegatePublication({ workId: required(options, 'work'), targetId: required(options, 'target'), operationLimit: effectLimit!,
+                result = await controller.delegatePublication({
+                    workId: required(options, 'work'), targetId: required(options, 'target'), operationLimit: effectLimit!,
                     ...await readPublicationGrant(required(options, 'grant-profile'), controller.listProjects().map(project => project.sourceRoot)),
                     ...(effectScope ? { scope: effectScope } : {}),
                 });
@@ -835,21 +978,31 @@ async function main(args: readonly string[]): Promise<number> {
             }
             case 'publication prepare': {
                 const { readPublicationAction } = await import('./publication-profile.js');
-                result = await controller.prepareOwnerPublication({ targetId: required(options, 'target'), action: await readPublicationAction(required(options, 'payload-file')),
-                    ...(options.has('work') ? { workId: required(options, 'work') } : {}), ...(options.has('operation') ? { operationId: required(options, 'operation') } : {}), signal: abort.signal });
+                result = await controller.prepareOwnerPublication({
+                    targetId: required(options, 'target'), action: await readPublicationAction(required(options, 'payload-file')),
+                    ...(options.has('work') ? { workId: required(options, 'work') } : {}),
+                    ...(options.has('operation') ? { operationId: required(options, 'operation') } : {}), signal: abort.signal
+                });
                 break;
             }
             case 'publication dispatch':
                 result = await controller.dispatchPublication({ operationId: required(options, 'operation'), signal: abort.signal });
                 break;
             case 'publication prepare-contribution-summary':
-                result = await controller.prepareContributionSummaryPublication({ resourceId: required(options, 'resource'), revisionId: required(options, 'revision-id'), targetId: required(options, 'target'), ...(options.has('operation') ? { operationId: required(options, 'operation') } : {}), signal: abort.signal });
+                result = await controller.prepareContributionSummaryPublication({
+                    resourceId: required(options, 'resource'),
+                    revisionId: required(options, 'revision-id'), targetId: required(options, 'target'),
+                    ...(options.has('operation') ? { operationId: required(options, 'operation') } : {}), signal: abort.signal
+                });
                 break;
             case 'publication reconcile':
                 result = await controller.reconcilePublication({ operationId: required(options, 'operation'), signal: abort.signal });
                 break;
             case 'publication list':
-                result = controller.listPublications({ ...publicationListLimit === undefined ? {} : { limit: publicationListLimit }, ...options.has('before') ? { before: required(options, 'before') } : {} });
+                result = controller.listPublications({
+                    ...publicationListLimit === undefined ? {} : { limit: publicationListLimit },
+                    ...options.has('before') ? { before: required(options, 'before') } : {}
+                });
                 break;
             case 'publication inspect': {
                 const retained = controller.inspectRetainedPublication(required(options, 'operation'));
@@ -872,10 +1025,16 @@ async function main(args: readonly string[]): Promise<number> {
                 break;
             }
             case 'effect delegate-integration':
-                result = controller.delegateIntegration({ workId: required(options, 'work'), targetId: required(options, 'target'), mode: effectMode, operationLimit: effectLimit!, ...(effectScope ? { scope: effectScope } : {}) });
+                result = controller.delegateIntegration({
+                    workId: required(options, 'work'), targetId: required(options, 'target'), mode: effectMode,
+                    operationLimit: effectLimit!, ...(effectScope ? { scope: effectScope } : {})
+                });
                 break;
             case 'effect targets':
-                result = controller.listIntegrationTargets({ ...integrationListLimit === undefined ? {} : { limit: integrationListLimit }, ...options.has('before') ? { before: required(options, 'before') } : {} });
+                result = controller.listIntegrationTargets({
+                    ...integrationListLimit === undefined ? {} : { limit: integrationListLimit },
+                    ...options.has('before') ? { before: required(options, 'before') } : {}
+                });
                 break;
             case 'effect target-inspect':
                 result = controller.inspectIntegrationTarget(required(options, 'target'));
@@ -884,10 +1043,16 @@ async function main(args: readonly string[]): Promise<number> {
                 result = await controller.registerMergeTarget(mergeRegistrationRequest!, abort.signal, freshMergeRegistration);
                 break;
             case 'merge list':
-                result = controller.listMerges({ ...mergeListLimit === undefined ? {} : { limit: mergeListLimit }, ...options.has('before') ? { before: required(options, 'before') } : {} });
+                result = controller.listMerges({
+                    ...mergeListLimit === undefined ? {} : { limit: mergeListLimit },
+                    ...options.has('before') ? { before: required(options, 'before') } : {}
+                });
                 break;
             case 'merge targets':
-                result = controller.listMergeTargets({ ...mergeListLimit === undefined ? {} : { limit: mergeListLimit }, ...options.has('before') ? { before: required(options, 'before') } : {} });
+                result = controller.listMergeTargets({
+                    ...mergeListLimit === undefined ? {} : { limit: mergeListLimit },
+                    ...options.has('before') ? { before: required(options, 'before') } : {}
+                });
                 break;
             case 'merge target-inspect':
                 result = controller.inspectMergeTarget(required(options, 'target'));
@@ -900,7 +1065,10 @@ async function main(args: readonly string[]): Promise<number> {
                 break;
             }
             case 'effect list':
-                result = controller.listIntegrations({ ...integrationListLimit === undefined ? {} : { limit: integrationListLimit }, ...options.has('before') ? { before: required(options, 'before') } : {} });
+                result = controller.listIntegrations({
+                    ...integrationListLimit === undefined ? {} : { limit: integrationListLimit },
+                    ...options.has('before') ? { before: required(options, 'before') } : {}
+                });
                 break;
             case 'effect inspect': {
                 const retained = controller.inspectRetainedIntegration(required(options, 'operation'));
@@ -917,7 +1085,8 @@ async function main(args: readonly string[]): Promise<number> {
                 break;
             case 'effect prepare-integration': {
                 const operation = await retainedChangeOperation(required(options, 'work'));
-                result = await controller.prepareIntegration({ ...operation, targetId: required(options, 'target'), signal: abort.signal,
+                result = await controller.prepareIntegration({
+                    ...operation, targetId: required(options, 'target'), signal: abort.signal,
                     ...(options.has('operation') ? { operationId: required(options, 'operation') } : {}),
                 });
                 break;
@@ -929,13 +1098,22 @@ async function main(args: readonly string[]): Promise<number> {
                 result = controller.listConversations();
                 break;
             case 'conversation inspect':
-                result = {...controller.inspectConversation(required(options, 'conversation')), inputCapacity:controller.inspectConversationInputCapacity(required(options,'conversation'))};
+                result = {
+                    ...controller.inspectConversation(required(options, 'conversation')),
+                    inputCapacity: controller.inspectConversationInputCapacity(required(options, 'conversation'))
+                };
                 break;
             case 'conversation parent':
-                result = controller.setConversationParent({ childId: required(options, 'conversation'), parentId: options.get('parent') ?? null, expectedRevision: relationRevision! });
+                result = controller.setConversationParent({
+                    childId: required(options, 'conversation'), parentId: options.get('parent') ?? null,
+                    expectedRevision: relationRevision!
+                });
                 break;
             case 'conversation project':
-                result = await controller.changeConversationProject({ conversationId: required(options, 'conversation'), projectId: required(options, 'project'), expectedGeneration: scopeGeneration! });
+                result = await controller.changeConversationProject({
+                    conversationId: required(options, 'conversation'),
+                    projectId: required(options, 'project'), expectedGeneration: scopeGeneration!
+                });
                 break;
             case 'conversation archive':
                 result = await controller.archiveConversation({ conversationId: required(options, 'conversation'), expectedGeneration: lifecycleGeneration! });
@@ -944,7 +1122,10 @@ async function main(args: readonly string[]): Promise<number> {
                 result = await controller.restoreConversation({ conversationId: required(options, 'conversation'), expectedGeneration: lifecycleGeneration! });
                 break;
             case 'conversation reclaim':
-                result = await controller.reclaimConversationResource({ conversationId: required(options, 'conversation'), expectedGeneration: lifecycleGeneration! });
+                result = await controller.reclaimConversationResource({
+                    conversationId: required(options, 'conversation'),
+                    expectedGeneration: lifecycleGeneration!
+                });
                 break;
             case 'conversation delete':
                 result = await controller.deleteConversation({ conversationId: required(options, 'conversation'), expectedGeneration: lifecycleGeneration! });
@@ -954,11 +1135,15 @@ async function main(args: readonly string[]): Promise<number> {
                 const { ApplicationModels } = await import('../app/models.js');
                 const models = new ApplicationModels(controller);
                 models.install({ resumeAuthorized: false });
-                const model = options.has('model-profile') ? await selectControllerModel(required(options, 'model-profile'), controller, runtimeEnvironment) : undefined;
+                const model = options.has('model-profile')
+                    ? await selectControllerModel(required(options, 'model-profile'), controller, runtimeEnvironment)
+                    : undefined;
                 const retained = !options.has('conversation') && !options.has('project') && !model ? controller.inspectConversationEntry() : undefined;
                 const conversationId = options.has('conversation')
                     ? controller.inspectConversation(required(options, 'conversation')).conversationId
-                    : retained?.conversationId ?? (model ? controller.createConversation({ projectId: options.get('project') ?? null }) : await models.newConversation({ projectId: options.get('project') ?? null })).conversationId;
+                    : retained?.conversationId ?? (model
+                        ? controller.createConversation({ projectId: options.get('project') ?? null })
+                        : await models.newConversation({ projectId: options.get('project') ?? null })).conversationId;
                 const choice = controller.getConversationModelChoice(conversationId);
                 if (model && (choice.kind === 'managed' || choice.kind === 'legacy-external' && !matchesExternalModel(choice, model)))
                     throw new UsageError('Existing conversation model differs from --model-profile; omit the profile to inspect or supply its matching external profile');
@@ -969,9 +1154,10 @@ async function main(args: readonly string[]): Promise<number> {
                     conversation: string;
                     continuation: readonly string[];
                 } | undefined;
-                await startConversationUI({ initialDirectory, operatorClaude, restartArguments, onReset: (handoff, locale, conversation) => {
-                    resetRequest = { handoff, locale, conversation, continuation: startup.continuationArguments(restartArguments) };
-                }, controller, ...(model ? { model } : {}), models, conversationId, signal: abort.signal,
+                await startConversationUI({
+                    initialDirectory, operatorClaude, restartArguments, onReset: (handoff, locale, conversation) => {
+                        resetRequest = { handoff, locale, conversation, continuation: startup.continuationArguments(restartArguments) };
+                    }, controller, ...(model ? { model } : {}), models, conversationId, signal: abort.signal,
                     ...(options.has('command-key') ? { commandKey: options.get('command-key') as CommandKey } : {}),
                     ...(retained ? { restoreView: true } : {}),
                     ...(runtimeRouteVanished ? { runtimeRouteVanished: true } : {}),
@@ -986,10 +1172,18 @@ async function main(args: readonly string[]): Promise<number> {
                 return 0;
             }
             case 'change activate':
-                result = controller.activateChangeOwner({ workId: required(options, 'work'), expectedEpoch: epoch!, ...(options.has('resume-cancelled') ? { resumeCancelled: options.get('resume-cancelled') === 'true' } : {}) });
+                result = controller.activateChangeOwner({
+                    workId: required(options, 'work'), expectedEpoch: epoch!, ...(options.has('resume-cancelled')
+                        ? { resumeCancelled: options.get('resume-cancelled') === 'true' }
+                        : {})
+                });
                 break;
             case 'change list':
-                result = controller.listChanges({ ...(options.has('project') ? { projectId: required(options, 'project') } : {}), ...(changeListLimit === undefined ? {} : { limit: changeListLimit }), ...(options.has('before') ? { before: required(options, 'before') } : {}) });
+                result = controller.listChanges({
+                    ...(options.has('project') ? { projectId: required(options, 'project') } : {}),
+                    ...(changeListLimit === undefined ? {} : { limit: changeListLimit }),
+                    ...(options.has('before') ? { before: required(options, 'before') } : {})
+                });
                 break;
             case 'change inspect':
                 result = await controller.inspectChange(required(options, 'work'));
@@ -998,22 +1192,33 @@ async function main(args: readonly string[]): Promise<number> {
                 result = controller.inspectChangeDevelopmentAllowance(required(options, 'work'));
                 break;
             case 'change configure-allowance':
-                result = controller.configureChangeDevelopmentAllowance({workId: required(options, 'work'),
+                result = controller.configureChangeDevelopmentAllowance({
+                    workId: required(options, 'work'),
                     expectedFingerprint: required(options, 'fingerprint'), reason: required(options, 'reason'),
-                    policy: {...developmentPolicy!, conditionalRepairs: developmentPolicy!.conditionalRepairs as 0 | 1}});
+                    policy: { ...developmentPolicy!, conditionalRepairs: developmentPolicy!.conditionalRepairs as 0 | 1 }
+                });
                 break;
             case 'change refresh-criteria':
-                result = await controller.refreshChangeCriteria({ workId: required(options, 'work'), reason: required(options, 'reason'), ...epoch !== undefined ? { expectedEpoch: epoch } : {} });
+                result = await controller.refreshChangeCriteria({
+                    workId: required(options, 'work'), reason: required(options, 'reason'),
+                    ...epoch !== undefined ? { expectedEpoch: epoch } : {}
+                });
                 break;
             case 'change extend-resolution':
-                result = await controller.extendResolutionAllowance({ workId: required(options, 'work'), additional: additional!, reason: required(options, 'reason') });
+                result = await controller.extendResolutionAllowance({
+                    workId: required(options, 'work'), additional: additional!,
+                    reason: required(options, 'reason')
+                });
                 break;
             case 'change prepare': {
                 const baseline = options.get('model-source') === 'application' ? await newApplicationBaseline(required(options, 'project')) : undefined;
-                result = { ...await controller.beginChange({ projectId: required(options, 'project'), request: required(options, 'message'), signal: abort.signal,
+                result = {
+                    ...await controller.beginChange({
+                        projectId: required(options, 'project'), request: required(options, 'message'), signal: abort.signal,
                         ...(baseline ? { applicationModelBaseline: baseline } : {}),
                         ...(resolutionLimit === undefined ? {} : { resolutionLimit }), ...(executionLimit === undefined ? {} : { executionLimit }),
-                    }), modelSource: baseline ? 'application' : 'explicit-profile-required' };
+                    }), modelSource: baseline ? 'application' : 'explicit-profile-required'
+                };
                 break;
             }
             case 'change replan': {
@@ -1028,8 +1233,11 @@ async function main(args: readonly string[]): Promise<number> {
                     const baseline = options.has('model-profile') ? undefined : await newApplicationBaseline(required(options, 'project'));
                     // Preserve explicit profile admission before creating work on that legacy route.
                     const { selectControllerModel } = await import('./selected-model.js');
-                    const model = options.has('model-profile') ? await selectControllerModel(required(options, 'model-profile'), controller, runtimeEnvironment) : undefined;
-                    const work = await controller.beginChange({ projectId: required(options, 'project'), request: required(options, 'message'), signal: abort.signal,
+                    const model = options.has('model-profile')
+                        ? await selectControllerModel(required(options, 'model-profile'), controller, runtimeEnvironment)
+                        : undefined;
+                    const work = await controller.beginChange({
+                        projectId: required(options, 'project'), request: required(options, 'message'), signal: abort.signal,
                         ...(baseline ? { applicationModelBaseline: baseline } : {}),
                         ...(resolutionLimit === undefined ? {} : { resolutionLimit }), ...(executionLimit === undefined ? {} : { executionLimit }),
                     });
@@ -1050,7 +1258,10 @@ async function main(args: readonly string[]): Promise<number> {
                 result = await controller.inspectWork(required(options, 'work'));
                 break;
             case 'work extend':
-                result = await controller.extendExecutionAllowance({ workId: required(options, 'work'), additional: additional!, reason: required(options, 'reason') });
+                result = await controller.extendExecutionAllowance({
+                    workId: required(options, 'work'), additional: additional!,
+                    reason: required(options, 'reason')
+                });
                 break;
             case 'work cancel':
                 result = await controller.cancelWork({ workId: required(options, 'work'), ...(epoch === undefined ? {} : { expectedEpoch: epoch }) });
@@ -1059,12 +1270,16 @@ async function main(args: readonly string[]): Promise<number> {
             case 'local protect': {
                 const projectId = required(options, 'project');
                 if (!controller.listProjects().some(project => project.id === projectId))
-                    throw new ControllerError('MISSING_PROJECT', 'Unknown registered project', 'Register the explicit project ID before configuring protection');
+                    throw new ControllerError('MISSING_PROJECT', 'Unknown registered project',
+                        'Register the explicit project ID before configuring protection');
                 if (command === 'local protection')
                     result = controller.inspectProjectProtection(projectId);
                 else {
                     const { readProtectionProfile } = await import('./protection-profile.js');
-                    result = await controller.setProjectProtection({ projectId, expectedRevision: protectionRevision!, ...await readProtectionProfile(required(options, 'policy-profile'), controller.listProjects().map(project => project.sourceRoot)) });
+                    result = await controller.setProjectProtection({
+                        projectId, expectedRevision: protectionRevision!,
+                        ...await readProtectionProfile(required(options, 'policy-profile'), controller.listProjects().map(project => project.sourceRoot))
+                    });
                 }
                 break;
             }
@@ -1075,32 +1290,44 @@ async function main(args: readonly string[]): Promise<number> {
                 const { inspectLocalConfiguration } = await import('../controller/local-inspection.js');
                 const protection = controller.inspectProjectProtection(project.id);
                 const { inspectRuntimeConfiguration } = await import('../app/startup.js');
-                const runtimeConfiguration = await inspectRuntimeConfiguration(controller.applicationHome(), controller.listProjects().map(p => p.sourceRoot), invocationRuntime);
+                const runtimeConfiguration = await inspectRuntimeConfiguration(controller.applicationHome(),
+                    controller.listProjects().map(p => p.sourceRoot), invocationRuntime);
                 result = await inspectLocalConfiguration({ project, protection, runtimeConfiguration });
                 break;
             }
             case 'local git': {
                 const projects = controller.listProjects(), project = projects.find(value => value.id === required(options, 'project'));
                 if (!project)
-                    throw new ControllerError('MISSING_PROJECT', 'Unknown registered project', 'Register the explicit project ID before inspecting its Git changes');
+                    throw new ControllerError('MISSING_PROJECT', 'Unknown registered project',
+                        'Register the explicit project ID before inspecting its Git changes');
                 const { inspectLocalGit } = await import('../controller/local-git.js');
-                result = await inspectLocalGit({ project, projectRoots: projects.map(p => p.sourceRoot), installationHome, gitBinary: required(options, 'git-binary'), signal: abort.signal });
+                result = await inspectLocalGit({
+                    project, projectRoots: projects.map(p => p.sourceRoot), installationHome,
+                    gitBinary: required(options, 'git-binary'), signal: abort.signal
+                });
                 break;
             }
             case 'local conventions':
             case 'local configure':
             case 'local prepare': {
-                const { ApplicationLocalConventions } = await import('../app/local-conventions.js'), conventions = new ApplicationLocalConventions(controller), projectId = required(options, 'project');
+                const { ApplicationLocalConventions } = await import('../app/local-conventions.js'),
+                    conventions = new ApplicationLocalConventions(controller),
+                    projectId = required(options, 'project');
                 if (command === 'local conventions')
                     result = conventions.inspect(projectId);
                 else if (command === 'local configure') {
                     const { readOwnerJson } = await import('../app/owner-json.js');
-                    const value = await readOwnerJson(required(options, 'profile'), controller.listProjects().map(p => p.sourceRoot), 'Local convention profile', 32 * 1024);
+                    const value = await readOwnerJson(required(options, 'profile'), controller.listProjects().map(p => p.sourceRoot),
+                        'Local convention profile', 32 * 1024);
                     result = conventions.set(projectId, localRevision!, value);
                 }
                 else {
                     const { prepareLocalChange } = await import('../controller/local-preparation.js');
-                    result = await prepareLocalChange({ conventions, projectId, messageFile: required(options, 'message-file'), gitBinary: required(options, 'git-binary'), projectRoots: controller.listProjects().map(p => p.sourceRoot), installationHome, signal: abort.signal });
+                    result = await prepareLocalChange({
+                        conventions, projectId, messageFile: required(options, 'message-file'),
+                        gitBinary: required(options, 'git-binary'), projectRoots: controller.listProjects().map(p => p.sourceRoot), installationHome,
+                        signal: abort.signal
+                    });
                 }
                 break;
             }
@@ -1116,13 +1343,22 @@ async function main(args: readonly string[]): Promise<number> {
                 break;
             }
             case 'local candidate':
-                result = await controller.localCommitCandidate({ projectId: required(options, 'project'), workId: required(options, 'work'), gitBinary: required(options, 'git-binary'), messageFile: required(options, 'message-file'), signal: abort.signal });
+                result = await controller.localCommitCandidate({
+                    projectId: required(options, 'project'), workId: required(options, 'work'),
+                    gitBinary: required(options, 'git-binary'), messageFile: required(options, 'message-file'), signal: abort.signal
+                });
                 break;
             case 'local audit':
-                result = await controller.auditLocalCommit({ projectId: required(options, 'project'), candidateId: required(options, 'candidate'), commitRef: required(options, 'commit'), gitBinary: required(options, 'git-binary'), signal: abort.signal });
+                result = await controller.auditLocalCommit({
+                    projectId: required(options, 'project'), candidateId: required(options, 'candidate'),
+                    commitRef: required(options, 'commit'), gitBinary: required(options, 'git-binary'), signal: abort.signal
+                });
                 break;
             case 'local evidence':
-                result = await controller.inspectLocalCheckEvidence({ projectId: required(options, 'project'), workId: required(options, 'work'), gitBinary: required(options, 'git-binary'), signal: abort.signal });
+                result = await controller.inspectLocalCheckEvidence({
+                    projectId: required(options, 'project'), workId: required(options, 'work'),
+                    gitBinary: required(options, 'git-binary'), signal: abort.signal
+                });
                 break;
             case 'local check':
                 result = await controller.runLocalCheck({
@@ -1146,7 +1382,8 @@ async function main(args: readonly string[]): Promise<number> {
                 }
                 else
                     operand = { applicationModelBaseline: await newApplicationBaseline(projectId) };
-                result = await controller.startConversation({ projectId, message: required(options, 'message'), ...operand, signal: abort.signal,
+                result = await controller.startConversation({
+                    projectId, message: required(options, 'message'), ...operand, signal: abort.signal,
                     ...(checkpoint ? { continuationCheckpoint: checkpoint } : {}),
                 } as import('../controller/types.js').ConversationOptions);
                 break;
@@ -1156,14 +1393,19 @@ async function main(args: readonly string[]): Promise<number> {
                 const baseline = controller.getWorkApplicationModelBaseline(workId);
                 if (baseline) {
                     const { workId: subject, signal, ...operand } = await retainedChangeOperation(workId);
-                    result = await controller.resumeWork({ workId, signal: abort.signal, ...operand,
+                    result = await controller.resumeWork({
+                        workId, signal: abort.signal, ...operand,
                         ...(options.has('command') ? { command: required(options, 'command') } : {}),
-                        ...(options.has('message') ? { message: required(options, 'message') } : {}) });
+                        ...(options.has('message') ? { message: required(options, 'message') } : {})
+                    });
                     break;
                 }
                 const { selectControllerModel } = await import('./selected-model.js');
-                const model = options.has('model-profile') ? await selectControllerModel(required(options, 'model-profile'), controller, runtimeEnvironment) : undefined;
-                result = await controller.resumeWork({ workId: required(options, 'work'), signal: abort.signal,
+                const model = options.has('model-profile')
+                    ? await selectControllerModel(required(options, 'model-profile'), controller, runtimeEnvironment)
+                    : undefined;
+                result = await controller.resumeWork({
+                    workId: required(options, 'work'), signal: abort.signal,
                     ...(options.has('command') ? { command: required(options, 'command') } : {}),
                     ...(options.has('message') ? { message: required(options, 'message') } : {}), ...(model ? { model } : {}),
                 });
@@ -1256,7 +1498,8 @@ catch (error) {
         workId?: string;
         runId?: string;
     };
-    console.error(JSON.stringify({ error: failure.code ?? (error instanceof UsageError ? 'USAGE' : 'UNAVAILABLE'),
+    console.error(JSON.stringify({
+        error: failure.code ?? (error instanceof UsageError ? 'USAGE' : 'UNAVAILABLE'),
         message: failure.message, ...(failure.recovery ? { recovery: failure.recovery } : {}),
         ...(failure.workId ? { workId: failure.workId } : {}), ...(failure.runId ? { runId: failure.runId } : {}),
     }));

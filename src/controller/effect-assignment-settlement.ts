@@ -51,7 +51,9 @@ export function settleRecoveredEffectAssignment(store: Store, interactions: Pick
             }
         }
         if (handoff && !diagnostic && (op.phase !== result.phase ||
-            !(op.phase === 'CONFIRMED' ? readConfirmedOwnerHandoff(store, op.id, metadata) : op.phase === 'RESERVED' && readPendingOwnerHandoff(store, op.id, metadata)) ||
+            !(op.phase === 'CONFIRMED'
+                ? readConfirmedOwnerHandoff(store, op.id, metadata)
+                : op.phase === 'RESERVED' && readPendingOwnerHandoff(store, op.id, metadata)) ||
             !matchesPublishedOwnerHandoff(store, op.id, metadata, result))) return;
         const resultId = publishConversationResult(store, assignment.target, assignment.id, result);
         const publication = inspectConversationResult(store, resultId), accepted = publication.result as typeof result;

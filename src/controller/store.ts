@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
-export interface StoreFileIdentity {
+interface StoreFileIdentity {
     file: string;
     device: string;
     inode: string;
@@ -17,7 +17,10 @@ const previewTable = `CREATE TABLE source_branch_previews(
  CHECK((state='SETTLED')=(terminal_source IS NOT NULL))
 )`;
 const previewIndexes = [
-    { name: 'source_branch_preview_active_work', sql: "CREATE UNIQUE INDEX source_branch_preview_active_work ON source_branch_previews(work) WHERE state!='SETTLED'" },
+    {
+        name: 'source_branch_preview_active_work',
+        sql: "CREATE UNIQUE INDEX source_branch_preview_active_work ON source_branch_previews(work) WHERE state!='SETTLED'"
+    },
     { name: 'source_branch_preview_active_id', sql: "CREATE INDEX source_branch_preview_active_id ON source_branch_previews(id) WHERE state!='SETTLED'" }
 ];
 // SQLite retains these owned DDL strings. Compare exactly, including quoted literals.

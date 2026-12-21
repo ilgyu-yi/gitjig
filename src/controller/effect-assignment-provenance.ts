@@ -20,7 +20,7 @@ function object(raw: unknown, limit = 65536): any {
     return value;
 }
 
-export interface EffectAssignmentObligation {
+interface EffectAssignmentObligation {
     assignmentId: string;
     conversationId: string;
     workId: string;
@@ -80,11 +80,14 @@ export function inspectEffectAssignmentObligations(store: Store, works: Readonly
                 const actor = object(dependency.data).source;
                 const original = actor?.workId ? store.one('SELECT data FROM works WHERE id=?', actor.workId) : null;
                 if (dependency.waiting !== alias.source_conversation || dependency.target !== alias.target ||
-                    !actor || !actors.some(candidate => sameNativeIdentity(actor, candidate)) || actor.conversationId !== alias.source_conversation || !original ||
+                    !actor || !actors.some(candidate => sameNativeIdentity(actor, candidate)) ||
+                    actor.conversationId !== alias.source_conversation || !original ||
                     object(original.data, 1048576).conversation !== alias.source_conversation) refuse();
             }
-            aliases.push({ assignmentId: alias.id, conversationId: alias.target, workId,
-                resource: ['INVOKING','UNKNOWN'].includes(op.phase) || view.resource === 'UNKNOWN' || work.state === 'UNKNOWN' ? 'UNKNOWN' : 'IDLE' });
+            aliases.push({
+                assignmentId: alias.id, conversationId: alias.target, workId,
+                resource: ['INVOKING', 'UNKNOWN'].includes(op.phase) || view.resource === 'UNKNOWN' || work.state === 'UNKNOWN' ? 'UNKNOWN' : 'IDLE'
+            });
         }
     }
     return aliases;

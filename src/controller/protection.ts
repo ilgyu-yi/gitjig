@@ -1,26 +1,36 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { Store } from './store.js';
 import type { ProjectProtectionBinding, ProjectProtectionView, SetProjectProtection } from './protection-types.js';
 import { ControllerError } from './types.js';
 import type { Manifest } from './capture.js';
 import { delta } from './change-files.js';
 import { unsupportedProtectedMountSpelling } from '../execution/container-scope.js';
-const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex'), within = (root: string, file: string) => file === root || file.startsWith(root + path.sep);
+import { jsonSha256 } from '../shared/digest.js';
+import { sameJson } from '../shared/values.js';
+const within = (root: string, file: string) => file === root || file.startsWith(root + path.sep);
 export function projectProtection(store: Store, projectId: string | null): ProjectProtectionBinding {
     if (projectId === null)
-        return { version: 1, configured: false, revision: 0, protectedPaths: [], sourceEventId: null, hash: digest({ projectId: null, revision: 0, protectedPaths: [] }) };
+        return {
+            version: 1, configured: false, revision: 0, protectedPaths: [], sourceEventId: null,
+            hash: jsonSha256({ projectId: null, revision: 0, protectedPaths: [] })
+        };
     const row = store.one('SELECT execution_policy FROM projects WHERE id=?', projectId);
     if (!row)
         throw Error('Registered project protection unavailable');
     const value = row.execution_policy === null ? null : JSON.parse(row.execution_policy);
-    if (value !== null && (!value || typeof value !== 'object' || Array.isArray(value) || value.version !== 1 || !Number.isSafeInteger(value.revision) || value.revision < 1 || !Array.isArray(value.protectedPaths) || typeof value.sourceEventId !== 'string' || !value.sourceEventId))
+    if (value !== null && (!value || typeof value !== 'object' || Array.isArray(value) || value.version !== 1 ||
+        !Number.isSafeInteger(value.revision) || value.revision < 1 || !Array.isArray(value.protectedPaths) ||
+        typeof value.sourceEventId !== 'string' || !value.sourceEventId))
         throw Error('Stored project protection malformed');
     const revision = value?.revision ?? 0, protectedPaths = value?.protectedPaths ?? [];
-    if (value !== null && JSON.stringify(literals(protectedPaths)) !== JSON.stringify(protectedPaths))
+    if (value !== null && !sameJson(literals(protectedPaths), protectedPaths))
         throw Error('Stored project protection paths are not canonical');
-    return { version: 1, configured: value !== null, revision, protectedPaths: [...protectedPaths], sourceEventId: value?.sourceEventId ?? null, hash: digest({ projectId, revision, protectedPaths }) };
+    return {
+        version: 1, configured: value !== null, revision, protectedPaths: [...protectedPaths], sourceEventId: value?.sourceEventId ?? null,
+        hash: jsonSha256({ projectId, revision, protectedPaths })
+    };
 }
 export function assertRunProtection(store: Store, runId: string) {
     const run = store.one('SELECT r.data,w.project FROM runs r JOIN works w ON w.id=r.work WHERE r.id=?', runId);
@@ -30,14 +40,18 @@ export function assertRunProtection(store: Store, runId: string) {
     if (!['governed-role', 'governed-check', 'ordinary-conversation', 'command-observation', 'investigation', 'governed-change'].includes(data.kind))
         return;
     const current = projectProtection(store, run.project), bound = data.projectProtection as ProjectProtectionBinding | undefined;
-    if (bound ? bound.hash !== current.hash || bound.revision !== current.revision || JSON.stringify(bound.protectedPaths) !== JSON.stringify(current.protectedPaths) : current.configured)
-        throw new ControllerError('PROTECTION_STALE', 'Run project protection no longer current', 'Re-enter retained work under current project protection', undefined, runId);
+    if (bound
+        ? bound.hash !== current.hash || bound.revision !== current.revision || !sameJson(bound.protectedPaths, current.protectedPaths)
+        : current.configured)
+        throw new ControllerError('PROTECTION_STALE', 'Run project protection no longer current',
+            'Re-enter retained work under current project protection', undefined, runId);
 }
 function literals(value: readonly string[]) {
     if (!Array.isArray(value) || value.length > 64)
         throw Error('Protected paths must be a finite array of at most64 paths');
     const paths = value.map(p => {
-        if (typeof p !== 'string' || !p || p.length > 1024 || path.isAbsolute(p) || /[\0\\*?\[\]{}!,]/.test(p) || p.split('/').some(part => !part || part === '.' || part === '..'))
+        if (typeof p !== 'string' || !p || p.length > 1024 || path.isAbsolute(p) || /[\0\\*?\[\]{}!,]/.test(p) ||
+            p.split('/').some(part => !part || part === '.' || part === '..'))
             throw Error('Protected paths require literal existing relative paths; glob/future/root/unsupported spelling unavailable');
         return p;
     });
@@ -87,7 +101,7 @@ export function protectsEntry(protectedPaths: readonly string[], entry: string) 
     const key = entryKey(entry);
     return protectedPaths.some(p => { const protectedKey = entryKey(p); return key === protectedKey || key.startsWith(protectedKey + '/'); });
 }
-export type ProtectedEntryChange = { path: string; change: 'added' | 'removed' | 'kind' | 'content' | 'exec' | 'link' };
+type ProtectedEntryChange = { path: string; change: 'added' | 'removed' | 'kind' | 'content' | 'exec' | 'link' };
 /**
  * Protected entries that differ between the version an author received and
  * the captured result. Rename-and-recreate, alias spellings and replaced
@@ -103,11 +117,14 @@ export function protectedEntryChanges(protectedPaths: readonly string[], before:
     for (const link of difference.dependencyLinks ?? [])
         if (protectsEntry(protectedPaths, link.path)) changes.set(link.path, 'link');
     const beforeFiles = new Set(before.files.map(file => file.path)), afterFiles = new Set(after.files.map(file => file.path));
-    const beforeDirectories = new Set(before.directories.map(directory => directory.path)), afterDirectories = new Set(after.directories.map(directory => directory.path));
+    const beforeDirectories = new Set(before.directories.map(directory => directory.path)),
+        afterDirectories = new Set(after.directories.map(directory => directory.path));
     for (const directory of beforeDirectories)
-        if (!afterDirectories.has(directory) && protectsEntry(protectedPaths, directory)) changes.set(directory, afterFiles.has(directory) ? 'kind' : 'removed');
+        if (!afterDirectories.has(directory) && protectsEntry(protectedPaths, directory))
+            changes.set(directory, afterFiles.has(directory) ? 'kind' : 'removed');
     for (const directory of afterDirectories)
-        if (!beforeDirectories.has(directory) && protectsEntry(protectedPaths, directory)) changes.set(directory, beforeFiles.has(directory) ? 'kind' : 'added');
+        if (!beforeDirectories.has(directory) && protectsEntry(protectedPaths, directory))
+            changes.set(directory, beforeFiles.has(directory) ? 'kind' : 'added');
     return [...changes].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([path, change]) => ({ path, change }));
 }
 /** Protected paths bound to an admitted run, refused when the project's protection changed since. */
@@ -130,11 +147,18 @@ export async function scopeProtection(store: Store, runId: string, workRoot: str
     return [...paths];
 }
 export class ProjectProtection {
-    constructor(private readonly store: Store, private readonly assertOpen: () => void, private readonly settle: (workIds: string[]) => Promise<void>) { }
+    constructor(private readonly store: Store, private readonly assertOpen: () => void, private readonly settle: (workIds: string[]) => Promise<void>) {}
     inspect(projectId: string): ProjectProtectionView {
         this.assertOpen();
-        const binding = projectProtection(this.store, projectId), boundRuns = this.store.all('SELECT r.id,r.phase,r.data FROM runs r JOIN works w ON w.id=r.work WHERE w.project=? ORDER BY r.rowid DESC LIMIT 64', projectId).map(r => ({ r, b: JSON.parse(r.data).projectProtection })).filter(x => x.b).map(({ r, b }) => ({ runId: r.id, phase: r.phase, revision: b.revision, hash: b.hash }));
-        return { projectId, ...binding, boundRuns, limitations: ['Existing literal paths only; no globs/future paths/hardlink topology', 'Configured policy is not a claim of actual loaded or verified enforcement; boundRuns retains up to64 admitted bindings', 'Criteria-file repair exception unavailable: explicit owner change and re-admission required'] };
+        const binding = projectProtection(this.store, projectId),
+            boundRuns = this.store.all('SELECT r.id,r.phase,r.data FROM runs r JOIN works w ON w.id=r.work WHERE w.project=? ORDER BY r.rowid DESC LIMIT 64',
+                projectId).map(r => ({ r, b: JSON.parse(r.data).projectProtection })).filter(x => x.b).map(({ r, b }) => ({ runId: r.id, phase: r.phase, revision: b.revision, hash: b.hash }));
+        return {
+            projectId, ...binding, boundRuns,
+            limitations: ['Existing literal paths only; no globs/future paths/hardlink topology',
+                'Configured policy is not a claim of actual loaded or verified enforcement; boundRuns retains up to64 admitted bindings',
+                'Criteria-file repair exception unavailable: explicit owner change and re-admission required']
+        };
     }
     async set(input: SetProjectProtection): Promise<ProjectProtectionView> {
         this.assertOpen();
@@ -157,15 +181,29 @@ export class ProjectProtection {
             const source = randomUUID(), revision = previous.revision + 1;
             if (!Number.isSafeInteger(revision))
                 throw Error('Protection revision exhausted; forward repair required');
-            this.store.run('INSERT INTO sources VALUES(?,NULL,?,?)', source, JSON.stringify({ kind: 'owner-project-protection', uid: process.getuid?.(), pid: process.pid, projectId: input.projectId, previousRevision: previous.revision }), JSON.stringify({ protectedPaths }));
-            this.store.run('UPDATE projects SET execution_policy=? WHERE id=?', JSON.stringify({ version: 1, revision, protectedPaths, sourceEventId: source }), input.projectId);
+            this.store.run('INSERT INTO sources VALUES(?,NULL,?,?)', source,
+                JSON.stringify({
+                    kind: 'owner-project-protection', uid: process.getuid?.(), pid: process.pid, projectId: input.projectId,
+                    previousRevision: previous.revision
+                }),
+                JSON.stringify({ protectedPaths }));
+            this.store.run('UPDATE projects SET execution_policy=? WHERE id=?',
+                JSON.stringify({ version: 1, revision, protectedPaths, sourceEventId: source }), input.projectId);
             const works = this.store.all('SELECT * FROM works WHERE project=?', input.projectId);
             for (const w of works) {
-                this.store.run('UPDATE works SET epoch=epoch+1,state=?,current_result=NULL WHERE id=?', ['CANCELLED', 'UNKNOWN'].includes(w.state) ? w.state : 'INTERRUPTED', w.id);
+                this.store.run('UPDATE works SET epoch=epoch+1,state=?,current_result=NULL WHERE id=?',
+                    ['CANCELLED', 'UNKNOWN'].includes(w.state) ? w.state : 'INTERRUPTED', w.id);
                 const change = this.store.one('SELECT * FROM change_state WHERE work=?', w.id);
                 if (change) {
                     const data = JSON.parse(change.data);
-                    this.store.run('UPDATE change_state SET phase=?,epoch=epoch+1,plan=NULL,verification=NULL,data=? WHERE work=?', 'BLOCKED', JSON.stringify({ ...data, selection: {}, carry: null, pendingNit: null, blocked: ['Project protection changed; old runtime standing invalidated'], resumeStage: 'plan', protectionChange: { source, revision, previous: previous.hash }, nextAction: 'Explicit same-work resume under current policy; captured protected path must exist' }), w.id);
+                    this.store.run('UPDATE change_state SET phase=?,epoch=epoch+1,plan=NULL,verification=NULL,data=? WHERE work=?', 'BLOCKED',
+                        JSON.stringify({
+                            ...data, selection: {}, carry: null, pendingNit: null,
+                            blocked: ['Project protection changed; old runtime standing invalidated'], resumeStage: 'plan',
+                            protectionChange: { source, revision, previous: previous.hash },
+                            nextAction: 'Explicit same-work resume under current policy; captured protected path must exist'
+                        }),
+                        w.id);
                 }
             }
             return works.map(w => w.id);

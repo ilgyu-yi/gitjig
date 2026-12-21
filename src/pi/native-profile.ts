@@ -9,7 +9,7 @@ export interface NativeOAuthProfile {
     /** Added by the host profile reader; never accepted from profile JSON. */
     projectRoots: readonly string[];
 }
-export interface PiStoredProfile {
+interface PiStoredProfile {
     kind: 'pi-stored';
     credentialType: 'api_key' | 'oauth';
     authPath: string;
@@ -17,14 +17,15 @@ export interface PiStoredProfile {
     projectRoots: readonly string[];
 }
 export type NativeProviderProfile = NativeOAuthProfile | PiStoredProfile;
-export async function assertNativeOAuthProfile(provider: string, modelId: string, value: NativeOAuthProfile, additionalRoots: readonly string[] = []): Promise<void> {
+async function assertNativeOAuthProfile(provider: string, modelId: string, value: NativeOAuthProfile, additionalRoots: readonly string[] = []): Promise<void> {
     if (provider !== 'openai-codex' || modelId !== 'gpt-6.1-sol' || !value || value.kind !== 'pi-oauth' ||
         Object.keys(value).some(key => !['kind', 'authPath', 'projectRoots'].includes(key)) ||
         typeof value.authPath !== 'string' || !isAbsolute(value.authPath) || !Array.isArray(value.projectRoots))
         throw new Error('Native profile requires the selected openai-codex/gpt-6.1-sol OAuth configuration');
     await assertPrivateAuthFile(value.authPath, [...value.projectRoots, ...additionalRoots]);
 }
-export async function assertNativeProviderProfile(provider: string, modelId: string, value: NativeProviderProfile, additionalRoots: readonly string[] = []): Promise<void> {
+export async function assertNativeProviderProfile(provider: string, modelId: string, value: NativeProviderProfile,
+    additionalRoots: readonly string[] = []): Promise<void> {
     if (value?.kind === 'pi-oauth')
         return assertNativeOAuthProfile(provider, modelId, value, additionalRoots);
     if (!value || value.kind !== 'pi-stored' || Object.keys(value).some(key => !['kind', 'credentialType', 'authPath', 'projectRoots'].includes(key)) ||

@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { DecisionReferences, Disposition, PlanProposal, Role } from './types.js';
+import { jsonSha256 } from '../shared/digest.js';
 
 interface PlanningRepairSubject {
     readonly occurrenceId: string;
@@ -13,7 +13,7 @@ export type PlanningRepairProfile =
 
 /** Compare the selected canonical plan with authenticated repair subjects. */
 export function changedPlanningRepairHash(plan: PlanProposal, decisions: readonly Disposition[]): string {
-    const digest = createHash('sha256').update(JSON.stringify(plan)).digest('hex');
+    const digest = jsonSha256(plan);
     if (decisions.some(decision => decision.repair?.proposalHash === digest))
         throw Error('Plan repair requires a changed accepted plan. An unchanged accepted proposal cannot be its repair.');
     return digest;
@@ -24,7 +24,7 @@ export function capturePlanningRepair(input: unknown): PlanningRepairProfile {
     const value = input as PlanningRepairProfile | null;
     const identity = (v: unknown): v is string => typeof v === 'string' && !!v.trim() &&
         Buffer.byteLength(v) <= 32768 && Buffer.from(v).toString('utf8') === v;
-    if (!value || typeof value !== 'object' || Array.isArray(value) || ![1,2].includes(value.version) ||
+    if (!value || typeof value !== 'object' || Array.isArray(value) || ![1, 2].includes(value.version) ||
         Object.keys(value).sort().join(',') !== (value.version === 2 ? 'subjects,verification,version' : 'subjects,version') ||
         !Array.isArray(value.subjects) || value.subjects.length > 1024)
         throw Error('Original planning repair profile unavailable');

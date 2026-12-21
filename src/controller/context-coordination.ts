@@ -1,11 +1,14 @@
 import type { Store } from './store.js';
 import type { NativeIdentity } from './interaction-types.js';
 import type { Delegation } from './coordination.js';
-import { executionContext, validatedContextOrigin, captureContextEffects, contextWorkContinuation, validateRecoveredInheritedAssignment, ContextWorkSettlementHeld, type ContextOrigin } from './context-origin.js';
+import {
+    executionContext, validatedContextOrigin, captureContextEffects, contextWorkContinuation, validateRecoveredInheritedAssignment,
+    ContextWorkSettlementHeld, type ContextOrigin
+} from './context-origin.js';
 import { readAssignmentAuthority } from './assignment-recovery-history.js';
 import { conversationModelChoice } from './model-choice.js';
 import { isWorkSettlementUnconfirmed } from './work-recovery.js';
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+import { sameJson } from '../shared/values.js';
 export class ContextAssignmentUnavailable extends Error {
     readonly recovery: string;
     constructor(detail: string, readonly workId?: string) {
@@ -41,7 +44,12 @@ function reference(store: Store, cid: string, origin: ContextOrigin): Ref {
     const family = executionContext(store, cid)!.family;
     if (!family.budgetAnchorWorkId)
         return unavailable('first context work for ' + family.rootConversationId + '; start its ordinary dialogue first');
-    return { kind: store.one('SELECT work FROM change_state WHERE work=?', family.budgetAnchorWorkId) ? 'governed' : 'ordinary-source', workId: family.budgetAnchorWorkId };
+    return {
+        kind: store.one('SELECT work FROM change_state WHERE work=?', family.budgetAnchorWorkId)
+            ? 'governed'
+            : 'ordinary-source',
+        workId: family.budgetAnchorWorkId
+    };
 }
 function actorOrigin(store: Store, actor: NativeIdentity) {
     if (!actor?.conversationId || !actor.workId)
@@ -54,7 +62,7 @@ function actorOrigin(store: Store, actor: NativeIdentity) {
             return unavailable('retained actor origin ' + actor.workId);
         return null;
     }
-    if (!work || !hasWorkOrigin || state?.work !== actor.workId || !same(JSON.parse(work.data).contextOrigin, origin))
+    if (!work || !hasWorkOrigin || state?.work !== actor.workId || !sameJson(JSON.parse(work.data).contextOrigin, origin))
         return unavailable('actor work/origin ' + actor.workId);
     return origin;
 }
@@ -63,7 +71,8 @@ function candidate(store: Store, assignment: any) {
     if (data.operation !== 'change' || !store.one('SELECT id FROM conversations WHERE id=?', assignment.target))
         return unavailable('assignment target ' + assignment.id);
     const work = assignment.work ? store.one('SELECT * FROM works WHERE id=?', assignment.work) : null;
-    if (assignment.work && (!work || work.project !== data.projectId || JSON.parse(work.data).conversation !== assignment.target || JSON.parse(work.data).invocation?.assignmentId !== assignment.id))
+    if (assignment.work && (!work || work.project !== data.projectId || JSON.parse(work.data).conversation !== assignment.target ||
+        JSON.parse(work.data).invocation?.assignmentId !== assignment.id))
         return unavailable('assignment/work identity ' + assignment.id);
     return { assignment, work, data };
 }
@@ -104,7 +113,8 @@ function ordinarySources(store: Store, wid: string) {
         }
         // Reciprocal controller events also discover a successor whose edge
         // was lost. Its validator must refuse instead of treating it as fresh.
-        const successors = store.all("SELECT id FROM works WHERE json_extract(data,'$.contextContinuation.kind')='family-source' AND json_extract(data,'$.contextContinuation.sourceWorkId')=? UNION SELECT json_extract(origin,'$.targetWorkId') AS id FROM sources WHERE json_extract(origin,'$.kind')='controller-family-source-continuation' AND json_extract(origin,'$.contextContinuation.sourceWorkId')=? LIMIT 65", current, current);
+        const successors = store.all("SELECT id FROM works WHERE json_extract(data,'$.contextContinuation.kind')='family-source' AND json_extract(data,'$.contextContinuation.sourceWorkId')=? UNION SELECT json_extract(origin,'$.targetWorkId') AS id FROM sources WHERE json_extract(origin,'$.kind')='controller-family-source-continuation' AND json_extract(origin,'$.contextContinuation.sourceWorkId')=? LIMIT 65",
+            current, current);
         if (successors.length > 64)
             return unavailable('many ordinary source incarnations');
         for (const successor of successors) {
@@ -139,13 +149,14 @@ function candidates(store: Store, ref: Ref, project: string) {
         return [candidate(store, row)];
     }
     const sources = ordinarySources(store, ref.workId), slots = sources.map(() => '?').join(',');
-    return store.all("SELECT * FROM conversation_assignments WHERE json_extract(data,'$.operation')='change' AND json_extract(data,'$.projectId')=? AND (json_extract(data,'$.source.workId') IN (" + slots + ") OR json_extract(data,'$.continuationSourceWorkId') IN (" + slots + ')) ORDER BY rowid', project, ...sources, ...sources).map(row => candidate(store, row));
+    return store.all("SELECT * FROM conversation_assignments WHERE json_extract(data,'$.operation')='change' AND json_extract(data,'$.projectId')=? AND (json_extract(data,'$.source.workId') IN (" + slots + ") OR json_extract(data,'$.continuationSourceWorkId') IN (" + slots + ')) ORDER BY rowid',
+        project, ...sources, ...sources).map(row => candidate(store, row));
 }
 function selectOriginal(store: Store, refs: Ref[], lists: ReturnType<typeof candidates>[], target?: string) {
     const first = new Map(lists[0]!.map(item => [item.assignment.id, item]));
     const eligible = [...first.values()].filter(item => lists.every(list => list.some(other => other.assignment.id === item.assignment.id)));
     if (!eligible.length) {
-        if (lists.some(list => list.length) || refs.some(ref => !same(ref, refs[0])))
+        if (lists.some(list => list.length) || refs.some(ref => !sameJson(ref, refs[0])))
             return unavailable('incompatible original continuation references');
         return undefined;
     }
@@ -172,12 +183,15 @@ function selectOriginal(store: Store, refs: Ref[], lists: ReturnType<typeof cand
         return matches[0];
     return ambiguous(matches);
 }
-export function planContextAssignment(store: Store, actor: NativeIdentity, target: string | undefined, project: string, operation: 'investigate' | 'change', delegation: Delegation) {
+export function planContextAssignment(store: Store, actor: NativeIdentity, target: string | undefined, project: string,
+    operation: 'investigate' | 'change', delegation: Delegation) {
     const actorContext = actorOrigin(store, actor), targetContext = target ? originAt(store, target) : null;
     if (!actorContext && !targetContext)
         return null;
-    const currentWork = store.one('SELECT lineage,state,data FROM works WHERE id=?', actor.workId), actual = currentWork ? JSON.parse(currentWork.data).delegation : null;
-    if (!actual || actual.rootWorkId !== delegation.rootWorkId || actual.maxAssignments < delegation.maxAssignments || delegation.projectIds.some(p => !actual.projectIds.includes(p)))
+    const currentWork = store.one('SELECT lineage,state,data FROM works WHERE id=?', actor.workId),
+        actual = currentWork ? JSON.parse(currentWork.data).delegation : null;
+    if (!actual || actual.rootWorkId !== delegation.rootWorkId || actual.maxAssignments < delegation.maxAssignments ||
+        delegation.projectIds.some(p => !actual.projectIds.includes(p)))
         return unavailable('captured actor delegation ' + actor.workId);
     if (isWorkSettlementUnconfirmed(currentWork.state))
         throw new ContextWorkSettlementHeld(actor.workId);
@@ -206,30 +220,42 @@ export function planContextAssignment(store: Store, actor: NativeIdentity, targe
         const lists = refs.map(ref => candidates(store, ref, project));
         selected = selectOriginal(store, refs, lists, target);
     }
-    else if (refs.some(ref => !same(ref, refs[0])))
+    else if (refs.some(ref => !sameJson(ref, refs[0])))
         return unavailable('incompatible investigate references');
     const ref = refs.find(value => value.kind === 'governed') ?? refs[0]!;
-    if (!selected && refs.some(value => !same(value, ref)))
+    if (!selected && refs.some(value => !sameJson(value, ref)))
         return unavailable('unresolved mixed original references');
-    const ceiling = known.reduce((value, [, origin]) => ({ projectIds: value.projectIds.filter(p => origin.delegationCeiling.projectIds.includes(p)),
-        maxAssignments: Math.min(value.maxAssignments, origin.delegationCeiling.maxAssignments), rootWorkId: origin.delegationCeiling.rootWorkId ?? value.rootWorkId }), { ...delegation, projectIds: [...delegation.projectIds] });
+    const ceiling = known.reduce((value, [, origin]) => ({
+        projectIds: value.projectIds.filter(p => origin.delegationCeiling.projectIds.includes(p)),
+        maxAssignments: Math.min(value.maxAssignments, origin.delegationCeiling.maxAssignments),
+        rootWorkId: origin.delegationCeiling.rootWorkId ?? value.rootWorkId
+    }), { ...delegation, projectIds: [...delegation.projectIds] });
     return { actorOrigin: actorContext, targetOrigin: targetContext, inherited: targetContext ?? actorContext!, reference: ref, delegation: ceiling, selected };
 }
-export function inheritContextTarget(store: Store, target: string, actor: NativeIdentity, plan: NonNullable<ReturnType<typeof planContextAssignment>>, sourceEventId: string) {
+export function inheritContextTarget(store: Store, target: string, actor: NativeIdentity,
+    plan: NonNullable<ReturnType<typeof planContextAssignment>>, sourceEventId: string) {
     const state = store.one('SELECT work,data,resource,native_id FROM conversation_state WHERE conversation=?', target), data = JSON.parse(state.data);
     if (plan.targetOrigin)
         return plan.targetOrigin;
-    if (state.work || state.native_id || store.one('SELECT history FROM conversations WHERE id=?', target).history || Object.hasOwn(data, 'nativeSeed') || data.role || state.resource !== 'IDLE' ||
-        store.one('SELECT id FROM conversation_assignments WHERE target=? OR source_conversation=?', target, target) || store.one("SELECT id FROM conversation_inputs WHERE conversation=? AND state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING','RECONCILIATION_REQUIRED')", target) ||
-        store.one("SELECT id FROM conversation_dependencies WHERE (waiting=? OR target=?) AND state='PENDING'", target, target) || Object.hasOwn(data, 'contextFamilyRoot'))
+    if (state.work || state.native_id || store.one('SELECT history FROM conversations WHERE id=?', target).history ||
+        Object.hasOwn(data, 'nativeSeed') || data.role || state.resource !== 'IDLE' ||
+        store.one('SELECT id FROM conversation_assignments WHERE target=? OR source_conversation=?', target, target) ||
+        store.one("SELECT id FROM conversation_inputs WHERE conversation=? AND state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING','RECONCILIATION_REQUIRED')",
+            target) ||
+        store.one("SELECT id FROM conversation_dependencies WHERE (waiting=? OR target=?) AND state='PENDING'", target, target) ||
+        Object.hasOwn(data, 'contextFamilyRoot'))
         return unavailable('nonempty target adoption ' + target);
-    const origin: ContextOrigin = { ...plan.inherited, kind: 'inherited-context', sourceConversationId: actor.conversationId, sourceGeneration: actor.generation, sourceWorkId: actor.workId,
+    const origin: ContextOrigin = {
+        ...plan.inherited, kind: 'inherited-context', sourceConversationId: actor.conversationId, sourceGeneration: actor.generation,
+        sourceWorkId: actor.workId,
         sourceChoiceRevision: conversationModelChoice(store, actor.conversationId).revision, sourceEventId, continuation: plan.reference,
         effects: captureContextEffects(store, actor.conversationId, actor.workId, actor),
-        delegationCeiling: { ...plan.delegation, projectIds: [...plan.delegation.projectIds] } };
+        delegationCeiling: { ...plan.delegation, projectIds: [...plan.delegation.projectIds] }
+    };
     if (plan.actorOrigin?.effects.ceiling === 'none')
         origin.effects.ceiling = 'none';
-    store.run('UPDATE conversation_state SET data=? WHERE conversation=?', JSON.stringify({ ...data, contextFamilyRoot: origin.familyRoot, contextOrigin: origin }), target);
+    store.run('UPDATE conversation_state SET data=? WHERE conversation=?',
+        JSON.stringify({ ...data, contextFamilyRoot: origin.familyRoot, contextOrigin: origin }), target);
     return origin;
 }
 /** Retained row validation, independent of a still-live native parent handle. */
@@ -244,7 +270,8 @@ export function validateContextAssignmentLaunch(store: Store, assignmentId: stri
         return null;
     if (phase === 'fresh-begin' && data.operation !== 'change')
         return unavailable('governed operation kind ' + assignmentId);
-    if (!saved || saved.version !== 1 || !same(saved.actorOrigin, sourceContext) || !same(saved.targetOrigin, targetOrigin) || !['change', 'investigate'].includes(data.operation) || assignment.state === 'CANCELLED')
+    if (!saved || saved.version !== 1 || !sameJson(saved.actorOrigin, sourceContext) || !sameJson(saved.targetOrigin, targetOrigin) ||
+        !['change', 'investigate'].includes(data.operation) || assignment.state === 'CANCELLED')
         return unavailable('retained assignment origin ' + assignmentId);
     // The original receipt remains historical. Only a separately validated
     // recovery event can supply a current caller before explicit reentry.
@@ -257,26 +284,31 @@ export function validateContextAssignmentLaunch(store: Store, assignmentId: stri
     }
     const work = store.one('SELECT * FROM works WHERE id=?', actor.workId), run = store.one('SELECT * FROM runs WHERE id=?', actor.runId);
     const event = store.one('SELECT origin FROM sources WHERE id=?', saved.sourceEventId);
-    if (!work || work.state === 'CANCELLED' || !run || run.work !== work.id || run.epoch !== work.epoch || !event || !same(JSON.parse(event.origin).actor, saved.actor))
+    if (!work || work.state === 'CANCELLED' || !run || run.work !== work.id || run.epoch !== work.epoch || !event ||
+        !sameJson(JSON.parse(event.origin).actor, saved.actor))
         return unavailable('original source epoch/event ' + assignmentId);
     if (isWorkSettlementUnconfirmed(work.state))
         throw new ContextWorkSettlementHeld(work.id);
     const delegation = saved.delegation;
-    if (!saved.targetOrigin && !saved.actorOrigin || !delegation || !Array.isArray(delegation.projectIds) || !Number.isSafeInteger(delegation.maxAssignments) || delegation.maxAssignments < 1 ||
+    if (!saved.targetOrigin && !saved.actorOrigin || !delegation || !Array.isArray(delegation.projectIds) ||
+        !Number.isSafeInteger(delegation.maxAssignments) || delegation.maxAssignments < 1 ||
         !delegation.projectIds.includes(data.projectId) || delegation.rootWorkId !== data.delegationRoot)
         return unavailable('retained assignment ceiling ' + assignmentId);
     const ceiling = JSON.parse(work.data).delegation;
-    if (!ceiling || ceiling.rootWorkId !== delegation.rootWorkId || ceiling.maxAssignments < delegation.maxAssignments || delegation.projectIds.some((p: string) => !ceiling.projectIds.includes(p)))
+    if (!ceiling || ceiling.rootWorkId !== delegation.rootWorkId || ceiling.maxAssignments < delegation.maxAssignments ||
+        delegation.projectIds.some((p: string) => !ceiling.projectIds.includes(p)))
         return unavailable('current original delegation ' + assignmentId);
     const plan = planContextAssignment(store, actor, assignment.target, data.projectId, data.operation, delegation);
-    if (!plan || !same(plan.reference, saved.reference))
+    if (!plan || !sameJson(plan.reference, saved.reference))
         return unavailable('changed continuation reference ' + assignmentId);
     if (phase === 'fresh-begin' && assignment.work)
         throw new ContextAssignmentRetained(assignment.work);
     if (!assignment.work || phase === 'captured') {
-        const input = store.one('SELECT * FROM conversation_inputs WHERE id=?', data.inputId), state = store.one('SELECT direction FROM conversation_state WHERE conversation=?', assignment.target);
+        const input = store.one('SELECT * FROM conversation_inputs WHERE id=?', data.inputId),
+            state = store.one('SELECT direction FROM conversation_state WHERE conversation=?', assignment.target);
         const conversation = store.one('SELECT generation FROM conversations WHERE id=?', assignment.target);
-        if (!input || input.conversation !== assignment.target || input.source !== data.instructionsSource || input.state !== 'QUEUED' || state.direction !== data.observedTargetRevision || conversation.generation !== data.targetGeneration ||
+        if (!input || input.conversation !== assignment.target || input.source !== data.instructionsSource || input.state !== 'QUEUED' ||
+            state.direction !== data.observedTargetRevision || conversation.generation !== data.targetGeneration ||
             plan.selected && plan.selected.assignment.id !== assignment.id)
             return unavailable('changed queued instructions ' + assignmentId);
     }
@@ -289,8 +321,10 @@ export function validateContextAssignmentLaunch(store: Store, assignmentId: stri
 function historicalOwnerSource(store: Store, cid: string, project: string, work: any, view: any, data: any, origin: ContextOrigin | null) {
     const value = JSON.parse(work.data), transition = data.scopeTransition;
     if (origin || work.id !== view.work || value.kind !== 'ordinary-conversation' || value.conversation !== cid ||
-        !transition || typeof transition.sourceId !== 'string' || !transition.sourceId || transition.conversationId !== cid || transition.projectId !== project || transition.priorWorkId !== work.id ||
-        !Number.isSafeInteger(transition.fromGeneration) || !Number.isSafeInteger(transition.toGeneration) || transition.fromGeneration < 0 || transition.toGeneration !== transition.fromGeneration + 1)
+        !transition || typeof transition.sourceId !== 'string' || !transition.sourceId || transition.conversationId !== cid ||
+        transition.projectId !== project || transition.priorWorkId !== work.id ||
+        !Number.isSafeInteger(transition.fromGeneration) || !Number.isSafeInteger(transition.toGeneration) || transition.fromGeneration < 0 ||
+        transition.toGeneration !== transition.fromGeneration + 1)
         return undefined;
     const conversation = store.one('SELECT project,generation FROM conversations WHERE id=?', cid);
     if (conversation?.project !== project || conversation.generation !== transition.toGeneration)
@@ -300,7 +334,7 @@ function historicalOwnerSource(store: Store, cid: string, project: string, work:
         return undefined;
     try {
         const authority = JSON.parse(event.origin);
-        if (authority.kind !== 'owner-scope-transition' || authority.uid !== process.getuid?.() || !same(JSON.parse(event.raw), transition))
+        if (authority.kind !== 'owner-scope-transition' || authority.uid !== process.getuid?.() || !sameJson(JSON.parse(event.raw), transition))
             return undefined;
         return { kind: 'historical-owner-scope', conversation: { id: cid, ...conversation }, source: event, transition };
     }
@@ -322,10 +356,20 @@ export function ownerChangeRoute(store: Store, cid: string, project: string) {
         if (origin.continuation.kind !== 'first-family-work')
             refs.push(origin.continuation);
         else if (binding!.family.budgetAnchorWorkId)
-            refs.push({ kind: store.one('SELECT work FROM change_state WHERE work=?', binding!.family.budgetAnchorWorkId) ? 'governed' : 'ordinary-source', workId: binding!.family.budgetAnchorWorkId });
+            refs.push({
+                kind: store.one('SELECT work FROM change_state WHERE work=?', binding!.family.budgetAnchorWorkId)
+                    ? 'governed'
+                    : 'ordinary-source',
+                workId: binding!.family.budgetAnchorWorkId
+            });
     }
     if (!origin && !view.work && binding?.family.budgetAnchorWorkId)
-        refs.push({ kind: store.one('SELECT work FROM change_state WHERE work=?', binding.family.budgetAnchorWorkId) ? 'governed' : 'ordinary-source', workId: binding.family.budgetAnchorWorkId });
+        refs.push({
+            kind: store.one('SELECT work FROM change_state WHERE work=?', binding.family.budgetAnchorWorkId)
+                ? 'governed'
+                : 'ordinary-source',
+            workId: binding.family.budgetAnchorWorkId
+        });
     if (view.work)
         refs.push({ kind: store.one('SELECT work FROM change_state WHERE work=?', view.work) ? 'governed' : 'ordinary-source', workId: view.work });
     const originals = new Map<string, any>(), receipts: unknown[] = [], sources = new Set<string>();
@@ -371,7 +415,8 @@ export function ownerChangeRoute(store: Store, cid: string, project: string) {
         add(work.id);
     if (sources.size) {
         const ids = [...sources], slots = ids.map(() => '?').join(',');
-        const assignments = store.all("SELECT * FROM conversation_assignments WHERE json_extract(data,'$.operation')='change' AND (json_extract(data,'$.source.workId') IN (" + slots + ") OR json_extract(data,'$.continuationSourceWorkId') IN (" + slots + ')) LIMIT 65', ...ids, ...ids);
+        const assignments = store.all("SELECT * FROM conversation_assignments WHERE json_extract(data,'$.operation')='change' AND (json_extract(data,'$.source.workId') IN (" + slots + ") OR json_extract(data,'$.continuationSourceWorkId') IN (" + slots + ')) LIMIT 65',
+            ...ids, ...ids);
         if (assignments.length > 64)
             return unavailable('many original governed assignments');
         for (const assignment of assignments) {
@@ -381,7 +426,8 @@ export function ownerChangeRoute(store: Store, cid: string, project: string) {
                 return unavailable('queued original assignment ' + assignment.id + '; continue through its original child');
             add(retained.work.id);
         }
-        const successors = store.all('SELECT w.id FROM works w JOIN change_state c ON c.work=w.id WHERE w.predecessor IN (' + slots + ") OR json_extract(w.data,'$.continuationSourceWorkId') IN (" + slots + ') LIMIT 65', ...ids, ...ids);
+        const successors = store.all('SELECT w.id FROM works w JOIN change_state c ON c.work=w.id WHERE w.predecessor IN (' + slots + ") OR json_extract(w.data,'$.continuationSourceWorkId') IN (" + slots + ') LIMIT 65',
+            ...ids, ...ids);
         if (successors.length > 64)
             return unavailable('many governed successors');
         for (const work of successors)
@@ -389,5 +435,8 @@ export function ownerChangeRoute(store: Store, cid: string, project: string) {
     }
     if (originals.size > 1)
         return unavailable('ambiguous governed originals ' + [...originals.keys()].join(', '));
-    return { workId: [...originals.keys()][0] ?? null, snapshot: { view, binding, origin, refs, sources: [...sources], originals: [...originals.values()], receipts } };
+    return {
+        workId: [...originals.keys()][0] ?? null,
+        snapshot: { view, binding, origin, refs, sources: [...sources], originals: [...originals.values()], receipts }
+    };
 }

@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {createAssistantMessageEventStream} from '@earendil-works/pi-ai/compat';
-import {validateRuntimeProfile} from '../../dist/execution/container-scope.js';
 import {runtimeFixtureProfile,runtimeFixtureConfig} from '../runtime/profile.mjs';
 import {amendmentModel,correct} from './check-amendment-fixture.mjs';
+import {validateRuntimeProfile} from '../../dist/execution/runtime-profile.js';
 export function typedNitModel(){
  const base=amendmentModel(),original=base.definition.streamSimple;
  return {...base,definition:{...base.definition,streamSimple(model,context){

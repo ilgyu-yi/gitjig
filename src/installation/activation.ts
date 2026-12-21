@@ -2,7 +2,7 @@ import { assertNoPendingReset } from './gate.js';
 import { runInstallationCommand, reconcileInstallationChildren } from './child.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { acquireOwner, privateDirectory, privateFile } from '../controller/ownership.js';
 import { stageBundleCandidate, writeOwnedJson, backupOwnedDatabase } from './transaction.js';
@@ -10,7 +10,8 @@ import { assetIdentity, copyAssetTree, inventoryTree } from './tree.js';
 import { installationSdkVersion } from './handshake.js';
 import { readPrivateBytes } from './private-files.js';
 import type { Asset } from './tree.js';
-const hash = (data: Uint8Array) => createHash('sha256').update(data).digest('hex');
+import { sha256 } from '../shared/digest.js';
+import { sameJson } from '../shared/values.js';
 interface Binding {
     format: 1;
     payloadId: string;
@@ -66,10 +67,18 @@ async function exists(file: string) {
     }
 }
 const journalFile = (home: string) => path.join(home, 'activation.json');
-const parts = (home: string, j: Journal) => ({ directory: path.join(home, 'state', 'activation-' + j.id), live: path.join(home, 'state/controller.sqlite'), snapshot: path.join(home, 'state', 'activation-' + j.id, 'snapshot.sqlite'), clone: path.join(home, 'state', 'activation-' + j.id, 'candidate.sqlite'), original: path.join(home, 'state', 'activation-' + j.id, 'original.sqlite') });
+const parts = (home: string, j: Journal) => ({
+    directory: path.join(home, 'state', 'activation-' + j.id),
+    live: path.join(home, 'state/controller.sqlite'), snapshot: path.join(home, 'state', 'activation-' + j.id, 'snapshot.sqlite'),
+    clone: path.join(home, 'state', 'activation-' + j.id, 'candidate.sqlite'),
+    original: path.join(home, 'state', 'activation-' + j.id, 'original.sqlite')
+});
 function validateJournal(value: unknown): Journal {
     const j = value as Journal;
-    if (!j || j.format !== 1 || typeof j.id !== 'string' || !/^[a-f0-9-]{36}$/.test(j.id) || typeof j.payloadId !== 'string' || !/^[a-f0-9]{64}$/.test(j.payloadId) || !['PREPARED', 'SNAPSHOT', 'VERIFIED', 'PROMOTING_DB', 'DB_PROMOTED', 'BOUND', 'COMMITTED', 'ROLLBACK'].includes(j.phase) || typeof j.hadDatabase !== 'boolean' || typeof j.databasePromoted !== 'boolean')
+    if (!j || j.format !== 1 || typeof j.id !== 'string' || !/^[a-f0-9-]{36}$/.test(j.id) || typeof j.payloadId !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(j.payloadId) ||
+        !['PREPARED', 'SNAPSHOT', 'VERIFIED', 'PROMOTING_DB', 'DB_PROMOTED', 'BOUND', 'COMMITTED', 'ROLLBACK'].includes(j.phase) ||
+        typeof j.hadDatabase !== 'boolean' || typeof j.databasePromoted !== 'boolean')
         throw Error('Unrecognized activation journal; retain for explicit repair');
     return j;
 }
@@ -84,7 +93,12 @@ async function namespace(home: string, id: string) {
 async function candidateCommand(home: string, payloadId: string, module: string, args: readonly string[], temp?: string) {
     if (args.length !== 1 || !['migrate.js', 'handshake.js'].includes(module))
         throw Error('Fixed installation child command required');
-    const kind = module === 'migrate.js' ? 'migrate' : 'handshake', name = path.basename(kind === 'migrate' ? path.dirname(args[0]!) : args[0]!), id = kind === 'migrate' ? name.slice('activation-'.length) : name.slice('health-'.length, ('health-'.length) + 36), namespace = kind === 'handshake' ? name.slice('health-'.length) : undefined;
+    const kind = module === 'migrate.js' ? 'migrate' : 'handshake',
+        name = path.basename(kind === 'migrate' ? path.dirname(args[0]!) : args[0]!),
+        id = kind === 'migrate'
+            ? name.slice('activation-'.length)
+            : name.slice('health-'.length, ('health-'.length) + 36),
+        namespace = kind === 'handshake' ? name.slice('health-'.length) : undefined;
     const expected = kind === 'migrate' ? path.join(home, 'state', 'activation-' + id, 'candidate.sqlite') : path.join(home, 'state', 'health-' + namespace);
     if (args[0] !== expected || kind === 'handshake' && temp !== path.join(expected, 'artifacts'))
         throw Error('Installation child input scope differs');
@@ -100,16 +114,22 @@ async function handshake(home: string, payloadId: string, id: string) {
         throw Error('Handshake payload inventory differs');
     const asset = (manifest.assets as Asset[]).find(entry => entry.path === 'package.json' && entry.kind === 'file');
     const packageBytes = await readPrivateBytes(path.join(payload, 'package.json'), 1024 * 1024);
-    if (asset?.kind !== 'file' || packageBytes.length !== asset.bytes || hash(packageBytes) !== asset.sha256 ||
+    if (asset?.kind !== 'file' || packageBytes.length !== asset.bytes || sha256(packageBytes) !== asset.sha256 ||
         receipt.payloadRoot !== payload || receipt.liveStanding !== false || receipt.sdk?.version !== installationSdkVersion(packageBytes) ||
         receipt.sdk.packageDir !== path.join(payload, 'node_modules/@earendil-works/pi-coding-agent') || receipt.roles?.length !== 7)
         throw Error('Incomplete actual installed handshake');
     await writeOwnedJson(path.join(root, 'receipt.json'), receipt);
     return root;
 }
-async function archive(home: string, j: Journal, suffix: string) { const directory = path.join(home, 'activation-history'); await privateDirectory(directory); await writeOwnedJson(path.join(directory, j.id + '-' + suffix + '.json'), j); await fs.unlink(journalFile(home)); }
+async function archive(home: string, j: Journal, suffix: string) {
+    const directory = path.join(home, 'activation-history');
+    await privateDirectory(directory);
+    await writeOwnedJson(path.join(directory, j.id + '-' + suffix + '.json'), j);
+    await fs.unlink(journalFile(home));
+}
 async function settleChildren(home: string, j: Journal) {
-    if (j.childProfile !== 'installation-child/v1' && !['PREPARED', 'COMMITTED'].includes(j.phase) && !(j.phase === 'ROLLBACK' && j.hadDatabase && !j.databasePromoted && j.snapshotSha256 === null))
+    if (j.childProfile !== 'installation-child/v1' && !['PREPARED', 'COMMITTED'].includes(j.phase) &&
+        !(j.phase === 'ROLLBACK' && j.hadDatabase && !j.databasePromoted && j.snapshotSha256 === null))
         throw Error('Legacy activation child lifetime unobserved; retain gate for explicit owned-child inspection');
     const proof = await reconcileInstallationChildren(home, j.id);
     if (proof.cleanup !== 'confirmed')
@@ -134,12 +154,12 @@ async function restoreBeforeAdmission(home: string, j: Journal) {
     else if (!j.hadDatabase && (j.databasePromoted || ['PROMOTING_DB', 'DB_PROMOTED', 'BOUND', 'ROLLBACK'].includes(originalPhase))) {
         await privateFile(p.live);
         if (await exists(p.live)) {
-            if (!j.cloneSha256 || hash(await fs.readFile(p.live)) !== j.cloneSha256)
+            if (!j.cloneSha256 || sha256(await fs.readFile(p.live)) !== j.cloneSha256)
                 throw Error('First promoted database changed; retain instead of deleting unknown state');
             await fs.rename(p.live, path.join(p.directory, 'failed-first.sqlite'));
         }
     }
-    else if (j.hadDatabase && j.databasePromoted && (!j.originalSha256 || !await exists(p.live) || hash(await fs.readFile(p.live)) !== j.originalSha256))
+    else if (j.hadDatabase && j.databasePromoted && (!j.originalSha256 || !await exists(p.live) || sha256(await fs.readFile(p.live)) !== j.originalSha256))
         throw Error('Original live database is missing; refuse stale snapshot restoration');
     await syncDirectory(path.dirname(p.live));
     await syncDirectory(p.directory);
@@ -152,7 +172,10 @@ async function restoreBeforeAdmission(home: string, j: Journal) {
     else if (await exists(path.join(home, 'binding.json')))
         await fs.rename(path.join(home, 'binding.json'), path.join(p.directory, 'failed-binding.json'));
     await archive(home, j, 'rolled-back');
-    return { recovered: 'pre-admission-rollback', previousPayload: j.oldBinding?.payloadId ?? null, previousInstalledHandshake: j.oldBinding ? 'passed' : 'no-prior-installed-version', stateRetained: true };
+    return {
+        recovered: 'pre-admission-rollback', previousPayload: j.oldBinding?.payloadId ?? null,
+        previousInstalledHandshake: j.oldBinding ? 'passed' : 'no-prior-installed-version', stateRetained: true
+    };
 }
 /** Absent activation is a read-only observation. Recheck recovery under the existing owner lock. */
 export async function recoverActivation(home: string) {
@@ -199,12 +222,17 @@ export async function activateBundle(input: {
         const oldControllerMarker = await optionalJson(path.join(home, 'controller.json')) as Record<string, unknown>;
         if (!oldControllerMarker || oldControllerMarker.format !== 'gitjig-controller-1')
             throw Error('Actual Controller marker unavailable');
-        if (oldBinding && (oldBinding.format !== 1 || !Number.isSafeInteger(oldBinding.generation) || oldBinding.generation < 1 || !/^[a-f0-9]{64}$/.test(oldBinding.payloadId) || !/^[a-f0-9]{64}$/.test(oldBinding.manifestSha256)))
+        if (oldBinding && (oldBinding.format !== 1 || !Number.isSafeInteger(oldBinding.generation) || oldBinding.generation < 1 ||
+            !/^[a-f0-9]{64}$/.test(oldBinding.payloadId) || !/^[a-f0-9]{64}$/.test(oldBinding.manifestSha256)))
             throw Error('Existing binding is invalid; no activation attempted');
         if (oldBinding?.payloadId === manifest.payloadId && (oldControllerMarker.installation as {
             state?: string;
         } | undefined)?.state !== 'removed') {
-            journal = { oldControllerMarker, childProfile: 'installation-child/v1', format: 1, id: randomUUID(), phase: 'PREPARED', payloadId: manifest.payloadId, oldBinding, hadDatabase: await exists(path.join(home, 'state/controller.sqlite')), databasePromoted: false, snapshotSha256: null };
+            journal = {
+                oldControllerMarker, childProfile: 'installation-child/v1', format: 1, id: randomUUID(), phase: 'PREPARED',
+                payloadId: manifest.payloadId, oldBinding, hadDatabase: await exists(path.join(home, 'state/controller.sqlite')),
+                databasePromoted: false, snapshotSha256: null
+            };
             await privateDirectory(parts(home, journal).directory);
             await writeOwnedJson(journalFile(home), journal);
             const observed = await runInstallationCommand({ home, ownerId: journal.id, payloadId: manifest.payloadId, kind: 'stable-health' });
@@ -215,26 +243,34 @@ export async function activateBundle(input: {
             await writeOwnedJson(path.join(home, 'controller.json'), { ...oldControllerMarker, installation: { format: 1, state: 'active' } });
             await checkpoint(home, journal, 'COMMITTED');
             await archive(home, journal, 'committed-repeat');
-            return { active: true, payloadId: manifest.payloadId, unchanged: true, installedHandshake: 'passed', liveEligibility: 'not-established-by-installation' };
+            return {
+                active: true, payloadId: manifest.payloadId, unchanged: true, installedHandshake: 'passed',
+                liveEligibility: 'not-established-by-installation'
+            };
         }
-        journal = { oldControllerMarker, childProfile: 'installation-child/v1', format: 1, id: randomUUID(), phase: 'PREPARED', payloadId: manifest.payloadId, oldBinding, hadDatabase: await exists(path.join(home, 'state/controller.sqlite')), databasePromoted: false, snapshotSha256: null };
+        journal = {
+            oldControllerMarker, childProfile: 'installation-child/v1', format: 1, id: randomUUID(), phase: 'PREPARED',
+            payloadId: manifest.payloadId, oldBinding, hadDatabase: await exists(path.join(home, 'state/controller.sqlite')),
+            databasePromoted: false, snapshotSha256: null
+        };
         const p = parts(home, journal);
         await privateDirectory(p.directory);
         await writeOwnedJson(journalFile(home), journal);
         const bootstrap = path.join(home, 'bootstrap');
         if (await exists(bootstrap)) {
-            if (JSON.stringify(await inventoryTree(bootstrap)) !== JSON.stringify(manifest.bootstrap))
+            if (!sameJson(await inventoryTree(bootstrap), manifest.bootstrap))
                 throw Error('Bootstrap update is a separately declared operation; current pinned bootstrap differs');
         }
         else {
             const temporary = path.join(home, '.bootstrap-' + journal.id);
-            await copyAssetTree(path.join(input.bundleRoot, 'bootstrap'), temporary, {destination: bootstrap, expectedIdentity: assetIdentity(manifest.bootstrap)});
+            await copyAssetTree(path.join(input.bundleRoot, 'bootstrap'), temporary,
+                { destination: bootstrap, expectedIdentity: assetIdentity(manifest.bootstrap) });
             await syncDirectory(home);
         }
         const launcher = path.join(home, 'gitjig');
         if (await exists(launcher)) {
             await privateFile(launcher);
-            if (hash(await fs.readFile(launcher)) !== hash(await fs.readFile(path.join(bootstrap, 'launcher'))))
+            if (sha256(await fs.readFile(launcher)) !== sha256(await fs.readFile(path.join(bootstrap, 'launcher'))))
                 throw Error('Owned launcher was changed; retain it for explicit repair');
         }
         else {
@@ -256,7 +292,7 @@ export async function activateBundle(input: {
         const migration = await candidateCommand(home, manifest.payloadId, 'migrate.js', [p.clone]);
         await writeOwnedJson(path.join(p.directory, 'migration.json'), JSON.parse(migration.stdout));
         await handshake(home, manifest.payloadId, journal.id + '-candidate');
-        journal.cloneSha256 = hash(await fs.readFile(p.clone));
+        journal.cloneSha256 = sha256(await fs.readFile(p.clone));
         await checkpoint(home, journal, 'VERIFIED');
         // Flush old WAL under the sole owner before renaming the main database. No new task can enter.
         if (journal.hadDatabase) {
@@ -271,7 +307,7 @@ export async function activateBundle(input: {
             }
         }
         if (journal.hadDatabase)
-            journal.originalSha256 = hash(await fs.readFile(p.live));
+            journal.originalSha256 = sha256(await fs.readFile(p.live));
         await checkpoint(home, journal, 'PROMOTING_DB');
         if (journal.hadDatabase)
             await fs.rename(p.live, p.original);
@@ -280,7 +316,11 @@ export async function activateBundle(input: {
         await syncDirectory(p.directory);
         journal.databasePromoted = true;
         await checkpoint(home, journal, 'DB_PROMOTED');
-        const manifestFile = path.join(home, 'manifests', manifest.payloadId + '.json'), binding: Binding = { format: 1, payloadId: manifest.payloadId, manifestSha256: hash(await fs.readFile(manifestFile)), generation: (oldBinding?.generation ?? 0) + 1, previous: oldBinding?.payloadId ?? null };
+        const manifestFile = path.join(home, 'manifests', manifest.payloadId + '.json'),
+            binding: Binding = {
+                format: 1, payloadId: manifest.payloadId, manifestSha256: sha256(await fs.readFile(manifestFile)),
+                generation: (oldBinding?.generation ?? 0) + 1, previous: oldBinding?.payloadId ?? null
+            };
         await writeOwnedJson(path.join(home, 'binding.json'), binding);
         await checkpoint(home, journal, 'BOUND');
         await handshake(home, manifest.payloadId, journal.id + '-bound');
@@ -291,7 +331,10 @@ export async function activateBundle(input: {
         await writeOwnedJson(path.join(home, 'controller.json'), { ...oldControllerMarker, installation: { format: 1, state: 'active' } });
         await checkpoint(home, journal, 'COMMITTED');
         await archive(home, journal, 'committed');
-        return { active: true, payloadId: manifest.payloadId, generation: binding.generation, source: staged.version, preAdmissionSnapshot: snapshot, installedHandshake: 'passed', liveEligibility: 'not-established-by-installation' };
+        return {
+            active: true, payloadId: manifest.payloadId, generation: binding.generation, source: staged.version, preAdmissionSnapshot: snapshot,
+            installedHandshake: 'passed', liveEligibility: 'not-established-by-installation'
+        };
     }
     catch (error) {
         if (journal && journal.phase !== 'COMMITTED') {
@@ -301,7 +344,8 @@ export async function activateBundle(input: {
                 await restoreBeforeAdmission(home, journal);
             }
             catch (recovery) {
-                throw new AggregateError([error, recovery], 'Activation failed and remains undecided. ' + String(error) + ' · ' + String(recovery), { cause: error });
+                throw new AggregateError([error, recovery], 'Activation failed and remains undecided. ' + String(error) + ' · ' + String(recovery),
+                    { cause: error });
             }
         }
         throw error;

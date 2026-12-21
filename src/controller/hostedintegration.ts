@@ -42,7 +42,7 @@ export interface OwnedHostedIntegrationFixture {
     /** A private test deployment, not a GitHub visibility assertion. */
     fixtureProfile: 'owned-disposable-complete-policy/v1';
 }
-export interface HostedTargetData {
+interface HostedTargetData {
     kind: 'github-existing-ref';
     target: HttpsGitTarget;
     repository: CapabilityTarget;
@@ -51,7 +51,7 @@ export interface HostedTargetData {
     publicationInventory: readonly string[];
     authorizedDeltaPaths: readonly string[];
 }
-export interface HostedAuthority {
+interface HostedAuthority {
     credentialSessionId: string;
     mode: DelegateHostedIntegration['mode'];
     policy: HostedPolicyObservation;
@@ -86,7 +86,8 @@ export class HostedIntegrationSession {
             let read: NativeJsonTransport = native;
             if (options.owned) {
                 const origin = new URL(options.owned.origin);
-                if (origin.protocol !== 'http:' || origin.hostname !== '127.0.0.1' || !origin.port || origin.pathname !== '/' || origin.search || origin.hash || origin.username || origin.password)
+                if (origin.protocol !== 'http:' || origin.hostname !== '127.0.0.1' || !origin.port || origin.pathname !== '/' || origin.search ||
+                    origin.hash || origin.username || origin.password)
                     throw Error('Owned normal landing origin required');
                 read = (url, request, signal) => {
                     if (url.origin !== 'https://api.github.com')
@@ -94,11 +95,17 @@ export class HostedIntegrationSession {
                     return native(new URL(url.pathname + url.search, origin), request, signal);
                 };
             }
-            this.#session = { credentialSessionId: identity, observePublicationCapability: async () => { throw Error('Normal read identity is not publication permission'); } };
+            this.#session = {
+                credentialSessionId: identity, observePublicationCapability: async () => {
+                    throw Error('Normal read identity is not publication permission');
+                }
+            };
             this.#policy = createNativePublicBranchPolicyObserver(read, limits);
             this.#profile = 'public-personal-owner/v1';
             const https = options.owned ? structuredClone(options.owned.https) : null;
-            this.#open = (profile, excludedRoots, signal) => https ? createOwnedHttpsGitFixture(profile, { ...https, token, credentialSessionId: identity }, signal) : openGitHubHttpsGit(profile, { token, credentialSessionId: identity, excludedRoots }, signal);
+            this.#open = (profile, excludedRoots, signal) => https
+                ? createOwnedHttpsGitFixture(profile, { ...https, token, credentialSessionId: identity }, signal)
+                : openGitHubHttpsGit(profile, { token, credentialSessionId: identity, excludedRoots }, signal);
             this.#normalRead = async (target, callerSignal) => {
                 const signal = hostedOperationSignal(callerSignal), receipts: unknown[] = [];
                 let bytes = 0;
@@ -115,18 +122,25 @@ export class HostedIntegrationSession {
                         throw Error('Canonical native read identity unavailable');
                     return r.data as Record<string, any>;
                 };
-                const user = await get('/user'), repo = await get('/repos/' + encodeURIComponent(target.repository.owner) + '/' + encodeURIComponent(target.repository.repository));
+                const user = await get('/user'),
+                    repo = await get('/repos/' + encodeURIComponent(target.repository.owner) + '/' + encodeURIComponent(target.repository.repository));
                 const wanted = target.repository;
                 if (user.type !== 'User' || user.id !== target.expectedUserId || typeof user.login !== 'string' || !user.login ||
                     repo.id !== wanted.repositoryId || repo.node_id !== wanted.repositoryNodeId ||
-                    repo.full_name?.toLowerCase() !== `${wanted.owner}/${wanted.repository}`.toLowerCase() || repo.name?.toLowerCase() !== wanted.repository.toLowerCase() ||
+                    repo.full_name?.toLowerCase() !== `${wanted.owner}/${wanted.repository}`.toLowerCase() ||
+                    repo.name?.toLowerCase() !== wanted.repository.toLowerCase() ||
                     !['User', 'Organization'].includes(repo.owner?.type) || repo.owner.login?.toLowerCase() !== wanted.owner.toLowerCase() ||
                     repo.private !== false || repo.visibility !== 'public' || wanted.visibility !== 'public')
                     throw Error('Exact native public repository or registered GitHub account identity differs');
-                const branch = target.target.ref.slice('refs/heads/'.length), ref = await get('/repos/' + encodeURIComponent(wanted.owner) + '/' + encodeURIComponent(wanted.repository) + '/git/ref/heads/' + encodeURIComponent(branch));
-                if (ref.ref !== target.target.ref || ref.object?.type !== 'commit' || typeof ref.object.sha !== 'string' || !/^[a-f0-9]{40}$/.test(ref.object.sha))
+                const branch = target.target.ref.slice('refs/heads/'.length),
+                    ref = await get('/repos/' + encodeURIComponent(wanted.owner) + '/' + encodeURIComponent(wanted.repository) + '/git/ref/heads/' + encodeURIComponent(branch));
+                if (ref.ref !== target.target.ref || ref.object?.type !== 'commit' || typeof ref.object.sha !== 'string' ||
+                    !/^[a-f0-9]{40}$/.test(ref.object.sha))
                     throw Error('Exact current commit ref unavailable');
-                return { credentialSessionId: identity, scope: 'read-only-identity-not-write-standing', userId: user.id, repositoryId: repo.id, repositoryNodeId: repo.node_id, ref: ref.ref, commit: ref.object.sha, receipts };
+                return {
+                    credentialSessionId: identity, scope: 'read-only-identity-not-write-standing', userId: user.id, repositoryId: repo.id,
+                    repositoryNodeId: repo.node_id, ref: ref.ref, commit: ref.object.sha, receipts
+                };
             };
             return;
         }
@@ -139,7 +153,11 @@ export class HostedIntegrationSession {
             this.#open = async (profile, _excludedRoots, signal) => {
                 const native = await joined.openNativeGit(profile, signal);
                 const refuse = (): never => { throw Error('Created acceptance Git session has no local receiver route'); };
-                return Object.freeze({ ...native, inspectFetchedHttpsCommit: refuse, verifyHttpsSourceSynchronization: refuse, registerLocalTarget: refuse, fetchLocalBasis: refuse, prepareForwardSend: refuse, spawnPreparedForwardSend: refuse, reconcileForward: refuse });
+                return Object.freeze({
+                    ...native, inspectFetchedHttpsCommit: refuse, verifyHttpsSourceSynchronization: refuse,
+                    registerLocalTarget: refuse, fetchLocalBasis: refuse, prepareForwardSend: refuse, spawnPreparedForwardSend: refuse,
+                    reconcileForward: refuse
+                });
             };
             return;
         }
@@ -172,7 +190,9 @@ export class HostedIntegrationSession {
     private exactTarget(target: HostedTargetData) {
         if (this.#created) {
             const actual = this.#created.target, wanted = target.repository;
-            if (target.expectedUserId !== actual.actorUserId || wanted.repositoryId !== actual.repositoryId || wanted.repositoryNodeId !== actual.repositoryNodeId || wanted.owner !== actual.owner || wanted.repository !== actual.repository || wanted.visibility !== 'private')
+            if (target.expectedUserId !== actual.actorUserId || wanted.repositoryId !== actual.repositoryId ||
+                wanted.repositoryNodeId !== actual.repositoryNodeId || wanted.owner !== actual.owner || wanted.repository !== actual.repository ||
+                wanted.visibility !== 'private')
                 throw Error('Exact newly created private acceptance repository required');
         }
     }
@@ -180,7 +200,11 @@ export class HostedIntegrationSession {
         this.exactTarget(target);
         if (this.#normalRead)
             return this.#normalRead(target, signal);
-        const observation = await this.#session.observePublicationCapability({ expectedUserId: target.expectedUserId, target: target.repository, action: 'create-comment' }, signal);
+        const observation = await this.#session.observePublicationCapability({
+            expectedUserId: target.expectedUserId, target: target.repository,
+            action: 'create-comment'
+        },
+            signal);
         if (observation.state !== 'matched')
             throw Error('Supported same-account canonical read identity unavailable: ' + observation.conditions.join('; '));
         return { credentialSessionId: this.identity, observation, scope: 'read-only-identity-not-write-standing' as const };
@@ -189,7 +213,11 @@ export class HostedIntegrationSession {
         this.exactTarget(target);
         if (!['ordinary', 'owner-override'].includes(mode))
             throw Error('Unsupported hosted integration mode');
-        const policy = await this.#policy.observeTargetPolicy({ expectedUserId: target.expectedUserId, target: target.repository, branch: target.target.ref.slice('refs/heads/'.length), expectedBase }, signal);
+        const policy = await this.#policy.observeTargetPolicy({
+            expectedUserId: target.expectedUserId, target: target.repository,
+            branch: target.target.ref.slice('refs/heads/'.length), expectedBase
+        },
+            signal);
         if (!policy.completeVisibleInputs || !policy.fingerprint || policy.capability?.state !== 'matched')
             throw Error('Complete actual native hosted account/policy inputs unavailable: ' + policy.conditions.join('; '));
         if (this.normal && (!policy.normalVisibility || policy.normalVisibility.fingerprintVersion !== 'hosted-authority-fingerprint/v1'))
@@ -202,22 +230,38 @@ export class HostedIntegrationSession {
             throw Error('Hosted ' + mode + ' policy incompatible: ' + route.conditions.join('; '));
         if (mode === 'owner-override' && !policy.applicableSetKeys.length)
             throw Error('No applicable override obligation; use ordinary delegation');
-        return { credentialSessionId: this.identity, mode, policy, fixtureProfile: shared ? 'public-repository-writer/v1' : this.#profile, ...(this.normal ? { fingerprintVersion: 'hosted-authority-fingerprint/v1' as const, action: 'existing-ref-forward' as const } : {}) };
+        return {
+            credentialSessionId: this.identity, mode, policy, fixtureProfile: shared ? 'public-repository-writer/v1' : this.#profile, ...(this.normal
+                ? { fingerprintVersion: 'hosted-authority-fingerprint/v1' as const, action: 'existing-ref-forward' as const }
+                : {})
+        };
     }
 }
 export function hostedTarget(options: RegisterHostedIntegrationTarget): HostedTargetData {
     const captured = structuredClone(options), r = captured.repository;
-    if (!r || !Number.isSafeInteger(captured.expectedUserId) || captured.expectedUserId < 1 || !Number.isSafeInteger(r.repositoryId) || r.repositoryId < 1 || typeof r.repositoryNodeId !== 'string' || !r.repositoryNodeId || !['public', 'private'].includes(r.visibility))
+    if (!r || !Number.isSafeInteger(captured.expectedUserId) || captured.expectedUserId < 1 || !Number.isSafeInteger(r.repositoryId) ||
+        r.repositoryId < 1 || typeof r.repositoryNodeId !== 'string' || !r.repositoryNodeId || !['public', 'private'].includes(r.visibility))
         throw Error('Exact hosted User/repository identity required');
     for (const part of [r.owner, r.repository])
         if (typeof part !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,199}$/.test(part) || part === '.' || part === '..')
             throw Error('Literal hosted repository required');
-    if (typeof captured.ref !== 'string' || !/^refs\/heads\/[A-Za-z0-9][A-Za-z0-9_./-]*$/.test(captured.ref) || captured.ref.includes('..') || captured.ref.includes('@{') || captured.ref.split('/').some(x => !x || x.startsWith('.') || x.endsWith('.') || x.endsWith('.lock')))
+    if (typeof captured.ref !== 'string' || !/^refs\/heads\/[A-Za-z0-9][A-Za-z0-9_./-]*$/.test(captured.ref) || captured.ref.includes('..') ||
+        captured.ref.includes('@{') || captured.ref.split('/').some(x => !x || x.startsWith('.') || x.endsWith('.') || x.endsWith('.lock')))
         throw Error('Enter the full existing branch ref, for example refs/heads/release');
     if (typeof captured.basisCommit !== 'string' || !/^[a-f0-9]{40}$/.test(captured.basisCommit))
         throw Error('Initial hosted SHA1 basis required');
     for (const list of [captured.publicationInventory, captured.authorizedDeltaPaths])
-        if (!Array.isArray(list) || !list.length || list.length > 100000 || new Set(list).size !== list.length || list.some(p => typeof p !== 'string' || !p || p.includes('\\') || p.startsWith('/') || p.includes('\0') || p.split('/').some(x => !x || x === '.' || x === '..' || x.toLowerCase() === '.git')))
+        if (!Array.isArray(list) || !list.length || list.length > 100000 || new Set(list).size !== list.length ||
+            list.some(p => typeof p !== 'string' || !p || p.includes('\\') || p.startsWith('/') || p.includes('\0') ||
+                p.split('/').some(x => !x || x === '.' || x === '..' || x.toLowerCase() === '.git')))
             throw Error('Exact finite publication inventory/delta required');
-    return { kind: 'github-existing-ref', target: { host: 'github.com', repositoryId: r.repositoryId, repositoryNodeId: r.repositoryNodeId, owner: r.owner, repository: r.repository, ref: captured.ref }, repository: r, expectedUserId: captured.expectedUserId, basisCommit: captured.basisCommit, publicationInventory: captured.publicationInventory, authorizedDeltaPaths: captured.authorizedDeltaPaths };
+    return {
+        kind: 'github-existing-ref',
+        target: {
+            host: 'github.com', repositoryId: r.repositoryId, repositoryNodeId: r.repositoryNodeId, owner: r.owner, repository: r.repository,
+            ref: captured.ref
+        },
+        repository: r, expectedUserId: captured.expectedUserId, basisCommit: captured.basisCommit,
+        publicationInventory: captured.publicationInventory, authorizedDeltaPaths: captured.authorizedDeltaPaths
+    };
 }

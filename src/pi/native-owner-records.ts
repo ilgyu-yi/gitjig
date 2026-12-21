@@ -14,11 +14,6 @@ export interface OwnerBinding {
     executableSha256: string;
     createdAt: number;
 }
-export interface Birth extends OwnerBinding {
-    nativePid: number;
-    pgid: number;
-    startedAt: number;
-}
 export interface Terminal extends OwnerBinding {
     nativeCreated: boolean;
     nativePid: number | null;
@@ -35,32 +30,49 @@ export interface Terminal extends OwnerBinding {
 export const names = ['admission.json', 'birth.json', 'settlement.json', 'recovery.json'] as const;
 const baseKeys = ['version', 'nonce', 'sessionId', 'purpose', 'uid', 'hostPid', 'guardianPid', 'executableSha256', 'createdAt'];
 const positive = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) > 0;
-export function validBinding(v: any): boolean {
-    return v && v.version === 1 && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(v.nonce) && typeof v.sessionId === 'string' && v.sessionId.length > 0 && v.sessionId.length <= 200 &&
+function validBinding(v: any): boolean {
+    return v && v.version === 1 && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(v.nonce) &&
+        typeof v.sessionId === 'string' && v.sessionId.length > 0 && v.sessionId.length <= 200 &&
         ['provider', 'summary'].includes(v.purpose) && Number.isSafeInteger(v.uid) && v.uid >= 0 && positive(v.hostPid) && positive(v.guardianPid) &&
         /^[a-f0-9]{64}$/.test(v.executableSha256) && positive(v.createdAt);
 }
-export function validateRecord(name: typeof names[number], v: any, binding?: OwnerBinding): void {
+function validateRecord(name: typeof names[number], v: any, binding?: OwnerBinding): void {
     if (!validBinding(v))
         throw Error('NATIVE_OWNER_RECORD_INVALID');
     if (binding && baseKeys.some(k => v[k] !== (binding as any)[k]))
         throw Error('NATIVE_OWNER_RECORD_BINDING');
     const legacyRecovery = name === 'recovery.json' && !Object.hasOwn(v, 'nativeCreated');
-    const extra = name === 'admission.json' ? [] : name === 'birth.json' ? ['nativePid', 'pgid', 'startedAt'] : name === 'recovery.json' ? ['nativePid', 'pgid', 'observerPid', 'observedAt', 'outcome', ...(legacyRecovery ? [] : ['nativeCreated'])] : ['nativeCreated', 'nativePid', 'pgid', 'exitCode', 'signal', 'exited', 'stdioReleased', 'groupAbsent', 'cleanup', 'reason', 'finishedAt'];
+    const extra = name === 'admission.json'
+        ? []
+        : name === 'birth.json'
+            ? ['nativePid', 'pgid', 'startedAt']
+            : name === 'recovery.json'
+                ? ['nativePid', 'pgid', 'observerPid', 'observedAt', 'outcome', ...(legacyRecovery ? [] : ['nativeCreated'])]
+                : ['nativeCreated', 'nativePid', 'pgid', 'exitCode', 'signal', 'exited', 'stdioReleased', 'groupAbsent', 'cleanup', 'reason', 'finishedAt'];
     if (Object.keys(v).length !== baseKeys.length + extra.length || Object.keys(v).some(k => !baseKeys.includes(k) && !extra.includes(k)))
         throw Error('NATIVE_OWNER_RECORD_KEYS');
     if (name === 'birth.json' && (!positive(v.nativePid) || v.pgid !== v.nativePid || !positive(v.startedAt)))
         throw Error('NATIVE_OWNER_BIRTH_INVALID');
     if (name === 'recovery.json') {
-        if (!positive(v.observerPid) || !positive(v.observedAt) || !['recorded-scope-absent-original-exit-unknown', 'active-owner-scope-joined'].includes(v.outcome))
+        if (!positive(v.observerPid) || !positive(v.observedAt) ||
+            !['recorded-scope-absent-original-exit-unknown', 'active-owner-scope-joined'].includes(v.outcome))
             throw Error('NATIVE_OWNER_RECOVERY_INVALID');
-        if (legacyRecovery ? v.outcome !== 'recorded-scope-absent-original-exit-unknown' || !positive(v.nativePid) || v.pgid !== v.nativePid : typeof v.nativeCreated !== 'boolean' || (v.nativeCreated ? !positive(v.nativePid) || v.pgid !== v.nativePid : v.nativePid !== null || v.pgid !== null))
+        if (legacyRecovery
+            ? v.outcome !== 'recorded-scope-absent-original-exit-unknown' || !positive(v.nativePid) || v.pgid !== v.nativePid
+            : typeof v.nativeCreated !== 'boolean' || (v.nativeCreated
+                ? !positive(v.nativePid) || v.pgid !== v.nativePid
+                : v.nativePid !== null || v.pgid !== null))
             throw Error('NATIVE_OWNER_RECOVERY_INVALID');
     }
     if (name === 'settlement.json') {
-        if (typeof v.nativeCreated !== 'boolean' || typeof v.exited !== 'boolean' || typeof v.stdioReleased !== 'boolean' || typeof v.groupAbsent !== 'boolean' || !['confirmed', 'unknown'].includes(v.cleanup) || !/^[A-Z_]{1,64}$/.test(v.reason) || !positive(v.finishedAt) || !(v.exitCode === null || Number.isSafeInteger(v.exitCode)) || !(v.signal === null || /^SIG[A-Z0-9]{1,10}$/.test(v.signal)))
+        if (typeof v.nativeCreated !== 'boolean' || typeof v.exited !== 'boolean' || typeof v.stdioReleased !== 'boolean' ||
+            typeof v.groupAbsent !== 'boolean' || !['confirmed', 'unknown'].includes(v.cleanup) || !/^[A-Z_]{1,64}$/.test(v.reason) ||
+            !positive(v.finishedAt) || !(v.exitCode === null || Number.isSafeInteger(v.exitCode)) ||
+            !(v.signal === null || /^SIG[A-Z0-9]{1,10}$/.test(v.signal)))
             throw Error('NATIVE_OWNER_TERMINAL_INVALID');
-        if (v.nativeCreated ? !positive(v.nativePid) || v.pgid !== v.nativePid : v.nativePid !== null || v.pgid !== null || v.exited || v.exitCode !== null || v.signal !== null)
+        if (v.nativeCreated
+            ? !positive(v.nativePid) || v.pgid !== v.nativePid
+            : v.nativePid !== null || v.pgid !== null || v.exited || v.exitCode !== null || v.signal !== null)
             throw Error('NATIVE_OWNER_CREATION_INVALID');
         if (v.cleanup === 'confirmed' && (!v.stdioReleased || !v.groupAbsent || v.nativeCreated && !v.exited))
             throw Error('NATIVE_OWNER_FALSE_CONFIRMATION');
@@ -244,7 +256,9 @@ export function inspectOwners(root: string, local = new Set<string>()): void {
             const binding = readRecord(dir, 'admission.json');
             if (!binding || binding.uid !== process.getuid?.())
                 throw Error('NATIVE_OWNER_UNACCOUNTED');
-            const birth = readRecord(dir, 'birth.json', binding), terminal = readRecord(dir, 'settlement.json', binding), recovery = readRecord(dir, 'recovery.json', binding);
+            const birth = readRecord(dir, 'birth.json', binding),
+                terminal = readRecord(dir, 'settlement.json', binding),
+                recovery = readRecord(dir, 'recovery.json', binding);
             if (recovery) {
                 validatePhysicalLink(recovery, birth, terminal);
                 archiveOwner(root, dir, item.name);
@@ -254,7 +268,11 @@ export function inspectOwners(root: string, local = new Set<string>()): void {
                 validatePhysicalLink(terminal, birth, terminal);
             const neverCreated = terminal?.nativeCreated === false && terminal.cleanup === 'confirmed' && !birth;
             if (absent(binding.guardianPid) && (birth && absent(birth.nativePid) && absent(birth.pgid, true) || neverCreated)) {
-                writeRecord(dir, 'recovery.json', { ...binding, nativeCreated: !!birth, nativePid: birth?.nativePid ?? null, pgid: birth?.pgid ?? null, observerPid: process.pid, observedAt: Date.now(), outcome: 'recorded-scope-absent-original-exit-unknown' });
+                writeRecord(dir, 'recovery.json',
+                    {
+                        ...binding, nativeCreated: !!birth, nativePid: birth?.nativePid ?? null, pgid: birth?.pgid ?? null, observerPid: process.pid,
+                        observedAt: Date.now(), outcome: 'recorded-scope-absent-original-exit-unknown'
+                    });
                 archiveOwner(root, dir, item.name);
                 continue;
             }
@@ -269,16 +287,21 @@ export function inspectOwners(root: string, local = new Set<string>()): void {
 }
 /** Historical physical receipts are trusted only with exact admitted birth, or
  * an explicit complete never-created terminal. Never probe acknowledged old IDs. */
-export function validatePhysicalLink(receipt: any, birth: any, terminal: any): void {
+function validatePhysicalLink(receipt: any, birth: any, terminal: any): void {
     const created = Object.hasOwn(receipt, 'nativeCreated') ? receipt.nativeCreated : true;
     if (terminal && (terminal.nativeCreated !== created || created && (terminal.nativePid !== receipt.nativePid || terminal.pgid !== receipt.pgid)))
         throw Error('NATIVE_OWNER_PHYSICAL_LINK_INVALID');
-    if (created ? !birth || receipt.nativePid !== birth.nativePid || receipt.pgid !== birth.pgid : !!birth || terminal?.nativeCreated !== false || terminal?.cleanup !== 'confirmed')
+    if (created
+        ? !birth || receipt.nativePid !== birth.nativePid || receipt.pgid !== birth.pgid
+        : !!birth || terminal?.nativeCreated !== false || terminal?.cleanup !== 'confirmed')
         throw Error('NATIVE_OWNER_PHYSICAL_LINK_INVALID');
 }
 export function acknowledgeJoined(dir: string, binding: OwnerBinding, created: boolean, nativePid: number | undefined): void {
     const birth = readRecord(dir, 'birth.json', binding), terminal = readRecord(dir, 'settlement.json', binding);
-    const value = { ...binding, nativeCreated: created, nativePid: created ? nativePid! : null, pgid: created ? nativePid! : null, observerPid: process.pid, observedAt: Date.now(), outcome: 'active-owner-scope-joined' };
+    const value = {
+        ...binding, nativeCreated: created, nativePid: created ? nativePid! : null, pgid: created ? nativePid! : null,
+        observerPid: process.pid, observedAt: Date.now(), outcome: 'active-owner-scope-joined'
+    };
     validateRecord('recovery.json', value, binding);
     validatePhysicalLink(value, birth, terminal);
     const previous = readRecord(dir, 'recovery.json', binding);

@@ -39,7 +39,8 @@ const positive = (v: unknown) => {
         throw Error('Positive native identity required');
 };
 export function validateProviderConfigurationTarget(input: unknown): ProviderConfigurationTarget {
-    const t = object(input, ['provider', 'apiBase', 'repositoryId', 'owner', 'repository', 'actorUserId'], ['provider', 'apiBase', 'repositoryId', 'owner', 'repository', 'actorUserId']);
+    const t = object(input, ['provider', 'apiBase', 'repositoryId', 'owner', 'repository', 'actorUserId'],
+        ['provider', 'apiBase', 'repositoryId', 'owner', 'repository', 'actorUserId']);
     if (t.provider !== 'gitea' && t.provider !== 'gitlab')
         throw Error('Gitea or GitLab target required');
     repositoryApiBase(t.provider, text(t.apiBase, 2048));
@@ -49,8 +50,11 @@ export function validateProviderConfigurationTarget(input: unknown): ProviderCon
     return { ...structuredClone(t), apiBase: repositoryApiBase(t.provider, t.apiBase as string).href } as unknown as ProviderConfigurationTarget;
 }
 export const giteaRepositorySettings = ['allow_merge_commits', 'allow_rebase', 'allow_rebase_explicit', 'allow_squash_merge'] as const;
-export const giteaProtectionSettings = ['required_approvals', 'enable_status_check', 'status_check_contexts', 'dismiss_stale_approvals', 'ignore_stale_approvals', 'block_admin_merge_override', 'block_on_rejected_reviews', 'block_on_outdated_branch', 'block_on_official_review_requests', 'block_on_codeowner_reviews', 'require_signed_commits', 'enable_force_push', 'enable_push'] as const;
-export const gitlabRepositorySettings = ['merge_method', 'squash_option', 'only_allow_merge_if_pipeline_succeeds', 'allow_merge_on_skipped_pipeline', 'only_allow_merge_if_all_discussions_are_resolved'] as const;
+export const giteaProtectionSettings = ['required_approvals', 'enable_status_check', 'status_check_contexts', 'dismiss_stale_approvals',
+    'ignore_stale_approvals', 'block_admin_merge_override', 'block_on_rejected_reviews', 'block_on_outdated_branch',
+    'block_on_official_review_requests', 'block_on_codeowner_reviews', 'require_signed_commits', 'enable_force_push', 'enable_push'] as const;
+export const gitlabRepositorySettings = ['merge_method', 'squash_option', 'only_allow_merge_if_pipeline_succeeds', 'allow_merge_on_skipped_pipeline',
+    'only_allow_merge_if_all_discussions_are_resolved'] as const;
 export const gitlabProtectionSettings = ['allow_force_push', 'code_owner_approval_required'] as const;
 export function parseProviderConfigurationProfile(input: unknown): ProviderConfigurationProfile {
     if (typeof input === 'string')
@@ -87,7 +91,8 @@ export function parseProviderConfigurationProfile(input: unknown): ProviderConfi
             throw Error('Explicit native protection mode must be update or create');
         if (protection.mode === 'create') {
             const name = protection.name as string;
-            if (name === '@' || /[\x00-\x20\x7f~^:?*\[\\]/u.test(name) || name.startsWith('/') || name.endsWith('/') || name.includes('..') || name.includes('@{') || name.split('/').some(part => !part || part.startsWith('.') || part.endsWith('.') || part.endsWith('.lock')))
+            if (name === '@' || /[\x00-\x20\x7f~^:?*\[\\]/u.test(name) || name.startsWith('/') || name.endsWith('/') || name.includes('..') ||
+                name.includes('@{') || name.split('/').some(part => !part || part.startsWith('.') || part.endsWith('.') || part.endsWith('.lock')))
                 throw Error('Native creation requires a literal branch rule name');
             if (p.provider === 'gitea') {
                 const initial = object(protection.initial, ['priority'], ['priority']);
@@ -95,7 +100,8 @@ export function parseProviderConfigurationProfile(input: unknown): ProviderConfi
                     throw Error('Explicit Gitea initial priority from 1 to 100 required');
             }
             else {
-                const initial = object(protection.initial, ['push_access_level', 'merge_access_level', 'unprotect_access_level'], ['push_access_level', 'merge_access_level', 'unprotect_access_level']);
+                const initial = object(protection.initial, ['push_access_level', 'merge_access_level', 'unprotect_access_level'],
+                    ['push_access_level', 'merge_access_level', 'unprotect_access_level']);
                 for (const [key, value] of Object.entries(initial))
                     if (typeof value !== 'number' || !(key === 'unprotect_access_level' ? [30, 40] : [0, 30, 40]).includes(value))
                         throw Error('Explicit supported GitLab initial role levels required; unprotect cannot be zero');
@@ -106,7 +112,9 @@ export function parseProviderConfigurationProfile(input: unknown): ProviderConfi
         const fields = object(protection.fields, p.provider === 'gitea' ? [...giteaProtectionSettings] : [...gitlabProtectionSettings]);
         if (!Object.keys(fields).length)
             throw Error('Selected protection settings are empty');
-        if (protection.mode === 'create' && (p.provider === 'gitea' ? ['enable_push', 'block_admin_merge_override'] : ['allow_force_push', 'code_owner_approval_required']).some(key => !Object.hasOwn(fields, key)))
+        if (protection.mode === 'create' && (p.provider === 'gitea'
+            ? ['enable_push', 'block_admin_merge_override']
+            : ['allow_force_push', 'code_owner_approval_required']).some(key => !Object.hasOwn(fields, key)))
             throw Error('Native creation requires explicit initial push/administrator or force-push/code-owner choices');
         for (const [key, value] of Object.entries(fields)) {
             if (key === 'required_approvals') {

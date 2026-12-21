@@ -43,6 +43,8 @@ export function inspectWorkResumeEntry(controller: Controller, work: ReturnType<
     const activationGuide = !live && !settlementHeld && work.activationPending && ['ACTIVE', 'INTERRUPTED', 'CANCELLED'].includes(work.state);
     const runtime = activationGuide ? controller.options.runtimeProfile : undefined;
     const resumeAvailable = eligible && !settlementHeld && !live && !originHeld && !allowanceHold && !developmentHold && (!activationGuide || !!runtime);
-    return { origin, originOpen, originBlocked, originHeld, live, settlementHeld, allowanceHold, allowanceUnsettled, allowanceExtension,
-        activationGuide, runtime, resumeAvailable, developmentAllowance, developmentHold };
+    return {
+        origin, originOpen, originBlocked, originHeld, live, settlementHeld, allowanceHold, allowanceUnsettled, allowanceExtension,
+        activationGuide, runtime, resumeAvailable, developmentAllowance, developmentHold
+    };
 }

@@ -77,8 +77,12 @@ export function inspectTerminalRoleInput(store: Store, conversationId: string, g
         const outputs = store.all('SELECT * FROM role_outputs WHERE launch=?', launch.id);
         if (outputs.length !== 1 || outputs[0].status !== 'unusable' || outputs[0].raw !== null) return;
         const output = outputs[0], outputData = object(output.data);
-        if (outputData.protocol !== null || outputData.providerRequests !== 0 || !['error', 'aborted'].includes(outputData.terminal) || !noNative(outputData)) return;
-        const receipt = { kind: 'terminal-role-before-dispatch', runId: run.id, launchId: launch.id, outputId: output.id, inputId: input.id, cleanup: runData.cleanup };
+        if (outputData.protocol !== null || outputData.providerRequests !== 0 || !['error', 'aborted'].includes(outputData.terminal) || !noNative(outputData))
+            return;
+        const receipt = {
+            kind: 'terminal-role-before-dispatch', runId: run.id, launchId: launch.id, outputId: output.id, inputId: input.id,
+            cleanup: runData.cleanup
+        };
         return { input, inputData, data, receipt };
     } catch {
         // Unprovable or conflicting correspondence retains its existing hold.

@@ -24,7 +24,8 @@ export function assertNoPendingRulesetWrite(store: Store, repository: Repository
         if (!Array.isArray(operation.steps))
             throw Error('Same-repository configuration journal unavailable');
         for (const step of operation.steps) {
-            if (!['create-ruleset', 'update-owned-ruleset'].includes(step.kind) || !['INVOKING', 'UNKNOWN'].includes(step.state) || step.intent == null || ['not-started', 'native-success'].includes(step.transportOutcome))
+            if (!['create-ruleset', 'update-owned-ruleset'].includes(step.kind) || !['INVOKING', 'UNKNOWN'].includes(step.state) ||
+                step.intent == null || ['not-started', 'native-success'].includes(step.transportOutcome))
                 continue;
             if (step.kind === 'create-ruleset' && step.state === 'UNKNOWN' && accountedCreatedResource(store, row.id, repository, step.journalId))
                 continue;

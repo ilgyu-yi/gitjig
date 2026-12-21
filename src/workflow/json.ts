@@ -7,7 +7,10 @@ export function wholeJsonFence(raw: string): { body: string; openingStartByte: n
     if (!match || /^[ \t]*```/m.test(match[3]!)) return;
     const opening = match[1]!.length, start = opening + match[2]!.length, end = start + match[3]!.length;
     const bytes = (at: number) => Buffer.byteLength(raw.slice(0, at));
-    return { body: match[3]!, openingStartByte: bytes(opening), bodyStartByte: bytes(start), bodyEndByte: bytes(end), closingEndByte: bytes(end + match[4]!.length) };
+    return {
+        body: match[3]!, openingStartByte: bytes(opening), bodyStartByte: bytes(start), bodyEndByte: bytes(end),
+        closingEndByte: bytes(end + match[4]!.length)
+    };
 }
 
 /** JSON.parse silently drops duplicate object members. Reject those before

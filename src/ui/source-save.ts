@@ -30,7 +30,8 @@ const fresh = (host: SourceSaveHost) => { host.signal.throwIfAborted(); host.gua
 const preparationStage = {
     basis: 'save.preparingBasis', snapshot: 'save.preparingSnapshot', preview: 'save.preparingPreview',
 } satisfies Record<SourceSnapshotPreparationStage, SaveMessage>;
-async function perform<T>(host: SourceSaveHost, phase: SaveMessage, task: (signal: AbortSignal, output?: (line: string) => void) => Promise<T>, onCancelled?: (reason: unknown) => T): Promise<T> {
+async function perform<T>(host: SourceSaveHost, phase: SaveMessage, task: (signal: AbortSignal, output?: (line: string) => void) => Promise<T>,
+    onCancelled?: (reason: unknown) => T): Promise<T> {
     fresh(host);
     const run = async (local: AbortSignal, output?: (line: string) => void) => {
         const signal = AbortSignal.any([host.signal, local]);
@@ -95,8 +96,10 @@ async function inspectFile(host: SourceSaveHost, publication: Publication, name:
         const header = text(host, 'save.fileHeader', { path: quoteText(name), offset: window.offset, total: window.totalBytes, sha: window.sha256 });
         const parts = sourceFileDisplayParts(header + '\n\n' + window.text);
         for (let index = 0; index < parts.length; index++) {
-            const title = text(host, 'save.filePart', { offset: window.offset,
-                total: window.totalBytes, part: index + 1, parts: parts.length });
+            const title = text(host, 'save.filePart', {
+                offset: window.offset,
+                total: window.totalBytes, part: index + 1, parts: parts.length
+            });
             const last = index === parts.length - 1 && window.nextOffset === null;
             const advanced = await showReviewAction(host, title, parts[index]!, text(host, last ? 'save.fileComplete' : 'save.nextPart'));
             fresh(host);
@@ -124,9 +127,11 @@ async function inspectRoster(host: SourceSaveHost, publication: Publication, sec
         fresh(host); const page = publication.readPage({ section, cursor, limit: 25 });
         const title = text(host, section === 'product' ? 'save.files' : 'save.omissions');
         const entries: UiChoice[] = [{ value: 'back', label: text(host, 'save.back') },
-            { value: 'details', label: text(host, 'save.pageDetails') }];
-        if (section === 'product') page.entries.forEach((row, i) => entries.push({ value: 'file:' + i,
-            label: text(host, 'save.fileRow', { ordinal: cursor + i + 1, path: quoteIdentity(row.path) }) }));
+        { value: 'details', label: text(host, 'save.pageDetails') }];
+        if (section === 'product') page.entries.forEach((row, i) => entries.push({
+            value: 'file:' + i,
+            label: text(host, 'save.fileRow', { ordinal: cursor + i + 1, path: quoteIdentity(row.path) })
+        }));
         if (page.nextCursor !== null) entries.push({ value: 'next', label: text(host, 'save.nextPage') });
         if (previous.length) entries.push({ value: 'previous', label: text(host, 'save.previousPage') });
         const action = await chooseUiItem(host, title, entries); fresh(host);
@@ -144,7 +149,8 @@ async function inspectRoster(host: SourceSaveHost, publication: Publication, sec
 }
 
 /** One reviewed privacy/save choice, then original atomic adoption and first send. */
-export async function saveSourceProposal(host: SourceSaveHost, c: Controller, input: { workId: string; proposalId: string; expectedArtifactHash?: string }): Promise<SaveSelection | undefined> {
+export async function saveSourceProposal(host: SourceSaveHost, c: Controller,
+    input: { workId: string; proposalId: string; expectedArtifactHash?: string }): Promise<SaveSelection | undefined> {
     const opening = structuredClone(input);
     const { workId, proposalId } = opening;
     const request = { workId, proposalId };
@@ -197,10 +203,12 @@ export async function saveSourceProposal(host: SourceSaveHost, c: Controller, in
                 throw Error(text(host, 'save.originalReviewChanged'));
             return { kind: 'retained', original: decision.original };
         }
-        const summary = text(host, 'save.review', { work: workId, source: quoteIdentity(review.sourceRoot),
+        const summary = text(host, 'save.review', {
+            work: workId, source: quoteIdentity(review.sourceRoot),
             branch: quoteIdentity(review.destinationRef), commit: review.projectedCommit, files: review.productCount,
             additions: review.wholeFileAdditionCount, omitted: review.omissionCount,
-            remaining: decision?.execution ? decision.execution.lim - decision.execution.consumed - decision.execution.reserved : '—' });
+            remaining: decision?.execution ? decision.execution.lim - decision.execution.consumed - decision.execution.reserved : '—'
+        });
         let disclosed = review.wholeFileAdditionCount === 0;
         while (true) {
             const hold = held ?? decision?.holds[0];
@@ -209,9 +217,9 @@ export async function saveSourceProposal(host: SourceSaveHost, c: Controller, in
             fresh(host);
             if (!advance) return;
             const action = await choose(host, text(host, 'save.title'), [['back', 'save.back'],
-                ['files', 'save.files'], ['omissions', 'save.omissions'], ['details', 'save.details'],
-                ...!disclosed ? [['whole', 'save.wholeFiles'] as [string, SaveMessage]] : [],
-                ...disclosed && decision?.canAdopt ? [['save', 'save.confirm'] as [string, SaveMessage]] : []]);
+            ['files', 'save.files'], ['omissions', 'save.omissions'], ['details', 'save.details'],
+            ...!disclosed ? [['whole', 'save.wholeFiles'] as [string, SaveMessage]] : [],
+            ...disclosed && decision?.canAdopt ? [['save', 'save.confirm'] as [string, SaveMessage]] : []]);
             if (!action || action === 'back') return;
             if (action === 'files') await inspectRoster(host, publication, 'product');
             else if (action === 'omissions') await inspectRoster(host, publication, 'omissions');
@@ -251,7 +259,8 @@ export async function saveSourceProposal(host: SourceSaveHost, c: Controller, in
                 }
             } catch (failure) {
                 actionFailures.push(failure);
-                throw Error(text(host, 'save.retainedError', { id: originalId }) + ' ' + errorMessage(failure), { cause: new AggregateError([error, failure]) });
+                throw Error(text(host, 'save.retainedError', { id: originalId }) + ' ' + errorMessage(failure),
+                    { cause: new AggregateError([error, failure]) });
             }
             throw Error(text(host, 'save.retainedError', { id: originalId }) + ' ' + errorMessage(error), { cause: error });
         }
@@ -271,7 +280,7 @@ async function saveField(host: SourceSaveHost, title: SaveMessage, initial: stri
     valid: (value: string) => boolean, invalid: SaveMessage, help?: SaveMessage): Promise<string | undefined> {
     return readSingleLineInput(async (value, explanation) => {
         fresh(host);
-        const description = [explanation,...(help ? [text(host,help)] : [])].filter(Boolean).join('\n\n') || undefined;
+        const description = [explanation, ...(help ? [text(host, help)] : [])].filter(Boolean).join('\n\n') || undefined;
         const entered = await host.input(text(host, title), value, description);
         fresh(host);
         return entered;
@@ -279,7 +288,7 @@ async function saveField(host: SourceSaveHost, title: SaveMessage, initial: stri
 }
 
 export async function prepareSourceSave(host: SourceSaveHost, c: Controller, workId: string) {
-    const editBranch = (initial: string) => saveField(host, 'save.branch', initial, isSourceSaveBranchName, 'save.branchInvalid','save.branchPrerequisite');
+    const editBranch = (initial: string) => saveField(host, 'save.branch', initial, isSourceSaveBranchName, 'save.branchInvalid', 'save.branchPrerequisite');
     const initialBranch = await editBranch('');
     if (initialBranch === undefined) return;
     let branch = initialBranch;
@@ -293,8 +302,8 @@ export async function prepareSourceSave(host: SourceSaveHost, c: Controller, wor
         const destinationBranch = branch;
         const exists = previous === 'branch-exists';
         const context = [text(host, exists ? 'save.branchExists' : 'save.prepareScope'), quoteIdentity(destinationBranch),
-            text(host, 'save.preparedGit', { path: quoteIdentity(binary) }),
-            ...(previous === 'cancelled' ? [text(host, 'save.prepareCancelled')] : [])].join('\n');
+        text(host, 'save.preparedGit', { path: quoteIdentity(binary) }),
+        ...(previous === 'cancelled' ? [text(host, 'save.prepareCancelled')] : [])].join('\n');
         const fields: [string, SaveMessage][] = [['back', 'save.back']];
         if (!exists) fields.push(['prepare', 'save.prepare']);
         fields.push(['edit-branch', 'save.editBranch']);
@@ -334,7 +343,8 @@ export async function prepareSourceSave(host: SourceSaveHost, c: Controller, wor
             fresh(host);
             return await saveSourceProposal(host, c, { workId, proposalId: prepared.proposalId, expectedArtifactHash: prepared.review.artifact.hash });
         } catch (error) {
-            throw Error(text(host, 'save.proposalError', { work: workId, id: prepared.proposalId }) + ' ' + (error instanceof Error ? error.message : String(error)), { cause: error });
+            throw Error(text(host, 'save.proposalError', { work: workId, id: prepared.proposalId }) + ' ' + (error instanceof Error ? error.message : String(error)),
+                { cause: error });
         }
     }
 }
@@ -354,7 +364,8 @@ export interface SourceSaveHistoryScope {
 }
 
 /** Historical inspection requires no profile, current standing or Native query. */
-export async function inspectSourceSave(host: SourceSaveHost, c: Controller, operationId: string, announceOutcome = false, historyScope?: SourceSaveHistoryScope) {
+export async function inspectSourceSave(host: SourceSaveHost, c: Controller, operationId: string, announceOutcome = false,
+    historyScope?: SourceSaveHistoryScope) {
     let sendDiagnostic: string | undefined;
     const expectedBinding = historyScope?.expectedOriginal && sendBinding(historyScope.expectedOriginal);
     const read = (allowUnavailable = false) => {
@@ -395,7 +406,8 @@ export async function inspectSourceSave(host: SourceSaveHost, c: Controller, ope
         const canCheck = sendIntentRecorded && ['UNKNOWN', 'CONFIRMED'].includes(phase);
         const fact = status === 'uncertain' ? text(host, sendIntentRecorded ? 'save.uncertainSendRecorded' : 'save.uncertainSendUnavailable') : undefined;
         const diagnostic = sendDiagnostic === undefined ? [] : [text(host, 'save.sendDiagnostic', { reason: quoteIdentity(sendDiagnostic) })];
-        const action = await choose(host, [text(host, `save.${status}`), fact, target, scope, ...diagnostic].filter(Boolean).join('\n'), [['back', 'save.back'], ['details', 'save.details'],
+        const action = await choose(host, [text(host, `save.${status}`), fact, target, scope, ...diagnostic].filter(Boolean).join('\n'),
+            [['back', 'save.back'], ['details', 'save.details'],
             ...!historyScope?.historyOnly && canFirstSend(original) ? [['send', 'save.resumeSend'] as [string, SaveMessage]] : [],
             ...canCheck ? [['read', 'save.check'] as [string, SaveMessage]] : []]);
         if (!action || action === 'back') return announceOutcome ? finish() : original;
@@ -426,8 +438,10 @@ export async function inspectSourceSave(host: SourceSaveHost, c: Controller, ope
         if (!proposal)
             continue;
         const profile = structuredClone(proposal.nativeProfile);
-        const operands = text(host, 'save.originalReview', { work: original.workId, source: quoteText(original.binding.projectRoot),
-            branch: quoteText(original.binding.destinationRef), commit: original.binding.projectedCommit });
+        const operands = text(host, 'save.originalReview', {
+            work: original.workId, source: quoteText(original.binding.projectRoot),
+            branch: quoteText(original.binding.destinationRef), commit: original.binding.projectedCommit
+        });
         const advance = { next: uiText(host.locale, 'review.next'), finish: uiText(host.locale, 'review.confirm') };
         const suffix = uiText(host.locale, 'review.only');
         if (action === 'send') {
@@ -479,7 +493,8 @@ export async function inspectSourceSave(host: SourceSaveHost, c: Controller, ope
                 continue;
             let accepted = false;
             while (true) {
-                const selected = await choose(host, text(host, 'save.checkScope'), [['back', 'save.back'], ['details', 'save.details'], ...review.canRead ? [['read', 'save.checkConfirm'] as [string, SaveMessage]] : []]);
+                const selected = await choose(host, text(host, 'save.checkScope'),
+                    [['back', 'save.back'], ['details', 'save.details'], ...review.canRead ? [['read', 'save.checkConfirm'] as [string, SaveMessage]] : []]);
                 current();
                 if (selected === 'details') { await details(host, text(host, 'save.details'), review); current(); continue; }
                 accepted = selected === 'read'; break;
@@ -487,7 +502,8 @@ export async function inspectSourceSave(host: SourceSaveHost, c: Controller, ope
             if (!accepted) continue;
             const outcome = await perform(host, 'save.checking', signal => {
                 current();
-                return c.checkSourceSnapshotResult({ operationId, expectedReviewFingerprint: review.fingerprint }, { profile, signal, validate: decisionGuard(scopedHost, signal) });
+                return c.checkSourceSnapshotResult({ operationId, expectedReviewFingerprint: review.fingerprint },
+                    { profile, signal, validate: decisionGuard(scopedHost, signal) });
             }, () => undefined);
             fresh(host);
             announceOutcome ||= outcome !== undefined;

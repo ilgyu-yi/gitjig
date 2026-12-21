@@ -47,7 +47,11 @@ export async function showSessionInspection(host: SessionInspectionHost, target:
     if (history) {
         const stats = recordedSessionUsage(history.sessionManager.getEntries());
         rows.push(t('session.usageScope'),
-            t('session.messages', { total: stats.totalMessages, user: stats.userMessages, assistant: stats.assistantMessages, results: stats.toolResults, calls: stats.toolCalls }),
+            t('session.messages',
+                {
+                    total: stats.totalMessages, user: stats.userMessages, assistant: stats.assistantMessages, results: stats.toolResults,
+                    calls: stats.toolCalls
+                }),
             stats.tokens ? t('session.tokens', { ...stats.tokens, read: stats.tokens.cacheRead, write: stats.tokens.cacheWrite })
                 : t('session.tokensUnavailable', { reason: t(stats.invalidTokens ? 'session.invalidUsage' : 'session.noUsage') }),
             stats.cost !== undefined ? t('session.cost', { value: stats.cost })

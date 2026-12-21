@@ -26,7 +26,7 @@ export async function connectBridge(host: Host, edit: Awaited<ReturnType<Applica
         const run = async (signal: AbortSignal) => {
             try { return await action(signal); }
             catch (error) {
-                if (!isObservationCancellation(error,signal)) throw error;
+                if (!isObservationCancellation(error, signal)) throw error;
             }
         };
         return host.runPreparation ? host.runPreparation(title, run, {
@@ -78,7 +78,9 @@ export async function connectBridge(host: Host, edit: Awaited<ReturnType<Applica
     const commands = { model: '/model', ready: '/ready', inspect: '/setup inspect', advanced: '/setup bridge' } as const;
     const runtime = edit.runtimeConfigurationRequired, execute = host.execute;
     const runtimeRequired = runtime && t(runtime === 'saved' ? 'bridge.runtimeRequiredSaved' : 'bridge.runtimeRequiredCurrent');
-    const runtimeActions = runtime && execute ? [{value: 'runtime', label: t(runtime === 'saved' ? 'bridge.runtimeEditSaved' : 'bridge.runtimeEditCurrent')}] : [];
+    const runtimeActions = runtime && execute
+        ? [{ value: 'runtime', label: t(runtime === 'saved' ? 'bridge.runtimeEditSaved' : 'bridge.runtimeEditCurrent') }]
+        : [];
     const openRuntime = async () => {
         const outcome = await execute!(runtime === 'saved' ? '/setup runtime' : '/setup runtime current');
         if (outcome === 'completed') {
@@ -129,7 +131,8 @@ export async function connectBridge(host: Host, edit: Awaited<ReturnType<Applica
         const discovered = await edit.discover(guard);
         guard();
         if (!discovered.candidates.length || !discovered.routes.length) {
-            await show(t('bridge.title'), [t(!discovered.candidates.length ? 'bridge.missing' : 'bridge.noRoute'), discovered.diagnostic].filter(Boolean).join('\n\n'));
+            await show(t('bridge.title'),
+                [t(!discovered.candidates.length ? 'bridge.missing' : 'bridge.noRoute'), discovered.diagnostic].filter(Boolean).join('\n\n'));
             const actions = [
                 { value: 'discover', label: t('bridge.discover') },
                 ...(host.execute ? [{ value: 'advanced', label: t('bridge.advanced') }] : []),
@@ -151,16 +154,18 @@ export async function connectBridge(host: Host, edit: Awaited<ReturnType<Applica
         let checked: Awaited<ReturnType<typeof edit.check>> | undefined;
         let cancelled: 'bridge.checkCancelled' | 'bridge.connectCancelled' | undefined;
         while (true) {
-            const action = await choose([t('bridge.title'), runtimeRequired, cancelled && t(cancelled), t('bridge.checkFootprint'), candidate.label, route.label].filter(Boolean).join('\n'), [
-                ...runtimeActions,
-                ...(checked?.ready && checked.review ? [{ value: 'review', label: t('bridge.review') }] : []),
-                { value: 'check', label: t('bridge.check') },
-                ...(checked?.permissionRepair ? [{ value: 'repair', label: t('bridge.repair') }] : []),
-                { value: 'client', label: t('bridge.clientChange') },
-                { value: 'route', label: t('bridge.routeChange') },
-                { value: 'discover', label: t('bridge.discover') },
-                { value: 'close', label: t('bridge.close') },
-            ]);
+            const action = await choose([t('bridge.title'), runtimeRequired, cancelled && t(cancelled), t('bridge.checkFootprint'), candidate.label,
+            route.label].filter(Boolean).join('\n'),
+                [
+                    ...runtimeActions,
+                    ...(checked?.ready && checked.review ? [{ value: 'review', label: t('bridge.review') }] : []),
+                    { value: 'check', label: t('bridge.check') },
+                    ...(checked?.permissionRepair ? [{ value: 'repair', label: t('bridge.repair') }] : []),
+                    { value: 'client', label: t('bridge.clientChange') },
+                    { value: 'route', label: t('bridge.routeChange') },
+                    { value: 'discover', label: t('bridge.discover') },
+                    { value: 'close', label: t('bridge.close') },
+                ]);
             cancelled = undefined;
             if (!action || action === 'close')
                 return 'cancelled' as const;
@@ -173,10 +178,12 @@ export async function connectBridge(host: Host, edit: Awaited<ReturnType<Applica
                 break;
             if (action === 'client' || action === 'route') {
                 const options = action === 'client' ? discovered.candidates : discovered.routes;
-                const selected = await choose(t(action === 'client' ? 'bridge.client' : 'bridge.route', { value: action === 'client' ? candidate.label : route.label }), [
-                    ...options.map((option, index) => ({ value: 'option-' + index, label: option.label })),
-                    { value: 'back', label: t('bridge.back') },
-                ]);
+                const selected = await choose(t(action === 'client' ? 'bridge.client' : 'bridge.route',
+                    { value: action === 'client' ? candidate.label : route.label }),
+                    [
+                        ...options.map((option, index) => ({ value: 'option-' + index, label: option.label })),
+                        { value: 'back', label: t('bridge.back') },
+                    ]);
                 if (selected && selected !== 'back') {
                     const index = Number(selected.slice('option-'.length));
                     if (action === 'client')
@@ -190,7 +197,8 @@ export async function connectBridge(host: Host, edit: Awaited<ReturnType<Applica
             if (action === 'check') {
                 checked = undefined;
                 try {
-                    checked = await prepare(t('bridge.checkProgress') + '\n' + candidate.label + '\n' + route.label, signal => edit.check(candidate.id, route.id, guard, signal));
+                    checked = await prepare(t('bridge.checkProgress') + '\n' + candidate.label + '\n' + route.label,
+                        signal => edit.check(candidate.id, route.id, guard, signal));
                 }
                 catch (error) {
                     await showFailure(t('bridge.account'), error);
@@ -269,7 +277,8 @@ export async function connectBridge(host: Host, edit: Awaited<ReturnType<Applica
                 const checkId = checked.id;
                 checked = undefined;
                 try {
-                    const outcome = await prepare(t('bridge.connectProgress') + '\n' + candidate.label + '\n' + route.label, signal => edit.connect(checkId, guard, signal));
+                    const outcome = await prepare(t('bridge.connectProgress') + '\n' + candidate.label + '\n' + route.label,
+                        signal => edit.connect(checkId, guard, signal));
                     if (!outcome) {
                         guard();
                         cancelled = 'bridge.connectCancelled';

@@ -96,8 +96,10 @@ export function projectAutocomplete(host: {
             const signal = AbortSignal.any([pending.signal, options.signal]);
             const isCurrent = () => !signal.aborted && request === serial && host.isCurrent() && host.revision() === revision;
             try {
-                const result = await host.controller.completeConversationFiles({ conversationId: host.conversationId, expectedGeneration: view.generation,
-                    draftRevision: view.draft.revision, prefix }, signal);
+                const result = await host.controller.completeConversationFiles({
+                    conversationId: host.conversationId, expectedGeneration: view.generation,
+                    draftRevision: view.draft.revision, prefix
+                }, signal);
                 if (!isCurrent())
                     return null;
                 const locale = host.locale();
@@ -107,8 +109,10 @@ export function projectAutocomplete(host: {
                     notice(uiText(locale, 'input.filesNoMatch'));
                 const items = result.paths.map(file => {
                     const value = file.path + (file.directory ? '/' : ''), quoted = /[\s"\\]/u.test(value) ? JSON.stringify(value) : value;
-                    const item = { value: (explicit ? '@' : '') + quoted + (file.directory ? '' : ' '), label: value,
-                        description: uiText(locale, file.directory ? 'input.filesDirectory' : 'input.filesReference') };
+                    const item = {
+                        value: (explicit ? '@' : '') + quoted + (file.directory ? '' : ' '), label: value,
+                        description: uiText(locale, file.directory ? 'input.filesDirectory' : 'input.filesReference')
+                    };
                     owned.set(item, { text, line, column, revision, serial: request, start: span.start, end: span.end, directory: file.directory });
                     return item;
                 });
@@ -126,14 +130,18 @@ export function projectAutocomplete(host: {
             const captured = owned.get(item);
             if (!captured)
                 return host.slash.applyCompletion(lines, line, column, item, prefix);
-            if (!host.isCurrent() || host.revision() !== captured.revision || serial !== captured.serial || lines.join('\n') !== captured.text || line !== captured.line || column !== captured.column)
+            if (!host.isCurrent() || host.revision() !== captured.revision || serial !== captured.serial || lines.join('\n') !== captured.text ||
+                line !== captured.line || column !== captured.column)
                 return { lines, cursorLine: line, cursorCol: column };
             const result = [...lines], before = result[line] ?? '';
             let suffix = before.slice(captured.end);
             if (item.value.endsWith(' ') && suffix.startsWith(' '))
                 suffix = suffix.slice(1);
             result[line] = before.slice(0, captured.start) + item.value + suffix;
-            return { lines: result, cursorLine: line, cursorCol: captured.start + item.value.length - (captured.directory && item.value.endsWith('"') ? 1 : 0) };
+            return {
+                lines: result, cursorLine: line,
+                cursorCol: captured.start + item.value.length - (captured.directory && item.value.endsWith('"') ? 1 : 0)
+            };
         },
         shouldTriggerFileCompletion: (lines, line, column) => !/^\s*[\/!]/u.test(lines[line]?.slice(0, column) ?? ''),
     };

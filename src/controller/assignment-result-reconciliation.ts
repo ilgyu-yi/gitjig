@@ -1,15 +1,15 @@
 import { matchesPublishedOwnerHandoff, readConfirmedOwnerHandoff, readPendingOwnerHandoff } from './merge-handoff.js';
 import { effectAssignmentProfiles } from './effect-assignment-provenance.js';
 import { sameNativeIdentity } from './native-identity.js';
-import { createHash } from 'node:crypto';
 import type { Store } from './store.js';
-import { coordinationBytes, inspectConversationResult } from './conversation-results.js';
+import { inspectConversationResult } from './conversation-results.js';
 import { inspectAssignedWorkObligations } from './assigned-work-provenance.js';
 import { nativeInputRecoveryRequired, runResourceColumns, runResourcesSettled } from './completed-resources.js';
 import { interruptedGovernedAssignment } from './assignment-interruption.js';
 import { unallocatedProducerSql } from './capacity-settlement.js';
+import { jsonSha256 } from '../shared/digest.js';
+import { coordinationBytes } from './coordination-limits.js';
 
-const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 function object(raw: unknown, limit = coordinationBytes): any {
     if (typeof raw !== 'string' || Buffer.byteLength(raw) > limit) throw Error('Unbounded assignment result correspondence');
@@ -30,10 +30,11 @@ function resourcesSettled(store: Store, work: any): boolean {
         FROM role_launches WHERE work=?`, work.id);
     for (const launch of launches) {
         const run = byId.get(launch.run);
-        if (!run || !launch.valid || !['COMPLETE','UNUSABLE','INTERRUPTED','CANCELLED'].includes(launch.status) ||
-            !['none','consumed','released'].includes(launch.resolution_reservation)) return false;
-        if (!['removed','not-allocated','unbound'].includes(launch.cleanup)) {
-            if (!launch.noProducer || run.phase !== 'INTERRUPTED' || run.reservation !== 'released' || run.admission !== 'never-admitted' || !run.noProducer) return false;
+        if (!run || !launch.valid || !['COMPLETE', 'UNUSABLE', 'INTERRUPTED', 'CANCELLED'].includes(launch.status) ||
+            !['none', 'consumed', 'released'].includes(launch.resolution_reservation)) return false;
+        if (!['removed', 'not-allocated', 'unbound'].includes(launch.cleanup)) {
+            if (!launch.noProducer || run.phase !== 'INTERRUPTED' || run.reservation !== 'released' || run.admission !== 'never-admitted' || !run.noProducer)
+                return false;
         }
     }
     // Effect aliases and role conversations can share the original subject work.
@@ -96,12 +97,12 @@ export function reconcileCompletedAssignmentResults(store: Store, conversationId
                     if (!reviewed || reviewed.work !== work.id || metadata.reviewedAssignmentId !== data.reviewedAssignmentId) continue;
                 }
             }
-            const expectedId = 'result-' + hash([assignment.target, ['structured', assignment.id, raw]]);
+            const expectedId = 'result-' + jsonSha256([assignment.target, ['structured', assignment.id, raw]]);
             if (data.resultId !== undefined && data.resultId !== expectedId) continue;
             const publication = inspectConversationResult(store, expectedId);
             if (publication.assignmentId !== assignment.id || publication.conversationId !== assignment.target ||
                 publication.workId !== work.id || publication.projectId !== work.project ||
-                publication.publicationHash !== hash(raw) || hash(publication.result) !== hash(raw) ||
+                publication.publicationHash !== jsonSha256(raw) || jsonSha256(publication.result) !== jsonSha256(raw) ||
                 !Array.isArray(publication.audience) || !publication.audience.some((recipient: any) =>
                     recipient.conversationId === conversationId && recipient.rootWorkId === cd.delegation.rootWorkId &&
                     recipient.projectId === work.project)) continue;
@@ -119,16 +120,19 @@ export function reconcileCompletedAssignmentResults(store: Store, conversationId
 /** Called only after normal startup run, role, capacity and conversation recovery.
  * Preserve historical publication/error and all work/dependency/evidence rows. */
 export function reconcileInterruptedGovernedAssignments(store: Store): string[] {
-    const coordinators=new Set<string>();
-    for(const row of store.all("SELECT id FROM conversation_assignments WHERE state='RUNNING' ORDER BY rowid LIMIT 1025").slice(0,1024)){
-        try{const stopped=interruptedGovernedAssignment(store,row.id,'RUNNING');
-            const recoveredInterruption={version:1,runId:stopped.runId,inputId:stopped.inputId,epoch:stopped.work.epoch,
-                generation:stopped.work.generation,dispatch:stopped.dispatch,versions:stopped.versions};
-            const next=JSON.stringify({...stopped.data,launchResultUnavailable:true,recoveredInterruption});
-            if(Buffer.byteLength(next)>65536)continue;
-            store.run("UPDATE conversation_assignments SET state='UNAVAILABLE',data=? WHERE id=? AND state='RUNNING'",next,row.id);
+    const coordinators = new Set<string>();
+    for (const row of store.all("SELECT id FROM conversation_assignments WHERE state='RUNNING' ORDER BY rowid LIMIT 1025").slice(0, 1024)) {
+        try {
+            const stopped = interruptedGovernedAssignment(store, row.id, 'RUNNING');
+            const recoveredInterruption = {
+                version: 1, runId: stopped.runId, inputId: stopped.inputId, epoch: stopped.work.epoch,
+                generation: stopped.work.generation, dispatch: stopped.dispatch, versions: stopped.versions
+            };
+            const next = JSON.stringify({ ...stopped.data, launchResultUnavailable: true, recoveredInterruption });
+            if (Buffer.byteLength(next) > 65536) continue;
+            store.run("UPDATE conversation_assignments SET state='UNAVAILABLE',data=? WHERE id=? AND state='RUNNING'", next, row.id);
             coordinators.add(stopped.assignment.source_conversation);
-        }catch{ /* Unproven, active, unknown or superseded producers keep their hold. */ }
+        } catch { /* Unproven, active, unknown or superseded producers keep their hold. */ }
     }
     return [...coordinators];
 }

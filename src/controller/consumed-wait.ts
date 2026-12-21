@@ -1,17 +1,16 @@
 import { sameNativeIdentity } from './native-identity.js';
 import { isDeepStrictEqual } from 'node:util';
 import { hash } from './change-files.js';
-import { createHash } from 'node:crypto';
 import { parseFileReferences } from './input-context.js';
 import { readMergeWaitDiagnostic } from './merge-wait.js';
 import { explicitWaitResultPrefix, readWaitAttempts, readWaitInput } from './wait-input.js';
 import type { Store } from './store.js';
 import { acceptedWaitDirection } from './wait-direction.js';
 import { originalWaitRun } from './run-census.js';
+import { boundedSqlText } from './sql-bounds.js';
+import { sha256 } from '../shared/digest.js';
 
-export { explicitWaitResultPrefix } from './wait-input.js';
 
-const bounded = (column: string, limit: number) => `CASE WHEN length(CAST(${column} AS BLOB))<=${limit} THEN ${column} ELSE NULL END`;
 function unavailable(): never { throw Error('Consumed wait correspondence is unavailable; retain its original continuation records'); }
 function object(raw: unknown): any {
     if (typeof raw !== 'string') unavailable();
@@ -21,11 +20,13 @@ function object(raw: unknown): any {
 }
 const ids = (value: unknown): value is string[] => Array.isArray(value) && value.length > 0 && value.length <= 64 &&
     value.every(id => typeof id === 'string' && id.length > 0 && id.length <= 128) && new Set(value).size === value.length;
-const identity = (value: any) => value && ['conversationId', 'workId', 'runId', 'initialInputId'].every(key => typeof value[key] === 'string' && value[key].length > 0 && value[key].length <= 128) &&
-    value.launchId === null && Number.isSafeInteger(value.generation) && value.generation >= 0 && Number.isSafeInteger(value.directionRevision) && value.directionRevision >= 0;
-const textHash = (text: string) => createHash('sha256').update(text).digest('hex');
+const identity = (value: any) => value &&
+    ['conversationId', 'workId', 'runId', 'initialInputId'].every(key => typeof value[key] === 'string' && value[key].length > 0 && value[key].length <= 128) &&
+    value.launchId === null && Number.isSafeInteger(value.generation) && value.generation >= 0 && Number.isSafeInteger(value.directionRevision) &&
+    value.directionRevision >= 0;
 
-function waitRecoveryCurrent(store: Store, workId: string, currentRunId: string, recovery: { runId: string; epoch: number; generation: number }, reserving: boolean) {
+function waitRecoveryCurrent(store: Store, workId: string, currentRunId: string, recovery: { runId: string; epoch: number; generation: number },
+    reserving: boolean) {
     const work = store.one('SELECT epoch,generation FROM works WHERE id=?', workId);
     return currentRunId === recovery.runId && work?.epoch === recovery.epoch && work.generation === recovery.generation + Number(reserving);
 }
@@ -40,13 +41,15 @@ export function queuedWaitContinuation(store: Store, conversationId: string, inp
             !identity(actor) || actor.conversationId !== conversationId || actor.workId !== owner.work || receipt.runId !== actor.runId ||
             receipt.acceptedWaitDirection !== undefined && receipt.directionRevision !== (acceptedWaitDirection(store, actor, receipt) ?? -2) + 1 ||
             !ids(receipt.waitHandles) || !ids(receipt.resultIds) || receipt.waitHandles.length !== receipt.resultIds.length) return;
-        const waiting = originalWaitRun(store,receipt.runId);
+        const waiting = originalWaitRun(store, receipt.runId);
         const prior = object(waiting?.data);
         if (waiting.work !== owner.work || waiting.phase !== 'SETTLED' || prior.kind !== 'ordinary-conversation' ||
             prior.conversation !== conversationId || prior.outcome !== 'waiting' || prior.initialInputId !== actor.initialInputId) return;
         const input = readWaitInput(store, actor, inputId);
         if (!input || input.state !== 'QUEUED' || input.mode !== 'idle' || input.generation !== owner.generation || input.source !== receipt.sourceId ||
-            store.one("SELECT id FROM conversation_inputs WHERE conversation=? AND id<>? AND state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING','RECONCILIATION_REQUIRED') LIMIT 1", conversationId, inputId)) return;
+            store.one("SELECT id FROM conversation_inputs WHERE conversation=? AND id<>? AND state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING','RECONCILIATION_REQUIRED') LIMIT 1",
+                conversationId, inputId))
+            return;
         const history = readWaitAttempts(store, owner.work, conversationId, input, receipt, reservingRunId);
         if (!history) return;
         const { attempts, recoveredOwner } = history;
@@ -57,8 +60,8 @@ export function queuedWaitContinuation(store: Store, conversationId: string, inp
         const results = [], mergeDiagnostics: string[] = [];
         for (const [index, entry] of input.entries.entries()) {
             if (entry?.assignmentId !== receipt.waitHandles[index] || entry.resultId !== receipt.resultIds[index] ||
-                !['COMPLETE','UNAVAILABLE'].includes(entry.outcome)) return;
-            const row = store.one(`SELECT conversation,work,${bounded('data', 131072)} AS data FROM conversation_results WHERE id=?`, entry.resultId);
+                !['COMPLETE', 'UNAVAILABLE'].includes(entry.outcome)) return;
+            const row = store.one(`SELECT conversation,work,${boundedSqlText('data', 131072)} AS data FROM conversation_results WHERE id=?`, entry.resultId);
             if (row?.conversation !== entry.conversationId || row.work !== entry.workId || object(row.data).assignmentId !== entry.assignmentId) return;
             if (object(row.data).result?.sourceAdvanceRequired) {
                 if (entry.outcome !== 'UNAVAILABLE' || !readMergeWaitDiagnostic(store, actor, entry.assignmentId, entry.resultId, true, recoveredOwner)) return;
@@ -78,7 +81,8 @@ function supersededMergeDiagnostic(store: Store, conversationId: string, workId:
             WHERE s.conversation=? AND s.work=? AND s.resource='IDLE' AND NOT s.archived`, conversationId, workId);
         const state = object(owner?.data), receipt = state.explicitContinuation, actor = receipt?.sourceIdentity;
         if (state.lifecycle?.deleted || receipt?.inputId !== inputId || receipt.newRunId !== runId || !identity(actor) || actor.workId !== workId ||
-            actor.conversationId !== conversationId || receipt.runId !== actor.runId || receipt.directionRevision !== (acceptedWaitDirection(store, actor, receipt) ?? -2) + 1 ||
+            actor.conversationId !== conversationId || receipt.runId !== actor.runId ||
+            receipt.directionRevision !== (acceptedWaitDirection(store, actor, receipt) ?? -2) + 1 ||
             owner.direction <= receipt.directionRevision || !ids(receipt.mergeDiagnosticAssignments)) return;
         const input = readWaitInput(store, actor, inputId);
         if (!input || input.state !== 'QUEUED' || input.source !== receipt.sourceId || input.generation !== owner.generation) return;
@@ -93,8 +97,10 @@ function supersededMergeDiagnostic(store: Store, conversationId: string, workId:
         const binding = object(direction?.data), origin = object(direction?.origin);
         if (origin.kind !== 'owner-conversation-input' || !Number.isSafeInteger(origin.uid) || origin.uid !== process.getuid?.() ||
             binding.affectedWorkId !== workId || binding.affectedRunId !== runId || binding.affectedGeneration !== owner.generation) return;
-        store.run('UPDATE conversation_inputs SET state=?,data=? WHERE id=?', 'CONFLICTED', JSON.stringify({ ...object(input.data),
-            reason: 'New direct owner direction supersedes unconsumed parent input', newRevision: revision }), inputId);
+        store.run('UPDATE conversation_inputs SET state=?,data=? WHERE id=?', 'CONFLICTED', JSON.stringify({
+            ...object(input.data),
+            reason: 'New direct owner direction supersedes unconsumed parent input', newRevision: revision
+        }), inputId);
         return recovered;
     } catch { return; }
 }
@@ -184,39 +190,52 @@ export function consumedWaitProof(store: Store, conversationId: string, workId: 
         observations.push(value); return value;
     };
     const handles = state.waitHandles, actor = state.sourceIdentity;
-    if (state.continuationAuthorized !== false || !ids(handles) || !identity(actor) || actor.conversationId !== conversationId || actor.workId !== workId) unavailable();
+    if (state.continuationAuthorized !== false || !ids(handles) || !identity(actor) || actor.conversationId !== conversationId || actor.workId !== workId)
+        unavailable();
     if (state.acceptedWaitDirection !== undefined) {
         if (acceptedWaitDirection(store, actor, state) === undefined) unavailable();
         observe(state.acceptedWaitDirection);
     }
-    const waiting = observe(store.one(`SELECT id,work,phase,${bounded('data', 65536)} AS data FROM runs WHERE id=?`, actor.runId));
+    const waiting = observe(store.one(`SELECT id,work,phase,${boundedSqlText('data', 65536)} AS data FROM runs WHERE id=?`, actor.runId));
     const old = waiting && object(waiting.data);
     const original = observe(store.one('SELECT conversation,work,generation,state,source FROM conversation_inputs WHERE id=?', actor.initialInputId));
-    if (!waiting || waiting.work !== workId || waiting.phase !== 'SETTLED' || old.kind !== 'ordinary-conversation' || old.conversation !== conversationId || old.outcome !== 'waiting' ||
-        old.initialInputId !== actor.initialInputId || !original || original.conversation !== conversationId || original.work !== workId || original.generation !== actor.generation || original.state !== 'CONSUMED') unavailable();
-    const originalDirection = observe(store.one(`SELECT source,${bounded('data', 65536)} AS data FROM conversation_directions WHERE conversation=? AND revision=?`, conversationId, actor.directionRevision));
+    if (!waiting || waiting.work !== workId || waiting.phase !== 'SETTLED' || old.kind !== 'ordinary-conversation' ||
+        old.conversation !== conversationId || old.outcome !== 'waiting' ||
+        old.initialInputId !== actor.initialInputId || !original || original.conversation !== conversationId || original.work !== workId ||
+        original.generation !== actor.generation || original.state !== 'CONSUMED')
+        unavailable();
+    const originalDirection = observe(store.one(`SELECT source,${boundedSqlText('data', 65536)} AS data FROM conversation_directions WHERE conversation=? AND revision=?`,
+        conversationId, actor.directionRevision));
     if (!originalDirection || originalDirection.source !== original.source || object(originalDirection.data).inputId !== actor.initialInputId) unavailable();
-    const input = (id: string) => observe(store.one(`SELECT i.id,i.conversation,i.work,i.source,i.state,i.generation,${bounded('i.data', 65536)} AS inputData,${bounded('i.text', 131072)} AS text,${bounded('s.origin', 65536)} AS sourceOrigin,${bounded('s.raw', 131072)} AS sourceRaw,s.conversation AS sourceConversation
+    const input = (id: string) => observe(store.one(`SELECT i.id,i.conversation,i.work,i.source,i.state,i.generation,${boundedSqlText('i.data', 65536)} AS inputData,${boundedSqlText('i.text', 131072)} AS text,${boundedSqlText('s.origin', 65536)} AS sourceOrigin,${boundedSqlText('s.raw', 131072)} AS sourceRaw,s.conversation AS sourceConversation
         FROM conversation_inputs i JOIN sources s ON s.id=i.source WHERE i.id=?`, id));
     const successor = (next: any, archive: any) => {
-        if (!next || next.conversation !== conversationId || next.sourceConversation !== conversationId || next.work !== workId || !['CONSUMED', 'CONFLICTED', 'CANCELLED'].includes(next.state) || typeof next.sourceRaw !== 'string') unavailable();
-        const directions = observe(store.all(`SELECT revision,source,${bounded('data', 65536)} AS data FROM conversation_directions WHERE conversation=? AND source=? LIMIT 2`, conversationId, next.source));
-        if (directions.length !== 1 || object(directions[0].data).inputId !== next.id || archive.directionRevision !== undefined && archive.directionRevision !== directions[0].revision ||
+        if (!next || next.conversation !== conversationId || next.sourceConversation !== conversationId || next.work !== workId ||
+            !['CONSUMED', 'CONFLICTED', 'CANCELLED'].includes(next.state) || typeof next.sourceRaw !== 'string')
+            unavailable();
+        const directions = observe(store.all(`SELECT revision,source,${boundedSqlText('data', 65536)} AS data FROM conversation_directions WHERE conversation=? AND source=? LIMIT 2`,
+            conversationId, next.source));
+        if (directions.length !== 1 || object(directions[0].data).inputId !== next.id ||
+            archive.directionRevision !== undefined && archive.directionRevision !== directions[0].revision ||
             archive.sourceId !== undefined && archive.sourceId !== next.source) unavailable();
-        const runs = observe(store.all(`SELECT id,work,phase,${bounded('data', 65536)} AS data FROM runs WHERE work=? AND json_valid(data)
+        const runs = observe(store.all(`SELECT id,work,phase,${boundedSqlText('data', 65536)} AS data FROM runs WHERE work=? AND json_valid(data)
             AND json_extract(data,'$.conversation')=? AND json_extract(data,'$.initialInputId')=? LIMIT 2`, workId, conversationId, next.id));
-        if (runs.length !== 1 || !['SETTLED', 'INTERRUPTED'].includes(runs[0].phase) || archive.newRunId !== undefined && archive.newRunId !== runs[0].id) unavailable();
+        if (runs.length !== 1 || !['SETTLED', 'INTERRUPTED'].includes(runs[0].phase) || archive.newRunId !== undefined && archive.newRunId !== runs[0].id)
+            unavailable();
         const data = object(runs[0].data);
-        if (data.kind !== 'ordinary-conversation' || data.raw !== next.text || typeof next.text !== 'string' || !['removed', 'not-allocated', 'unbound', 'confirmed'].includes(data.cleanup) || runs[0].id === waiting.id) unavailable();
+        if (data.kind !== 'ordinary-conversation' || data.raw !== next.text || typeof next.text !== 'string' ||
+            !['removed', 'not-allocated', 'unbound', 'confirmed'].includes(data.cleanup) || runs[0].id === waiting.id)
+            unavailable();
         const origin = object(next.sourceOrigin), context = object(next.inputData).context;
         if (context) {
             // Captured @file/@@ input retains different raw and model text. Bind
             // the three recorded manifests and their bytes; never reopen payloads.
             const parsed = parseFileReferences(next.sourceRaw);
             if (!isDeepStrictEqual(origin.context, context) || !isDeepStrictEqual(data.inputContext, context) ||
-                context.format !== 'gitjig-input-context-1' || context.inputId !== next.id || context.sourceId !== next.source || context.conversationId !== conversationId ||
+                context.format !== 'gitjig-input-context-1' || context.inputId !== next.id || context.sourceId !== next.source ||
+                context.conversationId !== conversationId ||
                 !Number.isSafeInteger(context.submissionGeneration) || context.submissionGeneration < 0 || context.submissionGeneration > next.generation ||
-                context.rawSha256 !== textHash(next.sourceRaw) || context.textSha256 !== textHash(next.text) || parsed.text !== next.text ||
+                context.rawSha256 !== sha256(next.sourceRaw) || context.textSha256 !== sha256(next.text) || parsed.text !== next.text ||
                 !isDeepStrictEqual(parsed.references, context.references) || !Array.isArray(context.files) || context.files.length > 16) unavailable();
         }
         else if (origin.context || data.inputContext || next.sourceRaw !== next.text) unavailable();
@@ -233,15 +252,24 @@ export function consumedWaitProof(store: Store, conversationId: string, workId: 
     const explicit = state.explicitContinuation;
     if (explicit?.runId === waiting.id) {
         if (!ids(explicit.resultIds)) unavailable();
-        if (explicit.sourceIdentity !== undefined && !sameNativeIdentity(explicit.sourceIdentity, actor) || explicit.waitHandles !== undefined && !isDeepStrictEqual(explicit.waitHandles, handles) || explicit.resultIds.length !== handles.length) unavailable();
+        if (explicit.sourceIdentity !== undefined && !sameNativeIdentity(explicit.sourceIdentity, actor) ||
+            explicit.waitHandles !== undefined && !isDeepStrictEqual(explicit.waitHandles, handles) || explicit.resultIds.length !== handles.length)
+            unavailable();
         const refs = (next: any) => {
             const origin = object(next.sourceOrigin);
-            if (origin.kind !== 'agent-conversation-input' || !sameNativeIdentity(origin.actor, actor) || !next.sourceRaw?.startsWith(explicitWaitResultPrefix)) return null;
+            if (origin.kind !== 'agent-conversation-input' || !sameNativeIdentity(origin.actor, actor) || !next.sourceRaw?.startsWith(explicitWaitResultPrefix))
+                return null;
             const entries = JSON.parse(next.sourceRaw.slice(explicitWaitResultPrefix.length));
-            if (!Array.isArray(entries) || entries.length !== handles.length || !entries.every((entry: any, index: number) => entry?.assignmentId === handles[index] && entry.resultId === explicit.resultIds[index] && ['COMPLETE', 'UNAVAILABLE'].includes(entry.outcome))) return null;
+            if (!Array.isArray(entries) || entries.length !== handles.length ||
+                !entries.every((entry: any, index: number) => entry?.assignmentId === handles[index] &&
+                    entry.resultId === explicit.resultIds[index] && ['COMPLETE', 'UNAVAILABLE'].includes(entry.outcome)))
+                return null;
             for (const entry of entries) {
-                const result = observe(store.one(`SELECT conversation,work,${bounded('data', 131072)} AS data FROM conversation_results WHERE id=?`, entry.resultId));
-                if (!result || result.conversation !== entry.conversationId || result.work !== entry.workId || object(result.data).assignmentId !== entry.assignmentId) unavailable();
+                const result = observe(store.one(`SELECT conversation,work,${boundedSqlText('data', 131072)} AS data FROM conversation_results WHERE id=?`,
+                    entry.resultId));
+                if (!result || result.conversation !== entry.conversationId || result.work !== entry.workId ||
+                    object(result.data).assignmentId !== entry.assignmentId)
+                    unavailable();
             }
             return entries;
         };

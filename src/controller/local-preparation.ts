@@ -1,9 +1,9 @@
 import { constants, openSync, closeSync, fstatSync, readSync, realpathSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
-import { createHash } from 'node:crypto';
 import type { ApplicationLocalConventions } from '../app/local-conventions.js';
 import { inspectLocalGit } from './local-git.js';
 import { ControllerError } from './types.js';
+import { jsonSha256, sha256 } from '../shared/digest.js';
 const messageRecovery = 'Inspect the explicit owner-owned UTF-8 message file and configured local conventions, then retry. Preparation performs no commit, review or test execution.';
 export class LocalMessageInputUnavailable extends ControllerError {}
 const refuse = (message: string) => new LocalMessageInputUnavailable('LOCAL_PREPARATION_UNAVAILABLE', message, messageRecovery);
@@ -39,7 +39,7 @@ function readMessage(file: string) {
         catch {
             throw refuse('Message file requires valid UTF-8');
         }
-        return { bytes, text, digest: createHash('sha256').update(bytes).digest('hex') };
+        return { bytes, text, digest: sha256(bytes) };
     }
     finally {
         closeSync(fd);
@@ -70,13 +70,22 @@ export async function prepareLocalChange(input: LocalPreparationInput, snapshot?
 }) {
     const edit = snapshot?.policy ?? input.conventions.prepare(input.projectId), rules = edit.view.rules;
     if (!rules)
-        return { status: 'UNAVAILABLE', policy: edit.view, checks: [], nextAction: 'Configure explicit local conventions at revision 0; recommendations are not applied automatically.' };
+        return {
+            status: 'UNAVAILABLE', policy: edit.view, checks: [],
+            nextAction: 'Configure explicit local conventions at revision 0; recommendations are not applied automatically.'
+        };
     const message = snapshot?.message ?? messageSnapshot(input.messageFile);
-    const git = await inspectLocalGit({ project: edit.project, gitBinary: input.gitBinary, projectRoots: input.projectRoots, installationHome: input.installationHome, signal: input.signal });
+    const git = await inspectLocalGit({
+        project: edit.project, gitBinary: input.gitBinary, projectRoots: input.projectRoots,
+        installationHome: input.installationHome, signal: input.signal
+    });
     edit.assertCurrent();
     if (!matchesLocalMessage(input.messageFile, message.bytes))
         throw new ControllerError('LOCAL_PREPARATION_UNAVAILABLE', 'Commit message changed during Git inspection; reopen preparation', messageRecovery);
-    const lines = message.text.replaceAll('\r\n', '\n').split('\n'), subject = lines[0] ?? '', body = lines.slice(2).some(line => line.trim().length > 0), detached = git.branch === '(detached)';
+    const lines = message.text.replaceAll('\r\n', '\n').split('\n'),
+        subject = lines[0] ?? '',
+        body = lines.slice(2).some(line => line.trim().length > 0),
+        detached = git.branch === '(detached)';
     const checks: {
         rule: string;
         status: 'PASS' | 'FAIL' | 'UNAVAILABLE';
@@ -90,17 +99,31 @@ export async function prepareLocalChange(input: LocalPreparationInput, snapshot?
     }
     else {
         check('protected-branch', !rules.protectedBranches.includes(git.branch), 'Protected names match exactly; create or select a permitted working branch.');
-        check('branch-prefix', !rules.branchPrefixes.length || rules.branchPrefixes.some(prefix => git.branch.startsWith(prefix)), 'Allowed prefixes are literal; an empty list leaves prefixes unrestricted.');
+        check('branch-prefix', !rules.branchPrefixes.length || rules.branchPrefixes.some(prefix => git.branch.startsWith(prefix)),
+            'Allowed prefixes are literal; an empty list leaves prefixes unrestricted.');
     }
     check('unmerged-paths', !git.changes.some(c => c.kind === 'unmerged'), 'Resolve all conflicts before preparing a commit.');
-    check('staged-change', git.changes.some(c => c.kind !== 'untracked' && c.kind !== 'unmerged' && c.index !== '.'), 'Stage an intended change; unstaged and untracked paths are not included by preparation.');
-    check('message-format', !!subject.trim() && subject === subject.trim() && !/[\u0000-\u0009\u000b-\u001f\u007f\ufeff]/u.test(message.text.replaceAll('\r\n', '\n')) && (lines.length < 2 || lines[1] === ''), 'Use a nonempty trimmed subject, no controls/BOM, and a blank second line before a body. CRLF is accepted; comments are literal text.');
+    check('staged-change', git.changes.some(c => c.kind !== 'untracked' && c.kind !== 'unmerged' && c.index !== '.'),
+        'Stage an intended change; unstaged and untracked paths are not included by preparation.');
+    check('message-format', !!subject.trim() && subject === subject.trim() &&
+        !/[\u0000-\u0009\u000b-\u001f\u007f\ufeff]/u.test(message.text.replaceAll('\r\n', '\n')) && (lines.length < 2 || lines[1] === ''),
+        'Use a nonempty trimmed subject, no controls/BOM, and a blank second line before a body. CRLF is accepted; comments are literal text.');
     check('subject-length', [...subject].length <= rules.subjectMaxLength, `Subject must contain at most ${rules.subjectMaxLength} Unicode code points.`);
     const typed = /^([a-z][a-z0-9-]{0,31})(?:\([^()\r\n]+\))?!?: \S.*$/u.exec(subject);
-    check('commit-type', !rules.commitTypes.length || !!typed && rules.commitTypes.includes(typed[1]!), 'Configured types use type(scope)!: description or type: description; an empty list leaves types unrestricted.');
+    check('commit-type', !rules.commitTypes.length || !!typed && rules.commitTypes.includes(typed[1]!),
+        'Configured types use type(scope)!: description or type: description; an empty list leaves types unrestricted.');
     check('message-body', !rules.requireBody || body, 'When required, body contains nonblank text after the blank separator.');
-    return { status: checks.every(c => c.status === 'PASS') ? 'PASS' : 'FAIL', policy: edit.view, message: { sha256: message.digest, subjectCodePoints: [...subject].length, hasBody: body },
-        observation: { id: createHash('sha256').update(JSON.stringify(git)).digest('hex'), head: git.head, branch: git.branch, changes: git.changes, observedAt: git.observedAt, limitations: git.limitations }, checks,
+    return {
+        status: checks.every(c => c.status === 'PASS') ? 'PASS' : 'FAIL', policy: edit.view,
+        message: { sha256: message.digest, subjectCodePoints: [...subject].length, hasBody: body },
+        observation: {
+            id: jsonSha256(git), head: git.head, branch: git.branch, changes: git.changes, observedAt: git.observedAt,
+            limitations: git.limitations
+        },
+        checks,
         scope: 'Configured preparation rules only; not test evidence, independent review, commit approval or execution. Observation identity is not a content-addressed candidate.',
-        nextAction: checks.every(c => c.status === 'PASS') ? 'Review the actual staged diff and run applicable local checks. Commit separately with trusted Git; recheck after changes.' : 'Address failed preparation rules and rerun; profile changes require explicit revision-bound configuration.' };
+        nextAction: checks.every(c => c.status === 'PASS')
+            ? 'Review the actual staged diff and run applicable local checks. Commit separately with trusted Git; recheck after changes.'
+            : 'Address failed preparation rules and rerun; profile changes require explicit revision-bound configuration.'
+    };
 }

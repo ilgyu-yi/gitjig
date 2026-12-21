@@ -1,5 +1,5 @@
 // Fault injection at the actual private delivery function's await boundary.
-// Public native transport/order is separately covered by claude-mcp109.test.mjs.
+// Public native transport/order is separately covered by claude-mcp-transport.test.mjs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';

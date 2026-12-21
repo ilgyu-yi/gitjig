@@ -1,9 +1,11 @@
 import { getKeybindings, isKeyRelease, isKeyRepeat, matchesKey, parseKey } from '@earendil-works/pi-tui';
 const leading = ['r', 'R', 's', 'e', 'E', 'f', 'a', 'q', 'Q', 't', 'T', 'd', 'w', 'W', 'c', 'z', 'x', 'v', 'g'];
 const vowels = ['k', 'o', 'i', 'O', 'j', 'p', 'u', 'P', 'h', 'hk', 'ho', 'hl', 'y', 'n', 'nj', 'np', 'nl', 'b', 'm', 'ml', 'l'];
-const trailing = ['', 'r', 'R', 'rt', 's', 'sw', 'sg', 'e', 'f', 'fr', 'fa', 'fq', 'ft', 'fx', 'fv', 'fg', 'a', 'q', 'qt', 't', 'T', 'd', 'w', 'c', 'z', 'x', 'v', 'g'];
+const trailing = ['', 'r', 'R', 'rt', 's', 'sw', 'sg', 'e', 'f', 'fr', 'fa', 'fq', 'ft', 'fx', 'fv', 'fg', 'a', 'q', 'qt', 't', 'T', 'd', 'w', 'c',
+    'z', 'x', 'v', 'g'];
 const compatibility = 'ㄱㄲㄳㄴㄵㄶㄷㄸㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅃㅄㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ';
-const keys = ['r', 'R', 'rt', 's', 'sw', 'sg', 'e', 'E', 'f', 'fr', 'fa', 'fq', 'ft', 'fx', 'fv', 'fg', 'a', 'q', 'Q', 'qt', 't', 'T', 'd', 'w', 'W', 'c', 'z', 'x', 'v', 'g', ...vowels];
+const keys = ['r', 'R', 'rt', 's', 'sw', 'sg', 'e', 'E', 'f', 'fr', 'fa', 'fq', 'ft', 'fx', 'fv', 'fg', 'a', 'q', 'Q', 'qt', 't', 'T', 'd', 'w', 'W',
+    'c', 'z', 'x', 'v', 'g', ...vowels];
 const dubeolsikPhysicalKeys: Readonly<Record<string, string>> = Object.freeze(Object.fromEntries([
     ...[...compatibility].map((character, index) => [character, keys[index]!] as const),
     ...leading.map((key, index) => [String.fromCodePoint(0x1100 + index), key] as const),
@@ -106,12 +108,13 @@ export function acceptsDialogKeyEvent(data: string): boolean {
 function commandEventKeys(data: string): string {
     if (parseKey(data) !== undefined)
         return data;
-    return data.replace(/^(\x1b\[27;\d+;)(\d+)(?=~$)|^(\x1b\[)(\d+)(?=[:;u])/, (prefix, modified: string | undefined, modifiedCode: string | undefined, csi: string | undefined, code: string | undefined) => {
-        const codepoint = Number(code ?? modifiedCode);
-        if (codepoint > 0x10ffff)
-            return prefix;
-        const character = String.fromCodePoint(codepoint);
-        const key = shortcutPhysicalKey(character);
-        return key ? `${csi ?? modified}${key.codePointAt(0)}` : prefix;
-    });
+    return data.replace(/^(\x1b\[27;\d+;)(\d+)(?=~$)|^(\x1b\[)(\d+)(?=[:;u])/,
+        (prefix, modified: string | undefined, modifiedCode: string | undefined, csi: string | undefined, code: string | undefined) => {
+            const codepoint = Number(code ?? modifiedCode);
+            if (codepoint > 0x10ffff)
+                return prefix;
+            const character = String.fromCodePoint(codepoint);
+            const key = shortcutPhysicalKey(character);
+            return key ? `${csi ?? modified}${key.codePointAt(0)}` : prefix;
+        });
 }

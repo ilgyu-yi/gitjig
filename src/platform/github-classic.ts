@@ -1,5 +1,6 @@
-import { createHash } from 'node:crypto';
 import type { NativeJsonTransport, ReadLimits, ReadResponse } from './github-transport.js';
+import { sha256 } from '../shared/digest.js';
+import { sameJson } from '../shared/values.js';
 const queries = {
     inventory: `query GitjigClassicInventory($owner:String!,$name:String!,$qualifiedName:String!,$after:String){repository(owner:$owner,name:$name){__typename id nameWithOwner viewerCanAdminister ref(qualifiedName:$qualifiedName){__typename id name prefix target{__typename oid} branchProtectionRule{id}} branchProtectionRules(first:100,after:$after){nodes{__typename id pattern repository{id}} totalCount pageInfo{hasNextPage endCursor}}}}`,
     matching: `query GitjigClassicMatching($id:ID!,$qualifiedName:String!,$after:String){node(id:$id){__typename ... on BranchProtectionRule{id pattern repository{id viewerCanAdminister ref(qualifiedName:$qualifiedName){__typename id name prefix target{__typename oid} branchProtectionRule{id}}} matchingRefs(first:100,after:$after){nodes{__typename id name prefix target{__typename oid}} totalCount pageInfo{hasNextPage endCursor}}}}}`,
@@ -11,7 +12,7 @@ export function fixedClassicQueryKind(query: unknown): keyof typeof queries {
             return kind;
     throw Error('Unsupported native classic query body');
 }
-export interface GraphQLResponse extends ReadResponse {
+interface GraphQLResponse extends ReadResponse {
     queryHash: string;
 }
 export type ClassicTransport = (kind: keyof typeof queries, variables: Record<string, string | null>, signal?: AbortSignal) => Promise<GraphQLResponse>;
@@ -21,7 +22,7 @@ export function fixedClassicTransport(origin: string, start: NativeJsonTransport
             throw Error('Unsupported fixed GraphQL read');
         const query = queries[kind];
         const response = await start(new URL('/graphql', origin), { method: 'POST', body: Buffer.from(JSON.stringify({ query, variables })) }, signal).response;
-        return { ...response, queryHash: createHash('sha256').update(query).digest('hex') };
+        return { ...response, queryHash: sha256(query) };
     };
 }
 const object = (value: unknown): Record<string, any> => {
@@ -99,7 +100,7 @@ export async function readClassicTarget(transport: ClassicTransport, limits: Rea
         const valueRef = ref(value);
         if (valueRef.prefix !== 'refs/heads/' || valueRef.name !== input.branch)
             throw Error('Classic target ref identity changed');
-        if (selected && JSON.stringify(valueRef) !== JSON.stringify(selected))
+        if (selected && !sameJson(valueRef, selected))
             throw Error('Classic target changed during observation');
         selected ??= valueRef;
     };
@@ -120,9 +121,10 @@ export async function readClassicTarget(transport: ClassicTransport, limits: Rea
         const result: Record<string, any>[] = [];
         const ids = new Set<string>(), cursors = new Set<string>();
         let cursor: string | null = null, total: number | null = null;
-        for (;;) {
+        for (; ;) {
             const connection = object(await page(cursor)), info = object(connection.pageInfo);
-            if (!Array.isArray(connection.nodes) || connection.nodes.length > 100 || !Number.isSafeInteger(connection.totalCount) || connection.totalCount < 0 || typeof info.hasNextPage !== 'boolean')
+            if (!Array.isArray(connection.nodes) || connection.nodes.length > 100 || !Number.isSafeInteger(connection.totalCount) ||
+                connection.totalCount < 0 || typeof info.hasNextPage !== 'boolean')
                 throw Error('Classic connection shape unsupported');
             if (total !== null && total !== connection.totalCount)
                 throw Error('Classic connection count changed');
@@ -151,7 +153,8 @@ export async function readClassicTarget(transport: ClassicTransport, limits: Rea
     };
     const inventory = () => collect(async (after) => {
         const data = await request('inventory', { owner: input.owner, name: input.name, qualifiedName, after }), repo = object(data.repository);
-        if (repo.__typename !== 'Repository' || repo.id !== repositoryId || typeof repo.nameWithOwner !== 'string' || repo.nameWithOwner.toLowerCase() !== `${input.owner}/${input.name}`.toLowerCase())
+        if (repo.__typename !== 'Repository' || repo.id !== repositoryId || typeof repo.nameWithOwner !== 'string' ||
+            repo.nameWithOwner.toLowerCase() !== `${input.owner}/${input.name}`.toLowerCase())
             throw Error('Classic repository identity changed');
         target(repo.ref);
         corroborate(repo);
@@ -187,7 +190,7 @@ export async function readClassicTarget(transport: ClassicTransport, limits: Rea
             return reference.prefix + reference.name;
         });
         const match = references.find(value => value.prefix === 'refs/heads/' && value.name === input.branch);
-        if (match && JSON.stringify(ref(match)) !== JSON.stringify(selected))
+        if (match && !sameJson(ref(match), selected))
             throw Error('Classic matching target differs from selected ref');
         rules.push({ id: rule.id, pattern: rule.pattern, matchesTarget: !!match });
     }
@@ -198,8 +201,13 @@ export async function readClassicTarget(transport: ClassicTransport, limits: Rea
     const matched = rules.filter(rule => rule.matchesTarget).map(rule => rule.id);
     if (directRuleId !== undefined && (directRuleId === null ? matched.length !== 0 : matched.length !== 1 || matched[0] !== directRuleId))
         throw Error('Classic direct/list matching disagreement');
-    return { kind: 'visible-classic-inventory', repositoryNodeId: repositoryId, target: selected!, rules, matchedRuleIds: matched,
-        ...(!adminComplete || admin === undefined ? {} : { viewerCanAdminister: admin }), ...(!directComplete || directRuleId === undefined ? {} : { directRuleId }), completeVisibleConnections: true, visibility: 'not-established', absence: matched.length ? 'present' : 'unknown', responses,
+    return {
+        kind: 'visible-classic-inventory', repositoryNodeId: repositoryId, target: selected!, rules, matchedRuleIds: matched,
+        ...(!adminComplete || admin === undefined ? {} : { viewerCanAdminister: admin }),
+        ...(!directComplete || directRuleId === undefined ? {} : { directRuleId }), completeVisibleConnections: true, visibility: 'not-established',
+        absence: matched.length ? 'present' : 'unknown', responses,
         limitations: ['Complete visible native connections do not prove visibility of every private rule or write-token authority.',
-            'No matching visible rule is not absence proof without a separately demonstrated visibility profile.', 'Repeated reads detect observed drift; no server-atomic policy snapshot is claimed.'] };
+            'No matching visible rule is not absence proof without a separately demonstrated visibility profile.',
+            'Repeated reads detect observed drift; no server-atomic policy snapshot is claimed.']
+    };
 }

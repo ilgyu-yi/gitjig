@@ -42,26 +42,34 @@ export function receiverTransmissionHolds(store: Store, current: {
         throw Error('Transmission hold limit must be1..129');
     const target = current.target;
     const local = current.family === 'local-git' || current.family === 'source-snapshot';
-    const overlap = local ? `n.nativeKind IN ('local-git','source-snapshot') AND n.ref=? AND ((n.device=? AND n.inode=?) OR n.path=?)` : `n.nativeKind IN ('github-existing-ref','github-merge') AND n.host=? AND n.ref=? AND (n.repositoryId=? OR n.nodeId=? OR (lower(n.owner)=lower(?) AND lower(n.repository)=lower(?)))`;
-    const values = local ? [target.ref, target.device, target.inode, target.canonicalPath] : [target.host, target.ref, target.repositoryId, target.repositoryNodeId, target.owner, target.repository];
+    const overlap = local
+        ? `n.nativeKind IN ('local-git','source-snapshot') AND n.ref=? AND ((n.device=? AND n.inode=?) OR n.path=?)`
+        : `n.nativeKind IN ('github-existing-ref','github-merge') AND n.host=? AND n.ref=? AND (n.repositoryId=? OR n.nodeId=? OR (lower(n.owner)=lower(?) AND lower(n.repository)=lower(?)))`;
+    const values = local
+        ? [target.ref, target.device, target.inode, target.canonicalPath]
+        : [target.host, target.ref, target.repositoryId, target.repositoryNodeId, target.owner, target.repository];
     const boundedIdentity = (name: string) => `${literal(name)} AND length(CAST(${name} AS BLOB))<=128`;
     const unavailable = `(n.nativeKind IS NULL OR COALESCE(c.family,'local-git')!=n.nativeKind OR COALESCE(c.grantFamily,'local-git')!=n.nativeKind OR NOT (${boundedIdentity('c.id')}) OR NOT (${boundedIdentity('c.work')}) OR NOT (${boundedIdentity('c.target')}))`;
     const familyTransmissionHold = `CASE WHEN c.family='source-snapshot' THEN (${unavailable} OR NOT COALESCE(${sourceUnsentAdoption},0)) ELSE ${transmissionHold} END`;
-    const file=store.openedFile?.file,home=file&&path.basename(file)==='controller.sqlite'&&path.basename(path.dirname(file))==='state'?path.dirname(path.dirname(file)):null;
-    const holds:{id:string;work:string|null;target:string|null;phase:string|null;unavailable:number}[]=[];let after=0;
+    const file = store.openedFile?.file, home = file && path.basename(file) === 'controller.sqlite' && path.basename(path.dirname(file)) === 'state'
+        ? path.dirname(path.dirname(file))
+        : null;
+    const holds: { id: string; work: string | null; target: string | null; phase: string | null; unavailable: number }[] = []; let after = 0;
     // Resolve source correspondence before the caller's LIMIT, while bounding
     // every SQL page and keeping payloads out of the receiver candidate roster.
-    for(;;){
-        const rows=store.all(integrationCatalogueSql + identities + ` SELECT c.position,CASE WHEN c.family='source-snapshot' AND n.nativeKind='source-snapshot' THEN 1 ELSE 0 END AS sourceFamily,CASE WHEN ${boundedIdentity('c.id')} THEN c.id ELSE 'rowid:'||c.position END AS id,CASE WHEN ${boundedIdentity('c.work')} THEN c.work ELSE NULL END AS work,CASE WHEN ${boundedIdentity('c.target')} THEN c.target ELSE NULL END AS target,CASE WHEN length(CAST(c.phase AS BLOB))<=128 THEN c.phase ELSE NULL END AS phase,CASE WHEN ${unavailable} THEN 1 ELSE 0 END AS unavailable FROM catalogue c LEFT JOIN native_targets n ON n.id=c.target WHERE c.position>? AND ${integrationScopeSql} AND (? IS NULL OR c.id!=?) AND ${familyTransmissionHold} AND (c.target=? OR ${unavailable} OR (${overlap})) ORDER BY c.position LIMIT 129`,after,except,except,targetId,...values);
-        for(const row of rows){
-            after=row.position;
-            if(home&&row.sourceFamily===1&&row.unavailable===0&&sourceSnapshotOperationId(row.id)){
-                const original=inspectSourceSnapshotRecord(store,home,row.id);
-                if(original.state==='RETAINED'&&(original.recordedPhase==='CONFIRMED'&&(original.nativeAttempt?.settlement?.classification==='confirmed'||original.resolution?.settlement?.classification==='confirmed')||original.recordedPhase==='REFUSED'&&original.recordedOutcome==='definitely-unsent'))continue;
+    for (; ;) {
+        const rows = store.all(integrationCatalogueSql + identities + ` SELECT c.position,CASE WHEN c.family='source-snapshot' AND n.nativeKind='source-snapshot' THEN 1 ELSE 0 END AS sourceFamily,CASE WHEN ${boundedIdentity('c.id')} THEN c.id ELSE 'rowid:'||c.position END AS id,CASE WHEN ${boundedIdentity('c.work')} THEN c.work ELSE NULL END AS work,CASE WHEN ${boundedIdentity('c.target')} THEN c.target ELSE NULL END AS target,CASE WHEN length(CAST(c.phase AS BLOB))<=128 THEN c.phase ELSE NULL END AS phase,CASE WHEN ${unavailable} THEN 1 ELSE 0 END AS unavailable FROM catalogue c LEFT JOIN native_targets n ON n.id=c.target WHERE c.position>? AND ${integrationScopeSql} AND (? IS NULL OR c.id!=?) AND ${familyTransmissionHold} AND (c.target=? OR ${unavailable} OR (${overlap})) ORDER BY c.position LIMIT 129`,
+            after, except, except, targetId, ...values);
+        for (const row of rows) {
+            after = row.position;
+            if (home && row.sourceFamily === 1 && row.unavailable === 0 && sourceSnapshotOperationId(row.id)) {
+                const original = inspectSourceSnapshotRecord(store, home, row.id);
+                if (original.state === 'RETAINED' && (original.recordedPhase === 'CONFIRMED' && (original.nativeAttempt?.settlement?.classification === 'confirmed' || original.resolution?.settlement?.classification === 'confirmed') || original.recordedPhase === 'REFUSED' && original.recordedOutcome === 'definitely-unsent'))
+                    continue;
             }
-            holds.push({id:row.id,work:row.work,target:row.target,phase:row.phase,unavailable:row.unavailable});
-            if(holds.length===limit)return holds;
+            holds.push({ id: row.id, work: row.work, target: row.target, phase: row.phase, unavailable: row.unavailable });
+            if (holds.length === limit) return holds;
         }
-        if(rows.length<129)return holds;
+        if (rows.length < 129) return holds;
     }
 }

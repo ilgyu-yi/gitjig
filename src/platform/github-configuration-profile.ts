@@ -1,5 +1,5 @@
 import { parseUniqueJson } from '../workflow/json.js';
-import { policyCanonical, policyHash } from './github-policy-schema.js';
+import { policyCanonical } from './github-policy-schema.js';
 import type { ConfigurationProfile } from './github-configuration-types.js';
 const object = (value: unknown, keys: readonly string[], required: readonly string[] = keys): Record<string, unknown> => {
     if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -46,7 +46,9 @@ export function parseConfigurationProfile(input: unknown): ConfigurationProfile 
     if (!Object.hasOwn(p, 'ruleset') && !Object.hasOwn(p, 'mergeMethods'))
         throw Error('At least one selected configuration group required');
     if (Object.hasOwn(p, 'ruleset')) {
-        const r = object(p.ruleset, ['name', 'enforcement', 'include', 'exclude', 'pullRequest', 'statusChecks', 'nonFastForward', 'deletion', 'bypassUsers'], ['name', 'enforcement', 'include', 'exclude', 'nonFastForward', 'deletion', 'bypassUsers']);
+        const r = object(p.ruleset,
+            ['name', 'enforcement', 'include', 'exclude', 'pullRequest', 'statusChecks', 'nonFastForward', 'deletion', 'bypassUsers'],
+            ['name', 'enforcement', 'include', 'exclude', 'nonFastForward', 'deletion', 'bypassUsers']);
         text(r.name, 128);
         if (r.enforcement !== 'active' && r.enforcement !== 'disabled')
             throw Error('Unsupported configuration enforcement');
@@ -91,4 +93,3 @@ export function parseConfigurationProfile(input: unknown): ConfigurationProfile 
     }
     return captured as ConfigurationProfile;
 }
-export const configurationProfileHash = (profile: ConfigurationProfile): string => policyHash(parseConfigurationProfile(profile));

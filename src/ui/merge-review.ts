@@ -26,7 +26,7 @@ export function showMergeReview(host: ReviewPageHost, locale: UiLocale, mode: 'f
     ].join('\n');
     return showReviewText(host, uiText(locale, `merge.reviewTitle.${mode}`),
         summary + '\n\n' + escapeJsonControls(JSON.stringify(context, null, 2)), fresh, uiText(locale, 'review.only'), locale, {
-            next: uiText(locale, 'review.next'),
-            finish: uiText(locale, context.eligible ? 'review.confirm' : 'review.recovery'),
-        });
+        next: uiText(locale, 'review.next'),
+        finish: uiText(locale, context.eligible ? 'review.confirm' : 'review.recovery'),
+    });
 }

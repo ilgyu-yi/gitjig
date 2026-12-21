@@ -1,11 +1,12 @@
 import { assertNoPendingReset } from './gate.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { privateDirectory, privateFile, acquireOwner } from '../controller/ownership.js';
 import { inventoryTree, assetIdentity, type Asset } from './tree.js';
 import { writeOwnedJson } from './transaction.js';
-const hash = (data: Uint8Array) => createHash('sha256').update(data).digest('hex');
+import { sha256 } from '../shared/digest.js';
+import { sameJson } from '../shared/values.js';
 async function exists(file: string) {
     try {
         await fs.lstat(file);
@@ -19,11 +20,15 @@ async function exists(file: string) {
 }
 async function matchingFile(file: string, expected: Extract<Asset, {
     kind: 'file';
-}>) { const s = await fs.lstat(file); return s.isFile() && !s.isSymbolicLink() && s.nlink === 1 && s.uid === process.getuid?.() && (s.mode & 0o777) === expected.mode && s.size === expected.bytes && hash(await fs.readFile(file)) === expected.sha256; }
+}>) {
+    const s = await fs.lstat(file);
+    return s.isFile() && !s.isSymbolicLink() && s.nlink === 1 && s.uid === process.getuid?.() && (s.mode & 0o777) === expected.mode &&
+        s.size === expected.bytes && sha256(await fs.readFile(file)) === expected.sha256;
+}
 /** Delete only the exact individually rechecked inventory, never recursively delete an owner-supplied root. */
 async function removeMatchingTree(root: string, expected: readonly Asset[]) {
     const actual = await inventoryTree(root);
-    if (JSON.stringify(actual) !== JSON.stringify(expected))
+    if (!sameJson(actual, expected))
         return false;
     const rootInfo = await fs.lstat(root);
     if (!rootInfo.isDirectory() || rootInfo.uid !== process.getuid?.() || (rootInfo.mode & 0o077) !== 0)
@@ -73,12 +78,13 @@ export async function removeInstallation(home: string) {
             throw Error('Foreign owner marker; no assets removed');
         await privateFile(path.join(home, 'binding.json'));
         const binding = JSON.parse(await fs.readFile(path.join(home, 'binding.json'), 'utf8'));
-        if (binding.format !== 1 || typeof binding.payloadId !== 'string' || !/^[a-f0-9]{64}$/.test(binding.payloadId) || typeof binding.manifestSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(binding.manifestSha256))
+        if (binding.format !== 1 || typeof binding.payloadId !== 'string' || !/^[a-f0-9]{64}$/.test(binding.payloadId) ||
+            typeof binding.manifestSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(binding.manifestSha256))
             throw Error('Missing exact active binding; no asset removal');
         const manifestFile = path.join(home, 'manifests', binding.payloadId + '.json');
         await privateFile(manifestFile);
         const bytes = await fs.readFile(manifestFile);
-        if (hash(bytes) !== binding.manifestSha256)
+        if (sha256(bytes) !== binding.manifestSha256)
             throw Error('Bound ownership manifest changed; no asset removal');
         const activeManifest = JSON.parse(bytes.toString());
         // Revoke managed admission before any unlink. Delayed old processes remain blocked after this owner exits.
@@ -92,7 +98,7 @@ export async function removeInstallation(home: string) {
                 await privateFile(manifestPath);
                 const m = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
                 const actual = await inventoryTree(version);
-                if (m.format !== 1 || m.payloadId !== id || assetIdentity(actual) !== id || JSON.stringify(actual) !== JSON.stringify(m.assets))
+                if (m.format !== 1 || m.payloadId !== id || assetIdentity(actual) !== id || !sameJson(actual, m.assets))
                     throw Error('Version contains changed or foreign assets');
                 if (!await removeMatchingTree(version, m.assets))
                     throw Error('Version differs from owned inventory');
@@ -122,7 +128,11 @@ export async function removeInstallation(home: string) {
             preserved.push({ path: bootstrap, reason: (e as Error).message });
         }
         // Retain exact binding, manifests and all user data as recovery evidence; the removed marker is authoritative.
-        const receipt = { removed, preserved, managedState: 'removed', retained: ['state', 'artifacts', 'inputs', 'config', 'manifests', 'binding.json', 'controller.json', 'activation-history'], nextAction: 'Reinstall a compatible owned bundle to use retained state; modified/foreign assets need explicit owner reconciliation' };
+        const receipt = {
+            removed, preserved, managedState: 'removed',
+            retained: ['state', 'artifacts', 'inputs', 'config', 'manifests', 'binding.json', 'controller.json', 'activation-history'],
+            nextAction: 'Reinstall a compatible owned bundle to use retained state; modified/foreign assets need explicit owner reconciliation'
+        };
         await writeOwnedJson(path.join(home, 'state', 'removal-' + randomUUID() + '.json'), receipt);
         return receipt;
     }

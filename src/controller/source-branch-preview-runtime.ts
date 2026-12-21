@@ -1,15 +1,15 @@
 import fs from 'node:fs/promises';
 import fsSync, { constants } from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
 import { openNativeGit, reconcileOwnedGitProcesses, type NativeGitClient } from '../effects/native-git.js';
 import type { NativeGitNamespaceProof, NativeGitProfile } from '../effects/types.js';
 import { privateDirectory, type OwnerLease } from './ownership.js';
 import { SourcePreviewWriter, samePreviewDatabaseScope } from './source-preview-writer.js';
 import { SourceBranchPreviews, sourcePreviewFactoryProtocol, type UnopenedGateEvidence } from './source-branch-previews.js';
 import type { Store } from './store.js';
+import { jsonSha256 } from '../shared/digest.js';
+import { jsonByteLength, sameJson } from '../shared/values.js';
 
-const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const gateHolds = {
     'admission-unavailable': 'Original durable admission cannot be validated',
     'writer-unavailable': 'Actual owner or WAL/FULL writer is unavailable',
@@ -30,7 +30,7 @@ class GateHold extends Error {
 }
 type Preview = ReturnType<SourceBranchPreviews['inspect']>;
 type Profile = Omit<NativeGitProfile, 'ownedClientRoot' | 'resumeOwned'>;
-export interface SourceBranchPreviewInput {
+interface SourceBranchPreviewInput {
     workId: string;
     sourceId: string;
     epoch: number;
@@ -41,7 +41,7 @@ export interface SourceBranchPreviewInput {
     signal?: AbortSignal;
 }
 /** Closed factual/private operations. The native client and source-write methods never escape. */
-export interface SourceBranchPreviewTools {
+interface SourceBranchPreviewTools {
     initializedProof: () => ReturnType<NativeGitClient['initializedProof']>;
     observeSourceBranchTarget: (...args: [Parameters<NativeGitClient['observeSourceBranchTarget']>[0], Parameters<NativeGitClient['observeSourceBranchTarget']>[1]]) => ReturnType<NativeGitClient['observeSourceBranchTarget']>;
     fetchSourceBasis: (...args: [Parameters<NativeGitClient['fetchSourceBasis']>[0], string]) => ReturnType<NativeGitClient['fetchSourceBasis']>;
@@ -120,7 +120,9 @@ export class SourceBranchPreviewRuntime {
             if (row.admission.durableGate && row.root_source === null && row.state === 'UNRESOLVED') {
                 try {
                     const observations = this.unopened(row, joinedLive);
-                    this.registry.settleNeverEnabled(row.id, { boundary: joinedLive ? 'joined-live' : 'former-owner-inactive', evidence: observations }, () => { if (JSON.stringify(this.unopened(row, joinedLive)) !== JSON.stringify(observations)) throw new GateHold('namespace-changed'); });
+                    this.registry.settleNeverEnabled(row.id, { boundary: joinedLive ? 'joined-live' : 'former-owner-inactive', evidence: observations }, () => {
+                        if (!sameJson(this.unopened(row, joinedLive), observations)) throw new GateHold('namespace-changed');
+                    });
                     return true;
                 } catch (error) {
                     const hold = error instanceof GateHold ? error : new GateHold('gate-commit-unavailable');
@@ -128,7 +130,9 @@ export class SourceBranchPreviewRuntime {
                     return false;
                 }
             }
-            this.registry.markUnknown(row.id, row.state === 'UNKNOWN' ? 'prior-uncertainty: Original UNKNOWN retained without automatic promotion' : 'unsupported-admission-protocol: Original factory namespace proof unavailable');
+            this.registry.markUnknown(row.id, row.state === 'UNKNOWN'
+                ? 'prior-uncertainty: Original UNKNOWN retained without automatic promotion'
+                : 'unsupported-admission-protocol: Original factory namespace proof unavailable');
             return false;
         }
         // Native reconciliation verifies the admitted root/runs identities before AND after reads.
@@ -137,7 +141,11 @@ export class SourceBranchPreviewRuntime {
             this.registry.markUnknown(row.id, 'Original native namespace or process cleanup remains UNKNOWN');
             return false;
         }
-        this.registry.settle(row.id, { admissionSourceId: row.admission_source, rootSourceId: row.root_source!, kind: 'joined-owned-native', cleanup: 'confirmed', receiptDigest: hash(result) });
+        this.registry.settle(row.id,
+            {
+                admissionSourceId: row.admission_source, rootSourceId: row.root_source!, kind: 'joined-owned-native', cleanup: 'confirmed',
+                receiptDigest: jsonSha256(result)
+            });
         return true;
     }
     private unopened(row: Preview, joinedLive: boolean): UnopenedGateEvidence {
@@ -146,11 +154,12 @@ export class SourceBranchPreviewRuntime {
             try { current = this.registry.inspect(row.id); } catch { throw new GateHold('admission-unavailable'); }
             try { writer = this.writer.assertCurrent(); } catch { throw new GateHold('writer-unavailable'); }
             const gate = current.admission.durableGate;
-            if (!gate || current.state !== 'UNRESOLVED' || current.root_source !== null || current.admission_source !== row.admission_source) throw new GateHold('gate-state-changed');
+            if (!gate || current.state !== 'UNRESOLVED' || current.root_source !== null || current.admission_source !== row.admission_source)
+                throw new GateHold('gate-state-changed');
             if (!samePreviewDatabaseScope(gate.writer, writer)) throw new GateHold('owner-or-database-changed');
             if (this.store.one('SELECT id FROM sources WHERE id=?', gate.rootReceiptId)) throw new GateHold('orphan-root-receipt');
             if (joinedLive) {
-                if (!this.active.has(row.id) || JSON.stringify(writer) !== JSON.stringify(gate.writer)) throw new GateHold('live-invocation-unavailable');
+                if (!this.active.has(row.id) || !sameJson(writer, gate.writer)) throw new GateHold('live-invocation-unavailable');
             } else {
                 let inactive = false;
                 try { process.kill(gate.writer.owner.pid, 0); }
@@ -158,18 +167,30 @@ export class SourceBranchPreviewRuntime {
                 if (!inactive) throw new GateHold('former-owner-active');
             }
             // Absence is only an observation. Durable unopened-gate ordering is the proof.
-            const evidence: UnopenedGateEvidence = { currentWriter: writer, owner: { boundary: joinedLive ? 'joined-live' : 'former-owner-inactive', formerPid: gate.writer.owner.pid, result: joinedLive ? 'factory-tail-joined' : 'ESRCH' }, namespace: [], clientEntries: null, emptyChildren: [] };
+            const evidence: UnopenedGateEvidence = {
+                currentWriter: writer,
+                owner: {
+                    boundary: joinedLive ? 'joined-live' : 'former-owner-inactive', formerPid: gate.writer.owner.pid,
+                    result: joinedLive ? 'factory-tail-joined' : 'ESRCH'
+                },
+                namespace: [], clientEntries: null, emptyChildren: []
+            };
             const observations = evidence.namespace;
             const directory = (file: string): boolean => {
                 let stat;
                 try { stat = fsSync.lstatSync(file); }
-                catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') { observations.push({ file, absent: true }); return false; } throw error; }
-                if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) || fsSync.realpathSync(file) !== file)
+                catch (error) {
+                    if ((error as NodeJS.ErrnoException).code === 'ENOENT') { observations.push({ file, absent: true }); return false; }
+                    throw error;
+                }
+                if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) ||
+                    fsSync.realpathSync(file) !== file)
                     throw new GateHold('unsafe-namespace');
                 observations.push({ file, device: String(stat.dev), inode: String(stat.ino), ownerUid: stat.uid, mode: stat.mode & 0o777 });
                 return true;
             };
-            for (const file of [this.installationHome, path.join(this.installationHome, 'effects'), path.dirname(current.admission.clientRoot), current.admission.clientRoot]) {
+            for (const file of [this.installationHome, path.join(this.installationHome, 'effects'), path.dirname(current.admission.clientRoot),
+            current.admission.clientRoot]) {
                 if (!directory(file)) return evidence;
             }
             const children: string[] = [], entries = fsSync.opendirSync(current.admission.clientRoot);
@@ -194,17 +215,24 @@ export class SourceBranchPreviewRuntime {
             for (const item of observations as { file: string; absent?: boolean; device?: string; inode?: string }[]) {
                 if (item.absent) { if (fsSync.existsSync(item.file)) throw new GateHold('namespace-changed'); continue; }
                 const stat = fsSync.lstatSync(item.file);
-                if (String(stat.dev) !== item.device || String(stat.ino) !== item.inode || !stat.isDirectory() || stat.isSymbolicLink() || (stat.mode & 0o077) || stat.uid !== process.getuid?.() || fsSync.realpathSync(item.file) !== item.file) throw new GateHold('namespace-changed');
+                if (String(stat.dev) !== item.device || String(stat.ino) !== item.inode || !stat.isDirectory() || stat.isSymbolicLink() ||
+                    (stat.mode & 0o077) || stat.uid !== process.getuid?.() || fsSync.realpathSync(item.file) !== item.file)
+                    throw new GateHold('namespace-changed');
             }
             return evidence;
         } catch (error) { if (error instanceof GateHold) throw error; throw new GateHold('namespace-read-unavailable'); }
     }
-    run<T>(input: SourceBranchPreviewInput, prepare: (tools: Readonly<SourceBranchPreviewTools>, signal: AbortSignal) => Promise<T>, onAdmitted?: (previewId: string) => void): Promise<{ previewId: string; value: T }> {
+    run<T>(input: SourceBranchPreviewInput, prepare: (tools: Readonly<SourceBranchPreviewTools>, signal: AbortSignal) => Promise<T>,
+        onAdmitted?: (previewId: string) => void): Promise<{ previewId: string; value: T }> {
         if (!this.recovered || this.shutdown.signal.aborted) throw Error('Original source preview discovery must finish before admission');
-        const profile = structuredClone(input.profile), allowed = ['gitBinary', 'objectFormat', 'maxEntries', 'maxBytes', 'commandTimeoutMs', 'operationTimeoutMs', 'maxOutputBytes'];
-        if (!profile || Object.keys(profile).some(key => !allowed.includes(key)) || typeof profile.gitBinary !== 'string' || Buffer.byteLength(JSON.stringify(profile)) > 16384)
+        const profile = structuredClone(input.profile),
+            allowed = ['gitBinary', 'objectFormat', 'maxEntries', 'maxBytes', 'commandTimeoutMs', 'operationTimeoutMs', 'maxOutputBytes'];
+        if (!profile || Object.keys(profile).some(key => !allowed.includes(key)) || typeof profile.gitBinary !== 'string' || jsonByteLength(profile) > 16384)
             throw Error('Closed bounded source preview native profile required');
-        const captured = { workId: input.workId, sourceId: input.sourceId, epoch: input.epoch, generation: input.generation, inputDigest: input.inputDigest, profile: Object.freeze(profile), validate: input.validate };
+        const captured = {
+            workId: input.workId, sourceId: input.sourceId, epoch: input.epoch, generation: input.generation,
+            inputDigest: input.inputDigest, profile: Object.freeze(profile), validate: input.validate
+        };
         const abort = new AbortController(), signal = AbortSignal.any([abort.signal, this.shutdown.signal, ...input.signal ? [input.signal] : []]);
         let original: Preview | undefined, expectedRoot: string | null = null;
         const sourceGuard = () => {
@@ -213,26 +241,34 @@ export class SourceBranchPreviewRuntime {
             signal.throwIfAborted();
             this.writer.assertCurrent();
             const work = this.store.one('SELECT source,epoch,generation,state FROM works WHERE id=?', captured.workId);
-            if (!work || work.source !== captured.sourceId || work.epoch !== captured.epoch || work.generation !== captured.generation || !['ACTIVE', 'DELIVERED'].includes(work.state))
+            if (!work || work.source !== captured.sourceId || work.epoch !== captured.epoch || work.generation !== captured.generation ||
+                !['ACTIVE', 'DELIVERED'].includes(work.state))
                 throw Error('Original source preview work identity changed');
         };
         const guard = () => {
             sourceGuard();
             if (original) {
                 const row = this.store.one('SELECT admission_source,root_source,state FROM source_branch_previews WHERE id=?', original.id);
-                if (!row || row.state !== 'UNRESOLVED' || row.admission_source !== original.admission_source || row.root_source !== expectedRoot) throw Error('Original preview ownership changed before native admission');
+                if (!row || row.state !== 'UNRESOLVED' || row.admission_source !== original.admission_source || row.root_source !== expectedRoot)
+                    throw Error('Original preview ownership changed before native admission');
             }
         };
         guard();
-        const row = this.registry.admitDurable({ workId: captured.workId, sourceId: captured.sourceId, epoch: captured.epoch, generation: captured.generation, inputDigest: captured.inputDigest, profileDigest: hash(profile) });
+        const row = this.registry.admitDurable({
+            workId: captured.workId, sourceId: captured.sourceId, epoch: captured.epoch,
+            generation: captured.generation, inputDigest: captured.inputDigest, profileDigest: jsonSha256(profile)
+        });
         original = row;
         // Register the ENTIRE ownership tail synchronously, before any async filesystem/factory work.
-        const done = Promise.resolve().then(() => this.perform(row, captured.profile, guard, signal, prepare, root => { expectedRoot = root; }, sourceGuard, onAdmitted));
+        const done = Promise.resolve().then(() => this.perform(row, captured.profile, guard, signal, prepare, root => { expectedRoot = root; },
+            sourceGuard, onAdmitted));
         this.active.set(row.id, { abort, done });
         void done.then(() => this.active.delete(row.id), () => this.active.delete(row.id));
         return done;
     }
-    private async perform<T>(row: Preview, profile: Readonly<Profile>, guard: () => void, signal: AbortSignal, prepare: (tools: Readonly<SourceBranchPreviewTools>, signal: AbortSignal) => Promise<T>, rootAttached: (root: string) => void, completedGuard: () => void, onAdmitted?: (previewId: string) => void) {
+    private async perform<T>(row: Preview, profile: Readonly<Profile>, guard: () => void, signal: AbortSignal,
+        prepare: (tools: Readonly<SourceBranchPreviewTools>, signal: AbortSignal) => Promise<T>, rootAttached: (root: string) => void,
+        completedGuard: () => void, onAdmitted?: (previewId: string) => void) {
         let client: NativeGitClient | undefined, value: T | undefined, failure: unknown, failed = false, settled = false;
         try {
             if (onAdmitted) synchronous(() => onAdmitted(row.id));
@@ -260,15 +296,30 @@ export class SourceBranchPreviewRuntime {
             const owned = client;
             const tools = Object.freeze<SourceBranchPreviewTools>({
                 initializedProof: () => { guard(); const result = owned.initializedProof(); guard(); return result; },
-                observeSourceBranchTarget: async (target, environment) => { guard(); const result = await owned.observeSourceBranchTarget(target, environment, signal); guard(); return result; },
+                observeSourceBranchTarget: async (target, environment) => {
+                    guard();
+                    const result = await owned.observeSourceBranchTarget(target, environment, signal);
+                    guard();
+                    return result;
+                },
                 fetchSourceBasis: async (target, basis) => { guard(); await owned.fetchSourceBasis(target, basis, signal); guard(); },
-                inspectSourceBasis: async (target, basis) => { guard(); const result = await owned.inspectSourceBasis(target, basis, signal); guard(); return result; },
+                inspectSourceBasis: async (target, basis) => {
+                    guard();
+                    const result = await owned.inspectSourceBasis(target, basis, signal);
+                    guard();
+                    return result;
+                },
                 projectSourceSnapshot: async input => {
                     guard();
-                    const result = await owned.projectSourceSnapshot({ ...input, operationId: 'source-preview-' + row.id, previewId: row.id, sourceInputDigest: row.admission.inputDigest }, signal);
+                    const result = await owned.projectSourceSnapshot({
+                        ...input, operationId: 'source-preview-' + row.id, previewId: row.id,
+                        sourceInputDigest: row.admission.inputDigest
+                    },
+                        signal);
                     if (signal.aborted && result.kind === 'unavailable' && !result.cancelled) throw Error(result.reason);
                     guard();
-                    if (result.kind === 'projected' && (result.receipt.operationId !== 'source-preview-' + row.id || result.receipt.previewId !== row.id || result.receipt.sourceInputDigest !== row.admission.inputDigest))
+                    if (result.kind === 'projected' && (result.receipt.operationId !== 'source-preview-' + row.id ||
+                        result.receipt.previewId !== row.id || result.receipt.sourceInputDigest !== row.admission.inputDigest))
                         throw Error('Original source projection receipt identity differs');
                     return result;
                 },
@@ -303,7 +354,8 @@ export class SourceBranchPreviewRuntime {
             if (this.startup) await Promise.allSettled([this.startup]);
             await Promise.allSettled([...this.active.values()].map(task => task.done));
             const remaining = this.registry.active({ limit: 25 });
-            if (remaining.previews.length) throw Error('Original source preview cleanup UNKNOWN; retain originals: ' + remaining.previews.map(row => row.id).join(', ') + (remaining.nextCursor ? ' (more retained)' : ''));
+            if (remaining.previews.length)
+                throw Error('Original source preview cleanup UNKNOWN; retain originals: ' + remaining.previews.map(row => row.id).join(', ') + (remaining.nextCursor ? ' (more retained)' : ''));
             this.releaseClaim();
         })();
         return this.closed;

@@ -113,8 +113,10 @@ export function softwareEvidenceIdentity(evidence: CurrentEvidence | null | unde
     if (!evidence) return null;
     if (Object.hasOwn(evidence, 'verificationStrategyDigest') && (typeof evidence.verificationStrategyDigest !== 'string' || !/^[a-f0-9]{64}$/.test(evidence.verificationStrategyDigest)))
         throw new Error('Present typed verification identity is invalid');
-    return { workId: evidence.workId, epoch: evidence.epoch, generation: evidence.generation, versions: evidence.versions,
+    return {
+        workId: evidence.workId, epoch: evidence.epoch, generation: evidence.generation, versions: evidence.versions,
         candidateDigest: evidence.candidateDigest, sourceChainDigest: evidence.sourceChainDigest, selectionDigest: evidence.selectionDigest,
         checkIds: evidence.checkIds, reviewLaunchIds: evidence.reviewLaunchIds, carryDigest: evidence.carryDigest,
-        ...(Object.hasOwn(evidence, 'verificationStrategyDigest') ? { verificationStrategyDigest: evidence.verificationStrategyDigest } : {}) };
+        ...(Object.hasOwn(evidence, 'verificationStrategyDigest') ? { verificationStrategyDigest: evidence.verificationStrategyDigest } : {})
+    };
 }

@@ -7,6 +7,7 @@ import { historicalRoleInputBody } from '../workflow/role-input.js';
 import { legacyRolePromptBytes, readRolePromptAdmission, type RolePromptAdmission } from '../workflow/role-prompt-admission.js';
 import { isOwnedRelativeInputPath } from '../workflow/owned-input-path.js';
 import type { Role } from '../workflow/types.js';
+import { isRecord } from '../shared/values.js';
 
 interface RecordedSource {
     id: string;
@@ -28,7 +29,6 @@ interface InitialBaseSourceInput {
     sourceText: string;
 }
 const unavailable = (reason: string): never => { throw Error('INITIAL_INLINE_BASE_SOURCE_UNAVAILABLE: ' + reason); };
-const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const utf8 = (text: unknown): text is string => typeof text === 'string' && Buffer.from(text).toString('utf8') === text;
 
 /** Byte correspondence only. The caller must first authenticate the original
@@ -37,7 +37,7 @@ const utf8 = (text: unknown): text is string => typeof text === 'string' && Buff
  * comprehension, carry eligibility or repair authority. No file reads/effects. */
 export function qualifyInitialInlineBaseSource(input: InitialBaseSourceInput) {
     const { source, base } = input;
-    if (!object(source) || !object(base) || typeof input.workId !== 'string' || !input.workId || base.work !== input.workId ||
+    if (!isRecord(source) || !isRecord(base) || typeof input.workId !== 'string' || !input.workId || base.work !== input.workId ||
         base.kind !== 'base' || typeof base.id !== 'string' || !base.id || base.id !== input.originalBaseVersion ||
         source.side !== 'base' || source.version !== base.id || typeof source.path !== 'string' || !source.path ||
         !isOwnedRelativeInputPath(source.path) || path.posix.normalize(source.path) !== source.path ||
@@ -47,7 +47,7 @@ export function qualifyInitialInlineBaseSource(input: InitialBaseSourceInput) {
     if (!utf8(input.initialText) || Buffer.byteLength(input.initialText) > (admission?.maximumBytes ?? legacyRolePromptBytes) ||
         !/^[a-f0-9]{64}$/.test(input.initialTextSha256) || hash(input.initialText) !== input.initialTextSha256)
         return unavailable('original initial-message bytes');
-    if (!object(base.manifest) || !Array.isArray(base.manifest.files) || !Array.isArray(base.manifest.directories) ||
+    if (!isRecord(base.manifest) || !Array.isArray(base.manifest.files) || !Array.isArray(base.manifest.directories) ||
         hash(effective(base.manifest)) !== base.hash)
         return unavailable('immutable BASE manifest binding');
     const files = base.manifest.files.filter(file => file.path === source.path);
@@ -60,18 +60,18 @@ export function qualifyInitialInlineBaseSource(input: InitialBaseSourceInput) {
     let header: unknown;
     try { header = parseUniqueJson(body); }
     catch { return unavailable('original role input JSON'); }
-    if (!object(header) || !Array.isArray(header.sources)) return unavailable('original source roster');
-    const declared = readRolePromptAdmission(object(header.context) ? header.context : {});
+    if (!isRecord(header) || !Array.isArray(header.sources)) return unavailable('original source roster');
+    const declared = readRolePromptAdmission(isRecord(header.context) ? header.context : {});
     if (declared?.maximumBytes !== admission?.maximumBytes) return unavailable('original role prompt resource correspondence');
-    const headers = header.sources.filter(row => object(row) && row.id === source.id);
-    if (headers.length !== 1 || !object(headers[0]) ||
+    const headers = header.sources.filter(row => isRecord(row) && row.id === source.id);
+    if (headers.length !== 1 || !isRecord(headers[0]) ||
         ['id', 'version', 'side', 'path', 'sha256', 'exposeInPrompt'].some(key => headers[0]![key] !== source[key as keyof RecordedSource]))
         return unavailable('original source header correspondence');
     const lineCount = input.sourceText.split('\n').length;
     const originalLineCountDeclared = Object.hasOwn(headers[0], 'lineCount');
     if (originalLineCountDeclared && headers[0].lineCount !== lineCount)
         return unavailable('original declared line count');
-    if (sourceScopeVersion(object(header.context) ? header.context : {}) === 2 &&
+    if (sourceScopeVersion(isRecord(header.context) ? header.context : {}) === 2 &&
         headers[0].assessedLineCount !== assessedLineCount(input.sourceText, header.context as Record<string, unknown>))
         return unavailable('original declared assessment line count');
     // Walk the actual ordered frame. A delimiter-looking string inside another
@@ -80,7 +80,7 @@ export function qualifyInitialInlineBaseSource(input: InitialBaseSourceInput) {
     const ids = new Set<string>();
     let cursor = 0, targetSeen = false;
     for (const row of header.sources) {
-        if (!object(row) || typeof row.id !== 'string' || !row.id || ids.has(row.id) || typeof row.exposeInPrompt !== 'boolean')
+        if (!isRecord(row) || typeof row.id !== 'string' || !row.id || ids.has(row.id) || typeof row.exposeInPrompt !== 'boolean')
             return unavailable('original ordered source roster');
         ids.add(row.id);
         if (!row.exposeInPrompt) continue;
@@ -103,7 +103,9 @@ export function qualifyInitialInlineBaseSource(input: InitialBaseSourceInput) {
         cursor = end + '\nEND SOURCE\n'.length;
     }
     if (!targetSeen || cursor !== tail.length) return unavailable('complete original inline frame');
-    return Object.freeze({ version: 1 as const, workId: input.workId, baseVersion: base.id, baseHash: base.hash,
+    return Object.freeze({
+        version: 1 as const, workId: input.workId, baseVersion: base.id, baseHash: base.hash,
         sourceId: source.id, sourcePath: source.path, sourceSha256: source.sha256, bytes: files[0]!.size,
-        lineCount, originalLineCountDeclared, initialTextSha256: input.initialTextSha256 });
+        lineCount, originalLineCountDeclared, initialTextSha256: input.initialTextSha256
+    });
 }

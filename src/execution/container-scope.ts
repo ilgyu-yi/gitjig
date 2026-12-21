@@ -1,16 +1,20 @@
-import {maximumReadBytes, maximumTimerMs, operationalDefaults, wholeNumber} from '../app/operational-limits.js';
-import {ScopeStorageMonitor, type WorkspaceLimits} from './scope-storage.js';
+import { maximumReadBytes, maximumTimerMs, operationalDefaults, wholeNumber } from '../app/operational-limits.js';
+import { ScopeStorageMonitor, type WorkspaceLimits } from './scope-storage.js';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { randomUUID, createHash } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import { captureProjectExecutionContext, type ProjectExecutionContext } from './project-context.js';
 import { dockerEnvironment } from './docker-environment.js';
 import { classifyCreateRejection, MissingDockerContextError, validCreateRejectionEvidence, type CreateRejectionEvidence } from './create-rejection.js';
-import { runtimeDefaults, maximumRuntimeOutputBytes, finiteRuntimeNumber as finite, resolveRuntimeProfile, trustedDockerBinary, trustedDockerConfiguration, type RuntimeProfile } from './runtime-profile.js';
-export { trustedDockerBinary, trustedDockerConfiguration, validateRuntimeProfile } from './runtime-profile.js';
-export interface ScopeConfig extends RuntimeProfile {
+import {
+    runtimeDefaults, maximumRuntimeOutputBytes, finiteRuntimeNumber as finite, resolveRuntimeProfile, trustedDockerBinary,
+    trustedDockerConfiguration, type RuntimeProfile
+} from './runtime-profile.js';
+import { sha256, jsonSha256 } from '../shared/digest.js';
+import { sameJson } from '../shared/values.js';
+interface ScopeConfig extends RuntimeProfile {
     workRoot: string;
     stateRoot: string;
     workId: string;
@@ -21,13 +25,13 @@ export interface ScopeConfig extends RuntimeProfile {
     readOnlyWork?: boolean;
     storageLimits?: Partial<WorkspaceLimits>;
 }
-export interface ExecutionResult {
+interface ExecutionResult {
     stdout: string;
     stderr: string;
     exitCode: number;
     termination?: 'timeout' | 'aborted' | 'output-limit';
 }
-export interface CleanupResult {
+interface CleanupResult {
     state: 'removed' | 'quarantined';
     containerId: string;
     reason?: string;
@@ -64,7 +68,7 @@ async function journalWrite(file: string, value: unknown, exclusive = false) {
     finally {
         await directory.close();
     }
-    return createHash('sha256').update(text).digest('hex');
+    return sha256(text);
 }
 /** Host-only recovery after separately validating original run/observation provenance. */
 export async function settleRejectedScopeCreate(journal: string, expectedRaw: string, evidence: CreateRejectionEvidence, validate?: () => void): Promise<CleanupResult & {
@@ -90,7 +94,7 @@ export async function settleRejectedScopeCreate(journal: string, expectedRaw: st
         throw Error('Original scope is not an unallocated rejected create');
     if (evidence.kind === 'context-missing-before-create' &&
         (evidence.route.context !== saved.context || evidence.route.dockerConfigDirectory !== saved.dockerConfigDirectory ||
-            JSON.stringify(evidence.original.result) !== JSON.stringify(saved.createOutcome)))
+            !sameJson(evidence.original.result, saved.createOutcome)))
         throw Error('Original Docker context refusal does not match this scope');
     validate?.();
     const journalHash = await journalWrite(journal, {
@@ -101,8 +105,10 @@ export async function settleRejectedScopeCreate(journal: string, expectedRaw: st
     });
     return { state: 'removed', containerId: '', reason: 'Original Docker create rejected before allocation', journalHash };
 }
-const identity = (s: string) => { if (!/^[a-zA-Z0-9_-]{1,100}$/.test(s))
-    throw new Error('invalid identity'); return s; };
+const identity = (s: string) => {
+    if (!/^[a-zA-Z0-9_-]{1,100}$/.test(s))
+        throw new Error('invalid identity'); return s;
+};
 type CreationBinding = {
     version: 1;
     state: 'UNAVAILABLE';
@@ -124,7 +130,6 @@ type DaemonObservation = {
     state: 'unavailable' | 'changed';
     reason: string;
 };
-const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const scopeHash = (value: {
     context: string;
     dockerConfigDirectory?: string;
@@ -132,7 +137,7 @@ const scopeHash = (value: {
     nonce: string;
     workId: string;
     runId: string;
-}) => digest(JSON.stringify([value.context, value.dockerConfigDirectory ?? null, value.id, value.nonce, value.workId, value.runId]));
+}) => jsonSha256([value.context, value.dockerConfigDirectory ?? null, value.id, value.nonce, value.workId, value.runId]);
 const daemonId = (value: unknown): value is string => typeof value === 'string' && /^[!-~]{1,256}$/.test(value);
 async function routeIdentity(binary: string, directory: string): Promise<string[]> {
     return Promise.all([binary, directory].map(async (file) => {
@@ -153,7 +158,8 @@ async function observeDaemon(binary: string, directory: string | undefined, cont
     }
     let result: ExecutionResult;
     try {
-        result = await processRun(binary, [...dockerRoute(directory), '--context', context, 'info', '--format', '{{json .ID}}'], { timeoutMs: 5000, limit: 4096, ...(signal ? { signal } : {}) });
+        result = await processRun(binary, [...dockerRoute(directory), '--context', context, 'info', '--format', '{{json .ID}}'],
+            { timeoutMs: 5000, limit: 4096, ...(signal ? { signal } : {}) });
     }
     catch (error) {
         if (error instanceof NativeCleanupError)
@@ -161,7 +167,7 @@ async function observeDaemon(binary: string, directory: string | undefined, cont
         return { state: 'unavailable', reason: 'Native daemon observation unavailable' };
     }
     try {
-        if (JSON.stringify(await routeIdentity(binary, directory)) !== JSON.stringify(before))
+        if (!sameJson(await routeIdentity(binary, directory), before))
             return { state: 'changed', reason: 'Docker executable or configuration directory changed' };
     }
     catch {
@@ -200,17 +206,21 @@ async function absentKnownScope(saved: Record<string, any>, binding: CreationBin
     const before = await observeDaemon(binary, directory, saved.context);
     if (before.state !== 'observed' || before.id !== binding.daemonId)
         return undefined;
-    const listed = await processRun(binary, [...dockerRoute(directory), '--context', saved.context, 'container', 'ls', '--all', '--no-trunc', '--quiet'], { timeoutMs: 5000, limit: 1024 * 1024 });
+    const listed = await processRun(binary,
+        [...dockerRoute(directory), '--context', saved.context, 'container', 'ls', '--all', '--no-trunc', '--quiet'],
+        { timeoutMs: 5000, limit: 1024 * 1024 });
     if (listed.exitCode !== 0 || listed.termination || listed.stderr || listed.stdout && !listed.stdout.endsWith('\n'))
         return undefined;
     const ids = listed.stdout ? listed.stdout.slice(0, -1).split('\n').map(line => line.endsWith('\r') ? line.slice(0, -1) : line) : [];
     if (ids.some(id => !/^[a-f0-9]{64}$/.test(id)) || new Set(ids).size !== ids.length || ids.includes(saved.id))
         return undefined;
     const after = await observeDaemon(binary, directory, saved.context);
-    if (after.state !== 'observed' || after.id !== binding.daemonId || JSON.stringify(after.routeIdentity) !== JSON.stringify(before.routeIdentity))
+    if (after.state !== 'observed' || after.id !== binding.daemonId || !sameJson(after.routeIdentity, before.routeIdentity))
         return undefined;
-    return { version: 1, kind: 'known-container-absent', containerId: saved.id, daemonId: binding.daemonId, client: binary,
-        inventoryCount: ids.length, inventoryHash: digest(listed.stdout), observedAt: Date.now() };
+    return {
+        version: 1, kind: 'known-container-absent', containerId: saved.id, daemonId: binding.daemonId, client: binary,
+        inventoryCount: ids.length, inventoryHash: sha256(listed.stdout), observedAt: Date.now()
+    };
 }
 /** A native transport cannot report a settled result while its owned group survives. */
 type NativeCleanupUnknown = {
@@ -235,7 +245,7 @@ class NativeExecutableNotStartedError extends Error {
         super(original.message, { cause: original });
         this.admission = {
             version: 1, kind: 'native-executable-not-started', binary,
-            argumentsSha256: digest(JSON.stringify(args)),
+            argumentsSha256: jsonSha256(args),
             error: { code: original.code, errno: original.errno, syscall: original.syscall, path: original.path, message: original.message },
             observed: { spawn: false, pid: null, closed: true, outputBytes: 0 },
         } as const;
@@ -253,28 +263,37 @@ async function processRun(binary: string, args: string[], options: RunOptions = 
         }
         const child = spawn(binary, args, { shell: false, detached: true, stdio: ['pipe', 'pipe', 'pipe'], env: dockerEnvironment(args) });
         const out: Buffer[] = [], err: Buffer[] = [];
-        let total = 0, closed = false, finished = false, exitCode: number | null = null, failure: Error | undefined, termination: ExecutionResult['termination'];
+        let total = 0,
+            closed = false,
+            finished = false,
+            exitCode: number | null = null,
+            failure: Error | undefined,
+            termination: ExecutionResult['termination'];
         let signalFailure: Error | undefined;
         let spawnObserved = false, pidObserved = child.pid !== undefined, startFailure: FailedExecutableStart | undefined;
         let cleanup: ReturnType<typeof setTimeout> | undefined, poll: ReturnType<typeof setInterval> | undefined;
-        const gone = () => { pidObserved ||= child.pid !== undefined; if (!child.pid)
-            return true; try {
-            process.kill(-child.pid, 0);
-            return false;
-        }
-        catch (error) {
-            return (error as NodeJS.ErrnoException).code === 'ESRCH';
-        } };
-        const kill = () => { if (child.pid)
-            try {
-                process.kill(-child.pid, 'SIGKILL');
-            }
+        const gone = () => {
+            pidObserved ||= child.pid !== undefined; if (!child.pid)
+                return true; try {
+                    process.kill(-child.pid, 0);
+                    return false;
+                }
             catch (error) {
-                // A failed signal describes the attempt. The close event and
-                // group observation determine whether cleanup actually settled.
-                if ((error as NodeJS.ErrnoException).code !== 'ESRCH')
-                    signalFailure ??= error as Error;
-            } };
+                return (error as NodeJS.ErrnoException).code === 'ESRCH';
+            }
+        };
+        const kill = () => {
+            if (child.pid)
+                try {
+                    process.kill(-child.pid, 'SIGKILL');
+                }
+                catch (error) {
+                    // A failed signal describes the attempt. The close event and
+                    // group observation determine whether cleanup actually settled.
+                    if ((error as NodeJS.ErrnoException).code !== 'ESRCH')
+                        signalFailure ??= error as Error;
+                }
+        };
         const detach = () => { clearTimeout(timer); clearTimeout(cleanup); clearInterval(poll); options.signal?.removeEventListener('abort', abort); };
         const finish = () => {
             if (finished || !closed || !gone())
@@ -287,11 +306,15 @@ async function processRun(binary: string, args: string[], options: RunOptions = 
                 const noStart = !spawnObserved && !pidObserved && total === 0 && !termination && failure === startFailure &&
                     ['ENOENT', 'EACCES', 'ENOTDIR', 'EAGAIN', 'ENOMEM', 'EMFILE', 'ENFILE'].includes(startFailure.code ?? '') &&
                     startFailure.path === binary && startFailure.syscall === 'spawn ' + binary &&
-                    JSON.stringify(startFailure.spawnargs) === JSON.stringify(args);
+                    sameJson(startFailure.spawnargs, args);
                 reject(noStart ? new NativeExecutableNotStartedError(startFailure!, binary, args) : failure);
                 return;
             }
-            const result: ExecutionResult = { stdout: Buffer.concat(out).toString(), stderr: Buffer.concat(err).toString(), exitCode: termination === 'timeout' ? 124 : termination === 'aborted' ? 130 : termination ? 125 : exitCode ?? 125 };
+            const result: ExecutionResult = {
+                stdout: Buffer.concat(out).toString(), stderr: Buffer.concat(err).toString(), exitCode: termination === 'timeout'
+                    ? 124
+                    : termination === 'aborted' ? 130 : termination ? 125 : exitCode ?? 125
+            };
             if (termination)
                 result.termination = termination;
             resolve(result);
@@ -348,13 +371,17 @@ async function processRun(binary: string, args: string[], options: RunOptions = 
         child.stderr.on('data', (b: Buffer) => collect(err, b));
         child.on('spawn', () => { spawnObserved = true; pidObserved ||= child.pid !== undefined; });
         child.on('error', error => { startFailure ??= error; pidObserved ||= child.pid !== undefined; stop(error); });
-        child.stdin.on('error', () => { });
-        child.on('exit', (code) => { exitCode = code; if (!gone())
-            stop(termination ?? failure ?? Error('Native client left an unsettled process group'));
-        else
-            boundCleanup(); });
-        child.on('close', (code) => { closed = true; exitCode = code; if (!gone())
-            stop(termination ?? failure ?? Error('Native client left an unsettled process group')); finish(); });
+        child.stdin.on('error', () => {});
+        child.on('exit', (code) => {
+            exitCode = code; if (!gone())
+                stop(termination ?? failure ?? Error('Native client left an unsettled process group'));
+            else
+                boundCleanup();
+        });
+        child.on('close', (code) => {
+            closed = true; exitCode = code; if (!gone())
+                stop(termination ?? failure ?? Error('Native client left an unsettled process group')); finish();
+        });
         options.signal?.addEventListener('abort', abort, { once: true });
         if (options.signal?.aborted)
             abort();
@@ -387,13 +414,15 @@ export class ContainerScope {
             throw error;
         }
     }
-    constructor(private config: ScopeConfig, id: string, private nonce: string, private journal: string, private creationBinding?: CreationBinding, executionContext?: ProjectExecutionContext, private previousStorageFailure?: string) {
+    constructor(private config: ScopeConfig, id: string, private nonce: string, private journal: string, private creationBinding?: CreationBinding,
+        executionContext?: ProjectExecutionContext, private previousStorageFailure?: string) {
         this.workspaceRoot = config.workRoot; this.containerId = id;
         if (executionContext) this.executionContext = captureProjectExecutionContext(executionContext);
     }
     private async docker(args: string[], o: RunOptions = {}) {
         try {
-            return await processRun(this.config.dockerBinary, [...dockerRoute(this.config.dockerConfigDirectory), '--context', this.config.dockerContext, ...args], o);
+            return await processRun(this.config.dockerBinary,
+                [...dockerRoute(this.config.dockerConfigDirectory), '--context', this.config.dockerContext, ...args], o);
         }
         catch (error) {
             await this.retainNativeCleanup(error);
@@ -417,11 +446,11 @@ export class ContainerScope {
         const storageFailure = this.storageSignal.aborted ? String(this.storageSignal.reason) : this.previousStorageFailure;
         await journalWrite(this.journal, {
             version: 1, context: this.config.dockerContext,
-            ...(this.config.dockerConfigDirectory ? {dockerConfigDirectory: this.config.dockerConfigDirectory} : {}),
+            ...(this.config.dockerConfigDirectory ? { dockerConfigDirectory: this.config.dockerConfigDirectory } : {}),
             id: this.containerId, nonce: this.nonce, workId: this.config.workId, runId: this.config.runId, state, reason,
-            ...(storageFailure ? {storageFailure} : {}),
-            ...(this.nativeCleanupUnknown ? {nativeCleanupUnknown: this.nativeCleanupUnknown} : {}),
-            ...(this.creationBinding ? {creationBinding: this.creationBinding} : {}),
+            ...(storageFailure ? { storageFailure } : {}),
+            ...(this.nativeCleanupUnknown ? { nativeCleanupUnknown: this.nativeCleanupUnknown } : {}),
+            ...(this.creationBinding ? { creationBinding: this.creationBinding } : {}),
         });
     }
     private async inspect(signal?: AbortSignal) {
@@ -436,8 +465,13 @@ export class ContainerScope {
             throw new Error('scope ownership mismatch');
         return item;
     }
-    validatePath(value: string): string { const p = path.resolve(value.startsWith('/work/') || value === '/work' ? path.join(this.workspaceRoot, path.relative('/work', value)) : path.isAbsolute(value) ? value : path.join(this.workspaceRoot, value)); if (!inside(p, this.workspaceRoot))
-        throw new Error('path outside workspace'); return p; }
+    validatePath(value: string): string {
+        const p = path.resolve(value.startsWith('/work/') || value === '/work'
+            ? path.join(this.workspaceRoot, path.relative('/work', value))
+            : path.isAbsolute(value) ? value : path.join(this.workspaceRoot, value));
+        if (!inside(p, this.workspaceRoot))
+            throw new Error('path outside workspace'); return p;
+    }
     private mapped(value: string) {
         for (const root of ['/input', '/scratch']) {
             if (!inside(value, root)) continue;
@@ -463,7 +497,8 @@ export class ContainerScope {
         if (typeof command !== 'string')
             throw new Error('Shell command must be a string');
         const opts: RunOptions = {
-            timeoutMs: finite(options.timeoutMs ?? this.config.defaultTimeoutMs ?? runtimeDefaults.defaultTimeoutMs, 1, maximumTimerMs, 'timeout (milliseconds)'),
+            timeoutMs: finite(options.timeoutMs ?? this.config.defaultTimeoutMs ?? runtimeDefaults.defaultTimeoutMs, 1, maximumTimerMs,
+                'timeout (milliseconds)'),
             limit: finite(this.config.maxOutputBytes ?? runtimeDefaults.maxOutputBytes, 1024, maximumRuntimeOutputBytes, 'output limit'),
         };
         const args = ['exec', '--env', 'GIT_OPTIONAL_LOCKS=0',
@@ -571,10 +606,16 @@ export class ContainerScope {
     async readFile(file: string, options: {
         maxBytes: number;
         signal?: AbortSignal;
-    }) { const max = finite(options.maxBytes, 1, maximumReadBytes, 'read limit'); const result = await this.io({ op: 'read', path: this.mapped(file), maxBytes: max }, options.signal, Math.max(1024, Math.ceil(max * 4 / 3) + 1024)); return Buffer.from(result.data, 'base64'); }
+    }) {
+        const max = finite(options.maxBytes, 1, maximumReadBytes, 'read limit');
+        const result = await this.io({ op: 'read', path: this.mapped(file), maxBytes: max }, options.signal, Math.max(1024, Math.ceil(max * 4 / 3) + 1024));
+        return Buffer.from(result.data, 'base64');
+    }
     async access(file: string, mode: 'read' | 'read-write', signal?: AbortSignal) { await this.io({ op: 'access', path: this.mapped(file), mode }, signal); }
-    async writeFile(file: string, content: Buffer | string, signal?: AbortSignal) { const data = Buffer.from(content); if (data.length > 16 * 1024 * 1024)
-        throw new Error('write exceeds limit'); await this.io({ op: 'write', path: this.mapped(file), data: data.toString('base64') }, signal); }
+    async writeFile(file: string, content: Buffer | string, signal?: AbortSignal) {
+        const data = Buffer.from(content); if (data.length > 16 * 1024 * 1024)
+            throw new Error('write exceeds limit'); await this.io({ op: 'write', path: this.mapped(file), data: data.toString('base64') }, signal);
+    }
     async mkdir(file: string, signal?: AbortSignal) { await this.io({ op: 'mkdir', path: this.mapped(file) }, signal); }
     close(): Promise<CleanupResult> {
         this.closed = true;
@@ -584,13 +625,18 @@ export class ContainerScope {
         return this.closing.then(result => this.nativeCleanupUnknown ?
             { state: 'quarantined', containerId: this.containerId, reason: this.nativeCleanupUnknown.reason } : result);
     }
-    private async confirmedRemoval() { try {
-        const saved = JSON.parse(await fs.readFile(this.journal, 'utf8'));
-        return !saved.nativeCleanupUnknown && !this.nativeCleanupUnknown && saved.state === 'removed' && saved.context === this.config.dockerContext && saved.dockerConfigDirectory === this.config.dockerConfigDirectory && saved.id === this.containerId && saved.nonce === this.nonce && saved.workId === this.config.workId && saved.runId === this.config.runId;
+    private async confirmedRemoval() {
+        try {
+            const saved = JSON.parse(await fs.readFile(this.journal, 'utf8'));
+            return !saved.nativeCleanupUnknown && !this.nativeCleanupUnknown && saved.state === 'removed' &&
+                saved.context === this.config.dockerContext && saved.dockerConfigDirectory === this.config.dockerConfigDirectory &&
+                saved.id === this.containerId && saved.nonce === this.nonce && saved.workId === this.config.workId &&
+                saved.runId === this.config.runId;
+        }
+        catch {
+            return false;
+        }
     }
-    catch {
-        return false;
-    } }
     private async cleanup(): Promise<CleanupResult> {
         if (await this.confirmedRemoval())
             return { state: 'removed', containerId: this.containerId };
@@ -637,7 +683,11 @@ export class RuntimeHelperUnavailableError extends Error {
  * the original journal/reconciliation requirements, including partial writes.
  */
 export async function createScope(config: ScopeConfig, onCreationJournalAttempt?: () => void): Promise<ContainerScope> {
-    config = { ...config, ...(config.storageLimits ? {storageLimits: {...config.storageLimits}} : {}), ...(config.protectedPaths === undefined ? {} : { protectedPaths: [...config.protectedPaths] }) };
+    config = {
+        ...config, ...(config.storageLimits ? { storageLimits: { ...config.storageLimits } } : {}), ...(config.protectedPaths === undefined
+            ? {}
+            : { protectedPaths: [...config.protectedPaths] })
+    };
     if (config.signal?.aborted)
         throw new Error('scope creation aborted');
     const storage = config.storageLimits;
@@ -696,25 +746,30 @@ export async function createScope(config: ScopeConfig, onCreationJournalAttempt?
     if (inputRoot)
         await validateBindTree(inputRoot);
     const mounts: string[] = [], mountSources: string[] = [];
-    const mount = (source: string, target: string, ro: boolean) => { if (source.includes(',') || target.includes(','))
-        throw new Error('mount path comma unsupported'); mountSources.push(source); mounts.push('--mount', `type=bind,source=${source},target=${target}${ro ? ',readonly' : ''}`); };
+    const mount = (source: string, target: string, ro: boolean) => {
+        if (source.includes(',') || target.includes(','))
+            throw new Error('mount path comma unsupported');
+        mountSources.push(source);
+        mounts.push('--mount', `type=bind,source=${source},target=${target}${ro ? ',readonly' : ''}`);
+    };
     const projectReadOnly = !!config.readOnlyWork, readOnlyPaths: string[] = [];
     mount(workRoot, '/work', projectReadOnly);
     if (inputRoot)
         mount(inputRoot, '/input', true);
     async function validateProtected(target: string, root: string): Promise<void> {
         config.signal?.throwIfAborted(); const stat = await fs.lstat(target); if (stat.isSymbolicLink()) {
-        const resolved = await fs.realpath(target);
-        if (!inside(resolved, root))
-            throw new Error('protected subtree outward symlink unsupported');
-        return;
-    } if (stat.isFile()) {
-        if (stat.nlink > 1)
-            throw new Error('protected hardlink aliases unsupported');
-        return;
-    } if (!stat.isDirectory())
-        throw new Error('protected special file unsupported'); for (const child of await fs.readdir(target))
-        await validateProtected(path.join(target, child), root); }
+            const resolved = await fs.realpath(target);
+            if (!inside(resolved, root))
+                throw new Error('protected subtree outward symlink unsupported');
+            return;
+        } if (stat.isFile()) {
+            if (stat.nlink > 1)
+                throw new Error('protected hardlink aliases unsupported');
+            return;
+        } if (!stat.isDirectory())
+            throw new Error('protected special file unsupported'); for (const child of await fs.readdir(target))
+            await validateProtected(path.join(target, child), root);
+    }
     for (const name of config.protectedPaths ?? []) {
         // Docker reads --mount as CSV: a quote or control character in a protected entry changes the
         // fields. Older records may hold one; refuse the scope instead of mounting something else.
@@ -732,7 +787,12 @@ export async function createScope(config: ScopeConfig, onCreationJournalAttempt?
         readOnlyPaths.push(mounted);
     }
     const nonce = randomUUID(), name = `gitjig-${nonce}`, journal = path.join(stateRoot, `${nonce}.json`);
-    const original = { version: 1, context: config.dockerContext, ...(config.dockerConfigDirectory ? { dockerConfigDirectory: config.dockerConfigDirectory } : {}), name, nonce, workId: config.workId, runId: config.runId };
+    const original = {
+        version: 1, context: config.dockerContext, ...(config.dockerConfigDirectory
+            ? { dockerConfigDirectory: config.dockerConfigDirectory }
+            : {}),
+        name, nonce, workId: config.workId, runId: config.runId
+    };
     let binding: CreationBinding = { version: 1, state: 'UNAVAILABLE', reason: 'Original daemon binding not yet confirmed' };
     config.signal?.throwIfAborted();
     onCreationJournalAttempt?.();
@@ -742,10 +802,12 @@ export async function createScope(config: ScopeConfig, onCreationJournalAttempt?
     const normalized: ScopeConfig = { ...config, ...limits, workRoot, stateRoot };
     if (inputRoot)
         normalized.inputRoot = inputRoot;
-    const docker = (args: string[], options: RunOptions = {}) => processRun(config.dockerBinary, [...dockerRoute(config.dockerConfigDirectory), '--context', config.dockerContext, ...args], options);
+    const docker = (args: string[], options: RunOptions = {}) => processRun(config.dockerBinary,
+        [...dockerRoute(config.dockerConfigDirectory), '--context', config.dockerContext, ...args], options);
     const retainUncertainCleanup = async (error: NativeCleanupError) => {
         try {
-            await journalWrite(journal, { ...original, state: 'quarantined', creationBinding: binding, nativeCleanupUnknown: error.checkpoint, reason: error.message });
+            await journalWrite(journal,
+                { ...original, state: 'quarantined', creationBinding: binding, nativeCleanupUnknown: error.checkpoint, reason: error.message });
         }
         catch (persistenceError) {
             error.checkpoint.persistenceFailure = String(persistenceError);
@@ -762,7 +824,8 @@ export async function createScope(config: ScopeConfig, onCreationJournalAttempt?
         throw error;
     }
     if (before.state === 'changed') {
-        await journalWrite(journal, { ...original, id: '', state: 'removed', reason: 'Docker route changed before native allocation', creationBinding: binding });
+        await journalWrite(journal,
+            { ...original, id: '', state: 'removed', reason: 'Docker route changed before native allocation', creationBinding: binding });
         throw Error('Docker route changed before native allocation');
     }
     if (before.state === 'unavailable')
@@ -773,13 +836,20 @@ export async function createScope(config: ScopeConfig, onCreationJournalAttempt?
     }
     let created: ExecutionResult;
     try {
-        created = await docker(['create', '--name', name, '--label', `gitjig.scope=${nonce}`, '--label', `gitjig.work=${config.workId}`, '--label', `gitjig.run=${config.runId}`, '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--pids-limit', String(pids), '--memory', `${memory}m`, '--memory-swap', `${memory}m`, '--cpus', String(cpus), '--user', `${uid}:${gid}`, '--tmpfs', `/scratch:rw,nosuid,nodev,size=${scratch}m,mode=1777`, '--tmpfs', `/tmp:rw,nosuid,nodev,size=${scratch}m,mode=1777`, ...mounts, '--workdir', '/work', '--entrypoint', '/usr/local/bin/node', config.image, '-e', "process.on('SIGTERM',()=>process.exit(0));setInterval(()=>{},1000)"]);
+        created = await docker(['create', '--name', name, '--label', `gitjig.scope=${nonce}`, '--label', `gitjig.work=${config.workId}`, '--label',
+            `gitjig.run=${config.runId}`, '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+            '--pids-limit', String(pids), '--memory', `${memory}m`, '--memory-swap', `${memory}m`, '--cpus', String(cpus), '--user', `${uid}:${gid}`,
+            '--tmpfs', `/scratch:rw,nosuid,nodev,size=${scratch}m,mode=1777`, '--tmpfs', `/tmp:rw,nosuid,nodev,size=${scratch}m,mode=1777`,
+            ...mounts, '--workdir', '/work', '--entrypoint', '/usr/local/bin/node', config.image, '-e',
+            "process.on('SIGTERM',()=>process.exit(0));setInterval(()=>{},1000)"]);
     }
     catch (error) {
         if (error instanceof NativeExecutableNotStartedError) {
             try {
-                await journalWrite(journal, { ...original, id: '', state: 'removed', creationBinding: binding,
-                    createAdmission: error.admission, reason: error.message });
+                await journalWrite(journal, {
+                    ...original, id: '', state: 'removed', creationBinding: binding,
+                    createAdmission: error.admission, reason: error.message
+                });
             }
             catch (persistenceError) {
                 throw new AggregateError([error, persistenceError], 'Native create executable did not start, but its settlement could not be persisted');
@@ -804,20 +874,26 @@ export async function createScope(config: ScopeConfig, onCreationJournalAttempt?
             throw new MissingDockerContextError(createRejection.route.context, created.stderr);
         throw new Error(`scope create uncertain/failed; retained ${journal}: ${created.stderr}`);
     }
-    const executionContext = captureProjectExecutionContext({ projectRoot: '/work', shellCwd: '/work',
+    const executionContext = captureProjectExecutionContext({
+        projectRoot: '/work', shellCwd: '/work',
         projectAccess: projectReadOnly ? 'read-only' : 'read-write', readOnlyPaths,
-        scratchRoots: ['/tmp', '/scratch'], inputMountRoot: inputRoot ? '/input' : null });
+        scratchRoots: ['/tmp', '/scratch'], inputMountRoot: inputRoot ? '/input' : null
+    });
     let scope = new ContainerScope(normalized, id, nonce, journal, binding, executionContext);
     try {
         // Keep the known ID available to cleanup even when its first write fails.
         await journalWrite(journal, { ...original, id, state: 'created', creationBinding: binding });
-        const after = before.state === 'observed' ? await observeDaemon(config.dockerBinary, config.dockerConfigDirectory, config.dockerContext, config.signal) : before;
+        const after = before.state === 'observed'
+            ? await observeDaemon(config.dockerBinary, config.dockerConfigDirectory, config.dockerContext, config.signal)
+            : before;
         if (after.state === 'changed' || before.state === 'observed' && after.state === 'observed' &&
-            (before.id !== after.id || JSON.stringify(before.routeIdentity) !== JSON.stringify(after.routeIdentity)))
+            (before.id !== after.id || !sameJson(before.routeIdentity, after.routeIdentity)))
             throw Error('Docker route or daemon changed during scope creation');
         if (before.state === 'observed' && after.state === 'observed')
-            binding = { version: 1, state: 'VERIFIED', client: config.dockerBinary,
-                daemonId: before.id, routeIdentity: before.routeIdentity, scopeHash: scopeHash({ ...original, id }), createSettled: true };
+            binding = {
+                version: 1, state: 'VERIFIED', client: config.dockerBinary,
+                daemonId: before.id, routeIdentity: before.routeIdentity, scopeHash: scopeHash({ ...original, id }), createSettled: true
+            };
         else if (after.state === 'unavailable')
             binding = { version: 1, state: 'UNAVAILABLE', reason: after.reason };
         scope = new ContainerScope(normalized, id, nonce, journal, binding, executionContext);
@@ -865,7 +941,10 @@ export async function reconcileScope(journal: string, dockerBinary: string, dock
     if (!/^[a-zA-Z0-9_.-]{1,100}$/.test(saved.context) || !/^[a-f0-9-]{36}$/.test(saved.nonce))
         throw new Error('invalid retained scope identity');
     if (saved.nativeCleanupUnknown)
-        return { state: 'quarantined', containerId: saved.id ?? saved.name, reason: 'Original native process cleanup remains unconfirmed; inspect retained nativeCleanupUnknown checkpoint' };
+        return {
+            state: 'quarantined', containerId: saved.id ?? saved.name,
+            reason: 'Original native process cleanup remains unconfirmed; inspect retained nativeCleanupUnknown checkpoint'
+        };
     if (saved.state === 'removed')
         return { state: 'removed', containerId: saved.id ?? '' };
     dockerBinary = await trustedDockerBinary(dockerBinary);
@@ -892,7 +971,12 @@ export async function reconcileScope(journal: string, dockerBinary: string, dock
         return { state: 'quarantined', containerId: saved.id ?? '', reason: 'retained scope not conclusively inspected' };
     }
     const item = JSON.parse(inspected.stdout)[0];
-    if (saved.id && item?.Id !== saved.id || item?.Config?.Labels?.['gitjig.scope'] !== saved.nonce || item?.Config?.Labels?.['gitjig.work'] !== saved.workId || item?.Config?.Labels?.['gitjig.run'] !== saved.runId)
+    if (saved.id && item?.Id !== saved.id || item?.Config?.Labels?.['gitjig.scope'] !== saved.nonce ||
+        item?.Config?.Labels?.['gitjig.work'] !== saved.workId || item?.Config?.Labels?.['gitjig.run'] !== saved.runId)
         throw new Error('retained scope ownership mismatch');
-    return new ContainerScope({ dockerContext: saved.context, dockerBinary, ...(dockerConfigDirectory ? { dockerConfigDirectory } : {}), image: item.Image, workRoot: '/unavailable', stateRoot: path.dirname(journal), workId: saved.workId, runId: saved.runId }, item.Id, saved.nonce, journal, binding, undefined, typeof saved.storageFailure === 'string' ? saved.storageFailure : undefined).close();
+    return new ContainerScope({
+        dockerContext: saved.context, dockerBinary, ...(dockerConfigDirectory ? { dockerConfigDirectory } : {}),
+        image: item.Image, workRoot: '/unavailable', stateRoot: path.dirname(journal), workId: saved.workId, runId: saved.runId
+    },
+        item.Id, saved.nonce, journal, binding, undefined, typeof saved.storageFailure === 'string' ? saved.storageFailure : undefined).close();
 }

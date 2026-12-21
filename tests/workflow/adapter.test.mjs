@@ -8,9 +8,12 @@ import {getCurrentTools,getCurrentSystemPrompt,validateToolArguments} from '@ear
 import {roleOutputSchema} from '../../dist/workflow/role-output-shape.js';
 import {sourceFitRequirements,planningCriteriaRefreshRequirement,roleInputPrefix,historicalRoleInputBody} from '../../dist/workflow/role-input.js';
 import {initializePiHost} from '../../dist/pi/index.js';
-import {runRole,hashText,parseRoleOutput,parseCheckOutput} from '../../dist/workflow/index.js';
+import {runRole,parseRoleOutput,parseCheckOutput} from '../../dist/workflow/index.js';
 import {openController} from '../../dist/controller/index.js';
 import {readExpandedNativeCheckpointEntries,readSelectedRoleOutput} from '../../dist/controller/history.js';
+import {mixedPlan,initialVerificationProfile} from './mixed-verification-fixture.mjs';
+import {verificationCommandContract,verificationReportExample} from '../../dist/workflow/verification-contract.js';
+import {sha256} from '../../dist/shared/digest.js';
 const root=await fs.realpath(await fs.mkdtemp(path.join(tmpdir(),'workflow-adapter-')));
 const stateRoot=path.join(root,'state'),artifactRoot=path.join(root,'artifacts'),workRoot=path.join(root,'work');
 for(const p of [stateRoot,artifactRoot,workRoot])await fs.mkdir(p,{mode:0o700});
@@ -18,7 +21,7 @@ process.env.TMPDIR=artifactRoot;const host=await initializePiHost({stateRoot,art
 const usage={input:0,output:0,cacheRead:0,cacheWrite:0,totalTokens:0,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}};
 let serial=0;
 const scope=(source,startLine=1,endLine=source.content.split('\n').length)=>({sourceId:source.id,startLine,endLine});
-const source=(content='export const count = 1;\n',exposeInPrompt=true)=>({id:'candidate:consumer.ts',version:'C1',side:'candidate',path:'consumer.ts',content,sha256:hashText(content),exposeInPrompt});
+const source=(content='export const count = 1;\n',exposeInPrompt=true)=>({id:'candidate:consumer.ts',version:'C1',side:'candidate',path:'consumer.ts',content,sha256:sha256(content),exposeInPrompt});
 const result=(assessedScope=[],extra={})=>JSON.stringify({version:1,summary:'Assessed existing requirements against actual supplied source.',findings:[],assessedScope,...extra});
 function operations(files=new Map()){
  const calls=[];return {workspaceRoot:workRoot,calls,files,
@@ -63,14 +66,14 @@ for(const [role,stage]of [['implementer','implementation'],['repairer','substant
  const execution=await runRole(o);assert.equal(observed,true);assert.equal(execution.usable,true,execution.issues.join('\n'));
 });
 test('caller mutation after actual provider entry cannot relabel supplied source receipts',async()=>{
- const s=source('ORIGINAL_BAD_SOURCE',true),need=scope(s);let sawOriginal=false,sawLater=false;const o=options([s],[need]);o.model=model(result([need]),[],context=>{sawOriginal=JSON.stringify(context).includes('ORIGINAL_BAD_SOURCE');sawLater=JSON.stringify(context).includes('NEW_GOOD_SOURCE');s.content='NEW_GOOD_SOURCE';s.sha256=hashText(s.content);s.version='C2';o.launchId='caller-relabelled';o.role='implementer';});const r=await runRole(o);assert.equal(r.usable,true,r.issues.join());assert.equal(sawOriginal,true);assert.equal(sawLater,false);assert.equal(r.exposures[0].version,'C1');assert.equal(r.exposures[0].sourceSha256,hashText('ORIGINAL_BAD_SOURCE'));assert.equal(r.role,'reviewer');assert.notEqual(r.launchId,'caller-relabelled');assert.equal(s.version,'C2');
+ const s=source('ORIGINAL_BAD_SOURCE',true),need=scope(s);let sawOriginal=false,sawLater=false;const o=options([s],[need]);o.model=model(result([need]),[],context=>{sawOriginal=JSON.stringify(context).includes('ORIGINAL_BAD_SOURCE');sawLater=JSON.stringify(context).includes('NEW_GOOD_SOURCE');s.content='NEW_GOOD_SOURCE';s.sha256=sha256(s.content);s.version='C2';o.launchId='caller-relabelled';o.role='implementer';});const r=await runRole(o);assert.equal(r.usable,true,r.issues.join());assert.equal(sawOriginal,true);assert.equal(sawLater,false);assert.equal(r.exposures[0].version,'C1');assert.equal(r.exposures[0].sourceSha256,sha256('ORIGINAL_BAD_SOURCE'));assert.equal(r.role,'reviewer');assert.notEqual(r.launchId,'caller-relabelled');assert.equal(s.version,'C2');
 });
 test('claimed path or shell scan is not source exposure; actual controlled native read after formatting is',async()=>{
  const s=source('alpha\nbeta\ngamma',false),need=scope(s,2,2);
  const missing=await runRole(options([s],[need]));assert.equal(missing.usable,false);assert.match(missing.issues.join(),/UNEXPOSED_SCOPE/);
  const empty=await runRole(options([s],[need],{model:model(result([]))}));assert.equal(empty.usable,false);assert.match(empty.issues.join(),/MISSING_REQUIRED_SCOPE/);
  const shell=await runRole(options([s],[need],{model:model(result([need]),[{name:'bash',args:{command:'cat consumer.ts'}}])}));assert.equal(shell.usable,false);assert.equal(shell.exposures.length,0);assert.ok(shell.events.some(e=>e.type==='tool_execution_end'&&e.toolName==='bash'));
- const read=await runRole(options([s],[need],{model:model(result([need]),[{name:'read',args:{path:'consumer.ts',offset:2,limit:1}}])}));assert.equal(read.usable,true,read.issues.join('\n'));assert.equal(read.exposures[0].producer,'read');assert.equal(read.exposures[0].startLine,2);assert.equal(read.exposures[0].endLine,2);assert.equal(read.exposures[0].rangeSha256,hashText('beta'));const {readSourceReadObservationResult}=await import('../../dist/workflow/source-read-observations.js');const entries=(await import('../../dist/controller/history.js')).readNativeHistorySnapshot;const snapshot=await entries(read.historyRef,read.nativeCheckpoint);assert.match(readSourceReadObservationResult(snapshot.entries,read.events.find(e=>e.type==='tool_execution_end').result.referenceId,{launchId:read.launchId,sessionId:read.nativeSessionId,checkpointLeafId:read.nativeCheckpoint.leafId}).content[0].text,/1 more lines/);
+ const read=await runRole(options([s],[need],{model:model(result([need]),[{name:'read',args:{path:'consumer.ts',offset:2,limit:1}}])}));assert.equal(read.usable,true,read.issues.join('\n'));assert.equal(read.exposures[0].producer,'read');assert.equal(read.exposures[0].startLine,2);assert.equal(read.exposures[0].endLine,2);assert.equal(read.exposures[0].rangeSha256,sha256('beta'));const {readSourceReadObservationResult}=await import('../../dist/workflow/source-read-observations.js');const entries=(await import('../../dist/controller/history.js')).readNativeHistorySnapshot;const snapshot=await entries(read.historyRef,read.nativeCheckpoint);assert.match(readSourceReadObservationResult(snapshot.entries,read.events.find(e=>e.type==='tool_execution_end').result.referenceId,{launchId:read.launchId,sessionId:read.nativeSessionId,checkpointLeafId:read.nativeCheckpoint.leafId}).content[0].text,/1 more lines/);
 });
 test('wrong content, failed read and native truncation cannot certify omitted source',async()=>{
  const s=source('expected',false),need=scope(s);
@@ -230,7 +233,7 @@ test('strict native role refuses all delegated effect controls before provider e
 test.after(async()=>fs.rm(root,{recursive:true,force:true}));
 
 test('actual fresh adjudicator consumes exact publication/source identities; fit retains raw findings and cannot be emitted by another role',async()=>{
- const payloadHash=hashText('final sealed payload'),sourceFingerprint=hashText('owner raw source revision');let observed=false;
+ const payloadHash=sha256('final sealed payload'),sourceFingerprint=sha256('owner raw source revision');let observed=false;
  const finding={requirementId:'R1',severity:'blocking',repair:'unknown',description:'Payload claim requires an unavailable native source operand.',evidence:['Actual current source omitted operand E2']};
  const decision={payloadHash,sourceFingerprint,verdict:'fit',reason:'Assessed final title/body against actual retained owner intent; native permission remains separate.'};
  const o=options([],[],{role:'adjudicator',model:model(result([],{decisions:[],payloadDecision:decision,findings:[finding]}),[],context=>{const actual=JSON.stringify(context);observed=actual.includes(payloadHash)&&actual.includes(sourceFingerprint)&&actual.includes('원래 요청')&&actual.includes('exact final payload');})});o.inputBundle.context={publication:{payloadHash,sourceFingerprint,finalPayload:'exact final payload',rawOwnerSource:'원래 요청'}};
@@ -325,7 +328,7 @@ test('native producer receives exact source line counts while over-range claims 
  const s=source('α\r\nbeta\n');s.lineCount=999;let observations=0;
  const inspect=context=>{const user=context.messages.find(m=>m.role==='user');const prompt=typeof user.content==='string'?user.content:user.content.filter(x=>x.type==='text').map(x=>x.text).join('\n');
   const body=JSON.parse(prompt.split('\n')[1]),header=JSON.parse(prompt.match(/^SOURCE (.+)$/m)[1]);
-  assert.deepEqual(header,{id:s.id});assert.equal(body.sources[0].lineCount,3);assert.equal(body.sources[0].sha256,hashText(s.content));
+  assert.deepEqual(header,{id:s.id});assert.equal(body.sources[0].lineCount,3);assert.equal(body.sources[0].sha256,sha256(s.content));
   assert.ok(prompt.includes('\n'+s.content+'\nEND SOURCE\n'));assert.equal(body.requiredScope.length,0);observations++;};
  const valid=await runRole(options([s],[],{model:model(result([scope(s,1,3)]),[],inspect)}));assert.equal(valid.usable,true,valid.issues.join());assert.equal(valid.exposures[0].endLine,3);
  const invalid=await runRole(options([s],[],{model:model(result([scope(s,1,4)]),[],inspect)}));assert.equal(invalid.usable,false);assert.ok(invalid.issues.includes('UNEXPOSED_SCOPE:'+s.id+':1-4'));assert.equal(observations,3);
@@ -428,8 +431,6 @@ for(const dedicated of [false,true])test(`malformed ${dedicated?'dedicated':'pla
  }
 });
 
-import {mixedPlan,initialVerificationProfile} from './mixed-verification-fixture.mjs';
-import {verificationCommandContract,verificationReportExample} from '../../dist/workflow/verification-contract.js';
 test('actual planning producers receive the owned descriptor/output/source and closed mixed-strategy grammar',async()=>{
  assert.deepEqual(verificationCommandContract.checkOutput.required,['version','assertions','cases']);
  for(const [role,stage] of [['planner','planning'],['challenger','planning-challenge'],['adjudicator','planning-adjudication']]){
@@ -571,7 +572,7 @@ test('generic roles and no-refresh planning retain the original output contract'
 test('source delimiters retain complete identity and bytes through unique non-path IDs without repeating metadata',async()=>{
  const sources=Array.from({length:1000},(_,i)=>{
   const content=('fixture '+i+'\n').padEnd(1023,'x')+'\n';
-  return {id:'opaque-source-token-'+i,version:'00000000-0000-4000-8000-000000000001',side:'base',path:'representative/dir-'+String(i%10).padStart(2,'0')+'/file-'+String(i).padStart(4,'0')+'.txt',content,sha256:hashText(content),exposeInPrompt:true};
+  return {id:'opaque-source-token-'+i,version:'00000000-0000-4000-8000-000000000001',side:'base',path:'representative/dir-'+String(i%10).padStart(2,'0')+'/file-'+String(i).padStart(4,'0')+'.txt',content,sha256:sha256(content),exposeInPrompt:true};
  });
  const selectedSources=sources.map(({id,version,side,path,sha256})=>({id,version,side,path,sha256}));
  const inputContext={plannerInputScope:{selectedSources,promptIncludedSourceIds:sources.map(s=>s.id)},challengerInputScope:{selectedSources,promptIncludedSourceIds:sources.map(s=>s.id)}};
@@ -716,7 +717,7 @@ test('source read entry checks remain constant as the inline source roster grows
 function discoveryOptions(files,claims,steps){
  const o=options([],[],{operations:operations(new Map(Object.entries(files).map(([name,text])=>[path.join(workRoot,name),text]))),model:model(result(claims),steps)});
  o.inputBundle.context={baseVersion:'B1',candidateVersion:null,sourceInventory:{baseCount:Object.keys(files).length}};
- o.inputBundle.sourceCatalogue={format:1,version:'B1',side:'base',files:Object.entries(files).map(([name,text])=>({path:name,sha256:hashText(text),size:Buffer.byteLength(text)}))};
+ o.inputBundle.sourceCatalogue={format:1,version:'B1',side:'base',files:Object.entries(files).map(([name,text])=>({path:name,sha256:sha256(text),size:Buffer.byteLength(text)}))};
  return o;
 }
 test('actual native discovery certifies off-seed BASE files beyond the aggregate initial text bound without prompting their contents',async()=>{
@@ -739,8 +740,8 @@ test('catalogue availability, wrong read bytes and an unmounted BASE do not cert
 });
 test('catalogue snapshot survives caller mutation and rejects wrong staged identity before dispatch',async()=>{
  const files={'needed.ts':'needed'},claim={sourceId:'base:needed.ts',startLine:1,endLine:1},steps=[{name:'read',args:{path:'needed.ts'}}];
- const o=discoveryOptions(files,[claim],steps);o.model=model(result([claim]),steps,()=>{o.inputBundle.sourceCatalogue.version='caller relabel';o.inputBundle.sourceCatalogue.files[0].sha256=hashText('forged');});
- const r=await runRole(o);assert.equal(r.usable,true,r.issues.join('\n'));assert.equal(r.exposures[0].version,'B1');assert.equal(r.exposures[0].sourceSha256,hashText('needed'));
+ const o=discoveryOptions(files,[claim],steps);o.model=model(result([claim]),steps,()=>{o.inputBundle.sourceCatalogue.version='caller relabel';o.inputBundle.sourceCatalogue.files[0].sha256=sha256('forged');});
+ const r=await runRole(o);assert.equal(r.usable,true,r.issues.join('\n'));assert.equal(r.exposures[0].version,'B1');assert.equal(r.exposures[0].sourceSha256,sha256('needed'));
  const invalid=discoveryOptions(files,[claim],steps);invalid.inputBundle.sourceCatalogue.version='foreign';const refused=await runRole(invalid);assert.equal(refused.usable,false);assert.equal(refused.providerRequests,0);assert.equal(refused.historyRef,null);
 });
 
@@ -866,7 +867,7 @@ test('shell-only JSON source assessment recovers through an original native part
  assert.equal(actual.events.filter(event=>event.type==='source-exposure-correction').length,1);
  assert.deepEqual(actual.protocol.findings,[finding]);assert.equal(actual.rawFinal,raw);
  assert.deepEqual(actual.exposures.map(({sourceId,producer,startLine,endLine,rangeSha256})=>({sourceId,producer,startLine,endLine,rangeSha256})),
-  [{sourceId:s.id,producer:'read',startLine:2,endLine:2,rangeSha256:hashText('  "enabled": true')}]);
+  [{sourceId:s.id,producer:'read',startLine:2,endLine:2,rangeSha256:sha256('  "enabled": true')}]);
  const entries=(await fs.readFile(actual.historyRef,'utf8')).trim().split('\n').map(line=>JSON.parse(line));
  const feedbackEntries=entries.filter(entry=>entry.type==='custom_message'&&entry.customType==='gitjig.source-scope-feedback');
  assert.equal(feedbackEntries.length,1);

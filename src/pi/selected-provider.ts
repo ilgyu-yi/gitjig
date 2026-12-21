@@ -2,13 +2,16 @@ import { isDeepStrictEqual } from 'node:util';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import type { Api, Model, AuthContext, ModelsRefreshResult, Provider } from '@earendil-works/pi-ai';
 /** Original public provider composition, shared by account and execution owners. */
-export function ownSelectedProvider(runtime: ModelRuntime, provider: string, assertSource: () => void, signal?: AbortSignal, onDispatch?: (model: Model<Api>) => void) {
+export function ownSelectedProvider(runtime: ModelRuntime, provider: string, assertSource: () => void, signal?: AbortSignal,
+    onDispatch?: (model: Model<Api>) => void) {
     const original = runtime.getProvider(provider);
     if (!original)
         throw new Error('Unknown selected provider; choose an application catalogue entry');
     const modelsBefore = structuredClone(runtime.getModels(provider));
-    const metadata = (entry: Provider) => ({ key: entry.auth.apiKey?.name, keyLogin: !!entry.auth.apiKey?.login,
-        oauth: entry.auth.oauth?.name, oauthLabel: entry.auth.oauth?.loginLabel, subscription: entry.auth.oauth?.isSubscription });
+    const metadata = (entry: Provider) => ({
+        key: entry.auth.apiKey?.name, keyLogin: !!entry.auth.apiKey?.login,
+        oauth: entry.auth.oauth?.name, oauthLabel: entry.auth.oauth?.loginLabel, subscription: entry.auth.oauth?.isSubscription
+    });
     const metadataBefore = metadata(original);
     const pending = new Set<Promise<unknown>>();
     const track = <T>(task: Promise<T>): Promise<T> => {
@@ -22,7 +25,8 @@ export function ownSelectedProvider(runtime: ModelRuntime, provider: string, ass
     };
     const context: AuthContext = { env: async () => undefined, fileExists: async () => false };
     const api = original.auth.apiKey, oauth = original.auth.oauth;
-    const decorated: Provider = { ...original,
+    const decorated: Provider = {
+        ...original,
         getModels: original.getModels.bind(original),
         stream: (model, context, options) => { assertSource(); onDispatch?.(model); return original.stream(model, context, options); },
         streamSimple: (model, context, options) => { assertSource(); onDispatch?.(model); return original.streamSimple(model, context, options); },
@@ -31,16 +35,22 @@ export function ownSelectedProvider(runtime: ModelRuntime, provider: string, ass
         ...(original.filterModels ? { filterModels: original.filterModels.bind(original) } : {}),
         ...(original.filterAllModels ? { filterAllModels: original.filterAllModels.bind(original) } : {}),
         auth: {
-            ...(api ? { apiKey: { ...api,
+            ...(api ? {
+                apiKey: {
+                    ...api,
                     ...(api.login ? { login: (...args) => { assertSource(); return track(api.login!(...args)); } } : {}),
                     ...(api.check ? { check: input => { assertSource(); return track(api.check!({ ...input, ctx: context })); } } : {}),
                     resolve: input => { assertSource(); return track(api.resolve({ ...input, ctx: context })); },
-                } } : {}),
-            ...(oauth ? { oauth: { ...oauth,
+                }
+            } : {}),
+            ...(oauth ? {
+                oauth: {
+                    ...oauth,
                     login: (...args) => { assertSource(); return track(oauth.login(...args)); },
                     refresh: (...args) => { assertSource(); return track(oauth.refresh(...args)); },
                     toAuth: (...args) => { assertSource(); return track(oauth.toAuth(...args)); },
-                } } : {}),
+                }
+            } : {}),
         },
     };
     const refresh = runtime.refresh.bind(runtime), registrations: Promise<ModelsRefreshResult>[] = [];

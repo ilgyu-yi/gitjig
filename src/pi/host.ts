@@ -124,16 +124,17 @@ export async function assertPiHistoryPath(host: PiHostEnvironment, path: string)
 }
 /** Only native helper outputs actually returned by this session are readable.
  * There is no host-file fallback for ordinary project paths. */
-export interface PiArtifactBinding { readonly sha256: string; readonly bytes: number; }
+interface PiArtifactBinding { readonly sha256: string; readonly bytes: number; }
 export class PiArtifacts {
     private readonly evidence = new Map<string, PiArtifactBinding>();
     private readonly artifactNames = new Map<string, string>();
     private readonly admitted = new Set<string>();
-    constructor(private readonly host: PiHostEnvironment, private readonly maxBytes: number) { }
+    constructor(private readonly host: PiHostEnvironment, private readonly maxBytes: number) {}
     assertEnvironment(workspace: string): void { assertPiHost(this.host, workspace); }
     async admit(path: string, expected?: PiArtifactBinding): Promise<void> {
         const binding = expected && Object.freeze({ sha256: expected.sha256, bytes: expected.bytes });
-        if (binding && (!/^[a-f0-9]{64}$/.test(binding.sha256) || !Number.isSafeInteger(binding.bytes) || binding.bytes < 1 || binding.bytes > this.maxBytes)) throw Error("Evidence artifact binding unavailable or exceeds read limit");
+        if (binding && (!/^[a-f0-9]{64}$/.test(binding.sha256) || !Number.isSafeInteger(binding.bytes) || binding.bytes < 1 || binding.bytes > this.maxBytes))
+            throw Error("Evidence artifact binding unavailable or exceeds read limit");
         const absolute = resolve(path);
         if (await realpath(dirname(absolute)) !== this.host.artifactRoot)
             throw new Error("Native helper output escaped its flat artifact root");

@@ -19,10 +19,10 @@ export function captureDeliveryWork(c: Controller, workId: string, locale: UiLoc
 
 /** Recorded result correspondence only. Native delivery eligibility belongs to its original action. */
 export function captureResultDelivery(c: Controller, workId: string, { locale = 'en', ...options }:
-    Pick<ChangeResultOptions, 'caseValues' | 'checkStderr'> & {locale?: UiLocale} = {}) {
+    Pick<ChangeResultOptions, 'caseValues' | 'checkStderr'> & { locale?: UiLocale } = {}) {
     const work = captureDeliveryWork(c, workId, locale);
     const readResult = () => {
-        const result = c.inspectChangeResult(workId, {...options, retainedChecks: true});
+        const result = c.inspectChangeResult(workId, { ...options, retainedChecks: true });
         if (result.workId !== workId || result.projectId !== work.projectId || result.registeredSourceRoot !== work.sourceRoot)
             throw Error(uiText(locale, 'result.correspondenceUnavailable'));
         return result;

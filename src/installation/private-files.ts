@@ -9,7 +9,8 @@ export async function privateDirectory(directory: string) {
             throw e;
     }
     const stat = await fs.lstat(directory);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0 || await fs.realpath(directory) !== directory)
+    if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0 ||
+        await fs.realpath(directory) !== directory)
         throw Error('Installation storage is not canonical owner-only directory: ' + directory);
 }
 export async function readPrivateBytes(file: string, maxBytes: number): Promise<Buffer> {

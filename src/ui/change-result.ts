@@ -19,15 +19,15 @@ export function showsCaseComparison(result: ChangeResultView): boolean {
 }
 
 const failureLines = (failures: RecordedCheckFailures, locale: UiLocale) => [
-    ...(failures.assertionIds.length ? [uiText(locale, 'result.check.failedAssertions', {ids: failures.assertionIds.map(quoteText).join(', ')})] : []),
-    ...(failures.caseIds.length ? [uiText(locale, 'result.check.mismatchedCases', {ids: failures.caseIds.map(quoteText).join(', ')})] : []),
-    ...(failures.omitted ? [uiText(locale, 'result.check.failureIdsOmitted', {count: failures.omitted})] : []),
+    ...(failures.assertionIds.length ? [uiText(locale, 'result.check.failedAssertions', { ids: failures.assertionIds.map(quoteText).join(', ') })] : []),
+    ...(failures.caseIds.length ? [uiText(locale, 'result.check.mismatchedCases', { ids: failures.caseIds.map(quoteText).join(', ') })] : []),
+    ...(failures.omitted ? [uiText(locale, 'result.check.failureIdsOmitted', { count: failures.omitted })] : []),
 ];
 
 export function changeCaseValuesText(result: ChangeResultView, locale: UiLocale): string {
     const quote = (value: string) => quoteText(value).replace(/[\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/gu,
         character => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'));
-    const outcome = ({kind, value}: RecordedCheckCaseValue) => uiText(locale, `result.check.caseValue.${kind}`, {
+    const outcome = ({ kind, value }: RecordedCheckCaseValue) => uiText(locale, `result.check.caseValue.${kind}`, {
         value: value === null ? uiText(locale, 'result.check.largeCaseValue') : quote(value),
     });
     const lines: string[] = [];
@@ -40,12 +40,12 @@ export function changeCaseValuesText(result: ChangeResultView, locale: UiLocale)
             'status' in check ? quote(check.checkId) : uiText(locale, 'result.retainedCheckReceipt', {
                 check: quote(check.checkId), receipt: quote(check.receiptId),
             }),
-            ...failures.caseValues.flatMap(({id, expected, observed}) => [
-                uiText(locale, 'result.check.caseMismatch', {id: quote(id)}),
-                uiText(locale, 'result.check.caseExpected', {value: outcome(expected)}),
-                uiText(locale, 'result.check.caseObserved', {value: outcome(observed)}),
+            ...failures.caseValues.flatMap(({ id, expected, observed }) => [
+                uiText(locale, 'result.check.caseMismatch', { id: quote(id) }),
+                uiText(locale, 'result.check.caseExpected', { value: outcome(expected) }),
+                uiText(locale, 'result.check.caseObserved', { value: outcome(observed) }),
             ]),
-            ...(failures.omitted ? [uiText(locale, 'result.check.failureIdsOmitted', {count: failures.omitted})] : []),
+            ...(failures.omitted ? [uiText(locale, 'result.check.failureIdsOmitted', { count: failures.omitted })] : []),
         ].join('\n');
         if (length + text.length > 8000) { omitted++; continue; }
         lines.push(text);
@@ -53,8 +53,8 @@ export function changeCaseValuesText(result: ChangeResultView, locale: UiLocale)
     }
     if (!lines.length) lines.push(uiText(locale, 'result.unavailable'));
     if (retained) lines.unshift(uiText(locale, 'result.retainedChecks'));
-    if (retained?.unavailable) lines.push(uiText(locale, 'result.retainedChecksUnavailable', {count:retained.unavailable}));
-    if (omitted) lines.push(uiText(locale, 'result.omitted', {count: omitted}));
+    if (retained?.unavailable) lines.push(uiText(locale, 'result.retainedChecksUnavailable', { count: retained.unavailable }));
+    if (omitted) lines.push(uiText(locale, 'result.omitted', { count: omitted }));
     return lines.join('\n\n');
 }
 
@@ -68,7 +68,7 @@ export function scopeFailureText(scope: NonNullable<ChangeResultView['scopeFailu
         uiText(locale, 'result.scopeAllowed'), ...paths(scope.allowedChangePaths),
         uiText(locale, 'result.scopeUnchanged'), ...paths(scope.unchangedPaths),
         ...(showRecovery ? [uiText(locale, 'result.scopeRecovery'),
-            ...(scope.replanAvailable ? [uiText(locale, 'result.scopeReplan', { work: workId })] : []),
+        ...(scope.replanAvailable ? [uiText(locale, 'result.scopeReplan', { work: workId })] : []),
         ] : []),
     ].join('\n');
 }
@@ -89,10 +89,10 @@ export function showsPendingResultFollowup(result: ChangeResultView): boolean {
 export function changeResultText(result: ChangeResultView, locale: UiLocale, fromWork = false, comparisonAvailable = false,
     { live, allowanceHold, developmentHold, directRecovery, deliveryAvailable, folderCopyAvailable, preparedDeliveryAvailable,
         saveHistoryAvailable, deliveryHistoryAvailable, mergeHistoryAvailable, heldResumeAvailable }: {
-        live?: boolean; allowanceHold?: ContinuationAllowanceHold; developmentHold?: string | undefined; directRecovery?: boolean; deliveryAvailable?: boolean; saveHistoryAvailable?: boolean;
-        preparedDeliveryAvailable?: boolean; folderCopyAvailable?: boolean;
-        deliveryHistoryAvailable?: boolean; mergeHistoryAvailable?: boolean; heldResumeAvailable?: boolean;
-    } = {}): string {
+            live?: boolean; allowanceHold?: ContinuationAllowanceHold; developmentHold?: string | undefined; directRecovery?: boolean; deliveryAvailable?: boolean; saveHistoryAvailable?: boolean;
+            preparedDeliveryAvailable?: boolean; folderCopyAvailable?: boolean;
+            deliveryHistoryAvailable?: boolean; mergeHistoryAvailable?: boolean; heldResumeAvailable?: boolean;
+        } = {}): string {
     // Leave space for every section within InspectionDetails' 65,536-character bound.
     // Omit whole entries rather than corrupting a path or evidence identity.
     const location = (path: string) => {
@@ -103,14 +103,16 @@ export function changeResultText(result: ChangeResultView, locale: UiLocale, fro
     const checks = result.checks.entries.map(check => {
         const baseline = check.target === 'base' && check.purpose === 'baseline';
         const status = recordedCheckStatus(check);
-        return {check, status, label: `${baseline ? uiText(locale, 'result.baseline') + ' · ' : ''}${uiText(locale, `result.check.${status}`)}`};
+        return { check, status, label: `${baseline ? uiText(locale, 'result.baseline') + ' · ' : ''}${uiText(locale, `result.check.${status}`)}` };
     });
-    const checkDetail = ({check, status, label}: (typeof checks)[number]) => {
+    const checkDetail = ({ check, status, label }: (typeof checks)[number]) => {
         const production = check.production;
         const failures = status === 'fail' ? check.failures : undefined;
         const facts = production ? [
             ...(production.termination ? [uiText(locale, `result.check.${production.termination}`)] : []),
-            ...(production.exitCode !== null ? [uiText(locale, 'result.check.exited', {code: production.exitCode})] : production.termination ? [] : [uiText(locale, 'result.check.processUnknown')]),
+            ...(production.exitCode !== null
+                ? [uiText(locale, 'result.check.exited', { code: production.exitCode })]
+                : production.termination ? [] : [uiText(locale, 'result.check.processUnknown')]),
             uiText(locale, `result.check.report.${production.report}`),
         ] : [];
         if (status === 'pass' && check.observedCounts) facts.push(uiText(locale, 'result.check.observedCounts', check.observedCounts));
@@ -119,7 +121,7 @@ export function changeResultText(result: ChangeResultView, locale: UiLocale, fro
                 .flatMap(kind => {
                     const count = check.outputIssues?.[kind];
                     if (!count) return [];
-                    const label = uiText(locale, `result.check.outputIssue.${kind}`, {count});
+                    const label = uiText(locale, `result.check.outputIssue.${kind}`, { count });
                     const ids = check.outputIssueIds?.[kind] ?? [];
                     return [ids.length ? `${label} · ${ids.map(quoteText).join(', ')}${ids.length < count ? ', …' : ''}` : label];
                 });
@@ -128,13 +130,15 @@ export function changeResultText(result: ChangeResultView, locale: UiLocale, fro
         const stderr = check.stderrExcerpt && plainTerminalText(check.stderrExcerpt.text)
             .replace(/[\p{Bidi_Control}\u2028\u2029]/gu, ' ').trim();
         const control = check.consumerControl ?
-            [uiText(locale, `result.check.${check.consumerControlExpectedPass ? 'conformingControl' : 'consumerControl'}.${check.consumerControl}`, {id: quoteText(check.checkId)})] : [];
+            [uiText(locale, `result.check.${check.consumerControlExpectedPass ? 'conformingControl' : 'consumerControl'}.${check.consumerControl}`,
+                { id: quoteText(check.checkId) })] : [];
         return [[`${label} · ${quoteText(check.checkId)}`, ...facts].join(' · '), ...control,
-            ...(failures ? failureLines(failures, locale) : []),
-            ...(stderr ? [uiText(locale, 'result.check.stderr'), ...stderr.split('\n').map(line => '  ' + line),
-                ...(check.stderrExcerpt?.shortened ? [uiText(locale, 'result.check.stderrShortened')] : [])] : [])].join('\n');
+        ...(failures ? failureLines(failures, locale) : []),
+        ...(stderr ? [uiText(locale, 'result.check.stderr'), ...stderr.split('\n').map(line => '  ' + line),
+        ...(check.stderrExcerpt?.shortened ? [uiText(locale, 'result.check.stderrShortened')] : [])] : [])].join('\n');
     };
-    const reviews = result.reviews.entries.map(review => ({review,
+    const reviews = result.reviews.entries.map(review => ({
+        review,
         label: uiText(locale, review.state === 'selected' || review.state === 'carried' ? `result.review.${review.outcome}` : 'result.unavailable'),
         carried: review.state === 'carried',
     }));
@@ -152,7 +156,7 @@ export function changeResultText(result: ChangeResultView, locale: UiLocale, fro
         for (const label of labels) counts.set(label, (counts.get(label) ?? 0) + 1);
         const parts = [...counts].map(([label, count]) => `${label}: ${count}`);
         const omitted = Math.max(evidence.omitted, evidence.total === null ? 0 : evidence.total - labels.length);
-        if (omitted) parts.push(uiText(locale, 'result.summaryOmitted', {count: omitted}));
+        if (omitted) parts.push(uiText(locale, 'result.summaryOmitted', { count: omitted }));
         return parts.join(' · ') || (evidence.total === 0 ? uiText(locale, empty) : unrecorded.unavailable);
     };
     const acceptedPlan = showsAcceptedPlan(result);
@@ -163,28 +167,30 @@ export function changeResultText(result: ChangeResultView, locale: UiLocale, fro
     const recoveryRoute = fromWork ? uiText(locale, 'result.nextFromWork') :
         directRecovery ? uiText(locale, 'result.nextDirectRecovery') : uiText(locale, 'result.nextAttention', { id: result.workId });
     const allowanceHint = allowanceHold && uiText(locale, 'workRecovery.allowanceNeeded', { action: uiText(locale, `workRecovery.${allowanceHold}`) });
-    const readyAction = preparedDeliveryAvailable ? uiText(locale, 'result.nextPreparedDelivery', {action: uiText(locale, 'result.preparedDelivery')})
-        : folderCopyAvailable ? uiText(locale, 'result.nextFolderCopy', {action: uiText(locale, 'copy.new')})
-        : deliveryAvailable ? uiText(locale, 'result.nextReadyActions')
-        : fromWork ? uiText(locale, 'result.nextReadyFromWork') : uiText(locale, 'result.nextReady', { id: result.workId });
+    const readyAction = preparedDeliveryAvailable ? uiText(locale, 'result.nextPreparedDelivery', { action: uiText(locale, 'result.preparedDelivery') })
+        : folderCopyAvailable ? uiText(locale, 'result.nextFolderCopy', { action: uiText(locale, 'copy.new') })
+            : deliveryAvailable ? uiText(locale, 'result.nextReadyActions')
+                : fromWork ? uiText(locale, 'result.nextReadyFromWork') : uiText(locale, 'result.nextReady', { id: result.workId });
     const lines = [
         uiText(locale, cancelled ? 'result.cancelled' : result.reviewReady ? 'result.ready'
             : historicalCriteriaHold ? 'result.readyUnderEarlierCriteria'
-            : acceptedPlan ? 'result.planAccepted' : pendingFollowup ? 'result.followupPending' : 'result.attention'),
+                : acceptedPlan ? 'result.planAccepted' : pendingFollowup ? 'result.followupPending' : 'result.attention'),
         ...(historicalCriteriaHold ? [uiText(locale, `criteria.recovery.${historicalCriteriaHold}`)] : []),
-        uiText(locale, 'result.project', {id: quoteText(result.projectId)}),
+        uiText(locale, 'result.project', { id: quoteText(result.projectId) }),
         uiText(locale, 'result.readOnly'),
-        ...(result.reviewReady && result.candidate ? [uiText(locale,'result.useCandidate')] : []),
+        ...(result.reviewReady && result.candidate ? [uiText(locale, 'result.useCandidate')] : []),
         '', uiText(locale, 'result.next'),
         historicalCriteriaHold ? workflowCriteriaNextAction(locale, historicalCriteriaHold, result.workId)
             : cancelled ? recoveryRoute : result.reviewReady ? readyAction
-            : live ? uiText(locale, 'workRecovery.live') + '\n' + recoveryRoute
-                : developmentHold ? plainTerminalText(developmentHold) + '\n' + recoveryRoute
-                : heldResumeAvailable ? uiText(locale, 'result.nextHeldResume', {action: uiText(locale, 'result.reviewResume')})
-                : acceptedPlan && !allowanceHint ? uiText(locale, result.verificationReplanAccepted ? 'result.nextAcceptedVerificationPlan' : 'result.nextAcceptedPlan') : recoveryRoute,
-        ...(saveHistoryAvailable ? [uiText(locale, 'result.nextSaveHistory', {action: uiText(locale, 'save.workHistory')})] : []),
-        ...(deliveryHistoryAvailable ? [uiText(locale, 'result.nextDeliveryHistory', {action: uiText(locale, 'result.deliveryHistory')})] : []),
-        ...(mergeHistoryAvailable ? [uiText(locale,'result.nextMergeHistory',{action:uiText(locale,'result.mergeHistory')})] : []),
+                : live ? uiText(locale, 'workRecovery.live') + '\n' + recoveryRoute
+                    : developmentHold ? plainTerminalText(developmentHold) + '\n' + recoveryRoute
+                        : heldResumeAvailable ? uiText(locale, 'result.nextHeldResume', { action: uiText(locale, 'result.reviewResume') })
+                            : acceptedPlan && !allowanceHint
+                                ? uiText(locale, result.verificationReplanAccepted ? 'result.nextAcceptedVerificationPlan' : 'result.nextAcceptedPlan')
+                                : recoveryRoute,
+        ...(saveHistoryAvailable ? [uiText(locale, 'result.nextSaveHistory', { action: uiText(locale, 'save.workHistory') })] : []),
+        ...(deliveryHistoryAvailable ? [uiText(locale, 'result.nextDeliveryHistory', { action: uiText(locale, 'result.deliveryHistory') })] : []),
+        ...(mergeHistoryAvailable ? [uiText(locale, 'result.nextMergeHistory', { action: uiText(locale, 'result.mergeHistory') })] : []),
     ];
     const entries = (items: string[], alreadyOmitted = 0, budget = 6000) => {
         let length = 0, omitted = alreadyOmitted;
@@ -196,13 +202,16 @@ export function changeResultText(result: ChangeResultView, locale: UiLocale, fro
         if (omitted) lines.push(uiText(locale, 'result.omitted', { count: omitted }));
         return length;
     };
-    const showRecovery = cancelled || !result.reviewReady && (result.blocked.length > 0 || result.blockedOmitted > 0 || !!result.modelContextFailure || !!historicalCriteriaHold);
+    const showRecovery = cancelled || !result.reviewReady && (result.blocked.length > 0 || result.blockedOmitted > 0 ||
+        !!result.modelContextFailure || !!historicalCriteriaHold);
     const criteriaHold = showRecovery ? result.workflowCriteriaHold : undefined;
     const nextAction = historicalCriteriaHold ? '' : criteriaHold ? workflowCriteriaNextAction(locale, criteriaHold, result.workId)
-        : live || cancelled || developmentHold || acceptedPlan && allowanceHint ? '' : plainTerminalText(changeNextAction(result.workId,result.state,result.recordedPhase,result.nextAction));
+        : live || cancelled || developmentHold || acceptedPlan && allowanceHint
+            ? ''
+            : plainTerminalText(changeNextAction(result.workId, result.state, result.recordedPhase, result.nextAction));
     const [recordedBlocker, ...otherBlockers] = result.blocked.map(changeBlockerText).map(plainTerminalText);
     const firstBlocker = historicalCriteriaHold ? undefined
-        : criteriaHold ? uiText(locale,`criteria.recovery.${criteriaHold}`) : recordedBlocker;
+        : criteriaHold ? uiText(locale, `criteria.recovery.${criteriaHold}`) : recordedBlocker;
     if (criteriaHold === 'unavailable' && recordedBlocker !== undefined) otherBlockers.unshift(recordedBlocker);
     if (firstBlocker !== undefined || otherBlockers.length || result.blockedOmitted)
         lines.push('', uiText(locale, live ? 'result.recordedBlockers' : 'result.blockers'));
@@ -213,19 +222,19 @@ export function changeResultText(result: ChangeResultView, locale: UiLocale, fro
             requirement: quoteText(gap.requirementId),
             checks: gap.passingChecks.map(quoteText).join(', '),
         })));
-        if (gap.omittedChecks) lines.push(uiText(locale, 'result.omitted', {count: gap.omittedChecks}));
+        if (gap.omittedChecks) lines.push(uiText(locale, 'result.omitted', { count: gap.omittedChecks }));
     }
     if (showRecovery && nextAction)
-        lines.push(uiText(locale, 'result.recordedNextAction', {action: nextAction}));
+        lines.push(uiText(locale, 'result.recordedNextAction', { action: nextAction }));
     if (allowanceHint && !cancelled && !result.reviewReady && !live)
         lines.push(allowanceHint);
     if (comparisonAvailable)
         lines.push(uiText(locale, 'result.openActions') + ' → ' + uiText(locale, 'result.check.caseValuesAction'));
     const allowance = (showRecovery || allowanceHold) && result.sharedAllowance ? limitedSharedAllowanceText(locale, result.sharedAllowance) : [];
     if (allowance.length)
-        lines.push('', uiText(locale, fromWork ? 'result.sharedAllowance' : 'result.sharedAllowanceInWork', {id: result.workId}), ...allowance, '');
+        lines.push('', uiText(locale, fromWork ? 'result.sharedAllowance' : 'result.sharedAllowanceInWork', { id: result.workId }), ...allowance, '');
     const attentionChecks = !result.reviewReady && result.checks.availability === 'recorded'
-        ? checks.filter(({check, status}) => !(check.target === 'base' && check.purpose === 'baseline') &&
+        ? checks.filter(({ check, status }) => !(check.target === 'base' && check.purpose === 'baseline') &&
             (status === 'fail' || status === 'unavailable' && check.unavailableReason === 'output-contract'))
         : [];
     const otherChecks = checks.filter(check => !attentionChecks.includes(check));
@@ -236,46 +245,49 @@ export function changeResultText(result: ChangeResultView, locale: UiLocale, fro
     }
     entries(otherBlockers, result.blockedOmitted, 6000 - (firstBlocker === undefined ? 0 : firstBlocker.length + 1));
 
-    const context = modelContextPresentation(result.modelContextFailure, result.workId, locale)
-        ?? (result.state === 'ACTIVE' && result.recordedPhase === 'BLOCKED' && !result.reviewReady
+    const context = modelContextPresentation(result.modelContextFailure, result.workId, locale) ??
+        (result.state === 'ACTIVE' && result.recordedPhase === 'BLOCKED' && !result.reviewReady
             ? producerFailurePresentation(result, locale) : undefined);
     if (context)
         lines.push('', context.title, context.details);
     if (result.planningClarification) {
-        const {outputId, questions, reply, stage} = result.planningClarification;
-        const key = stage === 'review' ? 'result.reviewClarification' : stage === 'source-fit' ? 'result.sourceFitClarification' : 'result.planningClarification';
-        lines.push('', uiText(locale, key, {count:questions.total}),
+        const { outputId, questions, reply, stage } = result.planningClarification;
+        const key = stage === 'review'
+            ? 'result.reviewClarification'
+            : stage === 'source-fit' ? 'result.sourceFitClarification' : 'result.planningClarification';
+        lines.push('', uiText(locale, key, { count: questions.total }),
             ...questions.entries.map(plainTerminalText),
-            ...(questions.omitted ? [uiText(locale, 'result.omitted', {count:questions.omitted})] : []),
-            uiText(locale, `${key}Source`, {id:quoteText(outputId)}),
+            ...(questions.omitted ? [uiText(locale, 'result.omitted', { count: questions.omitted })] : []),
+            uiText(locale, `${key}Source`, { id: quoteText(outputId) }),
             ...(!reply ? [uiText(locale, 'result.planningClarificationReplyUnavailable')] : []));
     }
     if (result.scopeFailure)
         lines.push('', scopeFailureText(result.scopeFailure, result.workId, locale, !live && !developmentHold));
     if (result.retainedCheckFailures) {
-        const {entries: failures, omitted, unavailable} = result.retainedCheckFailures;
+        const { entries: failures, omitted, unavailable } = result.retainedCheckFailures;
         lines.push('', uiText(locale, 'result.retainedChecks'));
-        entries(failures.map(({checkId, receiptId, failures}) => [
-            uiText(locale, 'result.retainedCheckReceipt', {check: quoteText(checkId), receipt: quoteText(receiptId)}),
+        entries(failures.map(({ checkId, receiptId, failures }) => [
+            uiText(locale, 'result.retainedCheckReceipt', { check: quoteText(checkId), receipt: quoteText(receiptId) }),
             ...failureLines(failures, locale),
         ].join('\n')), omitted);
-        if (unavailable) lines.push(uiText(locale, 'result.retainedChecksUnavailable', {count:unavailable}));
+        if (unavailable) lines.push(uiText(locale, 'result.retainedChecksUnavailable', { count: unavailable }));
     }
     if (result.heldDirections) {
         lines.push('', uiText(locale, 'result.heldDirections'));
-        entries(result.heldDirections.entries.map(({sourceOrigin, directionRevision}) => {
+        entries(result.heldDirections.entries.map(({ sourceOrigin, directionRevision }) => {
             const author = sourceOrigin === 'owner-conversation-input' ? 'owner' : sourceOrigin.startsWith('agent-') ? 'agent'
                 : sourceOrigin === 'goal-continuation' ? 'system' : 'unknown';
-            return uiText(locale, `result.direction.${author}`, {revision: directionRevision});
+            return uiText(locale, `result.direction.${author}`, { revision: directionRevision });
         }), result.heldDirections.omitted);
     }
     lines.push('', uiText(locale, 'result.checkSummary') + ' · ' +
         summary(result.checks, checks.map(row => row.label), 'result.noChecks'),
         uiText(locale, 'result.reviewSummary') + ' · ' +
         summary(result.reviews, reviews.map(row => row.carried
-            ? row.label + ' · ' + uiText(locale, 'result.carried') : row.label), 'result.noReview'));
+            ? row.label + ' · ' + uiText(locale, 'result.carried') : row.label),
+            'result.noReview'));
     if (result.verificationEvidence?.availability === 'unavailable') lines.push(uiText(locale, 'result.verificationPending'));
-    if (result.pendingFindings) lines.push(uiText(locale, 'result.pendingFindings', {count:result.pendingFindings}));
+    if (result.pendingFindings) lines.push(uiText(locale, 'result.pendingFindings', { count: result.pendingFindings }));
     lines.push('', uiText(locale, 'result.output'),
         result.candidate ? location(result.candidate.path) : uiText(locale, 'result.noCandidate'),
         uiText(locale, 'result.recordedPath'),
@@ -297,13 +309,27 @@ export function changeResultText(result: ChangeResultView, locale: UiLocale, fro
         const evidence = result.verificationEvidence;
         lines.push('', uiText(locale, 'result.verificationEvidence'));
         const observations = evidence.requirements.map(requirement => {
-            const rows = [`${uiText(locale, `result.strategy.${requirement.kind}`)} · ${quoteText(requirement.requirementId)} · ${uiText(locale, requirement.witnessAvailability === 'recorded' ? 'result.observationRecorded' : 'result.unavailable')}`];
-            if (requirement.scope) rows.push(`${uiText(locale, requirement.scope.actual.satisfied ? 'result.scopeWithin' : 'result.scopeViolation')} · ${uiText(locale, requirement.scope.adverse.satisfied ? 'result.scopeAdverseFailed' : 'result.scopeAdverseRejected')}`);
+            const rows = [`${uiText(locale, `result.strategy.${requirement.kind}`)} · ${quoteText(requirement.requirementId)} · ${uiText(locale,
+                requirement.witnessAvailability === 'recorded'
+                    ? 'result.observationRecorded'
+                    : 'result.unavailable')}`];
+            if (requirement.scope) rows.push(`${uiText(locale, requirement.scope.actual.satisfied
+                ? 'result.scopeWithin'
+                : 'result.scopeViolation')} · ${uiText(locale, requirement.scope.adverse.satisfied
+                    ? 'result.scopeAdverseFailed'
+                    : 'result.scopeAdverseRejected')}`);
             for (const part of requirement.parts ?? []) {
-                rows.push(`${uiText(locale, `result.strategy.${part.kind}`)} · ${uiText(locale, part.witnessAvailability === 'recorded' ? 'result.observationRecorded' : 'result.unavailable')}`);
-                if(part.scope)rows.push(`${uiText(locale,part.scope.actual.satisfied?'result.scopeWithin':'result.scopeViolation')} · ${uiText(locale,part.scope.adverse.satisfied?'result.scopeAdverseFailed':'result.scopeAdverseRejected')}`);
+                rows.push(`${uiText(locale, `result.strategy.${part.kind}`)} · ${uiText(locale, part.witnessAvailability === 'recorded'
+                    ? 'result.observationRecorded'
+                    : 'result.unavailable')}`);
+                if (part.scope)
+                    rows.push(`${uiText(locale, part.scope.actual.satisfied ? 'result.scopeWithin' : 'result.scopeViolation')} · ${uiText(locale,
+                        part.scope.adverse.satisfied
+                            ? 'result.scopeAdverseFailed'
+                            : 'result.scopeAdverseRejected')}`);
             }
-            if ((requirement.reviewKey || requirement.reviewKeys?.length) && !requirement.reviewLaunchIds.length) rows.push(uiText(locale, 'result.verificationReviewPending'));
+            if ((requirement.reviewKey || requirement.reviewKeys?.length) && !requirement.reviewLaunchIds.length)
+                rows.push(uiText(locale, 'result.verificationReviewPending'));
             if (requirement.reason) rows.push(plainTerminalText(requirement.reason));
             return rows.join('\n');
         });
@@ -314,8 +340,10 @@ export function changeResultText(result: ChangeResultView, locale: UiLocale, fro
     }
     lines.push('', uiText(locale, 'result.reviews'));
     if (result.reviews.availability === 'recorded') {
-        entries(reviews.map(({review, label, carried}) =>
-            `${label} · ${quoteText(review.key)}${review.findingCount ? ' · ' + uiText(locale, 'result.findings', { count: review.findingCount }) : ''}${carried ? ' · ' + uiText(locale, 'result.carried') : ''}`
+        entries(reviews.map(({ review, label, carried }) =>
+            `${label} · ${quoteText(review.key)}${review.findingCount
+                ? ' · ' + uiText(locale, 'result.findings', { count: review.findingCount })
+                : ''}${carried ? ' · ' + uiText(locale, 'result.carried') : ''}`
         ), result.reviews.omitted);
         if (result.reviews.total === 0) lines.push(uiText(locale, 'result.noReview'));
     } else lines.push(plainTerminalText(result.reviews.reason ?? unrecorded[result.reviews.availability]));
@@ -324,9 +352,12 @@ export function changeResultText(result: ChangeResultView, locale: UiLocale, fro
         '', uiText(locale, 'result.limits'), uiText(locale, 'result.delivery'));
     entries(result.limitations.map(plainTerminalText));
     lines.push(
-        '', uiText(locale, 'result.provenance'), uiText(locale, 'result.details', {id: result.workId}), `Work: ${result.workId}`, `State: ${result.state}`, `Recorded stage: ${result.recordedPhase}`,
-        ...(result.restoredRoleMaterialLaunchId ? [uiText(locale, 'result.originalMaterialRestored', {id:quoteText(result.restoredRoleMaterialLaunchId)})] : []),
-        ...(!showRecovery && nextAction ? [uiText(locale, 'result.recordedNextAction', {action: nextAction})] : []),
+        '', uiText(locale, 'result.provenance'), uiText(locale, 'result.details', { id: result.workId }), `Work: ${result.workId}`,
+        `State: ${result.state}`, `Recorded stage: ${result.recordedPhase}`,
+        ...(result.restoredRoleMaterialLaunchId
+            ? [uiText(locale, 'result.originalMaterialRestored', { id: quoteText(result.restoredRoleMaterialLaunchId) })]
+            : []),
+        ...(!showRecovery && nextAction ? [uiText(locale, 'result.recordedNextAction', { action: nextAction })] : []),
         `Candidate: ${result.candidate?.versionId ?? 'none'}`, `Verification: ${result.provenance.verificationVersion ?? 'none'}`);
     return lines.join('\n');
 }

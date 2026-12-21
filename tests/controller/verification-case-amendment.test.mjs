@@ -1,4 +1,4 @@
-import {validateRuntimeProfile} from '../../dist/execution/container-scope.js';
+import {validateRuntimeProfile} from '../../dist/execution/runtime-profile.js';
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs/promises';import path from 'node:path';
 import {openController} from '../../dist/controller/index.js';import {amendmentModel,correct} from './check-amendment-fixture.mjs';
 const runtimeProfile={dockerBinary:process.env.GITJIG_DOCKER_BINARY??'/opt/homebrew/bin/docker',dockerContext:process.env.GITJIG_DOCKER_CONTEXT,dockerConfigDirectory:process.env.GITJIG_DOCKER_CONFIG_DIRECTORY,image:process.env.GITJIG_RUNTIME_IMAGE};

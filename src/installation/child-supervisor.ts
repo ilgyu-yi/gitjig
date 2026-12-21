@@ -50,7 +50,7 @@ function fail(error: unknown) {
     }
     report();
 }
-let disconnected = !process.connected, stop = () => { };
+let disconnected = !process.connected, stop = () => {};
 process.on('disconnect', () => { disconnected = true; stop(); });
 process.on('message', m => {
     if (m && typeof m === 'object' && 'type' in m && m.type === 'cancel') {
@@ -64,22 +64,45 @@ let signalled: NodeJS.Signals | undefined;
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
     process.on(signal, () => { signalled ??= signal; disconnected = true; stop(); });
 try {
-    const descriptor = process.argv[2]!, bytes = read(descriptor), d = JSON.parse(bytes.toString()), directory = path.dirname(descriptor), descriptorHash = hash(bytes);
-    if (d.format !== 1 || !['migrate', 'handshake', 'stable-health', 'loaded-health'].includes(d.kind) || !/^[a-f0-9-]{36}$/.test(d.commandId) || !/^[a-f0-9-]{36}$/.test(d.ownerId) || !/^[a-f0-9]{64}$/.test(d.payloadId) || d.timeoutMs !== 30000 || d.directory !== directory || fs.realpathSync(d.home) !== d.home || directory !== path.join(d.home, 'state', 'installation-children', d.ownerId, d.commandId) || fs.realpathSync(process.execPath) !== path.join(d.home, 'bootstrap/node'))
+    const descriptor = process.argv[2]!,
+        bytes = read(descriptor),
+        d = JSON.parse(bytes.toString()),
+        directory = path.dirname(descriptor),
+        descriptorHash = hash(bytes);
+    if (d.format !== 1 || !['migrate', 'handshake', 'stable-health', 'loaded-health'].includes(d.kind) || !/^[a-f0-9-]{36}$/.test(d.commandId) ||
+        !/^[a-f0-9-]{36}$/.test(d.ownerId) || !/^[a-f0-9]{64}$/.test(d.payloadId) || d.timeoutMs !== 30000 || d.directory !== directory ||
+        fs.realpathSync(d.home) !== d.home || directory !== path.join(d.home, 'state', 'installation-children', d.ownerId, d.commandId) ||
+        fs.realpathSync(process.execPath) !== path.join(d.home, 'bootstrap/node'))
         throw Error('Installation descriptor identity differs');
-    const expectedModule = d.kind === 'stable-health' ? path.join(d.home, 'bootstrap/bootstrap.js') : path.join(d.home, 'versions', d.payloadId, 'dist/installation', d.kind + '.js');
-    if (d.module !== expectedModule || d.argument !== (d.kind === 'migrate' ? path.join(d.home, 'state', 'activation-' + d.ownerId, 'candidate.sqlite') : d.kind === 'stable-health' ? 'health' : d.kind === 'loaded-health' ? d.home : path.join(d.home, 'state', 'health-' + d.namespace)))
+    const expectedModule = d.kind === 'stable-health'
+        ? path.join(d.home, 'bootstrap/bootstrap.js')
+        : path.join(d.home, 'versions', d.payloadId, 'dist/installation', d.kind + '.js');
+    if (d.module !== expectedModule || d.argument !== (d.kind === 'migrate'
+        ? path.join(d.home, 'state', 'activation-' + d.ownerId, 'candidate.sqlite')
+        : d.kind === 'stable-health' ? 'health' : d.kind === 'loaded-health' ? d.home : path.join(d.home, 'state', 'health-' + d.namespace)))
         throw Error('Installation worker scope differs');
-    if (d.kind === 'handshake' && (typeof d.namespace !== 'string' || !d.namespace.startsWith(d.ownerId + '-') || !/^[a-f0-9-]{36}-(?:candidate|bound|rollback|committed-recovery|repeat)$/.test(d.namespace)))
+    if (d.kind === 'handshake' && (typeof d.namespace !== 'string' || !d.namespace.startsWith(d.ownerId + '-') ||
+        !/^[a-f0-9-]{36}-(?:candidate|bound|rollback|committed-recovery|repeat)$/.test(d.namespace)))
         throw Error('Installation health namespace differs');
     if (fs.existsSync(path.join(directory, 'identity.json')) || fs.existsSync(path.join(directory, 'terminal.json')))
         throw Error('Installation command already admitted');
     atomic(directory, 'identity.json', { format: 1, commandId: d.commandId, descriptorHash, supervisorPid: process.pid, uid: process.getuid?.(), descriptor });
     if (disconnected) {
-        atomic(directory, 'terminal.json', { format: 1, commandId: d.commandId, descriptorHash, workerPid: null, workerStarted: false, cleanup: 'confirmed', code: null, reason: 'Parent lifeline absent before worker creation' });
+        atomic(directory, 'terminal.json',
+            {
+                format: 1, commandId: d.commandId, descriptorHash, workerPid: null, workerStarted: false, cleanup: 'confirmed', code: null,
+                reason: 'Parent lifeline absent before worker creation'
+            });
         process.exit(0);
     }
-    const child = spawn(process.execPath, [d.module, d.argument], { cwd: d.home, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, NODE_OPTIONS: '', NODE_PATH: '', PI_PACKAGE_DIR: '', ...(d.kind === 'handshake' ? { TMPDIR: path.join(d.argument, 'artifacts') } : {}) } });
+    const child = spawn(process.execPath, [d.module, d.argument],
+        {
+            cwd: d.home, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
+            env: {
+                ...process.env, NODE_OPTIONS: '', NODE_PATH: '', PI_PACKAGE_DIR: '',
+                ...(d.kind === 'handshake' ? { TMPDIR: path.join(d.argument, 'artifacts') } : {})
+            }
+        });
     let reason = 'completed', stopping = false, stdout = Buffer.alloc(0), stderr = Buffer.alloc(0), overflow = false;
     let workerJournalFailure: Error | undefined;
     let finalizing = false, workerCode: number | null = null;
@@ -110,7 +133,10 @@ try {
     };
     const deadline = setTimeout(() => { reason = 'Installation worker deadline'; stop(); }, 30000);
     const collect = (chunk: Buffer, which: 'stdout' | 'stderr') => {
-        const max = which === 'stdout' ? 2 * 1024 * 1024 : 256 * 1024, old = which === 'stdout' ? stdout : stderr, remaining = Math.max(0, max - old.length), next = Buffer.concat([old, chunk.subarray(0, remaining)]);
+        const max = which === 'stdout' ? 2 * 1024 * 1024 : 256 * 1024,
+            old = which === 'stdout' ? stdout : stderr,
+            remaining = Math.max(0, max - old.length),
+            next = Buffer.concat([old, chunk.subarray(0, remaining)]);
         if (which === 'stdout')
             stdout = next;
         else
@@ -159,7 +185,11 @@ try {
         }
         // Cleanup is durable independently of diagnostic output. The supervisor
         // reports success only after both output files and names are synced.
-        atomic(directory, 'terminal.json', { format: 1, commandId: d.commandId, descriptorHash, workerPid: child.pid ?? null, workerStarted: !!child.pid, cleanup, code, reason, overflow, ...(pipeDrainIncomplete ? { pipeDrainIncomplete: true } : {}) });
+        atomic(directory, 'terminal.json',
+            {
+                format: 1, commandId: d.commandId, descriptorHash, workerPid: child.pid ?? null, workerStarted: !!child.pid, cleanup, code, reason,
+                overflow, ...(pipeDrainIncomplete ? { pipeDrainIncomplete: true } : {})
+            });
         if (workerJournalFailure) {
             fail(workerJournalFailure);
             return;

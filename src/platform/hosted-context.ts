@@ -56,7 +56,7 @@ export function acceptanceContextResources(input: CreatedAcceptanceContext): Acc
     result.live();
     return result;
 }
-export interface HostedAcceptanceOptions {
+interface HostedAcceptanceOptions {
     token: string;
     journalRoot: string;
     git: {
@@ -64,7 +64,7 @@ export interface HostedAcceptanceOptions {
         execPath: string;
     };
 }
-export interface OwnedAcceptanceOptions {
+interface OwnedAcceptanceOptions {
     origin: string;
     token: string;
     journalRoot: string;

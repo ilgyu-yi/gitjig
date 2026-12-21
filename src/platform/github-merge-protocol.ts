@@ -1,5 +1,5 @@
 /** Finite synchronous one-PR protocol. Parsing establishes no authority or standing. */
-export interface OrdinaryMergeOptions {
+interface OrdinaryMergeOptions {
     sha: string;
     merge_method: 'merge';
 }
@@ -28,7 +28,8 @@ export function parseNativeMergeResult(value: unknown, status: number): NativeMe
         throw Error('Native merge response object unavailable');
     const root = value as Record<string, unknown>;
     if (status === 200) {
-        if (Object.keys(root).some(key => !['sha', 'merged', 'message'].includes(key)) || root.merged !== true || typeof root.message !== 'string' || Buffer.byteLength(root.message) > 4096)
+        if (Object.keys(root).some(key => !['sha', 'merged', 'message'].includes(key)) || root.merged !== true || typeof root.message !== 'string' ||
+            Buffer.byteLength(root.message) > 4096)
             throw Error('Native merge response does not establish successful synchronous merging');
         return { kind: 'merged', commit: mergeCommitId(root.sha), causality: 'native-success-response' };
     }
@@ -40,7 +41,9 @@ export function parseNativeMergeResult(value: unknown, status: number): NativeMe
 }
 /** One literal native branch name; no ref expressions or pattern expansion. */
 export function mergeBranchName(value: unknown): string {
-    if (typeof value !== 'string' || !value || Buffer.byteLength(value) > 1024 || /[\x00-\x20\x7f~^:?*\[\\]/.test(value) || value.startsWith('/') || value.endsWith('/') || value.includes('..') || value.includes('@{') || value.split('/').some(part => !part || part.startsWith('.') || part.endsWith('.') || part.endsWith('.lock')))
+    if (typeof value !== 'string' || !value || Buffer.byteLength(value) > 1024 || /[\x00-\x20\x7f~^:?*\[\\]/.test(value) || value.startsWith('/') ||
+        value.endsWith('/') || value.includes('..') || value.includes('@{') ||
+        value.split('/').some(part => !part || part.startsWith('.') || part.endsWith('.') || part.endsWith('.lock')))
         throw Error('Literal native merge branch required');
     return value;
 }

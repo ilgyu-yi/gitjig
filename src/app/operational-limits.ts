@@ -1,7 +1,7 @@
 /** Owner process defaults, never project preferences or procedure authority.
  * Read once on module initialization; new admissions retain their chosen values.
  * Historical evidence validators must not use these mutable operational choices. */
-import {constants as bufferConstants} from 'node:buffer';
+import { constants as bufferConstants } from 'node:buffer';
 export const maximumTimerMs = 2 ** 31 - 1;
 // These consumers materialize UTF-8 text. A Buffer-only limit overstates support.
 export const maximumTextBytes = Math.min(bufferConstants.MAX_STRING_LENGTH, bufferConstants.MAX_LENGTH - 1);
@@ -38,13 +38,18 @@ const definitions = {
     nativeCacheEntries: ['GITJIG_NATIVE_CACHE_ENTRIES', 32, maximumAllowance, 0],
 } as const;
 type Name = keyof typeof definitions;
-export function inspectOperationalLimits(environment: Readonly<Record<string, string | undefined>>) {
+function inspectOperationalLimits(environment: Readonly<Record<string, string | undefined>>) {
     return Object.freeze(Object.fromEntries(Object.entries(definitions).map(([key, [name, fallback, maximum, minimum = 1]]) => {
         const raw = environment[name], value = raw === undefined ? fallback : /^\d+$/u.test(raw) ? Number(raw) : NaN;
         const optionalCache = key === 'nativeCacheBytes' || key === 'nativeCacheEntries';
-        const diagnostic = wholeNumber(value, minimum, maximum) ? null : `${name} must be a whole number from ${minimum} to ${maximum}; correct this startup environment variable` + (optionalCache ? '; decoded caching is disabled and historical reads remain available' : '');
-        return [key, Object.freeze({value: diagnostic ? null : value, source: raw === undefined ? 'default' : name, default: fallback, minimum, maximum, diagnostic})];
-    })) as Record<Name, Readonly<{value: number | null; source: string; default: number; minimum: number; maximum: number; diagnostic: string | null}>>);
+        const diagnostic = wholeNumber(value, minimum, maximum)
+            ? null
+            : `${name} must be a whole number from ${minimum} to ${maximum}; correct this startup environment variable` + (optionalCache
+                ? '; decoded caching is disabled and historical reads remain available'
+                : '');
+        return [key,
+            Object.freeze({ value: diagnostic ? null : value, source: raw === undefined ? 'default' : name, default: fallback, minimum, maximum, diagnostic })];
+    })) as Record<Name, Readonly<{ value: number | null; source: string; default: number; minimum: number; maximum: number; diagnostic: string | null }>>);
 }
 export function resolveOperationalLimits(environment: Readonly<Record<string, string | undefined>>) {
     const result = inspectOperationalLimits(environment);
@@ -55,7 +60,9 @@ export const operationalLimitSettings = inspectOperationalLimits(process.env);
 // Lazy per-field access refuses an invalid selection only when that operation
 // needs it. Read-only settings/history remain available for diagnosis and repair.
 export const operationalDefaults = Object.freeze(Object.defineProperties({}, Object.fromEntries(
-    Object.entries(operationalLimitSettings).map(([key, setting]) => [key, {enumerable:true, get() {
-        if (setting.diagnostic) throw Error(setting.diagnostic);
-        return setting.value;
-    }}]))) as Record<Name, number>);
+    Object.entries(operationalLimitSettings).map(([key, setting]) => [key, {
+        enumerable: true, get() {
+            if (setting.diagnostic) throw Error(setting.diagnostic);
+            return setting.value;
+        }
+    }]))) as Record<Name, number>);

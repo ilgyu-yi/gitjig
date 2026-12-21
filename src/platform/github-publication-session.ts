@@ -15,11 +15,15 @@ export interface PublicationSession {
     invokePreparedPublication: Publisher['invokePreparedPublication'];
     reconcilePublication: Publisher['reconcilePublication'];
 }
-function session(reader: Pick<CapabilityReader, 'observePublicationCapability'>, publisher: Pick<Publisher, 'preparePublication' | 'inspectPreparedPayload' | 'invokePreparedPublication' | 'reconcilePublication'>, activation: PublicationSession['activation']): PublicationSession {
-    return Object.freeze({ credentialSessionId: randomUUID(), activation,
+function session(reader: Pick<CapabilityReader, 'observePublicationCapability'>,
+    publisher: Pick<Publisher, 'preparePublication' | 'inspectPreparedPayload' | 'invokePreparedPublication' | 'reconcilePublication'>,
+    activation: PublicationSession['activation']): PublicationSession {
+    return Object.freeze({
+        credentialSessionId: randomUUID(), activation,
         observePublicationCapability: reader.observePublicationCapability.bind(reader),
         preparePublication: publisher.preparePublication.bind(publisher), inspectPreparedPayload: publisher.inspectPreparedPayload.bind(publisher),
-        invokePreparedPublication: publisher.invokePreparedPublication.bind(publisher), reconcilePublication: publisher.reconcilePublication.bind(publisher) });
+        invokePreparedPublication: publisher.invokePreparedPublication.bind(publisher), reconcilePublication: publisher.reconcilePublication.bind(publisher)
+    });
 }
 /** Captures one credential once. Production publication remains physically disabled. */
 export function openPublicationSession(options: {
@@ -39,7 +43,11 @@ export function createOwnedPublicationSession(options: {
     const token = options.token, origin = options.origin, limits = options.limits ? { ...options.limits } : undefined;
     const captured = { origin, token, ...(limits ? { limits } : {}) };
     const base = session(createOwnedCapabilityFixture(captured), createOwnedPublicationFixture(captured), 'owned-fixture-only');
-    return Object.freeze({ ...base, openOwnedNativeHttps: (profile: NativeGitProfile, https: OwnedNativeHttpsProfile, signal?: AbortSignal) => createOwnedHttpsGitFixture(profile, { ...structuredClone(https), token, credentialSessionId: base.credentialSessionId }, signal) });
+    return Object.freeze({
+        ...base,
+        openOwnedNativeHttps: (profile: NativeGitProfile, https: OwnedNativeHttpsProfile, signal?: AbortSignal) => createOwnedHttpsGitFixture(profile,
+            { ...structuredClone(https), token, credentialSessionId: base.credentialSessionId }, signal)
+    });
 }
 export interface OwnedNativeHttpsProfile {
     origin: string;
@@ -56,7 +64,8 @@ export function createOwnedPublicOwnerPublicationSession(options: {
     limits?: Partial<ReadLimits>;
 }): PublicationSession {
     const origin = new URL(options.origin);
-    if (origin.protocol !== 'http:' || origin.hostname !== '127.0.0.1' || !origin.port || origin.pathname !== '/' || origin.search || origin.hash || origin.username || origin.password)
+    if (origin.protocol !== 'http:' || origin.hostname !== '127.0.0.1' || !origin.port || origin.pathname !== '/' || origin.search || origin.hash ||
+        origin.username || origin.password)
         throw Error('Owned public-owner fixture required');
     const observer = createOwnedPublicOwnerCapabilityReader(options);
     return session(observer, createOwnedPublicOwnerPublicationClient(options), 'public-personal-owner/v1');

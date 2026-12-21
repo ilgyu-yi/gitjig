@@ -33,11 +33,13 @@ export function terminalAccountInteraction(signal: AbortSignal): {
     let hidden = false;
     const cancelled = new AbortController();
     const interactionSignal = AbortSignal.any([signal, cancelled.signal]);
-    const output = new Writable({ write(chunk, _encoding, callback) {
+    const output = new Writable({
+        write(chunk, _encoding, callback) {
             if (!hidden)
                 process.stderr.write(chunk);
             callback();
-        } });
+        }
+    });
     // readline uses terminal cursor/echo handling; suppress all its secret-step
     // output, including submitted text. Do not use a persistent history file.
     const reader = createInterface({ input: process.stdin, output, terminal: true, historySize: 0 });
@@ -53,8 +55,10 @@ export function terminalAccountInteraction(signal: AbortSignal): {
     };
     reader.on('SIGINT', () => cancelled.abort());
     reader.on('close', () => cancelled.abort());
-    const browser = authBrowserNotifications(interactionSignal, () => process.stderr.write('Browser could not open. Copy the sign-in URL above to continue.\n'));
-    return { close, interaction: {
+    const browser = authBrowserNotifications(interactionSignal,
+        () => process.stderr.write('Browser could not open. Copy the sign-in URL above to continue.\n'));
+    return {
+        close, interaction: {
             signal: interactionSignal,
             async prompt(prompt) {
                 const selectedSignal = prompt.signal ? AbortSignal.any([interactionSignal, prompt.signal]) : interactionSignal;
@@ -85,5 +89,6 @@ export function terminalAccountInteraction(signal: AbortSignal): {
                 browser(event);
                 process.stderr.write(noticeText(event));
             },
-        } };
+        }
+    };
 }

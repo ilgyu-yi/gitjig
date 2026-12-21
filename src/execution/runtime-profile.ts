@@ -1,9 +1,11 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import {maximumTextBytes, maximumTimerMs} from '../app/operational-limits.js';
+import { maximumTextBytes, maximumTimerMs } from '../app/operational-limits.js';
 
-export const runtimeDefaults = Object.freeze({memoryMiB:2048, cpus:2, pidsLimit:1024, scratchMiB:1024,
-    maxOutputBytes:16*1024*1024, defaultTimeoutMs:maximumTimerMs});
+export const runtimeDefaults = Object.freeze({
+    memoryMiB: 2048, cpus: 2, pidsLimit: 1024, scratchMiB: 1024,
+    maxOutputBytes: 16 * 1024 * 1024, defaultTimeoutMs: maximumTimerMs
+});
 export const maximumRuntimeOutputBytes = maximumTextBytes;
 
 export interface RuntimeProfile {

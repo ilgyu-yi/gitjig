@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {nativeRoleEntries,nativeRoleMaterial} from '../../dist/workflow/native-role-output.js';
+import {nativeRoleMaterial} from '../../dist/workflow/native-role-output.js';
 import {nativeSubmissionToolName} from '../../dist/workflow/native-submission-source.js';
+import {nativeRoleEntries} from '../../dist/workflow/native-role-records.js';
 
 function trace() {
     const intent='intent',entries=[{id:intent,type:'custom',customType:nativeRoleEntries.intent,

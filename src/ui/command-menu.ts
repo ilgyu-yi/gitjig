@@ -3,7 +3,10 @@ import { matchesCommandLetter, matchesHostKey } from './command-input.js';
 import { chrome } from './chrome.js';
 import { getSelectListTheme } from '@earendil-works/pi-coding-agent';
 import { Container, SelectList, Text, matchesKey, getKeybindings, isKeyRelease, isKeyRepeat } from '@earendil-works/pi-tui';
-import { commandDiscoveryKey, commandKeyLabel, displayKeys, commandMenuHelpKey, commandMenuLetters, defaultCommandKey, type CommandKey, type ConversationCommand } from './command-key.js';
+import {
+    commandDiscoveryKey, commandKeyLabel, displayKeys, commandMenuHelpKey, commandMenuLetters, defaultCommandKey, type CommandKey,
+    type ConversationCommand
+} from './command-key.js';
 /** Single-key commands are accepted only inside this explicit modal menu. */
 export class CommandMenu extends Container {
     private readonly hint: Text;
@@ -11,10 +14,18 @@ export class CommandMenu extends Container {
     private readonly commands: readonly ConversationCommand[];
     private readonly items: { value: string; label: string }[];
     private visible: number;
-    constructor(private readonly choose: (key: ConversationCommand) => void, private readonly cancel: () => void, private readonly commandKey: CommandKey = defaultCommandKey, private readonly locale: UiLocale = 'en', recoveryLabel?: string, private readonly terminalRows: () => number = () => 24) {
+    constructor(private readonly choose: (key: ConversationCommand) => void, private readonly cancel: () => void,
+        private readonly commandKey: CommandKey = defaultCommandKey, private readonly locale: UiLocale = 'en', recoveryLabel?: string,
+        private readonly terminalRows: () => number = () => 24) {
         super();
         const bindings = getKeybindings();
-        this.hint = new Text(chrome('secondary', uiText(locale, 'command.hint', { up: displayKeys(bindings.getKeys('tui.select.up')), down: displayKeys(bindings.getKeys('tui.select.down')), confirm: displayKeys(bindings.getKeys('tui.select.confirm')), key: commandKeyLabel(commandKey) })), 0, 0);
+        this.hint = new Text(chrome('secondary',
+            uiText(locale, 'command.hint',
+                {
+                    up: displayKeys(bindings.getKeys('tui.select.up')), down: displayKeys(bindings.getKeys('tui.select.down')),
+                    confirm: displayKeys(bindings.getKeys('tui.select.confirm')), key: commandKeyLabel(commandKey)
+                })),
+            0, 0);
         this.addChild(new Text(chrome('active', uiText(locale, 'command.title', { key: commandKeyLabel(commandKey) })), 0, 0));
         this.commands = recoveryLabel ? ['recovery', ...commandMenuLetters] : commandMenuLetters;
         this.items = [

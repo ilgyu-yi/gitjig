@@ -2,7 +2,7 @@ import { isCommandKey } from '../ui/command-key.js';
 import { changeResultCommands } from './change-result.js';
 export class UsageError extends Error {
 }
-export interface Invocation {
+interface Invocation {
     command: string;
     options: ReadonlyMap<string, string>;
 }
@@ -42,8 +42,10 @@ const routes: Record<string, readonly string[]> = {
     'goal revise': ['home', 'goal', 'revision', 'objective', 'criteria', 'endpoint', 'reason'],
     'goal extend': ['home', 'goal', 'revision', 'units', 'reason'],
     'goal reopen': ['home', 'goal', 'revision', 'reason'],
-    'goal run': ['home', 'goal', 'revision', 'input', 'model-profile', 'delegate-projects', 'max-assignments', 'delegate-integrations', 'git-binary', 'git-timeout-ms', 'git-output-bytes', 'docker-binary', 'docker-context', 'image'],
-    'goal resume': ['home', 'goal', 'revision', 'input', 'model-profile', 'delegate-projects', 'max-assignments', 'delegate-integrations', 'git-binary', 'git-timeout-ms', 'git-output-bytes', 'docker-binary', 'docker-context', 'image'],
+    'goal run': ['home', 'goal', 'revision', 'input', 'model-profile', 'delegate-projects', 'max-assignments', 'delegate-integrations', 'git-binary',
+        'git-timeout-ms', 'git-output-bytes', 'docker-binary', 'docker-context', 'image'],
+    'goal resume': ['home', 'goal', 'revision', 'input', 'model-profile', 'delegate-projects', 'max-assignments', 'delegate-integrations',
+        'git-binary', 'git-timeout-ms', 'git-output-bytes', 'docker-binary', 'docker-context', 'image'],
     'setup edit': ['home'],
     'setup inspect': ['home'],
     'setup save': ['home', 'file'],
@@ -100,7 +102,10 @@ const routes: Record<string, readonly string[]> = {
     'local candidate': ['home', 'project', 'work', 'git-binary', 'message-file'],
     'local audit': ['home', 'project', 'candidate', 'commit', 'git-binary'],
     'conversation start': ['home', 'project', 'message', 'model-profile', 'checkpoint', 'docker-binary', 'docker-context', 'image'],
-    'conversation ui': ['home', 'project', 'conversation', 'model-profile', 'command-key', 'delegate-projects', 'max-assignments', 'completed-view-limit', 'view-idle-grace-ms', 'completed-resource-mode', 'completed-resource-idle-ms', 'completed-resource-limit', 'delegate-integrations', 'delegate-publications', 'credential-profile', 'git-binary', 'git-timeout-ms', 'git-output-bytes', 'docker-binary', 'docker-context', 'image'],
+    'conversation ui': ['home', 'project', 'conversation', 'model-profile', 'command-key', 'delegate-projects', 'max-assignments',
+        'completed-view-limit', 'view-idle-grace-ms', 'completed-resource-mode', 'completed-resource-idle-ms', 'completed-resource-limit',
+        'delegate-integrations', 'delegate-publications', 'credential-profile', 'git-binary', 'git-timeout-ms', 'git-output-bytes', 'docker-binary',
+        'docker-context', 'image'],
     'conversation create': ['home', 'project'],
     'conversation list': ['home'],
     'conversation inspect': ['home', 'conversation'],
@@ -110,13 +115,16 @@ const routes: Record<string, readonly string[]> = {
     'conversation restore': ['home', 'conversation', 'generation'],
     'conversation reclaim': ['home', 'conversation', 'generation'],
     'conversation delete': ['home', 'conversation', 'generation'],
-    'change prepare': ['home', 'project', 'message', 'resolution-limit', 'execution-limit', 'model-source', 'provider', 'model', 'thinking', 'docker-binary', 'docker-context', 'image'],
-    'change start': ['home', 'project', 'message', 'resolution-limit', 'execution-limit', 'model-profile', 'provider', 'model', 'thinking', 'maximum-steps', 'docker-binary', 'docker-context', 'image'],
+    'change prepare': ['home', 'project', 'message', 'resolution-limit', 'execution-limit', 'model-source', 'provider', 'model', 'thinking',
+        'docker-binary', 'docker-context', 'image'],
+    'change start': ['home', 'project', 'message', 'resolution-limit', 'execution-limit', 'model-profile', 'provider', 'model', 'thinking',
+        'maximum-steps', 'docker-binary', 'docker-context', 'image'],
     'change run': ['home', 'work', 'model-profile', 'maximum-steps', 'docker-binary', 'docker-context', 'image'],
     'change resume': ['home', 'work', 'model-profile', 'maximum-steps', 'docker-binary', 'docker-context', 'image'],
     'change replan': ['home', 'work', 'model-profile', 'docker-binary', 'docker-context', 'image'],
     'change inspect': ['home', 'work'],
-    'change activate': ['home', 'work', 'epoch', 'resume-cancelled', 'delegate-integrations', 'delegate-publications', 'git-binary', 'git-timeout-ms', 'git-output-bytes'],
+    'change activate': ['home', 'work', 'epoch', 'resume-cancelled', 'delegate-integrations', 'delegate-publications', 'git-binary',
+        'git-timeout-ms', 'git-output-bytes'],
     'change list': ['home', 'project', 'limit', 'before'],
     'change refresh-criteria': ['home', 'work', 'reason', 'epoch'],
     'change extend-resolution': ['home', 'work', 'units', 'reason'],
@@ -124,7 +132,8 @@ const routes: Record<string, readonly string[]> = {
     'change configure-allowance': ['home', 'work', 'fingerprint', 'reason', 'base-repairs', 'conditional-repairs', 'technical-reentries'],
     'effect register-target': ['home', 'target-profile', 'credential-profile', 'git-binary', 'git-timeout-ms', 'git-output-bytes'],
     'effect delegate-integration': ['home', 'work', 'target', 'operation-limit', 'scope', 'mode'],
-    'effect prepare-integration': ['home', 'work', 'target', 'operation', 'model-profile', 'credential-profile', 'git-binary', 'git-timeout-ms', 'git-output-bytes', 'docker-binary', 'docker-context', 'image'],
+    'effect prepare-integration': ['home', 'work', 'target', 'operation', 'model-profile', 'credential-profile', 'git-binary', 'git-timeout-ms',
+        'git-output-bytes', 'docker-binary', 'docker-context', 'image'],
     'effect dispatch': ['home', 'operation', 'credential-profile', 'git-binary', 'git-timeout-ms', 'git-output-bytes'],
     'effect reconcile': ['home', 'operation', 'credential-profile', 'git-binary', 'git-timeout-ms', 'git-output-bytes'],
     'effect inspect': ['home', 'operation'],

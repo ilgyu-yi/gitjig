@@ -1,6 +1,5 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { nativeHistoryIdentity, readNativeHistoryWitness } from './history.js';
 import { inspectCapturedInputSource, retainedPreparedInput } from './input-context.js';
@@ -9,6 +8,8 @@ import type { Store } from './store.js';
 import type { RuntimeProfile } from './types.js';
 import { validateManifest } from './capture.js';
 import { lifecycleReasons } from './completed-resources.js';
+import { jsonSha256 } from '../shared/digest.js';
+import { sameJson } from '../shared/values.js';
 
 function firstRetainedInput(store: Store, id: string) {
     const conversation = store.one('SELECT * FROM conversations WHERE id=?', id);
@@ -42,7 +43,8 @@ function firstRetainedInput(store: Store, id: string) {
         return;
     const source = store.one('SELECT * FROM sources WHERE id=?', input.source);
     const { origin, value } = inspectCapturedInputSource(store, input.id);
-    if (source?.conversation !== id || (!value && source.raw !== input.text) || origin.kind !== 'owner-conversation-input' || origin.uid !== process.getuid?.()) return;
+    if (source?.conversation !== id || (!value && source.raw !== input.text) || origin.kind !== 'owner-conversation-input' || origin.uid !== process.getuid?.())
+        return;
     const lease = store.all('SELECT * FROM capacity_leases WHERE run=? LIMIT 2', run.id);
     const observed = store.all(`SELECT data FROM observations WHERE run=? AND
         json_extract(data,'$.type') IN ('native-user-boundary','resolved-model') LIMIT 2`, run.id);
@@ -53,12 +55,14 @@ function firstRetainedInput(store: Store, id: string) {
         run.id, work.id, id, data.historyRef ?? null) || store.one('SELECT id FROM goals WHERE conversation=? LIMIT 1', id) ||
         store.one('SELECT id FROM conversation_assignments WHERE source_conversation=? OR target=? LIMIT 1', id, id))
         return;
-    return { run, data, input, work, source, generation: conversation.generation,
-        fingerprint: JSON.stringify([conversation, state, run, work, input, source, lease, observed]) };
+    return {
+        run, data, input, work, source, generation: conversation.generation,
+        fingerprint: JSON.stringify([conversation, state, run, work, input, source, lease, observed])
+    };
 }
 
 /** Evidence of the original first input. This does not grant admission or publish history. */
-export async function readInterruptedNativeInput(store: Store, stateRoot: string, id: string, assertOpen: () => void) {
+async function readInterruptedNativeInput(store: Store, stateRoot: string, id: string, assertOpen: () => void) {
     try {
         const original = firstRetainedInput(store, id);
         if (!original) return;
@@ -81,7 +85,7 @@ export async function readInterruptedNativeInput(store: Store, stateRoot: string
                 throw Error('Original interrupted input changed during review');
         };
         assertCurrent();
-        const fingerprint = createHash('sha256').update(JSON.stringify([original.fingerprint, snapshot.historyIdentity, snapshot.checkpoint])).digest('hex');
+        const fingerprint = jsonSha256([original.fingerprint, snapshot.historyIdentity, snapshot.checkpoint]);
         return { ...original, ...snapshot, fingerprint, expected, file, assertCurrent };
     } catch { return undefined; }
 }
@@ -107,14 +111,14 @@ export async function inspectInterruptedInputRetry(store: Store, stateRoot: stri
         workData.kind !== 'ordinary-conversation' || workData.conversation !== id || workData.assignmentId ||
         (work.project && (!reviewed.project || data.attainedCapture !== true || !data.runtimeProfile))) return;
     const captureDigest = work.project ? validateManifest(data.manifest).digest : null;
-    const witness = createHash('sha256').update(JSON.stringify([original.fingerprint, reviewed.project])).digest('hex');
+    const witness = jsonSha256([original.fingerprint, reviewed.project]);
     const identity = { inputId: input.id as string, workId: work.id as string, witness };
     if (budget.consumed === budget.lim)
         return { ...identity, state: 'exhausted' as const };
-    const fingerprint = createHash('sha256').update(JSON.stringify([original.fingerprint, reviewed])).digest('hex');
+    const fingerprint = jsonSha256([original.fingerprint, reviewed]);
     const assertCurrent = () => {
         original.assertCurrent();
-        if (JSON.stringify(context()) !== JSON.stringify(reviewed)) throw Error('Original work or remaining allowance changed during review');
+        if (!sameJson(context(), reviewed)) throw Error('Original work or remaining allowance changed during review');
     };
     const assertOriginal = async () => {
         if (await retainedPreparedInput(store, stateRoot, input.id, run.id, data, original.generation) !== original.expected)
@@ -122,13 +126,15 @@ export async function inspectInterruptedInputRetry(store: Store, stateRoot: stri
         const current = await readNativeHistoryWitness(file, checkpoint);
         if (current.historyIdentity !== historyIdentity || current.checkpoint.sha256 !== checkpoint.sha256 ||
             store.one('SELECT data FROM runs WHERE id=?', run.id)?.data !== run.data ||
-            JSON.stringify(store.one('SELECT * FROM sources WHERE id=?', input.source)) !== JSON.stringify(source) ||
+            !sameJson(store.one('SELECT * FROM sources WHERE id=?', input.source), source) ||
             nativeHistoryIdentity(file) !== historyIdentity)
             throw Error('Original native input evidence changed before model dispatch');
     };
-    return { ...identity, state: 'ready' as const, fingerprint, captureDigest, modelIdentity: data.modelIdentity as string,
+    return {
+        ...identity, state: 'ready' as const, fingerprint, captureDigest, modelIdentity: data.modelIdentity as string,
         runtimeProfile: data.runtimeProfile, projectProtection: data.projectProtection,
-        receipt: { runId: run.id as string, sourceId: input.source as string, checkpoint, historyIdentity, fingerprint }, assertCurrent, assertOriginal };
+        receipt: { runId: run.id as string, sourceId: input.source as string, checkpoint, historyIdentity, fingerprint }, assertCurrent, assertOriginal
+    };
 }
 
 export type InterruptedInputRetry = Extract<Awaited<ReturnType<typeof inspectInterruptedInputRetry>>, { state: 'ready' }>;

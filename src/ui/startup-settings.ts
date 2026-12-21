@@ -48,8 +48,10 @@ export async function editStartupSettings(startup: ApplicationStartup, signal: A
             screen.setFocus(dialog); screen.requestRender();
         });
     };
-    const choose = (title: string, rows: string[]) => interact<string>(complete => new HostPicker(title, rows, complete, () => complete(), () => Math.max(1, terminal.rows - 6), locale));
-    const input = (title: string, value: string, description?: string) => interact<string>(complete => productInput(title, value, complete, () => complete(), screen, description, undefined, locale));
+    const choose = (title: string, rows: string[]) => interact<string>(complete => new HostPicker(title, rows, complete, () => complete(),
+        () => Math.max(1, terminal.rows - 6), locale));
+    const input = (title: string, value: string, description?: string) => interact<string>(complete => productInput(title, value, complete,
+        () => complete(), screen, description, undefined, locale));
     const show: ReviewPageHost['show'] = async (title, text, action) => {
         const confirmed = await interact<boolean>(complete => new InspectionDetails(title, text, () => complete(), locale,
             action ? { label: action.label, confirm: () => complete(true) } : undefined));
@@ -76,7 +78,8 @@ export async function editStartupSettings(startup: ApplicationStartup, signal: A
         started = true; screen.start();
         const host = { choose, input, show, guard, notice: (text: string) => { notice = text; } };
         while (!closing) {
-            const action = await choose(t('setupEditor.title'), [t('setupEditor.runtime'), t('setupEditor.bridge'), t('setupCombined.entry'), t('setupEditor.exit')]);
+            const action = await choose(t('setupEditor.title'),
+                [t('setupEditor.runtime'), t('setupEditor.bridge'), t('setupCombined.entry'), t('setupEditor.exit')]);
             if (closing || !action || action === t('setupEditor.exit')) break;
             try {
                 if (action === t('setupEditor.runtime')) {
@@ -115,7 +118,8 @@ export async function editCombinedStartupFields(host: CombinedHost, startup: App
     let draft: StartupConfiguration = { ...original.configuration };
     const guard = () => { host.guard(); original.assertCurrent(); };
     guard();
-    const stageHost = { locale: host.locale ?? 'en', guard,
+    const stageHost = {
+        locale: host.locale ?? 'en', guard,
         choose: (title: string, rows: string[]) => host.choose(title, rows),
         input: (title: string, value: string, description?: string) => host.input(title, value, description),
         show: host.show.bind(host),
@@ -123,7 +127,8 @@ export async function editCombinedStartupFields(host: CombinedHost, startup: App
     };
     while (true) {
         guard();
-        const action = await host.choose(t('setupCombined.title'), [t('setupEditor.runtime'), t('setupEditor.bridge'), t('setupCombined.review'), t('setupCombined.back')]);
+        const action = await host.choose(t('setupCombined.title'),
+            [t('setupEditor.runtime'), t('setupEditor.bridge'), t('setupCombined.review'), t('setupCombined.back')]);
         guard();
         if (!action || action === t('setupCombined.back')) {
             if (!isDeepStrictEqual(draft, original.configuration)) {
@@ -144,7 +149,8 @@ export async function editCombinedStartupFields(host: CombinedHost, startup: App
                 if (!valid.runtime) throw Error('Runtime draft requires explicit fields');
                 return { ...draft, runtime: valid.runtime };
             };
-            await editRuntimeFields({ ...stageHost, fieldsOnly: true }, { ...base, runtime: draft.runtime, stageForReview: true,
+            await editRuntimeFields({ ...stageHost, fieldsOnly: true }, {
+                ...base, runtime: draft.runtime, stageForReview: true,
                 assertCurrent: guard, validate, save: async (runtime, extra, reviewed) => {
                     const valid = await validate(runtime, extra);
                     if (!isDeepStrictEqual(valid, reviewed))
@@ -164,7 +170,8 @@ export async function editCombinedStartupFields(host: CombinedHost, startup: App
                 if (valid.bridge) candidate.bridge = valid.bridge; else delete candidate.bridge;
                 return candidate;
             };
-            await editBridgeFields(stageHost, { ...base, bridge: draft.bridge, stageForReview: true,
+            await editBridgeFields(stageHost, {
+                ...base, bridge: draft.bridge, stageForReview: true,
                 assertCurrent: guard, validate, save: async (bridge, extra) => { draft = await validate(bridge, extra); },
             });
             continue;
@@ -178,7 +185,9 @@ export async function editCombinedStartupFields(host: CombinedHost, startup: App
             continue;
         }
         guard();
-        if (!await showExactReview(host, t('setupCombined.reviewTitle'), { before: original.configuration, after: valid, scope: t('setupCombined.scope') }, guard, t('setupCombined.reviewSuffix'), host.locale ?? 'en',
+        if (!await showExactReview(host, t('setupCombined.reviewTitle'),
+            { before: original.configuration, after: valid, scope: t('setupCombined.scope') }, guard, t('setupCombined.reviewSuffix'),
+            host.locale ?? 'en',
             { next: t('review.nextPage'), finish: t('common.openSettingsConfirmation') }))
             continue;
         const choice = await host.choose(t('setupCombined.saveTitle'), [t('setupCombined.keepEditing'), t('setupCombined.save')]);

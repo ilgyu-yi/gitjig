@@ -6,9 +6,10 @@ import path from 'node:path';
 import os from 'node:os';
 import {execFile,spawnSync} from 'node:child_process';
 import {promisify} from 'node:util';
-import {openNativeGit, assertInitializedNativeGitProof, assertSourceBranchNoLaunch, assertSourceBranchPrepared, reconcileOwnedGitProcesses} from '../../dist/effects/native-git.js';
+import {openNativeGit,assertSourceBranchNoLaunch,assertSourceBranchPrepared,reconcileOwnedGitProcesses} from '../../dist/effects/native-git.js';
 import {createHash} from 'node:crypto';
 import {freeze} from '../../dist/controller/change-files.js';
+import {assertInitializedNativeGitProof} from '../../dist/effects/native-initialized.js';
 
 const exec = promisify(execFile), git = '/opt/homebrew/bin/git';
 async function fixture(t, format = 'sha1', source = false) {

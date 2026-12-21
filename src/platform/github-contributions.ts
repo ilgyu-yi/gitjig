@@ -14,11 +14,11 @@ export interface ContributionResource {
 export interface ContributionReadOptions {
     token: string;
 }
-export interface ContributionFacet {
+interface ContributionFacet {
     kind: 'intent' | 'verification' | 'review' | 'acceptance';
     data: unknown;
 }
-export interface ContributionBundle {
+interface ContributionBundle {
     identity: {
         id: number;
         nodeId: string;
@@ -55,7 +55,8 @@ const sha = (v: unknown): string => {
     return s;
 };
 function nativeTime(v: unknown): string {
-    if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(v) || !Number.isFinite(Date.parse(v)) || new Date(v).toISOString().replace('.000Z', 'Z') !== v)
+    if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(v) || !Number.isFinite(Date.parse(v)) ||
+        new Date(v).toISOString().replace('.000Z', 'Z') !== v)
         throw Error('Native timestamp missing/malformed; ordering unavailable');
     return v;
 }
@@ -70,7 +71,8 @@ function checkState(r: Record<string, any>) {
     const status = enumeration(r.status, ['queued', 'in_progress', 'requested', 'waiting', 'pending', 'completed']);
     if (r.conclusion === null && status !== 'completed')
         return { status, conclusion: null };
-    const conclusion = enumeration(r.conclusion, ['action_required', 'cancelled', 'timed_out', 'failure', 'neutral', 'skipped', 'stale', 'startup_failure', 'success']);
+    const conclusion = enumeration(r.conclusion,
+        ['action_required', 'cancelled', 'timed_out', 'failure', 'neutral', 'skipped', 'stale', 'startup_failure', 'success']);
     if (status !== 'completed' && conclusion !== 'stale')
         throw Error('Native check state/conclusion combination unsupported');
     return { status, conclusion };
@@ -92,7 +94,8 @@ export interface ContributionReader {
 class NativeContributionReader implements ContributionReader {
     #read: ReturnType<typeof nativeReadTransport>;
     constructor(private origin: string, options: ContributionReadOptions) {
-        this.#read = nativeReadTransport(options.token, { requestTimeoutMs: 5000, responseBytes: 1024 * 1024, pages: 10, collectionBytes: 8 * 1024 * 1024, collectionItems: 10000 });
+        this.#read = nativeReadTransport(options.token,
+            { requestTimeoutMs: 5000, responseBytes: 1024 * 1024, pages: 10, collectionBytes: 8 * 1024 * 1024, collectionItems: 10000 });
     }
     async observe(request: ContributionResource, signal?: AbortSignal): Promise<ContributionBundle> {
         const input = structuredClone(request);
@@ -115,7 +118,8 @@ class NativeContributionReader implements ContributionReader {
         };
         const repo = (v: unknown) => {
             const r = obj(v);
-            if (r.id !== input.repository.repositoryId || r.node_id !== input.repository.repositoryNodeId || r.full_name !== `${input.repository.owner}/${input.repository.repository}`)
+            if (r.id !== input.repository.repositoryId || r.node_id !== input.repository.repositoryNodeId ||
+                r.full_name !== `${input.repository.owner}/${input.repository.repository}`)
                 throw Error('Contribution repository identity changed');
         };
         const detailRoute = `${root}/${input.kind === 'issue' ? 'issues' : 'pulls'}/${input.number}`;
@@ -177,7 +181,18 @@ class NativeContributionReader implements ContributionReader {
             const head = sha(first.head.sha);
             try {
                 const rows = await collection(`${root}/pulls/${input.number}/reviews?per_page=100&page=1`);
-                facets.push({ kind: 'review', data: { headSha: head, scope: 'native PR review list, not independent agent certification', rows: rows.map(v => { const r = obj(v); return { id: positive(r.id), nodeId: str(r.node_id), actorId: positive(obj(r.user).id), state: enumeration(r.state, ['PENDING', 'COMMENTED', 'APPROVED', 'CHANGES_REQUESTED', 'DISMISSED']), commitSha: sha(r.commit_id), submittedAt: optionalTime(r.submitted_at) }; }) } });
+                facets.push({
+                    kind: 'review', data: {
+                        headSha: head, scope: 'native PR review list, not independent agent certification', rows: rows.map(v => {
+                            const r = obj(v);
+                            return {
+                                id: positive(r.id), nodeId: str(r.node_id), actorId: positive(obj(r.user).id),
+                                state: enumeration(r.state, ['PENDING', 'COMMENTED', 'APPROVED', 'CHANGES_REQUESTED', 'DISMISSED']),
+                                commitSha: sha(r.commit_id), submittedAt: optionalTime(r.submitted_at)
+                            };
+                        })
+                    }
+                });
             }
             catch (e) {
                 missing.push('review: ' + String(e));
@@ -185,25 +200,49 @@ class NativeContributionReader implements ContributionReader {
             try {
                 const checks = await collection(`${root}/commits/${head}/check-runs?filter=all&per_page=100&page=1`, 'check_runs');
                 const statuses = await collection(`${root}/commits/${head}/statuses?per_page=100&page=1`);
-                facets.push({ kind: 'verification', data: { headSha: head, scope: 'observed reference check-run/status endpoints; native historical limits apply', checks: checks.map(v => {
+                facets.push({
+                    kind: 'verification', data: {
+                        headSha: head, scope: 'observed reference check-run/status endpoints; native historical limits apply', checks: checks.map(v => {
                             const r = obj(v);
                             if (r.head_sha !== head)
                                 throw Error('Check SHA differs');
-                            return { id: positive(r.id), name: str(r.name), ...checkState(r), startedAt: optionalTime(r.started_at), completedAt: optionalTime(r.completed_at) };
-                        }), statuses: statuses.map(v => { const r = obj(v); return { id: positive(r.id), context: str(r.context), state: enumeration(r.state, ['error', 'failure', 'pending', 'success']), createdAt: optionalTime(r.created_at) }; }) } });
+                            return {
+                                id: positive(r.id), name: str(r.name), ...checkState(r), startedAt: optionalTime(r.started_at),
+                                completedAt: optionalTime(r.completed_at)
+                            };
+                        }), statuses: statuses.map(v => {
+                            const r = obj(v);
+                            return {
+                                id: positive(r.id), context: str(r.context),
+                                state: enumeration(r.state, ['error', 'failure', 'pending', 'success']), createdAt: optionalTime(r.created_at)
+                            };
+                        })
+                    }
+                });
             }
             catch (e) {
                 missing.push('verification: ' + String(e));
             }
             if (first.merged)
-                facets.push({ kind: 'acceptance', data: { mergeSha: first.merge_commit_sha, mergedAt: first.merged_at, actorId: first.merged_by.id, actorLogin: first.merged_by.login, authority: 'Platform-observed merge; historical permission/override basis unavailable; no agent-procedure certification' } });
+                facets.push({
+                    kind: 'acceptance',
+                    data: {
+                        mergeSha: first.merge_commit_sha, mergedAt: first.merged_at, actorId: first.merged_by.id,
+                        actorLogin: first.merged_by.login,
+                        authority: 'Platform-observed merge; historical permission/override basis unavailable; no agent-procedure certification'
+                    }
+                });
         }
         const last = detail((await get(detailRoute)).data);
         await get(root).then(r => repo(r.data));
-        const binding = (r: any) => JSON.stringify([r.id, r.node_id, r.title, r.body, r.updated_at, r.head?.sha, r.base?.sha, r.merged, r.merge_commit_sha, r.merged_at, r.merged_by?.id]);
+        const binding = (r: any) => JSON.stringify([r.id, r.node_id, r.title, r.body, r.updated_at, r.head?.sha, r.base?.sha, r.merged,
+        r.merge_commit_sha, r.merged_at, r.merged_by?.id]);
         if (binding(first) !== binding(last))
             throw Error('Contribution bundle changed during observation; bounded refresh required');
-        return { identity: { id: first.id, nodeId: first.node_id }, merged: input.kind === 'pull-request' && first.merged, mergeSha: input.kind === 'pull-request' && first.merged ? first.merge_commit_sha : null, facets, missing, receipts };
+        return {
+            identity: { id: first.id, nodeId: first.node_id }, merged: input.kind === 'pull-request' && first.merged,
+            mergeSha: input.kind === 'pull-request' && first.merged ? first.merge_commit_sha : null, facets, missing, receipts
+        };
     }
 }
 export function openContributionReader(options: ContributionReadOptions) { return new NativeContributionReader('https://api.github.com', options); }

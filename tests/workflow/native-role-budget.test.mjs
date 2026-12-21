@@ -2,8 +2,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {NativeRoleCollector,nativeRoleEntries} from '../../dist/workflow/native-role-output.js';
+import {NativeRoleCollector} from '../../dist/workflow/native-role-output.js';
 import {nativeRoleIntentReceipt} from '../../dist/workflow/native-role-output.js';
+import {nativeRoleEntries} from '../../dist/workflow/native-role-records.js';
 const MiB=1024*1024, size=value=>Buffer.byteLength(JSON.stringify(value));
 const intent={version:2,carrier:'assistant-json/v1',requestId:'budget-request',binding:{launchId:'budget-launch',role:'reviewer',stage:'fresh-review',inputDigest:'0'.repeat(64)},schema:{type:'object',properties:{}},maxNativeTurns:3};
 const init={type:'system',subtype:'init',session_id:'original',uuid:'init'};

@@ -7,12 +7,12 @@ import { validateManifest } from '../controller/capture.js';
 import { effective } from '../controller/change-files.js';
 import { validateDependencyLinks } from '../controller/capture-links.js';
 import type { CapturedTree, ObjectFormat, SourceBasisEntry, SourceSnapshotBlob, SourceWholeFileAddition } from './types.js';
+import { jsonSha256 } from '../shared/digest.js';
 
 export const sourceCaptureLimits = Object.freeze({ maxEntries: 100000, maxBytes: 512 * 1024 * 1024 });
-export const sourceHash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export const sourceStat = (s: Stats) => JSON.stringify([s.dev, s.ino, s.uid, s.nlink, s.mode, s.size, s.mtimeMs, s.ctimeMs]);
 export const administration = (name: string) => name === '.git' || name.startsWith('.git/');
-export interface SourceCaptureFile {
+interface SourceCaptureFile {
     path: string; sha256: string; size: number; effectiveMode: number; opaque: boolean; identity: string;
 }
 export interface SourceCapture {
@@ -27,7 +27,7 @@ function owned(stat: Stats) {
 /** Strict original full capture validation, independently of product selection. */
 export async function inspectSourceCapture(input: CapturedTree, maxEntries: number, maxBytes: number, signal: AbortSignal): Promise<SourceCapture> {
     validateManifest(input.manifest);
-    if (sourceHash(effective(input.manifest)) !== input.digest || input.manifest.entries > maxEntries || input.manifest.bytes > maxBytes)
+    if (jsonSha256(effective(input.manifest)) !== input.digest || input.manifest.entries > maxEntries || input.manifest.bytes > maxBytes)
         throw Error('Source capture effective identity/limit differs');
     if (!path.isAbsolute(input.root) || await fs.realpath(input.root) !== input.root) throw Error('Canonical source capture required');
     const identities = new Map<string, string>(), files = new Map<string, SourceCaptureFile>();
@@ -51,12 +51,14 @@ export async function inspectSourceCapture(input: CapturedTree, maxEntries: numb
             if (current === undefined) {
                 await walk(rel);
             } else if (links.has(rel)) {
-                if (!current.isSymbolicLink() || current.uid !== process.getuid?.() || await fs.readlink(file) !== links.get(rel)) throw Error('Captured dependency link differs');
+                if (!current.isSymbolicLink() || current.uid !== process.getuid?.() || await fs.readlink(file) !== links.get(rel))
+                    throw Error('Captured dependency link differs');
                 identities.set(rel, sourceStat(current));
             } else {
                 const expected = expectedFiles.get(rel);
                 owned(current);
-                if (!expected || !current.isFile() || current.nlink !== 1 || (current.mode & 0o777) !== expected.effectiveMode) throw Error('Captured file type/mode differs');
+                if (!expected || !current.isFile() || current.nlink !== 1 || (current.mode & 0o777) !== expected.effectiveMode)
+                    throw Error('Captured file type/mode differs');
                 const identity = sourceStat(current);
                 const handle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
                 const hash = createHash('sha256'), decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -103,7 +105,8 @@ export function assertSourceCaptureMetadata(capture: SourceCapture): void {
         if (sourceStat(fsSync.lstatSync(path.join(capture.input.root, relative))) !== identity) throw Error('Original source capture changed before retention');
 }
 /** Copy only original bytes into a newly owned spool FD; no caller path reaches Git. */
-export async function copySourceBlob(capture: SourceCapture, file: SourceCaptureFile, destination: string, signal: AbortSignal, assertDestination: () => Promise<void>, buffer: Buffer) {
+export async function copySourceBlob(capture: SourceCapture, file: SourceCaptureFile, destination: string, signal: AbortSignal,
+    assertDestination: () => Promise<void>, buffer: Buffer) {
     const name = path.join(capture.input.root, file.path), source = await fs.open(name, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     let output: Awaited<ReturnType<typeof fs.open>> | undefined, complete = false, failed = false, failure: unknown;
     try {
@@ -125,7 +128,8 @@ export async function copySourceBlob(capture: SourceCapture, file: SourceCapture
             const chunk = buffer.subarray(0, bytesRead);
             hash.update(chunk); await output.writeFile(chunk);
         }
-        if (size !== file.size || hash.digest('hex') !== file.sha256 || sourceStat(await source.stat()) !== file.identity || sourceStat(await fs.lstat(name)) !== file.identity)
+        if (size !== file.size || hash.digest('hex') !== file.sha256 || sourceStat(await source.stat()) !== file.identity ||
+            sourceStat(await fs.lstat(name)) !== file.identity)
             throw Error('Original selected file bytes changed');
         // Git reads the closed temporary file in this invocation. Restart
         // recovery joins the original command and never replays its spool.
@@ -184,7 +188,8 @@ export function parseSourceTree(bytes: Buffer, format: ObjectFormat, maxEntries:
         if (!match || seen.size >= maxEntries) throw Error('Unsupported source tree metadata/limit');
         const [, mode, type, oid, length, name] = match;
         const valid = format === 'sha1' ? /^[a-f0-9]{40}$/u : /^[a-f0-9]{64}$/u;
-        if (!valid.test(oid!) || !name || Buffer.byteLength(name) > 4096 || name.includes('\\') || name.split('/').some(p => !p || p === '.' || p === '..') || seen.has(name))
+        if (!valid.test(oid!) || !name || Buffer.byteLength(name) > 4096 || name.includes('\\') ||
+            name.split('/').some(p => !p || p === '.' || p === '..') || seen.has(name))
             throw Error('Unsafe/duplicate source tree path');
         seen.add(name);
         if (mode === '040000') {
@@ -243,9 +248,11 @@ export function sourcePublicationBaseline(product: ReadonlySet<string>, tracked:
     const wholeFileAdditions: SourceWholeFileAddition[] = [];
     for (const name of omittedBasePaths) {
         const after = candidate.get(name), before = base.get(name);
-        if (after) wholeFileAdditions.push({ path: name, capturedBasePresent: !!before,
+        if (after) wholeFileAdditions.push({
+            path: name, capturedBasePresent: !!before,
             baseBlob: before?.objectId ?? null, baseSha256: before?.sha256 ?? null,
-            candidateBlob: after.objectId, candidateSha256: after.sha256, size: after.size, effectiveMode: after.effectiveMode });
+            candidateBlob: after.objectId, candidateSha256: after.sha256, size: after.size, effectiveMode: after.effectiveMode
+        });
     }
     return { omittedBasePaths, wholeFileAdditions };
 }

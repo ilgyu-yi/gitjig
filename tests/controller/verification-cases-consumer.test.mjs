@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
-import {validateRuntimeProfile} from '../../dist/execution/container-scope.js';
 import {openController} from '../../dist/controller/index.js';
 import {runtimeFixtureProfile,runtimeFixtureConfig,runtimeFixtureRoot} from '../runtime/profile.mjs';
 import {fixtureRoleText} from '../workflow/current-verification-fixture.mjs';
 import {amendmentModel} from './check-amendment-fixture.mjs';
 import {verificationReportExample} from '../../dist/workflow/verification-contract.js';
 import {parseCheckOutput} from '../../dist/workflow/protocol.js';
+import {validateRuntimeProfile} from '../../dist/execution/runtime-profile.js';
 
 const fixed = "module.exports=input=>{if(input.kind!=='ok')throw Error('rejected-'+input.id);return 'accepted-'+input.id};\n";
 const cases = Array.from({length: 3}, (_, id) => [

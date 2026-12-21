@@ -1,7 +1,7 @@
 import type { AnyModel, Model, Api, StreamOptions, AssistantMessageEventStream, Context, ModelsApiStreamOptions, ModelsSimpleStreamOptions } from '@earendil-works/pi-ai';
 import type { ModelRuntime, ModelRuntimeAuthOverrides } from '@earendil-works/pi-coding-agent';
 /** Trusted host policy; no catalogue, auth protocol or native process implementation. */
-export interface OwnedChatPolicy {
+interface OwnedChatPolicy {
     assertModel(model: Model<Api>): void;
     assertRequest?(model: Model<Api>, options: {
         sessionId?: string;

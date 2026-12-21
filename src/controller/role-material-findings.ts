@@ -1,14 +1,14 @@
 import { parseUniqueJson } from '../workflow/json.js';
-import { createHash } from 'node:crypto';
 import { roleShapes } from '../workflow/role-output-shape.js';
 import type { Role } from '../workflow/types.js';
+import { sha256 } from '../shared/digest.js';
 
 /** Literal accounting only. This reader never decodes an accepted RoleOutput. */
 interface Member { key: string; ordinal: number; value?: Node }
 interface Node { kind: 'object' | 'array' | 'scalar'; start: number; end: number; complete: boolean; members: Member[]; items: Node[] }
-export type FormatterMaterialProfile = 1 | 2 | 3;
+type FormatterMaterialProfile = 1 | 2 | 3;
 export type RoleMaterialProfile = FormatterMaterialProfile | 'rejected-submission/v1' | 'received-submission/v1';
-export interface LiteralFinding {
+interface LiteralFinding {
     finding: unknown;
     findingPath: string;
     memberPath: { key: string; ordinal: number }[];
@@ -45,12 +45,13 @@ export function nativeTextFindingProjection(raw: string, role: Role): {
     const body = raw.slice(start, end), inner = roleMaterialFindings(body, role);
     if (!inner.roleAttempt) return { read: incomplete };
     const bytes = (at: number) => Buffer.byteLength(raw.slice(0, at));
-    const digest = (value: string) => createHash('sha256').update(value).digest('hex');
     return {
         read: { ...inner, complete: false, receivedClaimsComplete: false },
-        region: { version: 1, format: 'terminal-json-fence', sourceUtf8Sha256: digest(raw), sourceUtf8Bytes: Buffer.byteLength(raw),
+        region: {
+            version: 1, format: 'terminal-json-fence', sourceUtf8Sha256: sha256(raw), sourceUtf8Bytes: Buffer.byteLength(raw),
             fenceOrdinal: 0, openingStartByte: bytes(opening.index!), bodyStartByte: bytes(start), bodyEndByte: bytes(end),
-            closingEndByte: bytes(closing.index! + closing[0].length), bodyUtf8Sha256: digest(body), innerLiteralComplete: inner.complete },
+            closingEndByte: bytes(closing.index! + closing[0].length), bodyUtf8Sha256: sha256(body), innerLiteralComplete: inner.complete
+        },
     };
 }
 export function roleMaterialFindings(raw: string, role?: Role, formatterArguments = false, formatterProfile: RoleMaterialProfile = 1): { claims: LiteralFinding[]; complete: boolean; receivedClaimsComplete: boolean; roleAttempt: boolean } {
@@ -61,7 +62,8 @@ export function roleMaterialFindings(raw: string, role?: Role, formatterArgument
 export function settledFormatterPrefixWithoutFindings(raw: string, role: Role): boolean {
     return readRoleMaterialFindings(raw, role, false, true).receivedClaimsComplete;
 }
-function readRoleMaterialFindings(raw: string, role: Role | undefined, formatterArguments: boolean, settledPrefixOnly: boolean, formatterProfile: RoleMaterialProfile = 1): { claims: LiteralFinding[]; complete: boolean; receivedClaimsComplete: boolean; roleAttempt: boolean } {
+function readRoleMaterialFindings(raw: string, role: Role | undefined, formatterArguments: boolean, settledPrefixOnly: boolean,
+    formatterProfile: RoleMaterialProfile = 1): { claims: LiteralFinding[]; complete: boolean; receivedClaimsComplete: boolean; roleAttempt: boolean } {
     const limit = 128 * 1024, text = Buffer.from(raw).subarray(0, limit).toString('utf8');
     let at = 0, nodes = 0, root: Node | undefined, valid = Buffer.byteLength(raw) <= limit;
     const lossless = valid && Buffer.from(raw).toString('utf8') === raw;
@@ -79,11 +81,19 @@ function readRoleMaterialFindings(raw: string, role: Role | undefined, formatter
     const read = (assign: (node: Node) => void, depth = 0): void => {
         if (++nodes > 8192 || depth > 64) throw Error('Literal material exceeds bounded structure');
         ws();
-        const node: Node = { kind: text[at] === '{' ? 'object' : text[at] === '[' ? 'array' : 'scalar', start: at, end: at, complete: false, members: [], items: [] };
+        const node: Node = {
+            kind: text[at] === '{' ? 'object' : text[at] === '[' ? 'array' : 'scalar', start: at, end: at, complete: false,
+            members: [], items: []
+        };
         assign(node);
         if (node.kind === 'scalar') {
             if (text[at] === '"') string();
-            else { const start = at; while (at < text.length && !/[\x20\t\r\n,}\]]/.test(text[at]!)) at++; if (start === at) throw Error('Missing literal'); JSON.parse(text.slice(start, at)); }
+            else {
+                const start = at;
+                while (at < text.length && !/[\x20\t\r\n,}\]]/.test(text[at]!)) at++;
+                if (start === at) throw Error('Missing literal');
+                JSON.parse(text.slice(start, at));
+            }
         } else {
             const close = text[at++] === '{' ? '}' : ']', ordinals = new Map<string, number>(); ws();
             if (text[at] !== close) while (true) {
@@ -124,7 +134,8 @@ function readRoleMaterialFindings(raw: string, role: Role | undefined, formatter
                     try {
                         const literal = text.slice(item.start, item.end);
                         try { parseUniqueJson(literal); } catch { complete = false; }
-                        claims.push({ finding: JSON.parse(literal), findingPath: path + '/findings', memberPath: location, index }); }
+                        claims.push({ finding: JSON.parse(literal), findingPath: path + '/findings', memberPath: location, index });
+                    }
                     catch { complete = false; }
                 }
                 if (!value.complete) complete = false;
@@ -132,7 +143,8 @@ function readRoleMaterialFindings(raw: string, role: Role | undefined, formatter
             if (!recognized) for (const member of node.members.filter(m => m.key !== 'findings')) {
                 if (member.value?.kind !== 'object') continue;
                 complete = false;
-                if (roleRoot(member.value)) visit(member.value, path + '/' + pointer(member.key), [...memberPath, {key:member.key,ordinal:member.ordinal}], depth + 1);
+                if (roleRoot(member.value))
+                    visit(member.value, path + '/' + pointer(member.key), [...memberPath, { key: member.key, ordinal: member.ordinal }], depth + 1);
             }
             return complete;
         }
@@ -143,7 +155,8 @@ function readRoleMaterialFindings(raw: string, role: Role | undefined, formatter
             // Siblings make the envelope unavailable. Still retain a directly
             // recognizable role root; never search arbitrary sibling contents.
             if (transparent || member.value?.kind === 'object' && roleRoot(member.value)) {
-                if (!visit(member.value, path + '/' + pointer(member.key), [...memberPath, { key: member.key, ordinal: member.ordinal }], depth + 1)) complete = false;
+                if (!visit(member.value, path + '/' + pointer(member.key), [...memberPath, { key: member.key, ordinal: member.ordinal }], depth + 1))
+                    complete = false;
             }
         }
         return complete;
@@ -152,17 +165,19 @@ function readRoleMaterialFindings(raw: string, role: Role | undefined, formatter
     const wholeComplete = valid && complete;
     if (settledPrefixOnly) {
         const properties = role && roleShapes[role].properties;
-        const noFindings = (node: Node): boolean => node.members.every(member => member.key !== 'findings' && !!member.value && noFindings(member.value)) && node.items.every(noFindings);
-        const knownPrefix = Boolean(properties && lossless && outerCloseMissing && root?.kind === 'object' && root.members.length && noFindings(root) && root.members.every(member => {
-            const node = member.value, shape = properties[member.key];
-            if (member.ordinal || !shape || !node?.complete) return false;
-            try {
-                const value = parseUniqueJson(text.slice(node.start, node.end));
-                const kind = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
-                return (kind === shape.type || shape.type === 'integer' && Number.isInteger(value)) && (shape.const === undefined || value === shape.const);
-            } catch { return false; }
-        }));
-        return {claims:[],complete:false,receivedClaimsComplete:knownPrefix,roleAttempt:knownPrefix};
+        const noFindings = (node: Node): boolean => node.members.every(member => member.key !== 'findings' && !!member.value &&
+            noFindings(member.value)) && node.items.every(noFindings);
+        const knownPrefix = Boolean(properties && lossless && outerCloseMissing && root?.kind === 'object' && root.members.length &&
+            noFindings(root) && root.members.every(member => {
+                const node = member.value, shape = properties[member.key];
+                if (member.ordinal || !shape || !node?.complete) return false;
+                try {
+                    const value = parseUniqueJson(text.slice(node.start, node.end));
+                    const kind = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
+                    return (kind === shape.type || shape.type === 'integer' && Number.isInteger(value)) && (shape.const === undefined || value === shape.const);
+                } catch { return false; }
+            }));
+        return { claims: [], complete: false, receivedClaimsComplete: knownPrefix, roleAttempt: knownPrefix };
     }
     // This is a proof about received claim-domain bytes, never a repaired role
     // value. Only the missing outer terminator is permitted; all received values
@@ -191,8 +206,9 @@ function readRoleMaterialFindings(raw: string, role: Role | undefined, formatter
     let emptyArgumentDomain = false;
     if (formatterArguments && role && valid && lossless && root?.kind === 'object' && root.complete && !claims.length && root.members.length > 0 &&
         (formatterProfile !== 1 || ['version', 'summary', 'assessedScope'].every(key => root!.members.some(member => member.key === key)))) {
-        const {properties, required} = roleShapes[role];
-        const noFindings = (node: Node): boolean => node.members.every(member => member.key !== 'findings' && !!member.value && noFindings(member.value)) && node.items.every(noFindings);
+        const { properties, required } = roleShapes[role];
+        const noFindings = (node: Node): boolean => node.members.every(member => member.key !== 'findings' && !!member.value &&
+            noFindings(member.value)) && node.items.every(noFindings);
         try {
             parseUniqueJson(raw);
             const knownMembers = root.members.every(member => {
@@ -213,15 +229,19 @@ function readRoleMaterialFindings(raw: string, role: Role | undefined, formatter
             // formatter call. Unknown scalar fields cannot contain literal JSON
             // findings members; strings stay opaque. This never unwraps input,
             // accepts protocol, or covers unknown nested containers.
-            if (!emptyArgumentDomain && (formatterProfile === 3 || formatterProfile === 'rejected-submission/v1')) emptyArgumentDomain = root.members.every(member => {
-                if (member.ordinal || member.key === 'findings' || member.value?.kind !== 'scalar' || !member.value.complete) return false;
-                const shape = Object.hasOwn(properties!, member.key) ? properties![member.key] : undefined;
-                if (!shape) return true;
-                const value = parseUniqueJson(text.slice(member.value.start, member.value.end));
-                return (typeof value === shape.type && value !== null || shape.type === 'integer' && Number.isInteger(value)) &&
-                    (shape.const === undefined || value === shape.const);
-            });
+            if (!emptyArgumentDomain && (formatterProfile === 3 || formatterProfile === 'rejected-submission/v1'))
+                emptyArgumentDomain = root.members.every(member => {
+                    if (member.ordinal || member.key === 'findings' || member.value?.kind !== 'scalar' || !member.value.complete) return false;
+                    const shape = Object.hasOwn(properties!, member.key) ? properties![member.key] : undefined;
+                    if (!shape) return true;
+                    const value = parseUniqueJson(text.slice(member.value.start, member.value.end));
+                    return (typeof value === shape.type && value !== null || shape.type === 'integer' && Number.isInteger(value)) &&
+                        (shape.const === undefined || value === shape.const);
+                });
         } catch { /* Missing, duplicate or malformed material remains unknown. */ }
     }
-    return { claims, complete: wholeComplete, receivedClaimsComplete: wholeComplete || receivedPrefix || emptyArgumentDomain, roleAttempt: roleAttempt || emptyArgumentDomain };
+    return {
+        claims, complete: wholeComplete, receivedClaimsComplete: wholeComplete || receivedPrefix || emptyArgumentDomain,
+        roleAttempt: roleAttempt || emptyArgumentDomain
+    };
 }

@@ -49,6 +49,8 @@ export function recordedSessionUsage(entries: readonly SessionEntry[]) {
     tokens.total = tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite;
     if (!Number.isSafeInteger(tokens.total))
         validTokens = false;
-    return { ...counts, records, tokens: records && validTokens ? tokens : undefined, cost: records && validCost ? cost : undefined,
-        invalidTokens: !validTokens, invalidCost: !validCost };
+    return {
+        ...counts, records, tokens: records && validTokens ? tokens : undefined, cost: records && validCost ? cost : undefined,
+        invalidTokens: !validTokens, invalidCost: !validCost
+    };
 }

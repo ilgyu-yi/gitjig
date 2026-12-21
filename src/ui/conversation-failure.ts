@@ -7,7 +7,9 @@ import { failurePresentation } from './failure-details.js';
 export function conversationRequestFailurePresentation(failure: ConversationRequestFailure, locale: UiLocale) {
     const cleanup = hasCleanCleanup(failure.cleanup) ? '' : '\n' + uiText(locale, 'history.cleanupSuffix', { cleanup: failure.cleanup });
     const original = failure.failure ? '\n\n' + uiText(locale, 'requestLimit.original') + '\n' + failure.failure : '';
-    const related = failure.relatedWorkIds.length ? '\n\n' + uiText(locale, 'requestLimit.related') + '\n' + failure.relatedWorkIds.map(id => '/work ' + id).join('\n') : '';
+    const related = failure.relatedWorkIds.length
+        ? '\n\n' + uiText(locale, 'requestLimit.related') + '\n' + failure.relatedWorkIds.map(id => '/work ' + id).join('\n')
+        : '';
     const incomplete = failure.relatedWorkIncomplete ? '\n' + uiText(locale, 'requestLimit.relatedIncomplete') : '';
     const title = uiText(locale, 'requestLimit.title', { limit: failure.limit });
     const shown = failurePresentation(Object.assign(new Error(title), {

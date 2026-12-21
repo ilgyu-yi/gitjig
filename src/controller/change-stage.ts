@@ -1,22 +1,22 @@
 import type { Role } from '../workflow/types.js';
 const resolutionRoles = new Set<Role>(['challenger', 'adjudicator', 'reviewer', 'confirmer']);
 type ProducerContinuation = 'plan' | 'implement' | 'repair' | 'review' | 'resolve' | 'confirm';
-const producerStages = new Map<string, {role: Role; resume: ProducerContinuation}>([
-    ['planning', {role:'planner', resume:'plan'}],
-    ['planning-challenge', {role:'challenger', resume:'plan'}],
-    ['planning-adjudication', {role:'adjudicator', resume:'plan'}],
-    ['implementation', {role:'implementer', resume:'implement'}],
-    ['substantive-repair', {role:'repairer', resume:'repair'}],
-    ['fresh-review', {role:'reviewer', resume:'review'}],
-    ['consumer-control-proposal', {role:'reviewer', resume:'review'}],
-    ['review-adjudication', {role:'adjudicator', resume:'resolve'}],
-    ['exact-nit-confirmation', {role:'confirmer', resume:'confirm'}],
+const producerStages = new Map<string, { role: Role; resume: ProducerContinuation }>([
+    ['planning', { role: 'planner', resume: 'plan' }],
+    ['planning-challenge', { role: 'challenger', resume: 'plan' }],
+    ['planning-adjudication', { role: 'adjudicator', resume: 'plan' }],
+    ['implementation', { role: 'implementer', resume: 'implement' }],
+    ['substantive-repair', { role: 'repairer', resume: 'repair' }],
+    ['fresh-review', { role: 'reviewer', resume: 'review' }],
+    ['consumer-control-proposal', { role: 'reviewer', resume: 'review' }],
+    ['review-adjudication', { role: 'adjudicator', resume: 'resolve' }],
+    ['exact-nit-confirmation', { role: 'confirmer', resume: 'confirm' }],
 ]);
 const legacyRoleContinuation: Readonly<Record<Role, ProducerContinuation>> = {
-    planner:'plan', challenger:'plan', adjudicator:'resolve', implementer:'implement',
-    repairer:'repair', reviewer:'review', confirmer:'confirm',
+    planner: 'plan', challenger: 'plan', adjudicator: 'resolve', implementer: 'implement',
+    repairer: 'repair', reviewer: 'review', confirmer: 'confirm',
 };
-const auxiliaryAdjudications = new Set(['source-fit','raw-assessment','publication-payload-fit']);
+const auxiliaryAdjudications = new Set(['source-fit', 'raw-assessment', 'publication-payload-fit']);
 
 function producerStage(stage: unknown) {
     return typeof stage === 'string' ? producerStages.get(stage) : undefined;
@@ -31,12 +31,12 @@ export function producerContinuation(role: Role, stage: unknown): ProducerContin
 /** Auxiliary judgments keep the existing continuation. Older launches may only identify the role. */
 export function interruptedProducerContinuation(role: Role, stage: unknown): ProducerContinuation | null | undefined {
     if (role === 'adjudicator' && typeof stage === 'string' && auxiliaryAdjudications.has(stage)) return null;
-    return producerContinuation(role, stage) ?? (Object.hasOwn(legacyRoleContinuation,role) ? legacyRoleContinuation[role] : undefined);
+    return producerContinuation(role, stage) ?? (Object.hasOwn(legacyRoleContinuation, role) ? legacyRoleContinuation[role] : undefined);
 }
 /** A recorded next action may include guidance following its original stage selector. */
 export function continuationFromAction(action: string): ProducerContinuation | 'checks' | undefined {
     if (action.startsWith('check')) return 'checks';
-    return (['plan','implement','repair','review','resolve','confirm'] as const).find(stage => action.startsWith(stage));
+    return (['plan', 'implement', 'repair', 'review', 'resolve', 'confirm'] as const).find(stage => action.startsWith(stage));
 }
 /** Only an actual planning/authoring receiver may treat absent plan paths as future outputs. */
 export function rolePreparesCandidate(role: Role | undefined, stage: unknown): boolean {

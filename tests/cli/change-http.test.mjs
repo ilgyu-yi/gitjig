@@ -1,6 +1,5 @@
 import {fixtureRoleText,readFixtureMetadataContext} from '../workflow/current-verification-fixture.mjs';
 import {runtimeFixtureRoot} from '../runtime/profile.mjs';
-import {validateRuntimeProfile} from '../../dist/execution/container-scope.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -9,6 +8,7 @@ import http from 'node:http';
 import {execFile, spawn} from 'node:child_process';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
+import {validateRuntimeProfile} from '../../dist/execution/runtime-profile.js';
 
 const exec = promisify(execFile);
 const cli = process.env.GITJIG_TEST_CLI_ENTRY ?? fileURLToPath(new URL('../../dist/cli/main.js', import.meta.url));

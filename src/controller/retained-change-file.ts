@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { constants, type Stats } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -6,12 +5,13 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Manifest } from './capture.js';
 import { verifiedResultDelta } from './change-result.js';
 import type { Store } from './store.js';
+import { sha256 } from '../shared/digest.js';
 
 const fileBytes = 64 * 1024;
 const fileLines = 1024;
 type CapturedFile = Manifest['files'][number];
 export type RetainedChangeFileSide = { kind: 'absent' | 'directory' } | { kind: 'link'; target: string } |
-    { kind: 'file'; mode: number; bytes: number };
+{ kind: 'file'; mode: number; bytes: number };
 export interface RetainedChangeFileRequest {
     workId: string;
     baseVersion: string;
@@ -64,7 +64,7 @@ async function readCapturedFile(home: string, artifact: unknown, file: CapturedF
         }
         const content = bytes.subarray(0, count);
         if (count !== file.size || !sameFile(original, await fd.stat()) || !sameFile(original, await fs.lstat(filePath)) ||
-            createHash('sha256').update(content).digest('hex') !== file.sha256)
+            sha256(content) !== file.sha256)
             throw Error('Retained capture file bytes or identity changed');
         await stable();
         return content;
@@ -104,9 +104,9 @@ export async function readRetainedChangeFile(store: Store, home: string, input: 
         return { base: version(input.baseVersion, 'base'), candidate: version(input.candidateVersion, 'candidate') };
     };
     const original = selected(), relative = input.path;
-    const {before, after, difference} = verifiedResultDelta(
-        {hash:original.base.hash,data:JSON.parse(original.base.data)},
-        {hash:original.candidate.hash,data:JSON.parse(original.candidate.data)},
+    const { before, after, difference } = verifiedResultDelta(
+        { hash: original.base.hash, data: JSON.parse(original.base.data) },
+        { hash: original.candidate.hash, data: JSON.parse(original.candidate.data) },
     );
     const fileChange = difference.files.find(entry => entry.path === relative);
     if (!fileChange && !difference.dependencyLinks?.some(entry => entry.path === relative) &&

@@ -1,6 +1,7 @@
 import type { AtomicVerificationStrategy, CheckSpec, VerificationStrategy, PlanningVerificationProfile, PlanProposal } from './types.js';
+import { jsonByteLength } from '../shared/values.js';
 
-export function pendingCheckForAmendment<T extends {id: string; kind: string}>(obligations: readonly T[], obligationId: string): T {
+export function pendingCheckForAmendment<T extends { id: string; kind: string }>(obligations: readonly T[], obligationId: string): T {
     const obligation = obligations.find(item => item?.kind === 'check' && item.id === obligationId);
     if (!obligation)
         throw Error('Amendment must name current pending check obligation. For a check that has only been proposed, correct the check directly in the plan.');
@@ -18,7 +19,7 @@ export function fixedCheckInputRoles(checks: readonly CheckSpec[], path: string)
 export function consumerControlInputConflict(plan: PlanProposal): string | undefined {
     const checks = plan.verification.checks;
     const cases = checks.flatMap(check => check.cases ?? []);
-    for (const {consumerControl: control} of checks) {
+    for (const { consumerControl: control } of checks) {
         if (!control) continue;
         const consumer = fixedCheckInputRoles(checks, control.path);
         if (consumer.length)
@@ -64,8 +65,15 @@ export function verificationReferenceDiagnostics(plan: PlanProposal, maxBytes = 
     const problems: Problem[] = []; let total = 0;
     const add = (kind: string, pointer: string, checkId: string | undefined, reference: string, expectedPointer: string, caseId?: string) => {
         total++;
-        const problem = { kind, pointer, ...(checkId === undefined ? {} : {checkId: bounded(checkId)}), ...(caseId === undefined ? {} : { caseId: bounded(caseId) }), reference: bounded(reference), expectedPointer };
-        if (problems.length < 12 && Buffer.byteLength(JSON.stringify({ version: 1, pointerDomain: 'canonical-plan', problems: [...problems, problem], omittedProblems: 1000000 })) <= maxBytes) problems.push(problem);
+        const problem = {
+            kind, pointer, ...(checkId === undefined ? {} : { checkId: bounded(checkId) }),
+            ...(caseId === undefined ? {} : { caseId: bounded(caseId) }), reference: bounded(reference), expectedPointer
+        };
+        if (problems.length < 12 && jsonByteLength({
+            version: 1, pointerDomain: 'canonical-plan', problems: [...problems, problem],
+            omittedProblems: 1000000
+        }) <= maxBytes)
+            problems.push(problem);
     };
     for (const [ci, check] of checks.entries()) {
         for (const [gi, id] of check.guaranteeIds.entries()) if (!requirements.has(id))
@@ -73,7 +81,8 @@ export function verificationReferenceDiagnostics(plan: PlanProposal, maxBytes = 
         for (const [ki, item] of (check.cases ?? []).entries()) for (const [gi, id] of item.guaranteeIds.entries()) {
             const pointer = `/verification/checks/${ci}/cases/${ki}/guaranteeIds/${gi}`;
             if (!requirements.has(id)) add('case-requirement-undeclared', pointer, check.id, id, '/requirements', item.id);
-            else if (!check.guaranteeIds.includes(id)) add('case-requirement-not-in-check', pointer, check.id, id, `/verification/checks/${ci}/guaranteeIds`, item.id);
+            else if (!check.guaranteeIds.includes(id))
+                add('case-requirement-not-in-check', pointer, check.id, id, `/verification/checks/${ci}/guaranteeIds`, item.id);
         }
     }
     const strategies = plan.verification.strategies;
@@ -85,7 +94,7 @@ export function verificationReferenceDiagnostics(plan: PlanProposal, maxBytes = 
             try { parts = verificationStrategyLeaves(strategy); } catch { continue; }
             for (const [pi, part] of parts.entries()) {
                 const path = `/verification/strategies/${si}` + (strategy.kind === 'all-of' ? `/parts/${pi}` : '');
-                if (part.kind === 'consumer-cases') for (const kind of missingConsumerCaseKinds(plan,part.requirementId,part.checkIds))
+                if (part.kind === 'consumer-cases') for (const kind of missingConsumerCaseKinds(plan, part.requirementId, part.checkIds))
                     add(`consumer-case-${kind}-missing`, path, undefined, part.requirementId, '/verification/checks');
                 const refs = part.kind === 'consumer-cases' ? part.checkIds : part.kind === 'base-execution-duty' ? [part.checkId] : [];
                 for (const [ri, id] of refs.entries()) {
@@ -93,21 +102,25 @@ export function verificationReferenceDiagnostics(plan: PlanProposal, maxBytes = 
                     const pointer = path + (part.kind === 'consumer-cases' ? `/checkIds/${ri}` : '/checkId');
                     if (!check) add('strategy-check-undeclared', pointer, id, id, '/verification/checks');
                     else {
-                        if (!check.guaranteeIds.includes(part.requirementId)) add('strategy-check-requirement-missing', pointer, id, part.requirementId, `/verification/checks/${checkIndex}/guaranteeIds`);
+                        if (!check.guaranteeIds.includes(part.requirementId))
+                            add('strategy-check-requirement-missing', pointer, id, part.requirementId, `/verification/checks/${checkIndex}/guaranteeIds`);
                         if (part.kind === 'consumer-cases' && base.has(id)) add('base-candidate-check-conflict', pointer, id, id, '/verification/strategies');
                         if (part.kind === 'base-execution-duty') for (const [ki, caseId] of part.caseIds.entries()) {
                             const selected = check.cases?.find(row => row.id === caseId);
                             if (!selected) add('baseline-case-undeclared', path + `/caseIds/${ki}`, id, caseId, `/verification/checks/${checkIndex}/cases`);
-                            else if (!selected.guaranteeIds.includes(part.requirementId)) add('baseline-case-requirement-missing', path + `/caseIds/${ki}`, id, part.requirementId, `/verification/checks/${checkIndex}/cases`, caseId);
+                            else if (!selected.guaranteeIds.includes(part.requirementId))
+                                add('baseline-case-requirement-missing', path + `/caseIds/${ki}`, id, part.requirementId,
+                                    `/verification/checks/${checkIndex}/cases`, caseId);
                         }
                     }
                 }
                 if (part.kind !== 'consumer-cases' && !plan.verification.reviewRoles.some(row => row.key === part.reviewKey))
-                    add('strategy-reviewer-undeclared', path + '/reviewKey', part.kind === 'base-execution-duty' ? part.checkId : '', part.reviewKey, '/verification/reviewRoles');
+                    add('strategy-reviewer-undeclared', path + '/reviewKey', part.kind === 'base-execution-duty' ? part.checkId : '', part.reviewKey,
+                        '/verification/reviewRoles');
             }
         }
     } else if (!Object.hasOwn(plan.verification, 'strategies')) for (const [ri, requirement] of plan.requirements.entries())
-        for (const kind of missingConsumerCaseKinds(plan,requirement.id))
+        for (const kind of missingConsumerCaseKinds(plan, requirement.id))
             add(`consumer-case-${kind}-missing`, `/requirements/${ri}`, undefined, requirement.id, '/verification/checks');
     return total ? { version: 1 as const, pointerDomain: 'canonical-plan' as const, problems, omittedProblems: total - problems.length } : undefined;
 }
@@ -127,7 +140,7 @@ export function coverageIssue(plan: PlanProposal): string | null {
     for (const [checkIndex, check] of plan.verification.checks.entries()) {
         for (const [caseIndex, c] of (check.cases ?? []).entries()) {
             count++;
-            bytes += Buffer.byteLength(JSON.stringify(c));
+            bytes += jsonByteLength(c);
             if (seen.has(c.id))
                 return 'Duplicate verification case ID';
             seen.add(c.id);
@@ -136,7 +149,9 @@ export function coverageIssue(plan: PlanProposal): string | null {
                 const id = c.guaranteeIds[invalid]!;
                 const display = (value: string) => JSON.stringify(value.slice(0, 96)) + (value.length > 96 ? ' [truncated; use pointer for exact value]' : '');
                 return `Case guarantee is not accepted check/owner requirement at /verification/checks/${checkIndex}/cases/${caseIndex}/guaranteeIds/${invalid}: ${display(id)} ` +
-                    (plan.requirements.some(r => r.id === id) ? `is absent from containing check ${display(check.id)} guaranteeIds` : 'is not a declared verification requirement') + `; case ${display(c.id)}`;
+                    (plan.requirements.some(r => r.id === id)
+                        ? `is absent from containing check ${display(check.id)} guaranteeIds`
+                        : 'is not a declared verification requirement') + `; case ${display(c.id)}`;
             }
         }
     }
@@ -157,17 +172,20 @@ export function coverageIssue(plan: PlanProposal): string | null {
                 return 'Expected assertion failures require an explicit BASE-only check and a nonempty distinct subset of its declared assertions';
         for (const strategy of leaves) {
             if (strategy.kind === 'consumer-cases') {
-                if (!strategy.checkIds.length || new Set(strategy.checkIds).size !== strategy.checkIds.length || strategy.checkIds.some(id => baseChecks.has(id) || !plan.verification.checks.some(check => check.id === id && check.guaranteeIds.includes(strategy.requirementId))))
+                if (!strategy.checkIds.length || new Set(strategy.checkIds).size !== strategy.checkIds.length ||
+                    strategy.checkIds.some(id => baseChecks.has(id) || !plan.verification.checks.some(check => check.id === id && check.guaranteeIds.includes(strategy.requirementId))))
                     return 'Consumer strategy requires distinct actual candidate checks with its requirement';
-                for (const kind of missingConsumerCaseKinds(plan,strategy.requirementId,strategy.checkIds))
+                for (const kind of missingConsumerCaseKinds(plan, strategy.requirementId, strategy.checkIds))
                     return `verification-cases-required: ${strategy.requirementId} lacks ${kind} actual consumer case`;
             }
             else if (strategy.kind === 'base-execution-duty') {
                 const check = plan.verification.checks.find(check => check.id === strategy.checkId);
                 if (!check || !strategy.caseIds.length || new Set(strategy.caseIds).size !== strategy.caseIds.length ||
-                    !check.guaranteeIds.includes(strategy.requirementId) || strategy.caseIds.some(id => !check.cases?.some(c => c.id === id && c.guaranteeIds.includes(strategy.requirementId))))
+                    !check.guaranteeIds.includes(strategy.requirementId) ||
+                    strategy.caseIds.some(id => !check.cases?.some(c => c.id === id && c.guaranteeIds.includes(strategy.requirementId))))
                     return 'Baseline duty needs actual declared subject-observation cases';
-                if (!plan.verification.reviewRoles.some(role => role.key === strategy.reviewKey)) return 'Baseline duty needs its required independent reviewer';
+                if (!plan.verification.reviewRoles.some(role => role.key === strategy.reviewKey))
+                    return 'Baseline duty needs its required independent reviewer';
             }
             else if (strategy.kind === 'manifest-scope-duty') {
                 const paths = [...strategy.allowedChangePaths, ...strategy.unchangedPaths];
@@ -180,7 +198,7 @@ export function coverageIssue(plan: PlanProposal): string | null {
     else if (plan.verification.checks.some(check => Object.hasOwn(check, 'baselineExpectedFailures')))
         return 'Expected assertion failures require typed BASE-only verification';
     else for (const requirement of plan.requirements)
-        for (const kind of missingConsumerCaseKinds(plan,requirement.id))
+        for (const kind of missingConsumerCaseKinds(plan, requirement.id))
             return `verification-cases-required: ${requirement.id} lacks ${kind} case; material qualitative oracle unsupported in this finite profile`;
     return null;
 }

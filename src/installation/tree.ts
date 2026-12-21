@@ -42,7 +42,10 @@ export async function inventoryTree(root: string): Promise<Asset[]> {
             folded.add(key);
             if (assets.length >= 100000)
                 throw Error('Installation asset count limit exceeded');
-            const file = path.join(directory, leaf), relative = path.relative(root, file).split(path.sep).join('/'), stat = await fs.lstat(file), mode = stat.mode & 0o777;
+            const file = path.join(directory, leaf),
+                relative = path.relative(root, file).split(path.sep).join('/'),
+                stat = await fs.lstat(file),
+                mode = stat.mode & 0o777;
             if (stat.isSymbolicLink()) {
                 const target = await fs.readlink(file);
                 if (path.isAbsolute(target) || !inside(root, path.resolve(directory, target)) || !inside(root, await fs.realpath(file)))
@@ -107,7 +110,7 @@ function recordCreated(created: CreatedAsset[], file: string, kind: Asset['kind'
 }
 
 function assertCreatedAsset(asset: CreatedAsset, actual: BigIntStats) {
-    const {stat} = asset;
+    const { stat } = asset;
     if (!sameEntry(stat, actual) ||
         !actual.isSymbolicLink() && (actual.mode & 0o077n) !== 0n || actual.isFile() && actual.nlink !== 1n)
         throw Error('Staged installation entry changed during cleanup: ' + asset.file);
@@ -155,7 +158,8 @@ export async function copyAssetTree(source: string, destination: string, promoti
     expectedIdentity: string;
 }): Promise<Asset[]> {
     const parent = path.dirname(destination);
-    if (promotion && (path.resolve(promotion.destination) !== promotion.destination || path.dirname(promotion.destination) !== parent || promotion.destination === destination))
+    if (promotion && (path.resolve(promotion.destination) !== promotion.destination || path.dirname(promotion.destination) !== parent ||
+        promotion.destination === destination))
         throw Error('Installation promotion requires a distinct destination under the staging parent');
     const original = await inventoryTree(source);
     if (promotion && assetIdentity(original) !== promotion.expectedIdentity)
@@ -189,7 +193,8 @@ export async function copyAssetTree(source: string, destination: string, promoti
         try {
             await rollbackCopy(created, anchor);
         } catch (cleanup) {
-            throw new AggregateError([error, cleanup], 'Unable to copy installation assets and clean the unfinished stage. ' + String(error) + ' · ' + String(cleanup), { cause: error });
+            throw new AggregateError([error, cleanup],
+                'Unable to copy installation assets and clean the unfinished stage. ' + String(error) + ' · ' + String(cleanup), { cause: error });
         }
         throw error;
     }
@@ -251,7 +256,8 @@ async function copyInventoriedAssets(source: string, destination: string, origin
     const copied = await inventoryTree(destination);
     for (let i = 0; i < original.length; i++) {
         const a = original[i]!, b = copied[i]!;
-        if (a.path !== b.path || a.kind !== b.kind || (a.kind === 'file' && (b.kind !== 'file' || a.sha256 !== b.sha256 || a.bytes !== b.bytes)) || (a.kind === 'symlink' && (b.kind !== 'symlink' || a.target !== b.target || a.mode !== b.mode)))
+        if (a.path !== b.path || a.kind !== b.kind || (a.kind === 'file' && (b.kind !== 'file' || a.sha256 !== b.sha256 || a.bytes !== b.bytes)) ||
+            (a.kind === 'symlink' && (b.kind !== 'symlink' || a.target !== b.target || a.mode !== b.mode)))
             throw Error('Copied installation assets differ');
     }
     if (copied.length !== original.length)

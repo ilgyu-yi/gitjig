@@ -1,13 +1,13 @@
 import fs from 'node:fs/promises';
 import { constants, type Stats } from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
 import { validateManifest } from './capture.js';
 import { effective, hash } from './change-files.js';
 import type { SourceSaveInputSnapshot } from './effect-types.js';
 import type { ObjectFormat } from '../effects/types.js';
+import { sha256 } from '../shared/digest.js';
 
-export const capturedGitBasisLimits = Object.freeze({ headBytes: 4096, referenceBytes: 4096, packedBytes: 1024 * 1024 });
+const capturedGitBasisLimits = Object.freeze({ headBytes: 4096, referenceBytes: 4096, packedBytes: 1024 * 1024 });
 export interface CapturedGitBasis {
     baseVersionId: string;
     baseDigest: string;
@@ -16,7 +16,6 @@ export interface CapturedGitBasis {
     reference: string | null;
     metadata: readonly { path: string; sha256: string; size: number }[];
 }
-const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const utf8 = (bytes: Buffer) => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
 const sameDirectory = (a: Stats, b: Stats) => a.dev === b.dev && a.ino === b.ino && a.uid === b.uid && a.mode === b.mode;
 function literalRefPath(value: string): boolean {
@@ -34,17 +33,21 @@ export function isSourceSaveBranchName(value: unknown): value is string {
 export async function resolveCapturedGitBasis(base: SourceSaveInputSnapshot['base'], objectFormat?: ObjectFormat, signal?: AbortSignal): Promise<CapturedGitBasis> {
     const input = structuredClone(base);
     signal?.throwIfAborted();
-    if (input.kind !== 'base' || !input.versionId || (objectFormat !== undefined && !['sha1', 'sha256'].includes(objectFormat)) || !path.isAbsolute(input.root) || path.resolve(input.root) !== input.root)
+    if (input.kind !== 'base' || !input.versionId || (objectFormat !== undefined && !['sha1', 'sha256'].includes(objectFormat)) ||
+        !path.isAbsolute(input.root) || path.resolve(input.root) !== input.root)
         throw Error('Original selected base capture required');
     const manifest = validateManifest(input.manifest);
     if (hash(effective(manifest)) !== input.digest) throw Error('Original base effective digest differs');
     const files = new Map(manifest.files.map(file => [file.path, file])), directories = new Set(manifest.directories.map(directory => directory.path));
-    if (files.has('.git') || !directories.has('.git') || [...files.keys(), ...directories].some(name => name === '.git/commondir' || name === '.git/gitdir' || name === '.git/reftable' || name.startsWith('.git/reftable/')) ||
+    if (files.has('.git') || !directories.has('.git') ||
+        [...files.keys(), ...directories].some(name => name === '.git/commondir' || name === '.git/gitdir' || name === '.git/reftable' ||
+            name.startsWith('.git/reftable/')) ||
         ['.git/objects/info/alternates', '.git/shallow', '.git/info/grafts'].some(name => (files.get(name)?.size ?? 0) > 0))
         throw Error('Captured Git layout is outside the supported root-repository profile');
     const root = await fs.lstat(input.root);
     signal?.throwIfAborted();
-    if (!root.isDirectory() || root.isSymbolicLink() || root.uid !== process.getuid?.() || (root.mode & 0o777) !== 0o700 || await fs.realpath(input.root) !== input.root)
+    if (!root.isDirectory() || root.isSymbolicLink() || root.uid !== process.getuid?.() || (root.mode & 0o777) !== 0o700 ||
+        await fs.realpath(input.root) !== input.root)
         throw Error('Original base artifact root unavailable');
     const metadata: { path: string; sha256: string; size: number }[] = [];
     const read = async (relative: string, limit: number) => {
@@ -59,7 +62,8 @@ export async function resolveCapturedGitBasis(base: SourceSaveInputSnapshot['bas
             if (!directories.has(name)) throw Error('Captured Git metadata ancestor is not recorded');
             const stat = await fs.lstat(ancestor);
             signal?.throwIfAborted();
-            if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== root.uid || (stat.mode & 0o777) !== 0o700 || await fs.realpath(ancestor) !== ancestor)
+            if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== root.uid || (stat.mode & 0o777) !== 0o700 ||
+                await fs.realpath(ancestor) !== ancestor)
                 throw Error('Captured Git metadata ancestor unavailable');
             ancestors.push({ file: ancestor, stat });
         }
@@ -81,10 +85,11 @@ export async function resolveCapturedGitBasis(base: SourceSaveInputSnapshot['bas
             const after = await handle.stat(), current = await fs.lstat(file);
             if (count !== entry.size || after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs ||
                 !current.isFile() || current.isSymbolicLink() || current.dev !== before.dev || current.ino !== before.ino || current.uid !== before.uid ||
-                current.nlink !== 1 || current.mode !== before.mode || current.size !== after.size || current.mtimeMs !== after.mtimeMs || current.ctimeMs !== after.ctimeMs)
+                current.nlink !== 1 || current.mode !== before.mode || current.size !== after.size || current.mtimeMs !== after.mtimeMs ||
+                current.ctimeMs !== after.ctimeMs)
                 throw Error('Captured Git metadata changed during read');
             bytes = buffer.subarray(0, count);
-            if (sha(bytes) !== entry.sha256) throw Error('Captured Git metadata hash differs');
+            if (sha256(bytes) !== entry.sha256) throw Error('Captured Git metadata hash differs');
         } finally { await handle.close(); }
         for (const captured of ancestors) {
             const current = await fs.lstat(captured.file);
@@ -96,7 +101,9 @@ export async function resolveCapturedGitBasis(base: SourceSaveInputSnapshot['bas
         return utf8(bytes);
     };
     const oid = (value: string, format = objectFormat) => {
-        if (!(format === 'sha1' ? /^[a-f0-9]{40}$/u : format === 'sha256' ? /^[a-f0-9]{64}$/u : /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u).test(value) || /^0+$/u.test(value))
+        if (!(format === 'sha1'
+            ? /^[a-f0-9]{40}$/u
+            : format === 'sha256' ? /^[a-f0-9]{64}$/u : /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u).test(value) || /^0+$/u.test(value))
             throw Error('Captured Git object ID does not match the observed source format');
         return value;
     };

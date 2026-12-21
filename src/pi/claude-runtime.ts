@@ -9,8 +9,10 @@ export async function createOwnedClaudeRuntime(selection: Readonly<{
     selection = Object.freeze({ provider: selection.provider, modelId: selection.modelId });
     if (selection.provider !== 'claude-bridge' || !selection.modelId)
         throw new Error('Exact bridge model required');
-    const runtime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsStore: new InMemoryModelsStore(), modelsPath: null,
-        allowModelNetwork: false, refreshOnCreate: false });
+    const runtime = await ModelRuntime.create({
+        credentials: new InMemoryCredentialStore(), modelsStore: new InMemoryModelsStore(), modelsPath: null,
+        allowModelNetwork: false, refreshOnCreate: false
+    });
     let ownerId: string | undefined;
     let modelLimits: Readonly<{ maxTokens: number; contextWindow: number }> | undefined;
     const assertModel = (model: {
@@ -41,7 +43,8 @@ export async function createOwnedClaudeRuntime(selection: Readonly<{
         },
     });
     let closing: Promise<void> | undefined;
-    return { ...owner,
+    return {
+        ...owner,
         close: () => closing ??= (async () => { await owner.close(); await owner.join(); })(),
         bindOwner(id: string) {
             owner.assertAdmission();

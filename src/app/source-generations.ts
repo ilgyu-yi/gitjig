@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { readObject, writeObject } from './settings.js';
+import { readObject, writeObject } from './storage.js';
 export function sourceEpoch(directory: string, provider: string): number {
     const values = readObject(join(directory, 'source-generations.json'), true);
     const value = Object.hasOwn(values, provider) ? values[provider] : 0;

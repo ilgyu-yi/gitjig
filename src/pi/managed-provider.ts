@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
@@ -10,7 +9,7 @@ import { ownSelectedProvider } from './selected-provider.js';
 import { selectedHeaders } from './native-provider.js';
 import { sourceEpoch } from '../app/source-generations.js';
 import { sdkMetadataHeaders } from './sdk-metadata.js';
-const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+import { jsonSha256, sha256 } from '../shared/digest.js';
 export interface ManagedModelSource {
     home: string;
     /** Private control-state integrity only, excluded from model/run evidence. */
@@ -25,8 +24,8 @@ function snapshot(home: string, provider: string) {
     directory(home, true);
     const folder = join(home, 'config');
     existingDirectory(folder, true);
-    const {value: config, bytes} = readObjectSnapshot(join(folder, 'models.json'), true);
-    const configDigest = createHash('sha256').update(bytes ?? Buffer.alloc(0)).digest('hex');
+    const { value: config, bytes } = readObjectSnapshot(join(folder, 'models.json'), true);
+    const configDigest = sha256(bytes ?? Buffer.alloc(0));
     const credentials = readObject(join(folder, 'auth.json'), true);
     admitModelConfiguration(config);
     admitCredentials(credentials);
@@ -37,13 +36,17 @@ function snapshot(home: string, provider: string) {
 }
 export function managedModelEvidence(model: Model<Api>, thinking: ModelThinkingLevel, authEpoch: number): Record<string, unknown> {
     const endpoint = new URL(model.baseUrl);
-    return { source: 'gitjig', authEpoch, provider: model.provider, modelId: model.id, api: model.api,
+    return {
+        source: 'gitjig', authEpoch, provider: model.provider, modelId: model.id, api: model.api,
         endpoint: endpoint.origin + endpoint.pathname, thinkingLevel: thinking,
-        capabilities: { reasoning: model.reasoning, input: model.input, contextWindow: model.contextWindow, maxTokens: model.maxTokens } };
+        capabilities: { reasoning: model.reasoning, input: model.input, contextWindow: model.contextWindow, maxTokens: model.maxTokens }
+    };
 }
 async function catalogue(home: string) {
-    const runtime = await ModelRuntime.create({ authPath: join(home, 'config/auth.json'), modelsPath: join(home, 'config/models.json'),
-        modelsStore: new InMemoryModelsStore(), refreshOnCreate: false, allowModelNetwork: false });
+    const runtime = await ModelRuntime.create({
+        authPath: join(home, 'config/auth.json'), modelsPath: join(home, 'config/models.json'),
+        modelsStore: new InMemoryModelsStore(), refreshOnCreate: false, allowModelNetwork: false
+    });
     if (runtime.getError())
         throw new Error('Application model configuration is invalid; repair config/models.json');
     return runtime;
@@ -56,11 +59,14 @@ export async function resolveManagedModel(home: string, provider: string, modelI
     if (!isDeepStrictEqual(before, snapshot(home, provider)))
         throw new Error('Application account/configuration changed during model resolution; retry');
     const level = clampThinkingLevel(model, thinking);
-    return Object.freeze({ home, configDigest: before.configDigest, modelDigest: digest(model), authEpoch: before.authEpoch,
-        credentialType: before.credentialType, thinkingLevel: level, evidence: managedModelEvidence(model, level, before.authEpoch) });
+    return Object.freeze({
+        home, configDigest: before.configDigest, modelDigest: jsonSha256(model), authEpoch: before.authEpoch,
+        credentialType: before.credentialType, thinkingLevel: level, evidence: managedModelEvidence(model, level, before.authEpoch)
+    });
 }
 /** Fresh owned original Pi chat execution; no provider/model roster or protocol fork. */
-export async function createOwnedManagedProvider(provider: string, modelId: string, source: ManagedModelSource, onDispatch?: (evidence: Record<string, unknown>) => void) {
+export async function createOwnedManagedProvider(provider: string, modelId: string, source: ManagedModelSource,
+    onDispatch?: (evidence: Record<string, unknown>) => void) {
     const initial = snapshot(source.home, provider);
     const assertSource = () => {
         const current = snapshot(source.home, provider);
@@ -72,13 +78,14 @@ export async function createOwnedManagedProvider(provider: string, modelId: stri
     const runtime = await catalogue(source.home);
     assertSource();
     const selected = runtime.getModel(provider, modelId);
-    if (!selected || digest(selected) !== source.modelDigest)
+    if (!selected || jsonSha256(selected) !== source.modelDigest)
         throw new Error('Selected model configuration changed; resolve a fresh eligible execution');
-    const selectedOwner = ownSelectedProvider(runtime, provider, assertSource, undefined, model => onDispatch?.(managedModelEvidence(model, source.thinkingLevel, source.authEpoch)));
+    const selectedOwner = ownSelectedProvider(runtime, provider, assertSource, undefined,
+        model => onDispatch?.(managedModelEvidence(model, source.thinkingLevel, source.authEpoch)));
     const originalAuth = runtime.getAuth.bind(runtime);
     const owner = ownChatRuntime(runtime, {
         assertModel(model) {
-            if (model.provider !== provider || model.id !== modelId || digest(model) !== source.modelDigest)
+            if (model.provider !== provider || model.id !== modelId || jsonSha256(model) !== source.modelDigest)
                 throw new Error('Managed execution cannot select another model or endpoint');
         },
         streamHeaders: options => selectedHeaders(options, sdkMetadataHeaders), streamOptions: { maxRetries: 0 },

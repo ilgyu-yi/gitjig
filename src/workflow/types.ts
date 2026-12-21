@@ -51,7 +51,7 @@ export interface CheckSpec {
         path: string;
         replacementPath?: string;
         failedAssertions: string[];
-        observations: {id: string; observed: CheckOutputCase['observed']}[];
+        observations: { id: string; observed: CheckOutputCase['observed'] }[];
     };
 }
 export interface CheckAmendmentProposal {
@@ -67,7 +67,7 @@ export interface CheckAmendmentProposal {
     ownerInputId?: string;
     reason: string;
 }
-export interface CheckResolution {
+interface CheckResolution {
     amendmentId: string;
     disposition: 'corrected-fixture' | 'authorized-requirement-revision';
     reason: string;
@@ -104,10 +104,10 @@ interface HistoricalBaselineFacts {
     dutyProjectionHash: string;
     inputHash: string;
 }
-export type HistoricalBaselineInput = HistoricalBaselineFacts & ({version:1} | {
-    version:2;
-    originalCriteria:{versionId:string;digest:string};
-    previousCarry:{sourceId:string;sourceHash:string;inputHash:string;carryHash:string};
+export type HistoricalBaselineInput = HistoricalBaselineFacts & ({ version: 1 } | {
+    version: 2;
+    originalCriteria: { versionId: string; digest: string };
+    previousCarry: { sourceId: string; sourceHash: string; inputHash: string; carryHash: string };
 });
 export interface HistoricalBaselineDecision {
     version: 1 | 2;
@@ -129,7 +129,7 @@ export type AtomicVerificationStrategy =
     | { requirementId: string; kind: 'base-execution-duty'; checkId: string; caseIds: string[]; reviewKey: string }
     | { requirementId: string; kind: 'manifest-scope-duty'; allowedChangePaths: string[]; unchangedPaths: string[]; reviewKey: string };
 type InheritedRequirement<S> = S extends { requirementId: string } ? Omit<S, 'requirementId'> : never;
-export type VerificationStrategyPart = InheritedRequirement<AtomicVerificationStrategy>;
+type VerificationStrategyPart = InheritedRequirement<AtomicVerificationStrategy>;
 export type VerificationStrategy = AtomicVerificationStrategy | {
     requirementId: string;
     kind: 'all-of';
@@ -207,7 +207,7 @@ export interface VerificationReviewRequirement {
     strategyDigest: string;
     witnessIds: readonly string[];
 }
-export interface ReviewRequirement {
+interface ReviewRequirement {
     key: string;
     kind: 'reviewer';
     purpose: string;
@@ -270,13 +270,13 @@ export interface InputDecision {
     reason: string;
     requirementIds: string[];
 }
-export interface PayloadDecision {
+interface PayloadDecision {
     payloadHash: string;
     sourceFingerprint: string;
     verdict: 'fit' | 'needs-owner-scope';
     reason: string;
 }
-export interface NitAuthorization {
+interface NitAuthorization {
     beforeCandidate: string;
     afterDigest: string;
     deltaHash: string;
@@ -342,7 +342,7 @@ export interface ImplementationCarry {
     reason: string;
     baseSourceIds?: string[];
 }
-export interface ImplementationCarryGroup {
+interface ImplementationCarryGroup {
     occurrenceIds: string[];
     baselineVersion: string;
     requirementIds: string[];

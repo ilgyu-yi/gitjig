@@ -2,6 +2,7 @@ import type { Manifest } from './capture.js';
 import { buildCaseDescriptor } from '../workflow/verification-contract.js';
 import type { CheckSpec, CheckOutput, CheckOutputCase } from '../workflow/types.js';
 import { hash } from './change-files.js';
+import { jsonByteLength } from '../shared/values.js';
 /** Bind declared oracle files to the actual frozen target; absent coverage stays unknown. */
 export function bindCheckExpectations(manifest: Manifest, check: Pick<CheckSpec, 'expectationPaths'>) {
     if (!Array.isArray(check.expectationPaths)) return null;
@@ -32,10 +33,9 @@ export function baselineAssertionsMatch(check: Pick<CheckSpec, 'assertions' | 'b
         new Set(assertions.map(assertion => assertion.id)).size !== assertions.length) return false;
     return check.assertions.every(id => assertions.some(assertion => assertion.id === id && assertion.passed === !failed.includes(id)));
 }
-export {coverageIssue, verificationReferenceDiagnostics} from '../workflow/verification-strategy.js';
 
 export const caseDescriptor = buildCaseDescriptor;
-type OutputContractProblem = {kind: 'assertion-roster-size' | 'assertion-missing' | 'assertion-unexpected' | 'case-roster-size' | 'case-missing' | 'case-unexpected' | 'case-input-digest'; id?: string};
+type OutputContractProblem = { kind: 'assertion-roster-size' | 'assertion-missing' | 'assertion-unexpected' | 'case-roster-size' | 'case-missing' | 'case-unexpected' | 'case-input-digest'; id?: string };
 export type CheckOutputProblemCounts = Partial<Record<OutputContractProblem['kind'], number>>;
 function caseBindings(descriptor: ReturnType<typeof caseDescriptor>, output: CheckOutput | null) {
     const actual = output?.cases ?? [], expected = descriptor.cases;
@@ -86,10 +86,10 @@ function diagnoseOutput(check: CheckSpec, output: CheckOutput | null, bindings: 
     const visible: (OutputContractProblem & { omittedIdCharacters?: number })[] = [];
     // Keep the existing omission-count allowance and count only each added array member.
     if (problems.length) {
-        let bytes = Buffer.byteLength(JSON.stringify({ version: 1, complete, counts, problems: [], omittedProblems: 1000000 }));
+        let bytes = jsonByteLength({ version: 1, complete, counts, problems: [], omittedProblems: 1000000 });
         for (const { kind, id } of problems) {
             const item = id === undefined ? { kind } : { kind, id: id.slice(0, 96), ...(id.length > 96 ? { omittedIdCharacters: id.length - 96 } : {}) };
-            const extra = Buffer.byteLength(JSON.stringify(item)) + Number(visible.length > 0);
+            const extra = jsonByteLength(item) + Number(visible.length > 0);
             if (bytes + extra <= maxBytes) {
                 visible.push(item);
                 bytes += extra;
@@ -126,7 +126,10 @@ export function changedCaseIds(before: CheckSpec, after: CheckSpec): string[] {
         return next.map(c => c.id); // Explicit legacy coverage adoption, never receipt promotion.
     if (old.length !== next.length)
         throw new Error('Case amendment preserves ordered roster');
-    const stable = (c: NonNullable<CheckSpec['cases']>[number]) => ({ id: c.id, kind: c.kind, guaranteeIds: c.guaranteeIds, consumerPaths: c.consumerPaths, fixturePaths: c.input.fixturePaths });
+    const stable = (c: NonNullable<CheckSpec['cases']>[number]) => ({
+        id: c.id, kind: c.kind, guaranteeIds: c.guaranteeIds,
+        consumerPaths: c.consumerPaths, fixturePaths: c.input.fixturePaths
+    });
     return old.flatMap((c, i) => {
         const n = next[i]!;
         if (hash(stable(c)) !== hash(stable(n)))

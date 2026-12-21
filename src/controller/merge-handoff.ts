@@ -6,7 +6,7 @@ import { settledMergeHttpRunSql } from './run-census.js';
 
 export const ownerHandoffMode = 'owner-github-pr/v1';
 
-type HandoffReceipt = {id: string; data: string | null};
+type HandoffReceipt = { id: string; data: string | null };
 export type HandoffPublication = Pick<Partial<MergeView>, 'operationId' | 'mergedCommit' | 'receiptIds' | 'ownerHandoff'> & {
     phase?: string;
     transportOutcome?: string | null;
@@ -95,7 +95,7 @@ function readOwnerHandoff(store: Store, operationId: string, data: Record<string
             if (!previous?.head || prepared.previousHead !== previous.head)
                 return;
         }
-        if (receiptId ? !isDeepStrictEqual({...subject, expectedBase: data.subject?.expectedBase}, data.subject)
+        if (receiptId ? !isDeepStrictEqual({ ...subject, expectedBase: data.subject?.expectedBase }, data.subject)
             : prepared.fingerprint !== data.nativeFingerprint || !isDeepStrictEqual(subject, data.subject))
             return;
         return {
@@ -156,13 +156,15 @@ export function precedesOwnerHandoff(store: Store, previous: any, current: any):
     if (old.kind !== 'github-merge' || next.kind !== old.kind || next.precedingHandoffId !== previous.id ||
         old.headCommit === next.headCommit ||
         old.dispatchRun != null || old.transportOutcome != null || old.mergedCommit != null || old.correspondence != null ||
-        store.one(`SELECT id FROM effect_receipts WHERE operation=? AND kind IN ('merge-send','merge-correspondence','merge-candidate-observation') LIMIT 1`, previous.id))
+        store.one(`SELECT id FROM effect_receipts WHERE operation=? AND kind IN ('merge-send','merge-correspondence','merge-candidate-observation') LIMIT 1`,
+            previous.id))
         return false;
     return continuesSourcePublication(store, current.work, current.target, old.branchOperationId, next.branchOperationId);
 }
 
 /** Only a proved successor retires an unsent predecessor as a lifecycle hold. */
-export function hasSettledOwnerHandoffSuccessor(store: Store, op: { id: string; work: string; target: string; grant_id: string; phase: string; data: string }): boolean {
+export function hasSettledOwnerHandoffSuccessor(store: Store,
+    op: { id: string; work: string; target: string; grant_id: string; phase: string; data: string }): boolean {
     const visited = new Set<string>([op.id]);
     let previous = op;
     while (visited.size < 100) {
@@ -186,7 +188,8 @@ export function readPendingOwnerHandoff(store: Store, operationId: string, data:
     if (data.mergedCommit != null || data.correspondence != null)
         return;
     const handoff = readOwnerHandoff(store, operationId, data);
-    if (handoff && !store.one("SELECT id FROM effect_receipts WHERE operation=? AND kind IN ('merge-candidate-observation','merge-correspondence') LIMIT 1", operationId))
+    if (handoff && !store.one("SELECT id FROM effect_receipts WHERE operation=? AND kind IN ('merge-candidate-observation','merge-correspondence') LIMIT 1",
+        operationId))
         return handoff;
 }
 

@@ -34,17 +34,34 @@ function set(value: any, path: string, next: unknown) {
 function fields(provider: 'github' | 'gitea' | 'gitlab'): Field[] {
     if (provider === 'github')
         return [
-            { path: 'ruleset.name', kind: 'text', required: true }, { path: 'ruleset.enforcement', kind: 'enum', values: ['active', 'disabled'], required: true },
+            { path: 'ruleset.name', kind: 'text', required: true },
+            { path: 'ruleset.enforcement', kind: 'enum', values: ['active', 'disabled'], required: true },
             { path: 'ruleset.pullRequest.approvingCount', kind: 'number', required: true, max: 10 },
             ...['dismissStale', 'lastPushApproval', 'codeOwner', 'threadResolution'].map(key => ({ path: 'ruleset.pullRequest.' + key, kind: 'boolean' as const, required: true })),
             ...['nonFastForward', 'deletion'].map(key => ({ path: 'ruleset.' + key, kind: 'boolean' as const, required: true })),
             ...['merge', 'squash', 'rebase'].map(key => ({ path: 'mergeMethods.' + key, kind: 'boolean' as const })),
         ];
-    const repository = provider === 'gitea' ? giteaRepositorySettings : gitlabRepositorySettings, protection = provider === 'gitea' ? giteaProtectionSettings : gitlabProtectionSettings;
-    return [...repository.map(key => ({ path: 'repository.' + key, kind: key === 'merge_method' || key === 'squash_option' ? 'enum' as const : 'boolean' as const, ...(key === 'merge_method' ? { values: ['merge', 'rebase_merge', 'ff'] } : key === 'squash_option' ? { values: ['never', 'always', 'default_on', 'default_off'] } : {}) })), ...protection.map(key => ({ path: 'protection.fields.' + key, kind: key === 'required_approvals' ? 'number' as const : key === 'status_check_contexts' ? 'list' as const : 'boolean' as const }))];
+    const repository = provider === 'gitea' ? giteaRepositorySettings : gitlabRepositorySettings,
+        protection = provider === 'gitea' ? giteaProtectionSettings : gitlabProtectionSettings;
+    return [...repository.map(key => ({
+        path: 'repository.' + key, kind: key === 'merge_method' || key === 'squash_option'
+            ? 'enum' as const
+            : 'boolean' as const,
+        ...(key === 'merge_method'
+            ? { values: ['merge', 'rebase_merge', 'ff'] }
+            : key === 'squash_option'
+                ? { values: ['never', 'always', 'default_on', 'default_off'] }
+                : {})
+    })),
+    ...protection.map(key => ({
+        path: 'protection.fields.' + key, kind: key === 'required_approvals'
+            ? 'number' as const
+            : key === 'status_check_contexts' ? 'list' as const : 'boolean' as const
+    }))];
 }
 /** Staged known fields only. Omission means unmanaged, never an inferred false/zero. */
-export async function editRepositoryProfile(forms: Forms, provider: 'github' | 'gitea' | 'gitlab', branch: string, mode: 'update' | 'create' = 'update'): Promise<RepositoryProfile | undefined> {
+export async function editRepositoryProfile(forms: Forms, provider: 'github' | 'gitea' | 'gitlab', branch: string,
+    mode: 'update' | 'create' = 'update'): Promise<RepositoryProfile | undefined> {
     const profile: any = structuredClone(recommendedConfiguration(branch, provider, mode)), available = fields(provider);
     const readField = (title: string, initial: string, validate?: (value: string) => string | undefined) =>
         readSingleLineInput(async (value, issue) => {
@@ -62,7 +79,10 @@ export async function editRepositoryProfile(forms: Forms, provider: 'github' | '
         }
         else if (provider === 'gitlab') {
             for (const key of ['push_access_level', 'merge_access_level', 'unprotect_access_level'])
-                available.push({ path: 'protection.initial.' + key, kind: 'enum', required: true, numeric: true, values: key === 'unprotect_access_level' ? ['30', '40'] : ['0', '30', '40'] });
+                available.push({
+                    path: 'protection.initial.' + key, kind: 'enum', required: true, numeric: true,
+                    values: key === 'unprotect_access_level' ? ['30', '40'] : ['0', '30', '40']
+                });
             for (const field of available)
                 if (field.path.startsWith('protection.fields.'))
                     field.required = true;
@@ -70,7 +90,11 @@ export async function editRepositoryProfile(forms: Forms, provider: 'github' | '
     }
     while (true) {
         forms.guard();
-        const labels = available.map(field => field.path + ' · ' + (read(profile, field.path) === undefined ? 'unmanaged' : JSON.stringify(read(profile, field.path)))), picked = await forms.choose('Repository profile · staged only · ' + provider + ' · ' + branch, [...labels, 'Use staged profile for preview', 'Cancel profile']);
+        const labels = available.map(field => field.path + ' · ' + (read(profile, field.path) === undefined
+            ? 'unmanaged'
+            : JSON.stringify(read(profile, field.path)))),
+            picked = await forms.choose('Repository profile · staged only · ' + provider + ' · ' + branch,
+                [...labels, 'Use staged profile for preview', 'Cancel profile']);
         forms.guard();
         if (!picked || picked === 'Cancel profile')
             return;
@@ -99,7 +123,10 @@ export async function editRepositoryProfile(forms: Forms, provider: 'github' | '
         if (!field)
             throw Error('Profile field selection changed');
         const current = read(profile, field.path), omit = 'Leave unmanaged';
-        const choices = [...(field.kind === 'boolean' ? ['true', 'false'] : field.kind === 'enum' ? field.values! : ['Edit value']), ...(!field.required ? [omit] : []), 'Keep current value'];
+        const choices = [...(field.kind === 'boolean'
+            ? ['true', 'false']
+            : field.kind === 'enum' ? field.values! : ['Edit value']),
+        ...(!field.required ? [omit] : []), 'Keep current value'];
         const decision = await forms.choose(field.path + ' · staged value', choices);
         forms.guard();
         if (!decision || decision === 'Keep current value')
@@ -125,7 +152,8 @@ export async function editRepositoryProfile(forms: Forms, provider: 'github' | '
         if (field.kind === 'list') {
             const values: string[] = current === undefined ? [] : structuredClone(current as string[]);
             while (true) {
-                const selected = await forms.choose(field.path + ' · exact contexts', [...values.map((v, i) => 'Remove ' + i + ' · ' + v), 'Add context', 'Save list', 'Cancel list']);
+                const selected = await forms.choose(field.path + ' · exact contexts',
+                    [...values.map((v, i) => 'Remove ' + i + ' · ' + v), 'Add context', 'Save list', 'Cancel list']);
                 forms.guard();
                 if (!selected || selected === 'Cancel list')
                     break;
