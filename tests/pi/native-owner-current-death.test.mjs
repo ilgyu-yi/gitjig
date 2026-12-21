@@ -42,7 +42,7 @@ for (const boundary of ['guardian','native']) test('bridge reports an unavailabl
  }
 });
 test('host SIGKILL before configuration or during native group leaves durable truthful cleanup',{timeout:25000},async t=>{
- const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig128-death-')));await fs.chmod(root,0o700);t.diagnostic('Retained owned death world: '+root);
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-native-owner-death-')));await fs.chmod(root,0o700);t.diagnostic('Retained owned death world: '+root);
  const sentinel=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{detached:true,stdio:'ignore'}),sentinelDone=joined(sentinel);
  try{
   for(const scenario of ['before-config','live-group','leader-exit']){

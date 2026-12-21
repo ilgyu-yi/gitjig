@@ -165,7 +165,7 @@ export function goalEvidenceProjection(store: Store, source: any, governed: read
                         ...actual,
                         ...Object.fromEntries(['stdout', 'stderr'].filter(key => typeof actual[key] === 'string').map(key => [key,
                             {
-                                kind: 'retained-diagnostic/v1', sha256: createHash('sha256').update(actual[key], 'utf8').digest('hex'),
+                                kind: 'retained-diagnostic/v1', sha256: sha256(actual[key]),
                                 bytes: Buffer.byteLength(actual[key])
                             }]))
                     }

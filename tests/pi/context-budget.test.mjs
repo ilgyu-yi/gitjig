@@ -1,4 +1,4 @@
-import {ModelContextBudgetError as RetainedBudgetError,modelContextFailureCode,ModelContextBudgetError} from '../../dist/pi/context-budget-error.js';
+import {modelContextFailureCode,ModelContextBudgetError} from '../../dist/pi/context-budget-error.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {clampMaxTokensToContext} from '@earendil-works/pi-ai/api/simple-options';
@@ -72,7 +72,6 @@ test('recorded context cause recognizes exact owned failures and ignores quotati
 test('actual request refusal preserves the shared SDK-free retained error identity',()=>{
  const context={messages:[user('owner input')]};
  assert.throws(()=>assertModelContextBudget({contextWindow:4096,maxTokens:4096},context),error=>{
-  assert.ok(error instanceof RetainedBudgetError);
   assert.ok(error instanceof ModelContextBudgetError);
   assert.equal(error.name,'ModelContextBudgetError');
   assert.equal(error.code,'MODEL_CONTEXT_LIMIT');

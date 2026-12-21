@@ -1,10 +1,10 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { Store } from './store.js';
 import {
     openContributionReader, createOwnedContributionReader, validateContributionResource, type ContributionReader, type ContributionResource,
     type ContributionReadOptions
 } from '../platform/github-contributions.js';
-import { jsonSha256 } from '../shared/digest.js';
+import { jsonSha256, sha256 } from '../shared/digest.js';
 /** Compare only native identity/version operands; arrival time is never a version. */
 function selectionConflict(kind: string, old: any, next: any): string | null {
     if (kind === 'intent') {
@@ -373,7 +373,7 @@ export class Contributions {
             throw Error('Retained contribution summary revision missing');
         const data = JSON.parse(row.data),
             members = this.s.all('SELECT observation FROM summary_members WHERE revision=? ORDER BY observation', row.id).map(r => r.observation);
-        const bodyHash = createHash('sha256').update(data.body, 'utf8').digest('hex');
+        const bodyHash = sha256(data.body);
         if (!data.complete || current.missing.length || !current.rows.length || row.member_fingerprint !== current.memberFingerprint ||
             data.memberFingerprint !== current.memberFingerprint || jsonSha256(members) !== jsonSha256(current.selected) ||
             data.payloadHash !== bodyHash || jsonSha256(data.target) !== jsonSha256(current.target.data.input))
@@ -408,7 +408,7 @@ export class Contributions {
                     : 'No merged tracked contributions observed; not a completion record.';
             const data = {
                 resourceId: target.id, target: target.data.input, memberFingerprint, body,
-                payloadHash: createHash('sha256').update(body, 'utf8').digest('hex'), complete: rows.length > 0 && missing.length === 0, missing,
+                payloadHash: sha256(body), complete: rows.length > 0 && missing.length === 0, missing,
                 contributionCount: rows.filter(v => v.startsWith('PR #')).length, publication: 'not-prepared'
             };
             this.s.run('INSERT INTO summary_revisions VALUES(?,?,?,?,?)', id, target.id, revision, memberFingerprint, JSON.stringify(data));

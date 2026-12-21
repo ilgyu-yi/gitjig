@@ -104,7 +104,7 @@ import {
 import type { CurrentEvidence, DerivedCandidateInput, SourceSaveInputSnapshot } from './effect-types.js';
 import { loadCriteria, loadCriteriaHashSync, loadCriteriaSync } from './criteria.js';
 import path from 'node:path';
-import { randomUUID, createHash } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { createScope, type ContainerScope } from '../execution/container-scope.js';
 import { validateManifest, type Manifest } from './capture.js';
@@ -2389,12 +2389,12 @@ export class ChangeCore {
                     ? { materialSource: metadata.materialAssessment }
                     : {}),
                 raw: output.raw, rawUtf8Bytes: Buffer.byteLength(output.raw, 'utf8'),
-                rawSha256: createHash('sha256').update(output.raw, 'utf8').digest('hex'), rawFinalTruncated: metadata.rawFinalTruncated,
+                rawSha256: sha256(output.raw), rawFinalTruncated: metadata.rawFinalTruncated,
                 omittedFindingCount: metadata.omittedFindingCount, terminal: metadata.terminal, validationIssues: [...metadata.issues],
                 nativeEntryId: metadata.nativeEntryId, origin: { role: launch.role, epoch: launch.epoch, stage: origin.stage, inputVersions }
             });
             seen.add(output.id);
-            if (Buffer.byteLength(JSON.stringify({ currentInputVersions, occurrences, outputs }), 'utf8') > 256 * 1024)
+            if (jsonByteLength({ currentInputVersions, occurrences, outputs }) > 256 * 1024)
                 hold(output.id, 'serialized diagnostic evidence exceeds256KiB; no evidence silently omitted');
         }
         const projection = {
@@ -2407,7 +2407,7 @@ export class ChangeCore {
                         : 'Historical exact received raw for independent diagnosis only, from an unusable producer or an unowned public frame; not current source facts, valid RoleOutput, repair authority, semantic-completeness certification or automatic disposition',
             currentInputVersions, occurrences, outputs
         };
-        if (Buffer.byteLength(JSON.stringify(projection), 'utf8') > 256 * 1024)
+        if (jsonByteLength(projection) > 256 * 1024)
             hold(work, 'serialized diagnostic evidence exceeds256KiB; no evidence silently omitted');
         return projection;
     }
@@ -2808,7 +2808,7 @@ export class ChangeCore {
         // Custody stays in the launch record. Charge only the canonical fields
         // actually delivered to this judge; the complete role still has its
         // independent model-context admission check.
-        if (Buffer.byteLength(JSON.stringify({ producerDiagnostics: projection, producerDiagnosticReceipt: suppliedReceipt }), 'utf8') > 256 * 1024)
+        if (jsonByteLength({ producerDiagnostics: projection, producerDiagnosticReceipt: suppliedReceipt }) > 256 * 1024)
             throw new Error('Diagnostic receipt/evidence exceeds256KiB; nothing clipped');
         this.guard(work);
         const diagnosisEligibility = { version: 2 };
@@ -3003,7 +3003,7 @@ export class ChangeCore {
             })),
             promptIncludedSourceIds: bundle.sources.filter(source => source.exposeInPrompt).map(source => source.id)
         };
-        if (Buffer.byteLength(JSON.stringify(snapshot), 'utf8') > 2 * 1024 * 1024)
+        if (jsonByteLength(snapshot) > 2 * 1024 * 1024)
             throw new Error('Role input scope exceeds existing2MiB role-input profile; no metadata clipped');
         this.s.run('UPDATE role_launches SET data=? WHERE id=?', JSON.stringify({ ...data, inputScope: snapshot }), launchId);
     }
@@ -8506,7 +8506,7 @@ export class ChangeCore {
                     !Number.isSafeInteger(recorded.omittedMessages) || recorded.omittedMessages < 0 || typeof recorded.interpretation !== 'string' ||
                     Object.keys(recorded).some(key => !['version', 'workId', 'epoch', 'generation', 'recordedPhase', 'messages', 'omittedMessages',
                         'interpretation'].includes(key)) ||
-                    Buffer.byteLength(JSON.stringify(recorded), 'utf8') > 8192) return;
+                    jsonByteLength(recorded) > 8192) return;
                 return structuredClone(recorded);
             } catch { return; } // Optional historical feedback never creates a new standing hold.
         }
@@ -8521,7 +8521,7 @@ export class ChangeCore {
         };
         for (const message of messages.slice(0, 16)) {
             const next = { ...captured, messages: [...captured.messages, message], omittedMessages: messages.length - captured.messages.length - 1 };
-            if (Buffer.byteLength(JSON.stringify(next), 'utf8') <= 8192) captured = next;
+            if (jsonByteLength(next) <= 8192) captured = next;
         }
         return captured;
     }
@@ -8586,7 +8586,7 @@ export class ChangeCore {
         };
         for (const issue of issues.slice(0, 16)) {
             const next = { ...view, issues: [...view.issues, issue], omittedIssues: issues.length - view.issues.length - 1 };
-            if (Buffer.byteLength(JSON.stringify(next), 'utf8') <= 4096) view = next;
+            if (jsonByteLength(next) <= 4096) view = next;
         }
         if (!view.issues.length) return;
         return { view, assertCurrent };
