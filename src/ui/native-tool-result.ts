@@ -6,6 +6,7 @@ import { isGovernedSettlementUnconfirmed, recordedGovernedObservation, recordedO
 import { hasCleanCleanup } from './conversation-activity.js';
 import { uiText, type UiLocale } from './i18n.js';
 import { isSha256 } from '../shared/digest.js';
+import { jsonByteLength } from '../shared/values.js';
 
 const phases = ['PREPARED', 'REFRESHED', 'RESERVED', 'INVOKING', 'CONFIRMED', 'REFUSED', 'UNKNOWN'] as const;
 const transports = ['not-started', 'native-success', 'native-rejection', 'uncertain', null] as const;
@@ -41,7 +42,7 @@ function resultPage(args: Record<string, unknown>, body: Record<string, unknown>
     // The governed detail reader caps raw page payloads at 4 KiB independently.
     const pageBytes = Buffer.byteLength(body.text);
     if (pageBytes !== Number(end) - body.cursor || pageBytes > (detail ? governedPageBytes : nativeResultBytes) ||
-        Buffer.byteLength(JSON.stringify(body)) > nativeResultBytes) return;
+        jsonByteLength(body) > nativeResultBytes) return;
     return uiText(locale, 'tool.detailPage');
 }
 

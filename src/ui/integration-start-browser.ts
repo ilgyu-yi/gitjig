@@ -7,6 +7,7 @@ import { translator, type UiLocale } from './i18n.js';
 import { chooseUiItem, type UiChoiceHost } from './choices.js';
 import { integrationText } from './integration-presentation.js';
 import { captureDeliveryWork } from './result-delivery.js';
+import { sameJson } from '../shared/values.js';
 type PreparationContext = ReturnType<Controller['inspectFirstIntegrationPreparation']>;
 type PreparedIntegration = Awaited<ReturnType<Controller['prepareFirstIntegration']>>;
 interface Host extends RecoveryNavigation, ReviewPageHost, UiChoiceHost {
@@ -176,7 +177,7 @@ export async function browseFirstIntegration(host: Host, c: Controller, targetId
                 host.guard();
                 if (open) {
                     work.assertCurrent();
-                    if (JSON.stringify(read()) !== JSON.stringify(original))
+                    if (!sameJson(read(), original))
                         throw Error(t('integration.firstOutcomeChanged'));
                     const outcome = await host.openOriginal(result.operationId, targetId, true);
                     if (typeof outcome === 'string' && outcome !== 'cancelled')

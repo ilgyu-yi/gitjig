@@ -1,3 +1,4 @@
+import { jsonByteLength } from '../shared/values.js';
 /** Current host-selected policy, bound by the existing original request digest. */
 export const nativeEvidencePolicy = Object.freeze({ id: 'raw-envelope/v1', eventBytes: 2 * 1024 * 1024,
     normalBytes: 8 * 1024 * 1024, progressBytes: 4 * 1024 * 1024 });
@@ -33,7 +34,7 @@ function progressCounter(message: Record<string, any>, sessionId: string | undef
 /** Quote exact serialized cost before any append or accounting mutation. */
 export function nativeEvidenceCharge(message: Record<string, any>, sessionId: string | undefined, usage: NativeEvidenceUsage) {
     if (!message || typeof message !== 'object' || Array.isArray(message)) throw Error('Native evidence envelope unavailable');
-    const size = Buffer.byteLength(JSON.stringify(message));
+    const size = jsonByteLength(message);
     if (size > nativeEvidencePolicy.eventBytes)
         return {size, counter:false, budget:'single-event' as const, usedBytes:0, limitBytes:nativeEvidencePolicy.eventBytes, allowed:false};
     const counter = progressCounter(message,sessionId), usedBytes = counter ? usage.progressBytes : usage.normalBytes,

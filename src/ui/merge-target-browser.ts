@@ -7,6 +7,7 @@ import { showExactInspection, showExactReview, type ReviewPageHost } from './exa
 import type { UiChoiceHost } from './choices.js';
 import type { UiLocale } from './i18n.js';
 import { mergeBranchName } from '../platform/github-merge-protocol.js';
+import { sameJson } from '../shared/values.js';
 interface Host extends RecoveryNavigation, ReviewPageHost, UiChoiceHost {
     locale?: UiLocale;
     prepare?: Parameters<typeof browseFirstOwnerMerge>[0]['prepare'];
@@ -47,7 +48,7 @@ export async function browseMergeTargets(host: Host, controller: Controller) {
             const row = rows[labels.indexOf(picked)];
             if (!row || row.state !== 'RETAINED')
                 throw Error('Unknown source branch selection');
-            if (JSON.stringify(controller.inspectIntegrationTarget(row.targetId)) !== JSON.stringify(row))
+            if (!sameJson(controller.inspectIntegrationTarget(row.targetId), row))
                 throw Error('Original source branch target changed; select it again');
             return row;
         }
@@ -107,7 +108,7 @@ export async function browseMergeTargets(host: Host, controller: Controller) {
                     continue;
                 }
                 const row = rows[labels.indexOf(selected)];
-                if (!row || JSON.stringify(controller.listTrackedResources().resources.find(current => current.resourceId === row.resourceId)) !== JSON.stringify(row))
+                if (!row || !sameJson(controller.listTrackedResources().resources.find(current => current.resourceId === row.resourceId), row))
                     throw Error('Original tracked PR changed; select it again');
                 staged.resourceId = row.resourceId;
                 continue;
@@ -201,7 +202,7 @@ export async function browseMergeTargets(host: Host, controller: Controller) {
         const current = controller.inspectMergeTarget(row.targetId);
         const fresh = () => {
             host.guard();
-            if (JSON.stringify(controller.inspectMergeTarget(row.targetId)) !== JSON.stringify(row))
+            if (!sameJson(controller.inspectMergeTarget(row.targetId), row))
                 throw Error('Original PR target changed; refresh its list');
         };
         fresh();

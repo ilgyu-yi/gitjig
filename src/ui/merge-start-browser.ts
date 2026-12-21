@@ -9,6 +9,7 @@ import { showMergeReview } from './merge-review.js';
 import { translator, type UiLocale } from './i18n.js';
 import { mergeWorkPicker } from './merge-work-picker.js';
 import { chooseUiItem, type UiChoice, type UiChoiceHost } from './choices.js';
+import { sameJson } from '../shared/values.js';
 interface Host extends RecoveryNavigation, ReviewPageHost, UiChoiceHost {
     locale?: UiLocale;
     guard(): void;
@@ -24,7 +25,7 @@ export async function browseFirstOwnerMerge(host: Host, c: Controller, target: E
     async function recoverOriginals(workId: string, retained: ReturnType<Controller['listOwnerMergeOriginals']>) {
         const fresh = () => {
             host.guard();
-            if (JSON.stringify(c.listOwnerMergeOriginals(workId, targetId)) !== JSON.stringify(retained))
+            if (!sameJson(c.listOwnerMergeOriginals(workId, targetId), retained))
                 throw Error('Original merges changed; reopen first preparation');
         };
         for (const original of retained.originals)
@@ -82,7 +83,7 @@ export async function browseFirstOwnerMerge(host: Host, c: Controller, target: E
                 {value:'successor',label:t('merge.successor.review')},
             ]);
             host.guard();
-            if (JSON.stringify(c.listOwnerMergeOriginals(work.workId, targetId)) !== JSON.stringify(retained))
+            if (!sameJson(c.listOwnerMergeOriginals(work.workId, targetId), retained))
                 throw Error('Original handoff or continued publication changed');
             if (!next || next === 'back')
                 continue;
@@ -117,14 +118,14 @@ export async function browseFirstOwnerMerge(host: Host, c: Controller, target: E
         if (context.delegation.fingerprint !== work.fingerprint)
             throw Error(t('merge.work.changed'));
         const { recordedBranch, ...reviewContext } = context;
-        if (JSON.stringify(recordedBranch) !== JSON.stringify(selectedBranch))
+        if (!sameJson(recordedBranch, selectedBranch))
             throw Error(t('merge.publication.changed'));
         const fresh = () => {
             host.guard();
             if (c.inspectOwnerMergePreparation(work.workId, targetId, context.branchOperationId).fingerprint !== context.fingerprint)
                 throw Error('Original owner preparation context changed; review this work and publication again');
         };
-        if (JSON.stringify(context.delegation.target) !== JSON.stringify(target))
+        if (!sameJson(context.delegation.target, target))
             throw Error('Original PR target changed; reopen its first preparation');
         const scope = context.precedingHandoffId
             ? 'Prepare a successor to this handoff for the exact renewed publication. It uses another operation under the existing grant and one execution unit. An authorized maintainer merges separately on GitHub.'
@@ -173,7 +174,7 @@ export async function browseFirstOwnerMerge(host: Host, c: Controller, target: E
             host.guard();
             if (open) {
                 custody.assertCurrent();
-                if (JSON.stringify(read()) !== JSON.stringify(original)) throw changed();
+                if (!sameJson(read(), original)) throw changed();
                 const outcome = await host.navigate!('/repo operation '+result.operationId+' '+work.workId);
                 if (outcome !== 'cancelled') return outcome;
             }

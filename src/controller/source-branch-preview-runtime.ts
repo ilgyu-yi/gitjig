@@ -8,6 +8,7 @@ import { SourcePreviewWriter, samePreviewDatabaseScope } from './source-preview-
 import { SourceBranchPreviews, sourcePreviewFactoryProtocol, type UnopenedGateEvidence } from './source-branch-previews.js';
 import type { Store } from './store.js';
 import { jsonSha256 } from '../shared/digest.js';
+import { jsonByteLength, sameJson } from '../shared/values.js';
 
 const gateHolds = {
     'admission-unavailable': 'Original durable admission cannot be validated',
@@ -119,7 +120,7 @@ export class SourceBranchPreviewRuntime {
             if (row.admission.durableGate && row.root_source === null && row.state === 'UNRESOLVED') {
                 try {
                     const observations = this.unopened(row, joinedLive);
-                    this.registry.settleNeverEnabled(row.id, { boundary: joinedLive ? 'joined-live' : 'former-owner-inactive', evidence: observations }, () => { if (JSON.stringify(this.unopened(row, joinedLive)) !== JSON.stringify(observations)) throw new GateHold('namespace-changed'); });
+                    this.registry.settleNeverEnabled(row.id, { boundary: joinedLive ? 'joined-live' : 'former-owner-inactive', evidence: observations }, () => { if (!sameJson(this.unopened(row, joinedLive), observations)) throw new GateHold('namespace-changed'); });
                     return true;
                 } catch (error) {
                     const hold = error instanceof GateHold ? error : new GateHold('gate-commit-unavailable');
@@ -149,7 +150,7 @@ export class SourceBranchPreviewRuntime {
             if (!samePreviewDatabaseScope(gate.writer, writer)) throw new GateHold('owner-or-database-changed');
             if (this.store.one('SELECT id FROM sources WHERE id=?', gate.rootReceiptId)) throw new GateHold('orphan-root-receipt');
             if (joinedLive) {
-                if (!this.active.has(row.id) || JSON.stringify(writer) !== JSON.stringify(gate.writer)) throw new GateHold('live-invocation-unavailable');
+                if (!this.active.has(row.id) || !sameJson(writer, gate.writer)) throw new GateHold('live-invocation-unavailable');
             } else {
                 let inactive = false;
                 try { process.kill(gate.writer.owner.pid, 0); }
@@ -201,7 +202,7 @@ export class SourceBranchPreviewRuntime {
     run<T>(input: SourceBranchPreviewInput, prepare: (tools: Readonly<SourceBranchPreviewTools>, signal: AbortSignal) => Promise<T>, onAdmitted?: (previewId: string) => void): Promise<{ previewId: string; value: T }> {
         if (!this.recovered || this.shutdown.signal.aborted) throw Error('Original source preview discovery must finish before admission');
         const profile = structuredClone(input.profile), allowed = ['gitBinary', 'objectFormat', 'maxEntries', 'maxBytes', 'commandTimeoutMs', 'operationTimeoutMs', 'maxOutputBytes'];
-        if (!profile || Object.keys(profile).some(key => !allowed.includes(key)) || typeof profile.gitBinary !== 'string' || Buffer.byteLength(JSON.stringify(profile)) > 16384)
+        if (!profile || Object.keys(profile).some(key => !allowed.includes(key)) || typeof profile.gitBinary !== 'string' || jsonByteLength(profile) > 16384)
             throw Error('Closed bounded source preview native profile required');
         const captured = { workId: input.workId, sourceId: input.sourceId, epoch: input.epoch, generation: input.generation, inputDigest: input.inputDigest, profile: Object.freeze(profile), validate: input.validate };
         const abort = new AbortController(), signal = AbortSignal.any([abort.signal, this.shutdown.signal, ...input.signal ? [input.signal] : []]);

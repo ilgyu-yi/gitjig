@@ -485,7 +485,7 @@ export async function createPiSession(options: CreatePiSessionOptions): Promise<
                     if (requestOptions?.signal !== signal)
                         throw new Error('Original request cancellation signal changed during admission');
                     if (structuredIntent && requestOptions?.metadata && Object.hasOwn(requestOptions.metadata, structuredOutputMetadataKey) &&
-                        JSON.stringify(requestOptions.metadata[structuredOutputMetadataKey]) !== JSON.stringify(structuredIntent))
+                        !sameJson(requestOptions.metadata[structuredOutputMetadataKey], structuredIntent))
                         throw new Error('Conflicting original structured role intent');
                     if (structuredIntent?.version === 2 || structuredIntent?.version === 3) {
                         assertNativeResponseInput(context,structuredIntent);
@@ -691,3 +691,4 @@ export async function createPiSession(options: CreatePiSessionOptions): Promise<
 import { realpath } from "node:fs/promises";
 import { ModelContextBudgetError } from './context-budget-error.js';
 import { jsonSha256 } from '../shared/digest.js';
+import { sameJson } from '../shared/values.js';

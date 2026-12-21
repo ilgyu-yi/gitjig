@@ -15,6 +15,7 @@ import { captureNativeProviderActivity } from '../pi/native-provider-activity.js
 import { recoverInterruptedMergeDiagnostic } from './consumed-wait.js';
 import {prepareInputQueue,assertInputQueueCapacity} from './input-queue.js';
 import {assertGoalCompletionReviewInput, type GoalCompletionReviewInput} from './goal-evidence.js';
+import { sameJson } from '../shared/values.js';
 function validCancelledSendPreview(preview: unknown): preview is string {
     return typeof preview === 'string' && preview.length > 0 && preview.length <= 160 &&
         !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/u.test(preview);
@@ -421,7 +422,7 @@ export class Interactions {
             this.assertOpen();
             const current = this.inspect(id);
             if (current.generation !== view.generation || current.historyRef !== view.historyRef || current.nativeSessionId !== view.nativeSessionId || current.deleted !== view.deleted || current.archived !== view.archived ||
-                JSON.stringify(JSON.parse(this.store.one('SELECT data FROM conversation_state WHERE conversation=?', id).data).nativeSeed) !== JSON.stringify(seed))
+                !sameJson(JSON.parse(this.store.one('SELECT data FROM conversation_state WHERE conversation=?', id).data).nativeSeed, seed))
                 throw new Error('Native seed target changed during history retrieval');
             return history;
         }
@@ -1124,7 +1125,7 @@ export class Interactions {
                 this.store.one('SELECT resource FROM conversation_state WHERE conversation=?', identity.conversationId)?.resource !== 'RUNNING') return;
             const captured = activity === null ? undefined : captureNativeProviderActivity(activity);
             if (activity !== null && captured === undefined) return;
-            if (JSON.stringify(this.providerActivity.get(current)) === JSON.stringify(captured)) return;
+            if (sameJson(this.providerActivity.get(current), captured)) return;
             if (captured) this.providerActivity.set(current, captured);
             else this.providerActivity.delete(current);
             this.emit({ conversationId: identity.conversationId, generation: identity.generation, type: 'native-provider-activity' });

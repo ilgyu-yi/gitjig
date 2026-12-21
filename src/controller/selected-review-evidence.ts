@@ -9,6 +9,7 @@ import { exposureIssues } from '../workflow/exposure.js';
 import type { InputBundle, SourceExposure } from '../workflow/types.js';
 import { hash } from './change-files.js';
 import { sha256 } from '../shared/digest.js';
+import { jsonByteLength } from '../shared/values.js';
 export const REVIEW_EVIDENCE_LIMITS = Object.freeze({ rawBytes: 128 * 1024, serializedBytes: 256 * 1024, references: 64, scopeRanges: 4096 });
 export function reviewEvidenceHold(reason: string): never {
     throw new Error(`SELECTED_REVIEW_EVIDENCE_UNAVAILABLE: ${reason}; restore the exact current selected reviewer/native record or perform an explicitly authorized fresh review; no evidence omitted`);
@@ -105,7 +106,7 @@ export function boundSelectedReviews(binding: string, reviews: Review[], transpo
         decodeSelectedReviewEvidence(wire, transport);
         return wire;
     }
-    if (Buffer.byteLength(JSON.stringify(evidence)) > REVIEW_EVIDENCE_LIMITS.serializedBytes)
+    if (jsonByteLength(evidence) > REVIEW_EVIDENCE_LIMITS.serializedBytes)
         reviewEvidenceHold('complete projection exceeds256KiB');
     return evidence;
 }

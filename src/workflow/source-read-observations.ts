@@ -2,6 +2,7 @@ import {isDeepStrictEqual} from 'node:util';
 import type {SessionManager} from '@earendil-works/pi-coding-agent';
 import type {SourceExposure, RoleObservation} from './types.js';
 import { isSha256, jsonSha256, sha256 } from '../shared/digest.js';
+import { jsonByteLength } from '../shared/values.js';
 
 const profileType='gitjig.source-read-observation-profile/v1';
 const censusType='gitjig.source-read-observation-census/v1';
@@ -25,7 +26,7 @@ function rendered(value:any):{text:string;hash:string;bytes:number}|null {
     if(!(exact(value,['content','structuredContent'])||exact(value,['content','structuredContent','details'])&&value.details===undefined)||!Array.isArray(value.content)||value.content.length!==1||
         !exact(value.content[0],['type','text'])||value.content[0].type!=='text'||typeof value.content[0].text!=='string'||
         value.structuredContent!==value.content[0].text)return null;
-    return {text:value.structuredContent,hash:jsonSha256({content:value.content,structuredContent:value.structuredContent}),bytes:Buffer.byteLength(JSON.stringify(value))};
+    return {text:value.structuredContent,hash:jsonSha256({content:value.content,structuredContent:value.structuredContent}),bytes:jsonByteLength(value)};
 }
 function bindings(proof:SourceReadProof,launch:string,call:string):boolean {
     const range=(value:any)=>object(value)&&value.launchId===launch&&value.toolCallId===call&&Number.isSafeInteger(value.startLine)&&value.startLine>=1&&Number.isSafeInteger(value.endLine)&&value.endLine>=value.startLine&&isSha256(value.rangeSha256);
@@ -51,7 +52,7 @@ function resolve(entries:Entry[],reference:Reference,expected:{launchId:string;s
     const result=results[0]!,message=result.message;
     if(message.toolName!=='read'||message.isError!==false||!Array.isArray(message.content)||message.content.length!==1||!exact(message.content[0],['type','text'])||message.content[0].type!=='text'||typeof message.content[0].text!=='string')fail();
     const text=message.content[0].text;
-    if(sha256(text)!==reference.renderedSha256||Buffer.byteLength(text)!==reference.renderedBytes||jsonSha256({content:message.content,structuredContent:text})!==reference.resultSha256||Buffer.byteLength(JSON.stringify({content:message.content,structuredContent:text}))!==reference.resultBytes)fail();
+    if(sha256(text)!==reference.renderedSha256||Buffer.byteLength(text)!==reference.renderedBytes||jsonSha256({content:message.content,structuredContent:text})!==reference.resultSha256||jsonByteLength({content:message.content,structuredContent:text})!==reference.resultBytes)fail();
     const proof=reference.proof;
     if(proof.kind==='registered-input'){
         const receipt=entries.find(entry=>entry.id===proof.receiptEntryId);
@@ -100,7 +101,7 @@ export class SourceReadObservations {
         if(blocks.length!==1||blocks[0].name!=='read'||!isDeepStrictEqual(readArgs(blocks[0].arguments),args))return;
         const record={version:1 as const,launchId:this.launchId,sessionId:this.sessionId,callEntryId:call.id,toolCallId:observation.toolCallId,args,resultSha256:actual.hash,resultBytes:actual.bytes,renderedSha256:sha256(actual.text),renderedBytes:Buffer.byteLength(actual.text),proof:structuredClone(proof)};
         const reference={...record,id:jsonSha256(record)};
-        const bytes=Buffer.byteLength(JSON.stringify(reference));
+        const bytes=jsonByteLength(reference);
         if(this.pending.length>=1024||bytes>64*1024||this.referenceBytes+bytes+128>2*1024*1024)return;
         this.referenceBytes+=bytes+128;
         this.pending.push({reference,projected:false});
@@ -122,7 +123,7 @@ export class SourceReadObservations {
         if(this.attempted)return;this.attempted=true;
         const entries=this.manager.getEntries() as Entry[],leaf=this.manager.getLeafId();if(!leaf)fail();
         const expected={launchId:this.launchId,sessionId:this.sessionId},references=this.pending.filter(value=>value.projected).map(({reference})=>({reference,toolResultEntryId:resolve(entries,reference,expected,leaf)}));
-        if(Buffer.byteLength(JSON.stringify(references))>2*1024*1024)fail();
+        if(jsonByteLength(references)>2*1024*1024)fail();
         const last=entries.at(-1);
         const selectedFinalEntryId=last?.type==='message'&&last.message?.role==='assistant'&&last.message.stopReason==='stop'?last.id:null;
         this.manager.appendCustomEntry(censusType,{version:1,...expected,profileEntryId:this.profileEntryId,selectedFinalEntryId,references,sha256:jsonSha256(references)});

@@ -1,4 +1,5 @@
 import { sha256 } from '../shared/digest.js';
+import { jsonByteLength } from '../shared/values.js';
 
 const format = 'shared-criteria-lines-v1';
 const source = 'inputBundle.contracts';
@@ -69,5 +70,5 @@ export function sharePreviousCriteriaText(previous: string, current: string): st
     const shared: SharedCriteriaText = { format, source, meaning, currentSha256: sha256(current), previousSha256: sha256(previous),
         previousUtf8Bytes: Buffer.byteLength(previous), parts };
     if (restorePreviousCriteriaText(shared, current) !== previous) return invalid();
-    return Buffer.byteLength(JSON.stringify(shared)) < Buffer.byteLength(JSON.stringify(previous)) ? shared : previous;
+    return jsonByteLength(shared) < jsonByteLength(previous) ? shared : previous;
 }

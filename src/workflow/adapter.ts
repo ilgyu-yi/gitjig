@@ -22,7 +22,8 @@ import { changedPlanningRepairHash } from './planning-repair.js';
 import { protocolEnums } from './role-output-shape.js';
 import { exposureFeedback, exposureIssues, promptExposures, readExposure, validateBundle } from './exposure.js';
 import type { RunRoleOptions, RoleExecution, RoleObservation, SourceFitRequirement, SourceCatalogue, ObservedSourceIdentity } from './types.js';
-import { sha256 } from '../shared/digest.js';
+import { sha256, jsonSha256 } from '../shared/digest.js';
+import { jsonByteLength } from '../shared/values.js';
 function boundedPrefix(raw: string): string {
     const bytes = Buffer.from(raw).subarray(0, MAX_FINAL_BYTES);
     for (let end = bytes.length; end >= bytes.length - 3; end--) {
@@ -71,10 +72,10 @@ export async function runRole(options: RunRoleOptions): Promise<RoleExecution> {
     };
     const observe = (event: RoleObservation) => {
         try {
-            const originalBytes=Buffer.byteLength(JSON.stringify(event));
+            const originalBytes=jsonByteLength(event);
             if(originalBytes>2*1024*1024)throw new Error('Role observation exceeds declared bounds');
             event=readObservations?.project(event)??event;
-            const bytes = Buffer.byteLength(JSON.stringify(event));
+            const bytes = jsonByteLength(event);
             if (eventBytes + bytes > 8 * 1024 * 1024)
                 throw new Error('Role observation exceeds declared bounds');
             eventBytes += bytes;
@@ -123,7 +124,7 @@ export async function runRole(options: RunRoleOptions): Promise<RoleExecution> {
         catalogueFiles = new Map(o.inputBundle.sourceCatalogue?.files.map(file => [file.path, file]) ?? []);
         const evidence = o.inputEvidence && structuredClone(o.inputEvidence);
         const manifests = roleInputEvidenceManifests(o.inputBundle.context);
-        if (Boolean(evidence) !== Boolean(manifests.length) || evidence && (manifests.some(manifest => manifest.role !== o.role || manifest.stage !== o.inputBundle.context.stage) || evidence.launchId !== o.launchId || sha256(JSON.stringify(evidence.manifests)) !== sha256(JSON.stringify(manifests)))) throw Error('Original role evidence binding unavailable');
+        if (Boolean(evidence) !== Boolean(manifests.length) || evidence && (manifests.some(manifest => manifest.role !== o.role || manifest.stage !== o.inputBundle.context.stage) || evidence.launchId !== o.launchId || jsonSha256(evidence.manifests) !== jsonSha256(manifests))) throw Error('Original role evidence binding unavailable');
         if (evidence) {
             evidence.manifests = manifests;
             if (o.nativeIdentity && manifests.some(manifest => o.nativeIdentity!.workId !== manifest.workId)) throw Error('Original role evidence receiver changed');

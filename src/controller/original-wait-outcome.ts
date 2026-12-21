@@ -12,6 +12,7 @@ import { originalWaitRun, recoveredRoleRun, runSettlementRows } from './run-cens
 import { parseUniqueJson } from '../workflow/json.js';
 import { jsonSha256 } from '../shared/digest.js';
 import { coordinationBytes } from './coordination-limits.js';
+import { jsonByteLength } from '../shared/values.js';
 
 const clean = (value: unknown) => ['removed', 'not-allocated', 'unbound'].includes(value as string);
 const object = (value: unknown, maximum = 1048576): Record<string, any> => {
@@ -238,7 +239,7 @@ export function originalFailedWaitOutcome(s: Store, conversationId: string, assi
             ordinary && s.one("SELECT id FROM conversation_inputs WHERE conversation IN (?,?) AND state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING') LIMIT 1", conversationId, assignment.target) ||
             s.one('SELECT id FROM effect_operations WHERE work=? LIMIT 1', work.id)) return { state: 'held' };
         const raw = a.result;
-        if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Buffer.byteLength(JSON.stringify(raw)) > coordinationBytes || raw.assignmentHold || raw.workId !== work.id)
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw) || jsonByteLength(raw) > coordinationBytes || raw.assignmentHold || raw.workId !== work.id)
             return { state: 'held' };
         if (ordinary ? !(ordinaryTerminalDiagnostic(s, assignment, a, work, target, targetState, raw) || ordinaryRequestLimit(s, assignment, a, work, raw)) :
             raw.runId || raw.reviewReady !== false || typeof raw.phase !== 'string' || ['REVIEW_READY', 'CANCELLED', 'UNKNOWN'].includes(raw.phase)) return { state: 'held' };
@@ -309,7 +310,7 @@ export function ordinaryWaitDiagnosticDigest(s: Store, conversation: string, act
         ids.some(id => typeof id !== 'string' || !id) || new Set(ids).size !== ids.length) throw Error('Original diagnostic fence scope unavailable');
     let bytes = 0;
     const bounded = (value: unknown) => {
-        bytes += Buffer.byteLength(JSON.stringify(value));
+        bytes += jsonByteLength(value);
         if (bytes > 16 * 1024 * 1024) throw Error('Original diagnostic fence exceeds metadata bound');
         return value;
     };

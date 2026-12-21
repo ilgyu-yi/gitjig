@@ -8,6 +8,7 @@ import type { Manifest } from './capture.js';
 import { delta } from './change-files.js';
 import { unsupportedProtectedMountSpelling } from '../execution/container-scope.js';
 import { jsonSha256 } from '../shared/digest.js';
+import { sameJson } from '../shared/values.js';
 const within = (root: string, file: string) => file === root || file.startsWith(root + path.sep);
 export function projectProtection(store: Store, projectId: string | null): ProjectProtectionBinding {
     if (projectId === null)
@@ -19,7 +20,7 @@ export function projectProtection(store: Store, projectId: string | null): Proje
     if (value !== null && (!value || typeof value !== 'object' || Array.isArray(value) || value.version !== 1 || !Number.isSafeInteger(value.revision) || value.revision < 1 || !Array.isArray(value.protectedPaths) || typeof value.sourceEventId !== 'string' || !value.sourceEventId))
         throw Error('Stored project protection malformed');
     const revision = value?.revision ?? 0, protectedPaths = value?.protectedPaths ?? [];
-    if (value !== null && JSON.stringify(literals(protectedPaths)) !== JSON.stringify(protectedPaths))
+    if (value !== null && !sameJson(literals(protectedPaths), protectedPaths))
         throw Error('Stored project protection paths are not canonical');
     return { version: 1, configured: value !== null, revision, protectedPaths: [...protectedPaths], sourceEventId: value?.sourceEventId ?? null, hash: jsonSha256({ projectId, revision, protectedPaths }) };
 }
@@ -31,7 +32,7 @@ export function assertRunProtection(store: Store, runId: string) {
     if (!['governed-role', 'governed-check', 'ordinary-conversation', 'command-observation', 'investigation', 'governed-change'].includes(data.kind))
         return;
     const current = projectProtection(store, run.project), bound = data.projectProtection as ProjectProtectionBinding | undefined;
-    if (bound ? bound.hash !== current.hash || bound.revision !== current.revision || JSON.stringify(bound.protectedPaths) !== JSON.stringify(current.protectedPaths) : current.configured)
+    if (bound ? bound.hash !== current.hash || bound.revision !== current.revision || !sameJson(bound.protectedPaths, current.protectedPaths) : current.configured)
         throw new ControllerError('PROTECTION_STALE', 'Run project protection no longer current', 'Re-enter retained work under current project protection', undefined, runId);
 }
 function literals(value: readonly string[]) {

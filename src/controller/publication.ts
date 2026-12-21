@@ -19,6 +19,7 @@ import type { RegisterPublicationTarget, DelegatePublication, PrepareOwnerPublic
 import type { PublicationAction, PublicationInput } from '../platform/github-publication.js';
 import { sealPublicationPayload, validatePublicationTargetPolicy } from '../platform/github-publication.js';
 import { openPublicationSession, createOwnedPublicationSession, createOwnedPublicOwnerPublicationSession, type PublicationSession } from '../platform/github-publication-session.js';
+import { jsonByteLength } from '../shared/values.js';
 const parse = (value: string) => JSON.parse(value);
 const actionClass = (a: PublicationAction): PublicationActionClass => a.kind === 'create-comment' ? `create-comment:${a.purpose}` : a.kind;
 const classes = new Set<PublicationActionClass>(['create-issue', 'create-draft-pr', 'create-comment:bootstrap', 'create-comment:reviewed-summary', 'create-comment:contribution-summary']);
@@ -723,7 +724,7 @@ export class Publications {
     private findingProjection(op: any) {
         const rows = this.s.all("SELECT f.*,l.data AS launch_data,o.data AS output_data FROM finding_occurrences f JOIN role_launches l ON l.id=json_extract(f.data,'$.launchId') JOIN role_outputs o ON o.id=f.output WHERE f.work=? AND json_extract(l.data,'$.stage')='publication-payload-fit' AND json_extract(l.data,'$.operationId')=? ORDER BY f.rowid", op.work, op.id);
         const all = rows.map(row => { const d = parse(row.data), latest = this.s.one('SELECT status,data FROM finding_dispositions WHERE occurrence=? ORDER BY rowid DESC LIMIT 1', row.id), obligation = this.s.one('SELECT data FROM obligations WHERE id=?', row.id); return { occurrenceId: row.id, launchId: d.launchId, nativeEntryId: parse(row.output_data).nativeEntryId ?? null, requirementId: d.finding?.requirementId ?? null, severity: d.finding?.severity ?? null, description: d.finding?.description ?? null, evidence: d.finding?.evidence ?? [], disposition: latest ? { kind: latest.status, ...parse(latest.data) } : null, state: obligation ? parse(obligation.data).state : 'unknown' }; });
-        const complete = Buffer.byteLength(JSON.stringify(all)) <= 256 * 1024;
+        const complete = jsonByteLength(all) <= 256 * 1024;
         return { complete, total: all.length, omitted: complete ? 0 : all.length, rows: complete ? all : [], unavailable: complete ? null : 'Exact finding projection exceeds256KiB; use retained validated native history for complete inspection; no strings/observations were silently truncated', retainedLaunchIds: [...new Set(rows.map(r => parse(r.data).launchId))] };
     }
     inspect(id: string) { this.h.assertOpen(); return this.inspectInternal(id); }

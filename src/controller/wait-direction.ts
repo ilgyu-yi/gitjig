@@ -3,6 +3,7 @@ import type { NativeIdentity } from './interaction-types.js';
 import { parseUniqueJson } from '../workflow/json.js';
 import { originalSteeringRun } from './run-census.js';
 import { jsonSha256 } from '../shared/digest.js';
+import { jsonByteLength } from '../shared/values.js';
 
 interface AcceptedWaitDirection { version: 1; revision: number; sha256: string }
 const object = (value: unknown): any => {
@@ -49,7 +50,7 @@ export function captureWaitDirection(store: Store, actor: NativeIdentity, revisi
         if (captured ? jsonSha256(captured) !== jsonSha256(origin.context) || jsonSha256(captured) !== jsonSha256(route.context) : source.raw !== input.text || origin.context || route.context)
             throw Error('WAIT consumed input source correspondence changed');
         const evidence = [direction, input, source, route];
-        bytes += Buffer.byteLength(JSON.stringify(evidence));
+        bytes += jsonByteLength(evidence);
         if (bytes > 2 * 1024 * 1024) throw Error('WAIT consumed-input evidence exceeds its bound');
         return evidence;
     });

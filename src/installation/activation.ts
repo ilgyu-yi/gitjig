@@ -11,6 +11,7 @@ import { installationSdkVersion } from './handshake.js';
 import { readPrivateBytes } from './private-files.js';
 import type { Asset } from './tree.js';
 import { sha256 } from '../shared/digest.js';
+import { sameJson } from '../shared/values.js';
 interface Binding {
     format: 1;
     payloadId: string;
@@ -223,7 +224,7 @@ export async function activateBundle(input: {
         await writeOwnedJson(journalFile(home), journal);
         const bootstrap = path.join(home, 'bootstrap');
         if (await exists(bootstrap)) {
-            if (JSON.stringify(await inventoryTree(bootstrap)) !== JSON.stringify(manifest.bootstrap))
+            if (!sameJson(await inventoryTree(bootstrap), manifest.bootstrap))
                 throw Error('Bootstrap update is a separately declared operation; current pinned bootstrap differs');
         }
         else {

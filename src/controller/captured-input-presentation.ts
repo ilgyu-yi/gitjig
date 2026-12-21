@@ -6,7 +6,7 @@ import { sameNativeIdentity } from './native-identity.js';
 import { explicitWaitResultPrefix } from './wait-input.js';
 import { parseUniqueJson } from '../workflow/json.js';
 import { goalTextIssue, goalTextLimits, goalEndpoint } from './goal-definition.js';
-import { sha256 } from '../shared/digest.js';
+import { sha256, jsonSha256 } from '../shared/digest.js';
 
 type UserMessage = Extract<AgentSession['messages'][number], { role: 'user' }>;
 type CapturedInputPresentation = { text: string; fileCount: number };
@@ -15,7 +15,7 @@ export type NativeInputPresentation = CapturedInputPresentation | { kind: 'goal-
     | { kind: 'wait-resume'; failedOutcomes?: number };
 
 const key = (conversationId: string, sessionId: string, entryId: string) =>
-    'captured-input-view:' + sha256(JSON.stringify([conversationId, sessionId, entryId]));
+    'captured-input-view:' + jsonSha256([conversationId, sessionId, entryId]);
 
 function singleText(message: UserMessage): string | undefined {
     const { content } = message;
@@ -66,7 +66,7 @@ function acceptedGoalObjective(definition: any, fingerprint: string): string | u
         criteria.some(value => goalTextIssue(value, goalTextLimits.criterion))) return;
     let fields;
     try { fields = {objective, criteria, ...(Object.hasOwn(definition, 'endpoint') ? {endpoint: goalEndpoint(definition.endpoint)} : {})}; } catch { return; }
-    return sha256(JSON.stringify(fields)) === fingerprint ? objective : undefined;
+    return jsonSha256(fields) === fingerprint ? objective : undefined;
 }
 
 /** A generated input's authority-free label follows its actual author admission and accepted definition. */
@@ -101,7 +101,7 @@ function readGeneratedGoalAuthor(store: Store, conversationId: string, inputId: 
             AND length(CAST(data AS BLOB))<=65536`, owner.eventId, row.goal);
         if (!retainedEvent) return;
         const {sequence, ...event} = retainedEvent;
-        if (sha256(JSON.stringify(event)) !== owner.eventFingerprint) return;
+        if (jsonSha256(event) !== owner.eventFingerprint) return;
         const decision = JSON.parse(event.data);
         if (decision?.version !== 1 || decision.conversationId !== conversationId || decision.acceptedGoalRevision !== row.revision ||
             decision.definitionHash !== owner.definitionHash || decision.turnLimit !== owner.turnLimit || decision.uid !== process.getuid?.()) return;
@@ -169,7 +169,7 @@ export function observeHostInputPresentation(store: Store, identity: NativeIdent
             const author = readGeneratedGoalAuthor(store, identity.conversationId, input.id, identity.runId);
             if (!author || !sameNativeIdentity(author.identity, identity)) return;
             kind = 'goal-author';
-            goalAuthor = {attemptId: author.attemptId, identitySha256: sha256(JSON.stringify(author.identity)), ordinal: author.ordinal};
+            goalAuthor = {attemptId: author.attemptId, identitySha256: jsonSha256(author.identity), ordinal: author.ordinal};
         } else if (origin.kind === 'agent-conversation-input' && origin.actor) {
             const row = store.one(`SELECT json_extract(data,'$.explicitContinuation') AS wait FROM conversation_state
                 WHERE conversation=? AND length(CAST(data AS BLOB))<=131072 AND json_valid(data)`, identity.conversationId);
@@ -216,7 +216,7 @@ export function readNativeInputPresentation(store: Store, conversationId: string
         if (receipt.kind === 'goal-author' && origin.kind === 'goal-continuation') {
             const author = readGeneratedGoalAuthor(store, conversationId, input.id, observation.run);
             if (author && author.attemptId === receipt.attemptId && author.ordinal === receipt.ordinal &&
-                sha256(JSON.stringify(author.identity)) === receipt.identitySha256)
+                jsonSha256(author.identity) === receipt.identitySha256)
                 return {kind: 'goal-author', objective: author.objective, ordinal: author.ordinal};
         }
     } catch { return undefined; }
@@ -254,7 +254,7 @@ export function readOriginalGoalObjective(store: Store, conversation: string, in
         return;
     const { objective, criteria } = definition;
     let fingerprint;
-    try { fingerprint = sha256(JSON.stringify({ objective, criteria, ...(Object.hasOwn(definition, 'endpoint') ? {endpoint: goalEndpoint(definition.endpoint)} : {}) })); } catch { return; }
+    try { fingerprint = jsonSha256({ objective, criteria, ...(Object.hasOwn(definition, 'endpoint') ? {endpoint: goalEndpoint(definition.endpoint)} : {}) }); } catch { return; }
     if (fingerprint !== entry.definitionHash)
         return;
     const decision = store.one(`SELECT 1 AS matches FROM goal_events e JOIN goals g ON g.id=e.goal

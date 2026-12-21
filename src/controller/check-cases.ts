@@ -2,6 +2,7 @@ import type { Manifest } from './capture.js';
 import { buildCaseDescriptor } from '../workflow/verification-contract.js';
 import type { CheckSpec, CheckOutput, CheckOutputCase } from '../workflow/types.js';
 import { hash } from './change-files.js';
+import { jsonByteLength } from '../shared/values.js';
 /** Bind declared oracle files to the actual frozen target; absent coverage stays unknown. */
 export function bindCheckExpectations(manifest: Manifest, check: Pick<CheckSpec, 'expectationPaths'>) {
     if (!Array.isArray(check.expectationPaths)) return null;
@@ -85,10 +86,10 @@ function diagnoseOutput(check: CheckSpec, output: CheckOutput | null, bindings: 
     const visible: (OutputContractProblem & { omittedIdCharacters?: number })[] = [];
     // Keep the existing omission-count allowance and count only each added array member.
     if (problems.length) {
-        let bytes = Buffer.byteLength(JSON.stringify({ version: 1, complete, counts, problems: [], omittedProblems: 1000000 }));
+        let bytes = jsonByteLength({ version: 1, complete, counts, problems: [], omittedProblems: 1000000 });
         for (const { kind, id } of problems) {
             const item = id === undefined ? { kind } : { kind, id: id.slice(0, 96), ...(id.length > 96 ? { omittedIdCharacters: id.length - 96 } : {}) };
-            const extra = Buffer.byteLength(JSON.stringify(item)) + Number(visible.length > 0);
+            const extra = jsonByteLength(item) + Number(visible.length > 0);
             if (bytes + extra <= maxBytes) {
                 visible.push(item);
                 bytes += extra;

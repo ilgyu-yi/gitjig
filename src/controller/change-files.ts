@@ -7,6 +7,7 @@ import type { CaptureProfile } from './types.js';
 import type { SourceInput } from '../workflow/types.js';
 import { SOURCE_DELIVERY_TOTAL_LIMIT } from '../workflow/source-delivery.js';
 import { sha256 } from '../shared/digest.js';
+import { jsonByteLength } from '../shared/values.js';
 export const hash = (value: unknown) => sha256(typeof value === 'string' ? value : JSON.stringify(value));
 export function effective(manifest: Manifest) {
     return { files: manifest.files.map(f => ({ path: f.path, sha256: f.sha256, executable: f.effectiveMode & 0o111 })), directories: manifest.directories.map(d => d.path), ...(manifest.dependencyLinks?.length ? { dependencyLinks: manifest.dependencyLinks } : {}) };
@@ -108,7 +109,7 @@ export async function sources(version: {
             continue;
         }
         const metadata = { id: `${side}:${file.path}`, version: version.id, side, path: file.path, sha256: file.sha256, exposeInPrompt: true };
-        const overhead = Buffer.byteLength(JSON.stringify(metadata)) * 2 + 128;
+        const overhead = jsonByteLength(metadata) * 2 + 128;
         if (!forced && packed + stat.size + overhead > optionalPackingBytes)
             continue;
         const bytes = await fs.readFile(actualPath);

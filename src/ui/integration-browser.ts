@@ -9,6 +9,7 @@ import { showExactInspection, showExactReview, showReviewText, type ReviewPageHo
 import { availableWorkAllowance, workAllowanceText } from './work-allowance-presentation.js';
 import type { EffectView } from '../controller/effect-types.js';
 import type { Controller } from '../controller/controller.js';
+import { sameJson } from '../shared/values.js';
 type Reauthorization = Awaited<ReturnType<Controller['reauthorizeOwnerIntegration']>>;
 const retained = ({ entry, view }: ReturnType<Controller['inspectRetainedIntegration']>) =>
     entry.state === 'RETAINED' && view ? { entry, view } : undefined;
@@ -131,7 +132,7 @@ export async function browseIntegrations(host: Host, controller: Controller, ini
             focusedOperation = picked;
         const inspected = inspect(selected.operationId);
         const entry = inspected.entry;
-        if (JSON.stringify(entry) !== JSON.stringify(selected)) {
+        if (!sameJson(entry, selected)) {
             if (!initial && selected.state === 'RETAINED' && entry.state === 'RETAINED' &&
                 receiverIdentity(entry) === receiverIdentity(selected)) {
                 const id = boundedDisplay(entry.operationId) ?? uiText(locale, 'integration.pickerTitleOmitted');

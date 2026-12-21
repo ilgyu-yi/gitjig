@@ -2,7 +2,7 @@ import { createNativePublicOwnerCapabilityObserver } from './github-capability.j
 import { nextGitHubPage } from './github-read-client.js';
 import { hostedOperationSignal, hostedPreflightFreshnessMs, nativeJsonTransport, type NativeJsonTransport, type ReadLimits, type ReadResponse } from './github-transport.js';
 import { acceptanceContextResources, type CreatedAcceptanceContext } from './hosted-context.js';
-import { sha256 } from '../shared/digest.js';
+import { sha256, jsonSha256 } from '../shared/digest.js';
 export type PublicationAction = {
     kind: 'create-issue';
     title: string;
@@ -224,7 +224,7 @@ function receipt(route: string, response: ReadResponse): PublicationResponseRece
 export function sealPublicationPayload(input: PublicationInput): SealedPublicationPayload {
     const captured = structuredClone(input), sealed = carrier(captured);
     return { payloadUtf8: Uint8Array.from(sealed.bytes), payloadHash: sha256(sealed.bytes), payloadBytes: sealed.bytes.length,
-        targetDigest: sha256(JSON.stringify(captured.target)), policyVersion: captured.carrierPolicy.version };
+        targetDigest: jsonSha256(captured.target), policyVersion: captured.carrierPolicy.version };
 }
 /** Normal fixed-canonical PUBLIC personal-owner action client; no origin/permit slot. */
 export function openGitHubPublication(options?: {
@@ -382,7 +382,7 @@ class FinitePublisher {
         await this.preflight(captured, preflight, signal);
         if (signal.aborted)
             throw Error('Publication preparation cancelled');
-        const handle: PreparedPublication = Object.freeze({ operationId: captured.operationId, actionKind: captured.action.kind, targetDigest: sha256(JSON.stringify(captured.target)), payloadHash: sha256(sealed.bytes), payloadBytes: sealed.bytes.length, policyVersion: captured.carrierPolicy.version });
+        const handle: PreparedPublication = Object.freeze({ operationId: captured.operationId, actionKind: captured.action.kind, targetDigest: jsonSha256(captured.target), payloadHash: sha256(sealed.bytes), payloadBytes: sealed.bytes.length, policyVersion: captured.carrierPolicy.version });
         this.prepared.set(handle, { input: captured, ...sealed, signal, preflight, preflightExpiresAt: performance.now() + hostedPreflightFreshnessMs, used: false });
         return handle;
     }

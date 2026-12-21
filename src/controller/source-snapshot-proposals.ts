@@ -16,7 +16,7 @@ import { assertObservedSourcePolicy, type SourceGitRoute } from '../effects/sour
 import { inspectSourceCapture, assertSourceCaptureMetadata, sourceCaptureLimits } from '../effects/source-snapshot-projection.js';
 import type { NativeGitInitializedProof, SourceBranchTarget, SourceSnapshotProjectionReceipt } from '../effects/types.js';
 import { jsonSha256 } from '../shared/digest.js';
-import { isUuid } from '../shared/values.js';
+import { isUuid, jsonByteLength, sameJson } from '../shared/values.js';
 
 export type SourceSnapshotPreparationStage = 'basis' | 'snapshot' | 'preview';
 export interface SourceSnapshotPreparationControls extends SourceNativeProfileControls {
@@ -29,7 +29,7 @@ const recipeDigest = (proposalId: string, snapshot: SourceSaveInputSnapshot, bas
     jsonSha256({ proposalId, snapshot, basis, profile, route, destinationRef, proposedDeltaPaths, publicationConsent: 'unconfirmed', ...(protocol === 'source-snapshot-proposal/v2' ? { proposalProtocol: protocol } : {}) });
 const brief = (e: unknown) => String(e instanceof Error ? e.message : e).slice(0, 2048);
 const exact = (v: unknown, fields: string[]) => !!v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).sort().join() === fields.sort().join();
-const boundedHeader = (v: unknown) => Buffer.byteLength(JSON.stringify(v)) <= 16384;
+const boundedHeader = (v: unknown) => jsonByteLength(v) <= 16384;
 interface BodyFacts {
     proposalId: string; publicationConsent: 'unconfirmed';
     input: SourceSaveInputSnapshot; basis: CapturedGitBasis; target: SourceBranchTarget; profile: EffectsProfile;
@@ -237,7 +237,7 @@ export class SourceSnapshotProposals {
         if (row.predecessor !== body.input.candidate.versionId) throw Error('Original proposal candidate predecessor differs');
         const assertOriginal = () => {
             check();
-            if (JSON.stringify(this.versionRow(input.workId, row.id)) !== JSON.stringify(row)) throw Error('Original proposal row changed during inspection');
+            if (!sameJson(this.versionRow(input.workId, row.id), row)) throw Error('Original proposal row changed during inspection');
             artifactProof.assertCurrentMetadata();
             if (jsonSha256(this.registry.inspect(header.previewId)) !== header.previewDigest) throw Error('Original proposal preview sources changed');
         };

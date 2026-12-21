@@ -6,8 +6,8 @@ import { randomUUID } from 'node:crypto';
 import { inside, privateDirectory } from './ownership.js';
 import { validateManifest } from './capture.js';
 import type { NativeIdentity, InputOptions } from './interaction-types.js';
-import { isSha256, sha256 } from '../shared/digest.js';
-import { isUuid } from '../shared/values.js';
+import { isSha256, sha256, jsonSha256 } from '../shared/digest.js';
+import { isUuid, sameJson } from '../shared/values.js';
 const FILE_BYTES = 256 * 1024, TOTAL_BYTES = 1024 * 1024;
 const checkAbort = (signal?: AbortSignal) => {
     if (signal?.aborted)
@@ -317,7 +317,7 @@ export function consumeInputContext(receipt: ContextReceipt, options: InputOptio
     sourceId: string;
 }) {
     const captured = receipts.get(receipt);
-    if (!captured || JSON.stringify(captured.options) !== JSON.stringify(options) || captured.manifest.projectId !== binding.projectId || captured.manifest.sourceRoot !== binding.root)
+    if (!captured || !sameJson(captured.options, options) || captured.manifest.projectId !== binding.projectId || captured.manifest.sourceRoot !== binding.root)
         throw new Error('File context requires the exact controller-produced capture receipt');
     receipts.delete(receipt);
     return { raw: captured.raw, text: parseFileReferences(captured.raw).text, manifest: { ...captured.manifest, inputId: binding.inputId, sourceId: binding.sourceId } };
@@ -368,7 +368,7 @@ export function assertCapturedInputRun(store: import('./store.js').Store, inputI
     if (store.one('SELECT conversation FROM sources WHERE id=?', row.source)?.conversation !== row.conversation)
         throw new Error('Captured input source identity changed');
     if (prepared && (prepared.inputId !== row.id || prepared.sourceId !== row.source || prepared.runId !== run.id ||
-        prepared.generation !== row.generation || prepared.inputManifestSha256 !== sha256(JSON.stringify(JSON.parse(row.data).context)) ||
+        prepared.generation !== row.generation || prepared.inputManifestSha256 !== jsonSha256(JSON.parse(row.data).context) ||
         data.attainedCapture !== true || validateManifest(data.manifest).digest !== prepared.captureDigest))
         throw new Error('Prepared comparison binding changed');
     return { row, run, data };
@@ -389,11 +389,11 @@ export function inspectCapturedInputSource(store: import('./store.js').Store, in
             throw new Error('Captured input provenance missing');
         return { row, data, origin, value };
     }
-    if (JSON.stringify(origin.context) !== JSON.stringify(value) || value.format !== 'gitjig-input-context-1' || !isUuid(value.operationId) ||
+    if (!sameJson(origin.context, value) || value.format !== 'gitjig-input-context-1' || !isUuid(value.operationId) ||
         value.inputId !== row.id || value.sourceId !== row.source || value.conversationId !== row.conversation || !Number.isSafeInteger(value.submissionGeneration) || value.submissionGeneration < 0 ||
         !isSha256(value.rawSha256) || value.rawSha256 !== sha256(row.source_raw) || !isSha256(value.textSha256) || value.textSha256 !== sha256(row.text) ||
         !Array.isArray(value.files) || value.files.length > 16 || !Array.isArray(value.references) ||
-        JSON.stringify(parseFileReferences(row.source_raw).references) !== JSON.stringify(value.references) || parseFileReferences(row.source_raw).text !== row.text ||
+        !sameJson(parseFileReferences(row.source_raw).references, value.references) || parseFileReferences(row.source_raw).text !== row.text ||
         store.one('SELECT project FROM conversations WHERE id=?', row.conversation)?.project !== value.projectId ||
         (value.projectId === null ? value.sourceRoot !== null : store.one('SELECT root FROM projects WHERE id=?', value.projectId)?.root !== value.sourceRoot))
         throw new Error('Invalid captured input provenance');
@@ -471,7 +471,7 @@ function compareCapturedInput(value: InputContextManifest, row: {id: string; sou
     const manifest = validateManifest(data.manifest);
     const actual = new Map(manifest.files.map(file => [file.path, file]));
     return { format: 'gitjig-context-comparison-1', phase: 'prepared', inputId: row.id, sourceId: row.source,
-        inputManifestSha256: sha256(JSON.stringify(value)), submissionGeneration: value.submissionGeneration,
+        inputManifestSha256: jsonSha256(value), submissionGeneration: value.submissionGeneration,
         generation, runId, captureDigest: manifest.digest,
         files: value.files.map(file => {
             const entry = actual.get(file.path);
@@ -482,7 +482,7 @@ function compareCapturedInput(value: InputContextManifest, row: {id: string; sou
 /** Bind the exact retained input bytes and comparison without exercising an execution entry. */
 export async function retainedPreparedInput(store: import('./store.js').Store, stateRoot: string, inputId: string, runId: string, data: any, originalGeneration?: number) {
     const { row, value } = inspectCapturedInputSource(store, inputId);
-    if (value && JSON.stringify(data.inputContext) !== JSON.stringify(value))
+    if (value && !sameJson(data.inputContext, value))
         throw Error('Original captured input manifest differs');
     const { text } = await prepareCapturedInput(store, stateRoot, inputId);
     if (!value?.files.length) {
@@ -490,7 +490,7 @@ export async function retainedPreparedInput(store: import('./store.js').Store, s
         return text;
     }
     const comparison = compareCapturedInput(value, row, runId, originalGeneration ?? row.generation, data);
-    if (JSON.stringify(comparison) !== JSON.stringify(data.initialInputComparison))
+    if (!sameJson(comparison, data.initialInputComparison))
         throw Error('Original prepared comparison differs');
     const prepared = JSON.parse(text.slice(capturedInputHeader.length));
     return capturedInputHeader + JSON.stringify({ ...prepared, comparison });

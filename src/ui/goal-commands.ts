@@ -13,6 +13,7 @@ import { observeRecovery } from './recovery-navigation.js';
 import { acceptsSingleLineInput, readSingleLineInput } from './product-input.js';
 import { availableWorkAllowance } from '../controller/work-recovery.js';
 import { ControllerError } from '../controller/types.js';
+import { sameJson } from '../shared/values.js';
 interface GoalCommandHost {
     controller: Controller;
     isCurrent(target: string): boolean;
@@ -84,7 +85,7 @@ export function goalCommands(host: GoalCommandHost): HostCommand[] {
                 const picked = await choose(title,[t('goal.back'),...routes.keys()]);
                 unchangedGoal();
                 if (!picked || picked === t('goal.back')) return 'cancelled';
-                if (JSON.stringify(creation()) !== JSON.stringify(observed)) continue;
+                if (!sameJson(creation(), observed)) continue;
                 const route = routes.get(picked);
                 if (!route) throw Error(t('goal.unknownChoice'));
                 // Recovery is a separate owner action, never acknowledgement of
@@ -621,7 +622,7 @@ export function goalCommands(host: GoalCommandHost): HostCommand[] {
             }
             checkGoalState(view);
             if (next === 'creation-setup' && host.readiness) {
-                if (JSON.stringify(creation()) !== JSON.stringify(create)) continue;
+                if (!sameJson(creation(), create)) continue;
                 const outcome = await host.readiness(target);
                 if (outcome === 'started') return outcome;
                 if (!host.isCurrent(target)) return 'cancelled';
@@ -669,7 +670,7 @@ export function goalCommands(host: GoalCommandHost): HostCommand[] {
                 if (!confirmed || confirmed === t('goal.back')) continue;
                 if (confirmed !== t('goal.confirmCancel')) throw Error(t('goal.unknownChoice'));
             }
-            if (next === 'work' && JSON.stringify(observeRecovery(() => controller.goalRecoveryWorkIds(goal.goalId))) !== JSON.stringify(linkedWorks))
+            if (next === 'work' && !sameJson(observeRecovery(() => controller.goalRecoveryWorkIds(goal.goalId)), linkedWorks))
                 throw Error(t('goal.pendingWorkChanged'));
             const outcome = next === 'work' && host.work ? await host.work(target, context, linkedWorks?.length === 1 ? linkedWorks[0] : undefined) : await act(next, target, '', context);
             if (outcome !== 'cancelled' || !host.isCurrent(target)) return outcome;

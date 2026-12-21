@@ -12,6 +12,7 @@ import { stripTerminalSequences, truncateToWidth } from '@earendil-works/pi-tui'
 import type { ConversationWait } from '../controller/conversation-progress.js';
 import type { RecordedDelegatedResults } from '../controller/conversation-results.js';
 import { delegatedWaitStatus, matchingDirectStoppedWait } from './recorded-delegated-result.js';
+import { sameJson } from '../shared/values.js';
 
 interface TaskPresentationInput {
     view: ConversationView;
@@ -284,13 +285,13 @@ export function managedChangeCompletionNotice(prior: Pick<ChangeView, 'workId' |
     const context = modelContextPresentation(current.modelContextFailure, current.workId, locale);
     if (context) return context.summary;
     if (current.roleRequestLimit) {
-        if (JSON.stringify(prior.roleRequestLimit) !== JSON.stringify(current.roleRequestLimit) ||
-            JSON.stringify(activity.recordedRoleRequestLimit) !== JSON.stringify(current.roleRequestLimit)) return undefined;
+        if (!sameJson(prior.roleRequestLimit, current.roleRequestLimit) ||
+            !sameJson(activity.recordedRoleRequestLimit, current.roleRequestLimit)) return undefined;
         return roleRequestLimitPresentation(current.roleRequestLimit, current.workId, locale)?.summary;
     }
     if (current.providerFailure) {
-        if (JSON.stringify(prior.providerFailure) !== JSON.stringify(current.providerFailure) ||
-            JSON.stringify(activity.recordedProviderFailure) !== JSON.stringify(current.providerFailure)) return undefined;
+        if (!sameJson(prior.providerFailure, current.providerFailure) ||
+            !sameJson(activity.recordedProviderFailure, current.providerFailure)) return undefined;
         return providerFailurePresentation(current.providerFailure.usageLimit, current.workId, locale)?.summary;
     }
     if (current.planningFailure) {

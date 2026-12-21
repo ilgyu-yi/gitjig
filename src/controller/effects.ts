@@ -44,6 +44,7 @@ import type { NativeGitClient } from '../effects/native-git.js';
 import { sourceAttemptReason } from './source-snapshot-execution.js';
 import { privateDirectory, inside } from './ownership.js';
 import { boundedSqlText } from './sql-bounds.js';
+import { jsonByteLength } from '../shared/values.js';
 const parse = (value: string) => JSON.parse(value);
 export interface EffectHost {
     store: Store;
@@ -138,7 +139,7 @@ export class Effects {
         signal?: AbortSignal;
         validate?: () => void;
     }) {
-        if (Buffer.byteLength(JSON.stringify(request)) > 131072)
+        if (jsonByteLength(request) > 131072)
             throw Error('Integration target input exceeds bounded128KiB registry limit');
         const options = structuredClone(request), profile = structuredClone(controls?.gitProfile ?? this.h.options.effectsProfile), validate = controls?.validate, signal = AbortSignal.any([this.hostedRegistrationAbort.signal, ...controls?.signal ? [controls.signal] : []]);
         const guard = () => { this.h.assertOpen(); signal.throwIfAborted(); validate?.(); };
@@ -147,7 +148,7 @@ export class Effects {
             throw Error('HOSTED_GIT_DISABLED: owned fixture deployment required');
         const capturedSession = this.hostedSession;
         const data = hostedTarget(options);
-        if (Buffer.byteLength(JSON.stringify(data)) > 131072)
+        if (jsonByteLength(data) > 131072)
             throw Error('Observed integration target exceeds bounded128KiB registry limit');
         const project = this.s.one('SELECT * FROM projects WHERE id=?', options.projectId);
         if (!project)
@@ -489,7 +490,7 @@ export class Effects {
                 throw Error('Receiver identity changed during registration');
             guard();
             const data = { kind: 'local-git', target, basisCommit: options.basisCommit, publicationInventory: [...options.publicationInventory], authorizedDeltaPaths: [...options.authorizedDeltaPaths], ownerUid: process.getuid?.() };
-            if (Buffer.byteLength(JSON.stringify(data)) > 131072)
+            if (jsonByteLength(data) > 131072)
                 throw Error('Observed integration target exceeds bounded128KiB registry limit');
             this.s.tx(() => {
                 guard();

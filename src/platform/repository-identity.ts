@@ -2,6 +2,7 @@ import { RepositoryReadError, repositoryReadTransport, type RepositoryReadOption
 import type { ProviderConfigurationTarget } from './repository-configuration-profile.js';
 import type { GitHubReadClient } from './github-read-client.js';
 import type { ConfigurationTarget } from './github-configuration-types.js';
+import { sameJson } from '../shared/values.js';
 const fail = (message: string) => new RepositoryReadError(message);
 const object = (value: unknown): Record<string, unknown> => {
     if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -100,7 +101,7 @@ export async function observeGitHubConfigurationTarget(client: Pick<GitHubReadCl
         return result.data;
     };
     const actor = actorOf(await read(client.authenticatedUser(signal))), repo = repoOf(await read(client.repository(owner, repository, signal))), laterActor = actorOf(await read(client.authenticatedUser(signal))), laterRepo = repoOf(await read(client.repository(owner, repository, signal)));
-    if (JSON.stringify(actor) !== JSON.stringify(laterActor) || JSON.stringify(repo) !== JSON.stringify(laterRepo))
+    if (!sameJson(actor, laterActor) || !sameJson(repo, laterRepo))
         throw fail('Repository or authenticated actor changed during registration; inspect and retry deliberately');
     return { host: 'github.com', owner, repository, repositoryId: repo.id, repositoryNodeId: repo.nodeId, actorUserId: actor.id, visibility: repo.visibility };
 }

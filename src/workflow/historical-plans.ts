@@ -1,6 +1,6 @@
 import { basename, isAbsolute, join } from 'node:path';
 import { indexedJsonRecords, INDEXED_INPUT_EVIDENCE_LIMIT } from './indexed-json.js';
-import { sha256 } from '../shared/digest.js';
+import { sha256, jsonSha256 } from '../shared/digest.js';
 import { jsonByteLength } from '../shared/values.js';
 
 const uuid = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
@@ -76,7 +76,7 @@ export function historicalPlanManifest(context: Record<string, unknown>): Histor
 export function prepareHistoricalPlans<T extends { plans: { planHash: string; plan: Record<string, unknown> }[] }>(
     canonical: T, input: { id: string; workId: string; epoch: number; artifactRoot: string; stage?: 'planning-adjudication' | 'review-adjudication'; deliveryVersion?: 4; neverAdoptedWork?: { version: 1; censusSha256: string } }) {
     if (!uuid(input.id) || !input.workId.trim() || !Number.isSafeInteger(input.epoch) || input.epoch < 1 ||
-        Object.hasOwn(canonical, 'planBodyEncoding') || Buffer.byteLength(JSON.stringify(canonical)) > 2 * 1024 * 1024)
+        Object.hasOwn(canonical, 'planBodyEncoding') || jsonByteLength(canonical) > 2 * 1024 * 1024)
         throw Error('Historical plans require bounded canonical input');
     const stage = input.stage ?? 'planning-adjudication', version = stage === 'planning-adjudication' ? 1 : 2;
     if (input.deliveryVersion !== undefined && (input.deliveryVersion !== 4 || stage !== 'planning-adjudication' || input.neverAdoptedWork)) throw Error('Historical plan delivery version unavailable');
@@ -87,14 +87,14 @@ export function prepareHistoricalPlans<T extends { plans: { planHash: string; pl
     const records = structuredClone(canonical.plans), seen = new Set<string>();
     for (const record of records) {
         if (!object(record) || Object.keys(record).sort().join(',') !== 'plan,planHash' || !object(record.plan) ||
-            record.planHash !== sha256(JSON.stringify(record.plan)) || seen.has(record.planHash)) throw Error('Historical plan identity unavailable');
+            record.planHash !== jsonSha256(record.plan) || seen.has(record.planHash)) throw Error('Historical plan identity unavailable');
         seen.add(record.planHash);
     }
     if (!records.length) return { value: canonical, evidence: undefined };
     // An old unknown field must not be overwritten by a new locator grammar.
     if (!input.neverAdoptedWork && records.some(({ plan }) => object(plan.verification) && Object.hasOwn(plan.verification, 'checkIndex')))
         return { value: canonical, evidence: undefined };
-    const arraySha256 = sha256(JSON.stringify(records));
+    const arraySha256 = jsonSha256(records);
     const header = { version, kind: 'historical-plans', id: input.id, workId: input.workId, epoch: input.epoch,
         role: 'adjudicator', stage, encoding: 'utf8-json-chunks-v1', records: records.length, arraySha256, indexStartLine: 2, indexLines: records.length };
     const { contents, index } = indexedJsonRecords(records, record => record.planHash, header);
@@ -152,7 +152,7 @@ export function prepareHistoricalPlans<T extends { plans: { planHash: string; pl
         ? { version: 2 as const, manifest, readBoundPlanHashes: records.map(row => row.planHash), neverAdoptedWork: { ...input.neverAdoptedWork } }
         : { version: input.deliveryVersion ?? (stage === 'review-adjudication' ? 3 as const : 1 as const), manifest };
     const value = { ...canonical, plans, planBodyEncoding };
-    if (Buffer.byteLength(JSON.stringify(value)) >= Buffer.byteLength(JSON.stringify(canonical))) return { value: canonical, evidence: undefined };
+    if (jsonByteLength(value) >= jsonByteLength(canonical)) return { value: canonical, evidence: undefined };
     // A smaller eager view cannot make an unreadable artifact acceptable.
     captureHistoricalPlanManifest(manifest);
     return { value, evidence: { manifest, contents } };

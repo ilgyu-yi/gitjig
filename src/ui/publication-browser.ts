@@ -8,6 +8,7 @@ import type { PublicationView } from '../controller/publication-types.js';
 import { chooseUiItem, type UiChoiceHost } from './choices.js';
 import { uiText, type MessageId, type UiLocale } from './i18n.js';
 import { escapeDisplayControls, escapeJsonControls, quoteText } from './inspection-text.js';
+import { sameJson } from '../shared/values.js';
 interface Host extends RecoveryNavigation, UiChoiceHost, ReviewPageHost {
     locale?: UiLocale;
     guard(): void;
@@ -82,7 +83,7 @@ export async function browsePublications(host: Host, controller: Controller, ope
         focusedOperation = picked;
         const inspect = () => controller.inspectRetainedPublication(selected.operationId);
         const { entry, view: opened } = inspect();
-        if (JSON.stringify(entry) !== JSON.stringify(selected))
+        if (!sameJson(entry, selected))
             throw Error('Original publication changed; reopen its retained list');
         if (!opened || entry.state !== 'RETAINED') {
             await host.show('Unavailable original publication · no repair performed', JSON.stringify(entry, null, 2));
@@ -212,7 +213,7 @@ export async function browsePublications(host: Host, controller: Controller, ope
             if (action === 'resume' && host.resumePreparation) {
                 const context = controller.inspectPublicationPreparation(selected.operationId), current = () => {
                     fresh();
-                    if (JSON.stringify(controller.inspectPublicationPreparation(selected.operationId)) !== JSON.stringify(context))
+                    if (!sameJson(controller.inspectPublicationPreparation(selected.operationId), context))
                         throw Error('Original summary preparation revision, scope or allowance changed; reopen its recovery review');
                 };
                 const scope = 'Resume the same unsent owner operation/work/target/grant. The current complete host summary may be a newer revision on the same native parent. One admitted preflight consumes remaining original execution allowance. No allowance reset, work revival or POST. Sending requires separate review.';
@@ -234,7 +235,7 @@ export async function browsePublications(host: Host, controller: Controller, ope
             if (action === 'send' && host.dispatch) {
                 const context = controller.inspectPublicationDispatch(selected.operationId), current = () => {
                     fresh();
-                    if (JSON.stringify(controller.inspectPublicationDispatch(selected.operationId)) !== JSON.stringify(context))
+                    if (!sameJson(controller.inspectPublicationDispatch(selected.operationId), context))
                         throw Error('Original publication payload, authorization or allowance changed; reopen its send review');
                 };
                 // The sealed carrier already contains the exact approved body.
@@ -262,7 +263,7 @@ export async function browsePublications(host: Host, controller: Controller, ope
             if (action === 'read' && host.reconcile) {
                 const context = controller.inspectPublicationReconciliation(selected.operationId), current = () => {
                     fresh();
-                    if (JSON.stringify(controller.inspectPublicationReconciliation(selected.operationId)) !== JSON.stringify(context))
+                    if (!sameJson(controller.inspectPublicationReconciliation(selected.operationId), context))
                         throw Error('Original publication allowance or producer state changed; reopen its reconciliation action');
                 };
                 const scope = 'Native reads only. One accepted attempt consumes the original execution allowance even if cancelled or unavailable. No resend, replacement operation, new grant, work revival or allowance reset. Confirmed resource correspondence does not change original transport uncertainty.';

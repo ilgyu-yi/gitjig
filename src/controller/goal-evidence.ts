@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { maximumGoalEvidenceBytes, operationalDefaults, wholeNumber } from '../app/operational-limits.js';
 import { jsonSha256, sha256 } from '../shared/digest.js';
+import { jsonByteLength, sameJson } from '../shared/values.js';
 
 const parse = (value: string) => JSON.parse(value);
 export type GoalEvidenceVersion=2|3|4;
@@ -25,7 +26,7 @@ export function validateGoalEvidenceAdmission(value: unknown): GoalEvidenceAdmis
     return Object.freeze({version: 1, maximumBytes: (value as GoalEvidenceAdmission).maximumBytes});
 }
 export function assertGoalEvidenceSize(value: unknown, admission?: GoalEvidenceAdmission): number {
-    const bytes = Buffer.byteLength(JSON.stringify(value)), maximum = admission === undefined
+    const bytes = jsonByteLength(value), maximum = admission === undefined
         ? legacyGoalEvidenceBytes : validateGoalEvidenceAdmission(admission).maximumBytes;
     if (bytes > maximum) {
         if (admission === undefined) throw Error('Goal evidence capsule exceeds256KiB; retain evidence and refine scope explicitly');
@@ -86,7 +87,7 @@ export function goalEvidenceProjection(store: Store, source: any, governed: read
         const base=store.one('SELECT * FROM change_versions WHERE id=? AND work=?',baseId,work);
         if(!base||base.kind!=='base'||candidate.kind!=='candidate'||candidate.id!==candidateId)throw Error('Selected goal BASE/candidate directory correspondence unavailable');
         const before=names(value.before),after=names(value.after),baseNames=names(parse(base.data).manifest?.directories,true),candidateNames=names(parse(candidate.data).manifest?.directories,true);
-        if(JSON.stringify(before)!==JSON.stringify(baseNames)||JSON.stringify(after)!==JSON.stringify(candidateNames))throw Error('Selected goal directory inventory differs from immutable BASE/candidate');
+        if(!sameJson(before, baseNames)||!sameJson(after, candidateNames))throw Error('Selected goal directory inventory differs from immutable BASE/candidate');
         const old=new Set(before),next=new Set(after);
         return {...delta,directories:{kind:'complete-directory-changes/v1',
             before:{count:before.length,sha256:jsonSha256(before)},after:{count:after.length,sha256:jsonSha256(after)},
@@ -105,7 +106,7 @@ export function goalEvidenceProjection(store: Store, source: any, governed: read
             if(!plan)throw Error('Selected goal canonical verification correspondence unavailable');
             const declaration=parse(plan.data).plan,canonical=declaration?.verification,
                 encoded=JSON.stringify(data.verification),canonicalEncoded=JSON.stringify(canonical);
-            if(!declaration||plan.hash!==sha256(JSON.stringify(declaration))||row.hash!==sha256(encoded))
+            if(!declaration||plan.hash!==jsonSha256(declaration)||row.hash!==sha256(encoded))
                 throw Error('Selected goal canonical verification hash changed');
             if(encoded===canonicalEncoded)verification={verificationReference:{kind:'same-capsule-verification/v1',
                 planVersionId:plan.id,planHash:plan.hash,field:'plan.verification',sha256:row.hash,bytes:Buffer.byteLength(encoded)}};
@@ -152,7 +153,7 @@ export function goalEvidenceProjection(store: Store, source: any, governed: read
             const represented = ordinary && source.results.some((publication: any) => {
                 const data = parse(publication.data);
                 return publication.id === task.resultId && publication.conversation === row.target && publication.work === row.work &&
-                    data.assignmentId === row.id && JSON.stringify(data.result) === JSON.stringify(result);
+                    data.assignmentId === row.id && sameJson(data.result, result);
             });
             return {...row, data: {...task, ...(ordinary && !represented ? {result} : {})}};
         }),

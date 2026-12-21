@@ -26,6 +26,7 @@ import { editRepositoryProfile } from './repository-profile.js';
 import { readSingleLineInput } from './product-input.js';
 import { repositoryApplicationReviewAvailable, repositoryAuditText, repositoryGuidanceText, repositoryPhaseText, repositoryPlanNextAction, repositoryPlanReadAction, repositoryPlanText, repositoryProfileText, repositoryTargetText } from './repository-presentation.js';
 import { isRepositoryGuidanceBranch, type RepositoryConfigurationAudit, type RepositoryConfigurationView } from '../controller/configuration-types.js';
+import { sameJson } from '../shared/values.js';
 export type RepositoryInterruptHint = 'interaction.interruptibleObservation';
 interface Host {
     uiLocale?(target: string): UiLocale;
@@ -494,7 +495,7 @@ export function repositoryCommands(host: Host) {
                         if (result.planId !== id || result.targetId !== plan.targetId || next.planId !== id ||
                             next.operationId !== plan.operationId || next.workId !== plan.workId ||
                             next.targetId !== plan.targetId || next.revision !== plan.revision ||
-                            JSON.stringify(next.plan) !== JSON.stringify(plan.plan) ||
+                            !sameJson(next.plan, plan.plan) ||
                             plan.receiptIds.some(receipt => !receipts.has(receipt)))
                             throw planChanged(id);
                         const outcomeCurrent = configurationPlanGuard(next);
@@ -545,7 +546,7 @@ export function repositoryCommands(host: Host) {
                         const selected = page.plans.find(plan => `plan:${plan.planId}` === picked);
                         if (!selected)
                             throw Error('Plan selection changed');
-                        if (JSON.stringify(c.inspectRepositoryConfigurationPlanEntry(selected.planId)) !== JSON.stringify(selected))
+                        if (!sameJson(c.inspectRepositoryConfigurationPlanEntry(selected.planId), selected))
                             throw planChanged(selected.planId);
                         focused = picked;
                         if (selected.state === 'UNAVAILABLE') {

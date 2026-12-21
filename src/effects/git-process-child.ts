@@ -8,6 +8,7 @@ import { assertNativeGitBinaryMetadata } from './native-initialized.js';
 import { sourceConfigFacts } from './source-policy.js';
 import type { NativeGitFileMetadata } from './types.js';
 import { sha256 } from '../shared/digest.js';
+import { sameJson } from '../shared/values.js';
 interface Descriptor {
     version: 1;
     authProfile?: 'fd4-config-env-v1';
@@ -112,7 +113,7 @@ try {
     if (!path.isAbsolute(d.binary) || (d.expectedBinary === undefined ? fs.realpathSync(d.binary) !== d.binary : path.resolve(d.binary) !== d.binary || d.binary.includes('\0')) || !Array.isArray(d.argv) || d.argv.some(v => typeof v !== 'string' || v.includes('\0')) || !Number.isSafeInteger(d.timeoutMs) || d.timeoutMs < 1 || d.timeoutMs > 120000 || !Number.isSafeInteger(d.maxStdout) || d.maxStdout < 1 || d.maxStdout > 512 * 1024 * 1024 + 1)
         throw new Error('Unsupported supervisor command bounds');
     if (d.sourcePolicyOutput && (d.authProfile || !path.isAbsolute(d.sourcePolicyOutput.targetPath) ||
-        JSON.stringify(d.argv.slice(-6)) !== JSON.stringify(['config', '--null', '--show-origin', '--show-scope', '--list', '--includes'])))
+        !sameJson(d.argv.slice(-6), ['config', '--null', '--show-origin', '--show-scope', '--list', '--includes'])))
         throw Error('Unsupported source policy output profile');
     const identity = { commandId: d.commandId, pid: process.pid, uid: process.getuid?.(), startIdentity: execFileSync('/bin/ps', ['-p', String(process.pid), '-o', 'lstart=', '-o', 'command='], { env: { PATH: '/usr/bin:/bin', LANG: 'C' }, encoding: 'utf8', timeout: 1000 }).trim(),
         ...(d.expectedBinary === undefined ? {} : { descriptorSha256: sha256(descriptorBytes) }) };

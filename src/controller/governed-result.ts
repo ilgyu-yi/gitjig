@@ -8,6 +8,7 @@ import { parseUniqueJson } from '../workflow/json.js';
 import { maximumTextBytes, operationalDefaults } from '../app/operational-limits.js';
 import { governedDetailBytes, governedChunkBytes, governedIndexBytes, governedPageBytes, isGovernedDetailReference, type GovernedDetailReference, type SingleDetailReference, type ChunkedDetailReference } from './governed-detail-format.js';
 import { sha256, isSha256 } from '../shared/digest.js';
+import { jsonByteLength, sameJson } from '../shared/values.js';
 interface ArtifactReference { sha256: string; bytes: number; name: string }
 interface DetailArtifact { reference: ArtifactReference; content: Buffer }
 interface ObservationIdentity { workId: string; epoch: number; phase: string; reviewReady: boolean }
@@ -117,7 +118,7 @@ export async function readGovernedDetail(home: string, value: unknown, validate:
         bytes = Buffer.concat(chunks, ref.bytes);
         if (sha256(bytes) !== ref.sha256) throw Error('Governed detail content changed');
         const full = object(JSON.parse(decoder.decode(bytes)));
-        if (JSON.stringify(identity(full)) !== JSON.stringify(index.identity)) throw Error('Governed detail publication correspondence differs');
+        if (!sameJson(identity(full), index.identity)) throw Error('Governed detail publication correspondence differs');
     }
     validate();
     if (await rootIdentity(home) !== root) throw Error('Governed detail artifact root changed');
@@ -174,7 +175,7 @@ function trimObservationList(entries: unknown[], excessBytes: number): number {
     let removed = 0;
     while (entries.length > 0 && excessBytes > 0) {
         const last = entries.pop();
-        excessBytes -= Buffer.byteLength(JSON.stringify(last)) + (entries.length > 0 ? 1 : 0);
+        excessBytes -= jsonByteLength(last) + (entries.length > 0 ? 1 : 0);
         const previousDigits = String(removed).length;
         removed++;
         excessBytes += String(removed).length - previousDigits;
@@ -206,9 +207,9 @@ function compactObservation(full: Record<string, any>, subject: ObservationIdent
         detailRead: {detail: detailRef.kind, fingerprint: detailRef.sha256, cursor: 0},
         detailInstruction: 'Use recordedResult for the recorded outcome. If a specific necessary fact is missing, read exact detail with this resultId and detailRead. Leave unestablished facts open.',
     };
-    const excessBytes = () => Buffer.byteLength(JSON.stringify(compact)) - 8 * 1024;
+    const excessBytes = () => jsonByteLength(compact) - 8 * 1024;
     if (excessBytes() <= 0) return compact;
-    if (Buffer.byteLength(JSON.stringify(compact.nextAction)) > 1024) {compact.nextAction = null; compact.omitted.nextAction = 1;}
+    if (jsonByteLength(compact.nextAction) > 1024) {compact.nextAction = null; compact.omitted.nextAction = 1;}
     const optionalEntries = [
         ['blocked', compact.blocked],
         ['checkIds', compact.selectedEvidence.checkIds],

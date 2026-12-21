@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { sha256 } from '../shared/digest.js';
+import { sameJson } from '../shared/values.js';
 interface CreateOutcome {
     stdout: string;
     stderr: string;
@@ -91,7 +92,7 @@ export function validCreateRejectionEvidence(evidence: CreateRejectionEvidence):
         classified = original.kind === 'native-result'
             ? classifyCreateRejection(original.result, [evidence.mountSource])
             : classifyLegacyCreateRejection(original.error, original.journalPath, evidence.mountSource);
-    return classified !== undefined && JSON.stringify(classified) === JSON.stringify(evidence);
+    return classified !== undefined && sameJson(classified, evidence);
 }
 export function createRejectionMatchesScope(evidence: CreateRejectionEvidence, workRoot: string, route: ContextRoute): boolean {
     return evidence.kind === 'bind-source-missing-before-create' ? evidence.mountSource === workRoot :

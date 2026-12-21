@@ -7,6 +7,7 @@ import { historicalGovernedAssignment, readAssignmentAuthority } from './assignm
 import { hash } from './change-files.js';
 import { ControllerError } from './types.js';
 import { isWorkSettlementUnconfirmed } from './work-recovery.js';
+import { sameJson } from '../shared/values.js';
 export interface ContextFamily {
     version: 1;
     rootConversationId: string;
@@ -235,7 +236,7 @@ export function validatedContextOrigin(store: Store, cid: string): ContextOrigin
         if (!item)
             return fail('source origin ' + current);
         const event = store.one('SELECT conversation,origin FROM sources WHERE id=?', item.sourceEventId);
-        if (!event || event.conversation !== current || JSON.stringify(JSON.parse(event.origin).contextOrigin) !== JSON.stringify(item))
+        if (!event || event.conversation !== current || !sameJson(JSON.parse(event.origin).contextOrigin, item))
             return fail('source event ' + item.sourceEventId);
         chain.push({ conversationId: current, edge, item });
         current = item.sourceConversationId;
@@ -278,7 +279,7 @@ export function contextWorkContinuation(store: Store, wid: string) {
             return fail('family source continuation ' + wid);
         const prior = healthyWork(store, edge.sourceWorkId), event = store.one('SELECT conversation,origin FROM sources WHERE id=?', edge.sourceEventId), proof = event ? JSON.parse(event.origin) : null;
         if (prior.epoch !== edge.sourceEpoch || edge.effects !== 'none' && JSON.parse(prior.data).conversation !== edge.sourceConversationId || event?.conversation !== binding.root || proof?.kind !== 'controller-family-source-continuation' ||
-            proof.targetWorkId !== wid || proof.familyRoot !== binding.root || JSON.stringify(proof.contextContinuation) !== JSON.stringify(edge))
+            proof.targetWorkId !== wid || proof.familyRoot !== binding.root || !sameJson(proof.contextContinuation, edge))
             return fail('family source event/epoch ' + wid);
         healthyWork(store, wid);
         return edge as WorkContinuation;
@@ -288,7 +289,7 @@ export function contextWorkContinuation(store: Store, wid: string) {
     if (!hasOrigin && !hasEdge && !origin)
         return null;
     healthyWork(store, wid);
-    if (!hasOrigin || !hasEdge || !origin || JSON.stringify(data.contextOrigin) !== JSON.stringify(origin) || JSON.stringify(data.contextContinuation) !== JSON.stringify(continuation(origin)))
+    if (!hasOrigin || !hasEdge || !origin || !sameJson(data.contextOrigin, origin) || !sameJson(data.contextContinuation, continuation(origin)))
         return fail('retained effect continuation ' + wid);
     return data.contextContinuation as WorkContinuation;
 }
@@ -354,7 +355,7 @@ export function admitContextWork(store: Store, cid: string, wid: string, baselin
     if (origin?.delegationCeiling.rootWorkId)
         healthyWork(store, origin.delegationCeiling.rootWorkId);
     const old = existing ? JSON.parse(existing.data) : undefined;
-    if (origin && existing && JSON.stringify(old.contextOrigin) !== JSON.stringify(origin))
+    if (origin && existing && !sameJson(old.contextOrigin, origin))
         return fail('work origin ' + wid);
     if (existing)
         contextWorkContinuation(store, wid);

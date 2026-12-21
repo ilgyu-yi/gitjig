@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import type { Writable, Readable } from 'node:stream';
 import { absent, acknowledgeJoined, inspectOwners, ownerRoot, readRecord, type Purpose, type Terminal } from './native-owner-records.js';
 import { sha256 } from '../shared/digest.js';
+import { jsonByteLength, sameJson } from '../shared/values.js';
 export interface NativeProcessIdentity {
     file: string;
     sha256: string;
@@ -92,7 +93,7 @@ export async function createOwnedNativeProducer(identity: NativeProcessIdentity,
         if (!options.env)
             throw Error('Explicit native environment required');
         const configuration = { command: options.command, args: [...options.args], cwd: options.cwd ?? process.cwd(), env: Object.fromEntries(Object.entries(options.env).filter(([, v]) => v !== undefined)) };
-        if (Buffer.byteLength(JSON.stringify(configuration)) > 512 * 1024)
+        if (jsonByteLength(configuration) > 512 * 1024)
             throw Error('Native launch metadata exceeds bound');
         // Check durable outstanding owners only when no local launch is active.
         // Local in-flight nonce records belong to this producer, not orphan recovery.
@@ -134,7 +135,7 @@ export async function createOwnedNativeProducer(identity: NativeProcessIdentity,
             try {
                 const a = readRecord(directory, 'admission.json');
                 const t = readRecord(directory, 'settlement.json', a);
-                durable = !!a && !!t && t.nonce === nonce && t.sessionId === owner.ownerSessionId && t.guardianPid === guardian.pid && t.executableSha256 === identity.sha256 && t.cleanup === 'confirmed' && JSON.stringify(t) === JSON.stringify(terminal);
+                durable = !!a && !!t && t.nonce === nonce && t.sessionId === owner.ownerSessionId && t.guardianPid === guardian.pid && t.executableSha256 === identity.sha256 && t.cleanup === 'confirmed' && sameJson(t, terminal);
             }
             catch { }
             if (guardianClosed && pipeClosed && scopeJoined && (nativeExited || terminal?.nativeCreated === false)) {

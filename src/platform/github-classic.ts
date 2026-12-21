@@ -1,5 +1,6 @@
 import type { NativeJsonTransport, ReadLimits, ReadResponse } from './github-transport.js';
 import { sha256 } from '../shared/digest.js';
+import { sameJson } from '../shared/values.js';
 const queries = {
     inventory: `query GitjigClassicInventory($owner:String!,$name:String!,$qualifiedName:String!,$after:String){repository(owner:$owner,name:$name){__typename id nameWithOwner viewerCanAdminister ref(qualifiedName:$qualifiedName){__typename id name prefix target{__typename oid} branchProtectionRule{id}} branchProtectionRules(first:100,after:$after){nodes{__typename id pattern repository{id}} totalCount pageInfo{hasNextPage endCursor}}}}`,
     matching: `query GitjigClassicMatching($id:ID!,$qualifiedName:String!,$after:String){node(id:$id){__typename ... on BranchProtectionRule{id pattern repository{id viewerCanAdminister ref(qualifiedName:$qualifiedName){__typename id name prefix target{__typename oid} branchProtectionRule{id}}} matchingRefs(first:100,after:$after){nodes{__typename id name prefix target{__typename oid}} totalCount pageInfo{hasNextPage endCursor}}}}}`,
@@ -99,7 +100,7 @@ export async function readClassicTarget(transport: ClassicTransport, limits: Rea
         const valueRef = ref(value);
         if (valueRef.prefix !== 'refs/heads/' || valueRef.name !== input.branch)
             throw Error('Classic target ref identity changed');
-        if (selected && JSON.stringify(valueRef) !== JSON.stringify(selected))
+        if (selected && !sameJson(valueRef, selected))
             throw Error('Classic target changed during observation');
         selected ??= valueRef;
     };
@@ -187,7 +188,7 @@ export async function readClassicTarget(transport: ClassicTransport, limits: Rea
             return reference.prefix + reference.name;
         });
         const match = references.find(value => value.prefix === 'refs/heads/' && value.name === input.branch);
-        if (match && JSON.stringify(ref(match)) !== JSON.stringify(selected))
+        if (match && !sameJson(ref(match), selected))
             throw Error('Classic matching target differs from selected ref');
         rules.push({ id: rule.id, pattern: rule.pattern, matchesTarget: !!match });
     }

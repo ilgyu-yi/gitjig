@@ -14,6 +14,7 @@ import { nativeRolePromptMaximum } from './role-prompt-admission.js';
 import {parseUniqueJson} from './json.js';
 import { providerUsageLimit, validProviderReset, type ProviderUsageLimit } from './provider-failure.js';
 import { jsonSha256, sha256 } from '../shared/digest.js';
+import { jsonByteLength } from '../shared/values.js';
 
 export interface NativeRoleSourceBinding {
     capture?: {kind:'embedded-envelope/v2';entryId:string;sha256:string};
@@ -148,7 +149,7 @@ export class NativeRoleCollector {
     private async observeEmbedded(message:Record<string,any>):Promise<void>{
         if(!this.transport)unavailable('embedded capture requires its owned asynchronous factory');
         if(message.type==='gitjig.native-query-settled/v1'){
-            if(this.cleanupRecorded||Buffer.byteLength(JSON.stringify(message))>embeddedEvidencePolicy.eventBytes)unavailable('embedded cleanup unavailable');
+            if(this.cleanupRecorded||jsonByteLength(message)>embeddedEvidencePolicy.eventBytes)unavailable('embedded cleanup unavailable');
             if(this.stopped&&this.retainedStop)this.retainStoppedCleanup(message,embeddedEvidencePolicy.eventBytes);
             else this.append(message);
             this.pendingSubmission?.check();return;
@@ -214,7 +215,7 @@ export class NativeRoleCollector {
     }
     private retainStoppedCleanup(message:Record<string,any>,limit:number):void {
         this.cleanupRecorded=true;
-        if(Buffer.byteLength(JSON.stringify(message))>limit)unavailable('original cleanup receipt exceeds declared bounds; receipt unavailable');
+        if(jsonByteLength(message)>limit)unavailable('original cleanup receipt exceeds declared bounds; receipt unavailable');
         this.append(message);
         if(!this.originalCleanupReceipt(message))unavailable('original cleanup receipt is invalid; original receipt retained without cleanup authority');
     }
@@ -285,7 +286,7 @@ export class NativeRoleCollector {
     private appendBoundedRecord(kind:string,data:unknown):string {
         const file=this.manager.getSessionFile();
         // The pinned public Pi record envelope fits this conservative metadata allowance.
-        if(file&&statSync(file).size+Buffer.byteLength(JSON.stringify(data))+1024>nativeHistoryByteLimit)
+        if(file&&statSync(file).size+jsonByteLength(data)+1024>nativeHistoryByteLimit)
             unavailable('NATIVE_HISTORY_STORAGE_LIMIT: original evidence retained; record exceeds history capacity');
         return this.manager.appendCustomEntry(kind,data);
     }
@@ -752,7 +753,7 @@ function historicalArgumentMaterial(entries: Entry[], expected: HistoricalArgume
     const sid=initial[0]!.data.message.session_id;
     if (submission) {
         if (terminatedPrefix || request.maxNativeTurns>100 || request.schema.type!=='object' ||
-            Object.keys(request).sort().join(',')!=='binding,carrier,maxNativeTurns,requestId,schema,version' || Buffer.byteLength(JSON.stringify(request))>256*1024)
+            Object.keys(request).sort().join(',')!=='binding,carrier,maxNativeTurns,requestId,schema,version' || jsonByteLength(request)>256*1024)
             unavailable('historical submission request unsupported');
         const init = initial[0]!.data.message;
         if (!Array.isArray(init.tools) || init.tools.filter((name:unknown)=>name===nativeSubmissionToolName).length!==1 ||
@@ -920,7 +921,7 @@ function settledNativeRole(entries: Entry[], intentEntryId: string) {
         if (policy===undefined) {
             let bytes = 0;
             for (const entry of sdk) {
-                const size = Buffer.byteLength(JSON.stringify(entry.data.message));bytes += size;
+                const size = jsonByteLength(entry.data.message);bytes += size;
                 if (size > nativeEvidencePolicy.eventBytes || bytes > nativeEvidencePolicy.normalBytes)
                     unavailable('original source trace exceeds bounds or query order');
             }
@@ -944,7 +945,7 @@ function proveNativeTextSource(entries: Entry[], intentEntryId: string, original
     const keys = Object.keys(request).sort().join(',');
     if (keys !== 'binding,carrier,maxNativeTurns,requestId,schema,version' ||
         !Number.isSafeInteger(request.maxNativeTurns) || request.maxNativeTurns < 1 || request.maxNativeTurns > 100 ||
-        Buffer.byteLength(JSON.stringify(request)) > 256 * 1024 || !nonempty(a.nativeSessionId) ||
+        jsonByteLength(request) > 256 * 1024 || !nonempty(a.nativeSessionId) ||
         !nonempty(initial.data.message.uuid) || initial.data.message.parent_tool_use_id != null || initial.data.message.resume_reason || initial.data.message.aborted || initial.data.message.error ||
         result.parent_tool_use_id != null || result.resume_reason || result.aborted || result.error ||
         result.terminal_reason !== undefined && result.terminal_reason !== 'completed' ||

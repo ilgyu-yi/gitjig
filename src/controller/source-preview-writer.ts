@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Store } from './store.js';
 import type { OwnerLease, OwnerWitness } from './ownership.js';
+import { sameJson } from '../shared/values.js';
 
 export const durablePreviewProtocol = 'source-preview-durable-store/v2' as const;
 export interface PreviewWriterWitness {
@@ -12,7 +13,7 @@ export interface PreviewWriterWitness {
     synchronous: 2;
 }
 export function samePreviewDatabaseScope(before: PreviewWriterWitness, current: PreviewWriterWitness) {
-    return JSON.stringify(before.database) === JSON.stringify(current.database) &&
+    return sameJson(before.database, current.database) &&
         ['stateDirectory', 'stateDevice', 'stateInode', 'ownerUid'].every(key => before.owner[key as keyof OwnerWitness] === current.owner[key as keyof OwnerWitness]);
 }
 export function validPreviewWriterWitness(value: any, home: string): value is PreviewWriterWitness {
@@ -57,7 +58,7 @@ export class SourcePreviewWriter {
         if (this.connection.isTransaction) throw Error('Preview writer durability must be established outside a transaction');
         this.connection.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
         const witness = this.observe();
-        if (JSON.stringify(before) !== JSON.stringify({ owner: witness.owner, database: witness.database })) throw Error('Preview writer identity changed during qualification');
+        if (!sameJson(before, { owner: witness.owner, database: witness.database })) throw Error('Preview writer identity changed during qualification');
         this.witness = witness;
         return this.witness;
     }
@@ -69,7 +70,7 @@ export class SourcePreviewWriter {
     assertCurrent() {
         if (!this.witness) throw Error('Source preview writer has not been qualified');
         const current = this.observe();
-        if (JSON.stringify(current) !== JSON.stringify(this.witness)) throw Error('Original source preview writer identity changed');
+        if (!sameJson(current, this.witness)) throw Error('Original source preview writer identity changed');
         return current;
     }
 }

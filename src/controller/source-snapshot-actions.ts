@@ -18,7 +18,7 @@ import { sourceAttemptReason } from './source-snapshot-execution.js';
 import { sourceReadWork, sourceReadReceiptRoom, type SourceReadWork, type SourceReadAdmission, type SourceReadSettlement } from './source-snapshot-read-records.js';
 import type { NativeGitClient } from '../effects/native-git.js';
 import { isSha256 } from '../shared/digest.js';
-import { isUuidV4 } from '../shared/values.js';
+import { isUuidV4, jsonByteLength } from '../shared/values.js';
 import { boundedSqlString as bounded } from './sql-bounds.js';
 
 interface Host {
@@ -155,7 +155,7 @@ export class SourceSnapshotActions {
                 const target = { kind: sourceSnapshotFamily, version: 1, targetId, binding: anchor };
                 const grant = { kind: sourceSnapshotFamily, version: 1, scope: 'work', mode: 'ordinary', operationLimit: 1, adoption: receiptId, bindingDigest };
                 const operation = { kind: sourceSnapshotFamily, version: 1, adoption: receiptId, bindingDigest };
-                if (Buffer.byteLength(JSON.stringify(target)) > 131072 || Buffer.byteLength(JSON.stringify(event)) > 1048576) throw Error('Source adoption exceeds bounded record profile');
+                if (jsonByteLength(target) > 131072 || jsonByteLength(event) > 1048576) throw Error('Source adoption exceeds bounded record profile');
                 this.h.store.run('INSERT INTO effect_targets VALUES(?,?,?)', targetId, anchor.projectId, JSON.stringify(target));
                 this.h.store.run('INSERT INTO effect_delegations VALUES(?,?,?,?,?)', grantId, anchor.workId, targetId, 1, JSON.stringify(grant));
                 this.h.store.run('INSERT INTO effect_operations VALUES(?,?,?,?,?,?)', anchor.operationId, anchor.workId, targetId, grantId, 'PREPARED', JSON.stringify(operation));

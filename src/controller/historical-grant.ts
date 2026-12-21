@@ -1,4 +1,5 @@
 import type { Store } from './store.js';
+import { sameJson } from '../shared/values.js';
 const json = (value: unknown) => {
     if (typeof value !== 'string')
         throw Error('Unavailable bounded data');
@@ -32,12 +33,12 @@ export function historicalGrantRoot(store: Store, workId: string, root: string, 
                 throw Error('Historical context does not carry lineage');
             const event = store.one('SELECT conversation,CASE WHEN length(CAST(origin AS BLOB))<=65536 THEN origin ELSE NULL END AS origin FROM sources WHERE id=?', edge.sourceEventId), proof = json(event?.origin);
             if (edge.kind === 'family-source') {
-                if (work.predecessor !== edge.sourceWorkId || proof.kind !== 'controller-family-source-continuation' || proof.targetWorkId !== current || event.conversation !== data.conversation || proof.familyRoot !== edge.familyRoot || JSON.stringify(proof.contextContinuation) !== JSON.stringify(edge))
+                if (work.predecessor !== edge.sourceWorkId || proof.kind !== 'controller-family-source-continuation' || proof.targetWorkId !== current || event.conversation !== data.conversation || proof.familyRoot !== edge.familyRoot || !sameJson(proof.contextContinuation, edge))
                     throw Error('Historical family event mismatch');
             }
             else {
                 const origin = data.contextOrigin;
-                if (!origin || event.conversation !== data.conversation || JSON.stringify(proof.contextOrigin) !== JSON.stringify(origin) || edge.sourceWorkId !== origin.sourceWorkId || edge.sourceConversationId !== origin.sourceConversationId || edge.sourceEventId !== origin.sourceEventId || edge.effects !== origin.effects?.ceiling || edge.sourceEpoch !== origin.effects?.sourceEpoch)
+                if (!origin || event.conversation !== data.conversation || !sameJson(proof.contextOrigin, origin) || edge.sourceWorkId !== origin.sourceWorkId || edge.sourceConversationId !== origin.sourceConversationId || edge.sourceEventId !== origin.sourceEventId || edge.effects !== origin.effects?.ceiling || edge.sourceEpoch !== origin.effects?.sourceEpoch)
                     throw Error('Historical context event mismatch');
             }
             parent ??= edge.sourceWorkId;

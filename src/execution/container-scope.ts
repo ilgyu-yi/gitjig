@@ -9,7 +9,8 @@ import { captureProjectExecutionContext, type ProjectExecutionContext } from './
 import { dockerEnvironment } from './docker-environment.js';
 import { classifyCreateRejection, MissingDockerContextError, validCreateRejectionEvidence, type CreateRejectionEvidence } from './create-rejection.js';
 import { runtimeDefaults, maximumRuntimeOutputBytes, finiteRuntimeNumber as finite, resolveRuntimeProfile, trustedDockerBinary, trustedDockerConfiguration, type RuntimeProfile } from './runtime-profile.js';
-import { sha256 } from '../shared/digest.js';
+import { sha256, jsonSha256 } from '../shared/digest.js';
+import { sameJson } from '../shared/values.js';
 interface ScopeConfig extends RuntimeProfile {
     workRoot: string;
     stateRoot: string;
@@ -90,7 +91,7 @@ export async function settleRejectedScopeCreate(journal: string, expectedRaw: st
         throw Error('Original scope is not an unallocated rejected create');
     if (evidence.kind === 'context-missing-before-create' &&
         (evidence.route.context !== saved.context || evidence.route.dockerConfigDirectory !== saved.dockerConfigDirectory ||
-            JSON.stringify(evidence.original.result) !== JSON.stringify(saved.createOutcome)))
+            !sameJson(evidence.original.result, saved.createOutcome)))
         throw Error('Original Docker context refusal does not match this scope');
     validate?.();
     const journalHash = await journalWrite(journal, {
@@ -131,7 +132,7 @@ const scopeHash = (value: {
     nonce: string;
     workId: string;
     runId: string;
-}) => sha256(JSON.stringify([value.context, value.dockerConfigDirectory ?? null, value.id, value.nonce, value.workId, value.runId]));
+}) => jsonSha256([value.context, value.dockerConfigDirectory ?? null, value.id, value.nonce, value.workId, value.runId]);
 const daemonId = (value: unknown): value is string => typeof value === 'string' && /^[!-~]{1,256}$/.test(value);
 async function routeIdentity(binary: string, directory: string): Promise<string[]> {
     return Promise.all([binary, directory].map(async (file) => {
@@ -160,7 +161,7 @@ async function observeDaemon(binary: string, directory: string | undefined, cont
         return { state: 'unavailable', reason: 'Native daemon observation unavailable' };
     }
     try {
-        if (JSON.stringify(await routeIdentity(binary, directory)) !== JSON.stringify(before))
+        if (!sameJson(await routeIdentity(binary, directory), before))
             return { state: 'changed', reason: 'Docker executable or configuration directory changed' };
     }
     catch {
@@ -206,7 +207,7 @@ async function absentKnownScope(saved: Record<string, any>, binding: CreationBin
     if (ids.some(id => !/^[a-f0-9]{64}$/.test(id)) || new Set(ids).size !== ids.length || ids.includes(saved.id))
         return undefined;
     const after = await observeDaemon(binary, directory, saved.context);
-    if (after.state !== 'observed' || after.id !== binding.daemonId || JSON.stringify(after.routeIdentity) !== JSON.stringify(before.routeIdentity))
+    if (after.state !== 'observed' || after.id !== binding.daemonId || !sameJson(after.routeIdentity, before.routeIdentity))
         return undefined;
     return { version: 1, kind: 'known-container-absent', containerId: saved.id, daemonId: binding.daemonId, client: binary,
         inventoryCount: ids.length, inventoryHash: sha256(listed.stdout), observedAt: Date.now() };
@@ -234,7 +235,7 @@ class NativeExecutableNotStartedError extends Error {
         super(original.message, { cause: original });
         this.admission = {
             version: 1, kind: 'native-executable-not-started', binary,
-            argumentsSha256: sha256(JSON.stringify(args)),
+            argumentsSha256: jsonSha256(args),
             error: { code: original.code, errno: original.errno, syscall: original.syscall, path: original.path, message: original.message },
             observed: { spawn: false, pid: null, closed: true, outputBytes: 0 },
         } as const;
@@ -286,7 +287,7 @@ async function processRun(binary: string, args: string[], options: RunOptions = 
                 const noStart = !spawnObserved && !pidObserved && total === 0 && !termination && failure === startFailure &&
                     ['ENOENT', 'EACCES', 'ENOTDIR', 'EAGAIN', 'ENOMEM', 'EMFILE', 'ENFILE'].includes(startFailure.code ?? '') &&
                     startFailure.path === binary && startFailure.syscall === 'spawn ' + binary &&
-                    JSON.stringify(startFailure.spawnargs) === JSON.stringify(args);
+                    sameJson(startFailure.spawnargs, args);
                 reject(noStart ? new NativeExecutableNotStartedError(startFailure!, binary, args) : failure);
                 return;
             }
@@ -812,7 +813,7 @@ export async function createScope(config: ScopeConfig, onCreationJournalAttempt?
         await journalWrite(journal, { ...original, id, state: 'created', creationBinding: binding });
         const after = before.state === 'observed' ? await observeDaemon(config.dockerBinary, config.dockerConfigDirectory, config.dockerContext, config.signal) : before;
         if (after.state === 'changed' || before.state === 'observed' && after.state === 'observed' &&
-            (before.id !== after.id || JSON.stringify(before.routeIdentity) !== JSON.stringify(after.routeIdentity)))
+            (before.id !== after.id || !sameJson(before.routeIdentity, after.routeIdentity)))
             throw Error('Docker route or daemon changed during scope creation');
         if (before.state === 'observed' && after.state === 'observed')
             binding = { version: 1, state: 'VERIFIED', client: config.dockerBinary,

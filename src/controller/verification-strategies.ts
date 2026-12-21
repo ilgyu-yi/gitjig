@@ -7,6 +7,7 @@ import { effective, hash } from './change-files.js';
 import { administrativeScopeBaseline, type ScopeBaseView } from './scope-projection.js';
 import type { PlanProposal, VerificationStrategy } from '../workflow/types.js';
 import { verificationStrategyLeaves } from '../workflow/verification-strategy.js';
+import { jsonByteLength } from '../shared/values.js';
 
 const scopePredicateVersion = 'complete-effective-manifest-scope/v1';
 export type ScopeStrategy = Extract<VerificationStrategy, { kind: 'manifest-scope-duty' }>;
@@ -149,7 +150,7 @@ function compareManifestScope(base: Manifest, candidate: Manifest, strategy: Sco
     const sample: ScopeViolation[] = [];
     for (const name of names) {
         if (sample.length === 4) break;
-        if (Buffer.byteLength(JSON.stringify(name)) > 160) continue;
+        if (jsonByteLength(name) > 160) continue;
         const original = before.get(name)?.kind ?? 'absent', current = after.get(name)?.kind ?? 'absent';
         sample.push({path: name, before: original, after: current, reason: !unchanged.has(name) ? 'outside-scope' :
             original === 'absent' || current === 'absent' ? 'protected-missing' : 'protected-changed'});

@@ -5,6 +5,7 @@ import { constants } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { jsonSha256 } from '../shared/digest.js';
+import { sameJson } from '../shared/values.js';
 const { source, target, maxEntries, maxBytes } = workerData as {
     source: string;
     target: string;
@@ -113,7 +114,7 @@ parentPort!.once('message', async (message) => {
         return;
     try {
         const first = await scan(true), second = await scan(false);
-        if (JSON.stringify(first) !== JSON.stringify(second))
+        if (!sameJson(first, second))
             throw new Error('source census/content changed');
         const digest = jsonSha256(first);
         parentPort!.postMessage({ ok: true, manifest: { ...first, digest, passes: 2 } });

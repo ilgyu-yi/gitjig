@@ -7,6 +7,7 @@ import { captureContextEffects, executionContext, validatedContextOrigin, type C
 import { conversationModelChoice, writeConversationModelChoice } from './model-choice.js';
 import { currentNativeHeader, prepareNativeSeed, type NativeSeed } from './native-seed.js';
 import { nativeCheckpoint } from './history.js';
+import { sameJson } from '../shared/values.js';
 export type ForkConversationInput = {
     conversationId: string;
     expectedGeneration: number;
@@ -31,7 +32,7 @@ interface Host {
 }
 const parse = (value: string) => JSON.parse(value);
 const exact = (left: unknown, right: unknown) => {
-    if (JSON.stringify(left) !== JSON.stringify(right))
+    if (!sameJson(left, right))
         throw new Error('Fork source changed; inspect and retry the original conversation');
 };
 /** Only the trusted host exposes this operation; no agent independent-task entry. */

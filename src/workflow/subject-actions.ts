@@ -4,7 +4,7 @@ import { restoreFindingBodies } from './finding-body-presentation.js';
 import { adjudicationDecisionReferences, captureDecisionReferences } from './role-input.js';
 import type { DecisionReferences, Role } from './types.js';
 import { jsonSha256 } from '../shared/digest.js';
-import { isRecord } from '../shared/values.js';
+import { isRecord, jsonByteLength } from '../shared/values.js';
 
 /** Prospective wire recipe only. Callers must still bind the original request,
  * source tuple and schema, then run the complete canonical protocol validators.
@@ -255,14 +255,14 @@ export function decodeSubjectActionOutput(raw: string, profile: SubjectActionPro
     const { decisionActions: _actions, subjectActionsHash: _responseHash, ...result } = value;
     const decisions: ObjectValue[] = [], retained: string[] = [];
     const hasRetention = Object.values(actions).some(action => action === 'retain');
-    let bytes = Buffer.byteLength(JSON.stringify({ ...result, decisions: [], ...(hasRetention ? { retainedDispositions: [] } : {}) }));
+    let bytes = jsonByteLength({ ...result, decisions: [], ...(hasRetention ? { retainedDispositions: [] } : {}) });
     for (const [key, id] of d.subjects) {
         if (!Object.hasOwn(actions, key)) continue;
         const action = actions[key];
         if (action === 'retain') {
             const row = d.retention.get(id);
             if (!row) return invalid('retention is not an original eligible choice');
-            bytes += Buffer.byteLength(JSON.stringify(row)) + (retained.length ? 1 : 0);
+            bytes += jsonByteLength(row) + (retained.length ? 1 : 0);
             if (bytes > maxBytes) return invalid('canonical output bound');
             retained.push(row);
         } else {
@@ -272,12 +272,12 @@ export function decodeSubjectActionOutput(raw: string, profile: SubjectActionPro
                 if (typeof decision.equivalentTo !== 'string' || !d.targets.has(decision.equivalentTo)) return invalid('foreign equivalent subject key');
                 decision.equivalentTo = d.targets.get(decision.equivalentTo)!;
             }
-            bytes += Buffer.byteLength(JSON.stringify(decision)) + (decisions.length ? 1 : 0);
+            bytes += jsonByteLength(decision) + (decisions.length ? 1 : 0);
             if (bytes > maxBytes) return invalid('canonical output bound');
             decisions.push(decision);
         }
     }
     const canonical = { ...result, decisions, ...(retained.length ? { retainedDispositions: retained } : {}) };
-    if (Buffer.byteLength(JSON.stringify(canonical)) > maxBytes) return invalid('canonical output bound');
+    if (jsonByteLength(canonical) > maxBytes) return invalid('canonical output bound');
     return canonical;
 }

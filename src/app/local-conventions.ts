@@ -7,6 +7,7 @@ import { ControllerError } from '../controller/types.js';
 import { directory, existingDirectory, readObjectSnapshot, writeObject } from './storage.js';
 import { parseUniqueJson } from '../workflow/json.js';
 import { jsonSha256 } from '../shared/digest.js';
+import { sameJson } from '../shared/values.js';
 export interface LocalConventions {
     protectedBranches: string[];
     branchPrefixes: string[];
@@ -71,7 +72,7 @@ export class ApplicationLocalConventions {
         }
         let revision = 0, rules: LocalConventions | null = null;
         if (bytes) {
-            if (Object.keys(value).length !== 6 || value.version !== 1 || value.projectId !== projectId || value.sourceRoot !== project.sourceRoot || JSON.stringify(value.sourceIdentity) !== JSON.stringify(identity) || !Number.isSafeInteger(value.revision) || Number(value.revision) < 1)
+            if (Object.keys(value).length !== 6 || value.version !== 1 || value.projectId !== projectId || value.sourceRoot !== project.sourceRoot || !sameJson(value.sourceIdentity, identity) || !Number.isSafeInteger(value.revision) || Number(value.revision) < 1)
                 throw unavailable('Stored conventions no longer match this project/root or have an invalid revision; register a distinct project identity for a replacement repository');
             revision = Number(value.revision);
             rules = validateLocalConventions(value.rules);
@@ -82,7 +83,7 @@ export class ApplicationLocalConventions {
         const source = this.snapshot(projectId);
         const assertCurrent = () => {
             const now = this.snapshot(projectId);
-            if (now.project.sourceRoot !== source.project.sourceRoot || JSON.stringify(now.identity) !== JSON.stringify(source.identity) || !isDeepStrictEqual(now.bytes, source.bytes))
+            if (now.project.sourceRoot !== source.project.sourceRoot || !sameJson(now.identity, source.identity) || !isDeepStrictEqual(now.bytes, source.bytes))
                 throw unavailable('Local conventions or project source changed during preparation; reopen and retry');
         };
         return { project: structuredClone(source.project), view: { projectId, sourceRoot: source.project.sourceRoot, path: source.file, state: source.rules ? 'CONFIGURED' : 'NOT_CONFIGURED', revision: source.revision, rules: source.rules, hash: source.rules ? jsonSha256(source.rules) : null, scope: 'Developer-local preferences only; hosting rules and agent procedures remain separate' }, assertCurrent };
@@ -100,7 +101,7 @@ export class ApplicationLocalConventions {
         const guard = () => {
             this.owner();
             const now = this.snapshot(projectId);
-            if (now.project.sourceRoot !== source.project.sourceRoot || JSON.stringify(now.identity) !== JSON.stringify(source.identity) || !isDeepStrictEqual(now.bytes, source.bytes))
+            if (now.project.sourceRoot !== source.project.sourceRoot || !sameJson(now.identity, source.identity) || !isDeepStrictEqual(now.bytes, source.bytes))
                 throw unavailable('Local conventions or project source changed during configuration; inspect again');
         };
         guard();

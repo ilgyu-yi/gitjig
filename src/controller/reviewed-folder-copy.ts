@@ -6,6 +6,7 @@ import type { SourceSaveInputSnapshot } from './effect-types.js';
 import { folderCopyCompatibility } from './folder-copy-compatibility.js';
 import { inspectSourceCapture, assertSourceCaptureMetadata, sourceCaptureLimits, sourceStat } from '../effects/source-snapshot-projection.js';
 import { jsonSha256 } from '../shared/digest.js';
+import { jsonByteLength } from '../shared/values.js';
 
 type FolderCopyRefusalReason = 'path' | 'parent' | 'exists' | 'destination' | 'unsupported' | 'readiness';
 export class FolderCopyRefused extends Error {
@@ -53,7 +54,7 @@ export function folderCopyReceipts(value: unknown, workId: string): FolderCopyRe
             Number.isSafeInteger(row.bytes) && Number(row.bytes) >= 0 && Number(row.bytes) <= sourceCaptureLimits.maxBytes &&
             typeof row.state === 'string' && ['STARTED','COPIED','INCOMPLETE'].includes(row.state) &&
             (row.detail === undefined ? row.state !== 'INCOMPLETE' : row.state === 'INCOMPLETE' && typeof row.detail === 'string' && Buffer.byteLength(row.detail) <= 6144) &&
-            Buffer.byteLength(JSON.stringify(row)) <= 8192;
+            jsonByteLength(row) <= 8192;
     };
     if (!Array.isArray(value) || value.length > 32 || !value.every(valid) || new Set(value.map(row=>row.id)).size !== value.length)
         throw Error('Retained folder-copy records unavailable; no completion can be inferred');

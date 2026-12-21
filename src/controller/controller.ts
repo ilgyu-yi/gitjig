@@ -80,6 +80,7 @@ import { Store } from './store.js';
 import { capture, validateCaptureProfile, type Manifest } from './capture.js';
 import { privateDirectory, privateFile, acquireOwner, inside, type OwnerLease } from './ownership.js';
 import { ControllerError, ConversationLifecycleHeld, InterruptedInputBindingChanged, ManagedConversationOperationActive, ManagedReviewChanged, type ControllerOptions, type Project, type LocalCheckOptions, type ConversationOptions, type InvestigationExecutionOptions, type ObservationResult, type WorkView, type CaptureProfile, type RuntimeProfile } from './types.js';
+import { sameJson } from '../shared/values.js';
 interface Active {
     ordinaryProducer?: true;
     retainedIntegrationRead?: true;
@@ -4154,7 +4155,7 @@ export class Controller {
             (saved.createRejection.kind !== 'context-missing-before-create' ||
                 data.runtimeProfile?.dockerContext === saved.context &&
                 data.runtimeProfile.dockerConfigDirectory === saved.dockerConfigDirectory &&
-                JSON.stringify(saved.createRejection.original.result) === JSON.stringify(saved.createOutcome)) &&
+                sameJson(saved.createRejection.original.result, saved.createOutcome)) &&
             (saved.createRejection.original.kind !== 'legacy-controller-observation' ||
                 saved.createRejection.original.journalPath === file &&
                     this.store.one("SELECT COUNT(*) AS n FROM observations WHERE run=? AND json_extract(data,'$.kind')='ordinary-response-unavailable' AND json_extract(data,'$.error')=?", run.id, saved.createRejection.original.error).n === 1);

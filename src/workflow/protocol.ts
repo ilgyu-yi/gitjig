@@ -10,6 +10,7 @@ import { parseUniqueJson, wholeJsonFence } from './json.js';
 import { captureSubjectActionProfile, decodeSubjectActionOutput } from './subject-actions.js';
 import { assertImplementationAccounting, retainedDispositionRequests } from './adjudication-accounting.js';
 import type { Role, RoleResult, CheckOutput, PlanProposal, Finding, SourceFitRequirement, RoleOutputConstraints, ImplementationCarry, VerificationStrategy, Disposition } from './types.js';
+import { jsonByteLength } from '../shared/values.js';
 export const MAX_FINAL_BYTES = 128 * 1024;
 const roles = protocolEnums.roles;
 type ObjectValue = Record<string, unknown>;
@@ -458,7 +459,7 @@ export function implementationCarryProposals(result: Pick<RoleResult, 'implement
         const proposal = { occurrenceId: occurrenceId as string, baselineVersion: shared.baselineVersion as string,
             requirementIds: [...shared.requirementIds as string[]], reason: shared.reason as string,
             ...(decisionCarry?.version===3?{baseSourceIds:[...shared.baseSourceIds as string[]]}:{}) };
-        expandedBytes += Buffer.byteLength(JSON.stringify(proposal)) + (proposals.length ? 1 : 0);
+        expandedBytes += jsonByteLength(proposal) + (proposals.length ? 1 : 0);
         if (expandedBytes > MAX_FINAL_BYTES) fail('Expanded implementation carry proposals exceed128KiB');
         proposals.push(proposal);
     };

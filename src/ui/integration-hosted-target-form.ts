@@ -5,6 +5,7 @@ import { hostedTarget, type RegisterHostedIntegrationTarget } from '../controlle
 import type { ConfigurationTarget } from '../platform/github-configuration-types.js';
 import { showExactReview, type ReviewPageHost } from './exact-review.js';
 import { editIntegrationPaths } from './integration-target-paths.js';
+import { jsonByteLength, sameJson } from '../shared/values.js';
 interface Host extends RecoveryNavigation, ReviewPageHost {
     locale?: UiLocale;
     guard(): void;
@@ -57,7 +58,7 @@ export async function registerHostedTarget(host: Host, c: Controller, projectId:
                 host.guard();
                 continue;
             }
-            if (JSON.stringify(c.inspectRepositoryConfigurationTarget(row.targetId)) !== JSON.stringify(row))
+            if (!sameJson(c.inspectRepositoryConfigurationTarget(row.targetId), row))
                 throw Error('Original repository identity changed; reopen its selection');
             repository = { targetId: row.targetId, target: structuredClone(row.target), snapshot: JSON.stringify(row) };
             return;
@@ -124,7 +125,7 @@ export async function registerHostedTarget(host: Host, c: Controller, projectId:
             hostedTarget(request);
             if (request.authorizedDeltaPaths.some(p => !request.publicationInventory.includes(p)))
                 throw Error('Authorized delta must remain within publication inventory');
-            if (Buffer.byteLength(JSON.stringify(request)) > 131072)
+            if (jsonByteLength(request) > 131072)
                 throw Error('Registration exceeds bounded128KiB inventory limit');
         }
         catch (error) {
@@ -134,7 +135,7 @@ export async function registerHostedTarget(host: Host, c: Controller, projectId:
         }
         const fresh = () => {
             host.guard();
-            if (JSON.stringify(c.listProjects().find(p => p.id === request.projectId)) !== JSON.stringify(project))
+            if (!sameJson(c.listProjects().find(p => p.id === request.projectId), project))
                 throw Error('Original project changed; reopen receiver registration');
             if (JSON.stringify(c.inspectRepositoryConfigurationTarget(original.targetId)) !== original.snapshot)
                 throw Error('Original repository identity changed; reopen receiver registration');

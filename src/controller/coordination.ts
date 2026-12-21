@@ -14,6 +14,7 @@ import type { AssignmentOwnerAction } from './change-types.js';
 import { currentAssignmentResultId } from './assignment-result-attempt.js';
 import { captureWaitDirection } from './wait-direction.js';
 import { coordinationBytes } from './coordination-limits.js';
+import { jsonByteLength, sameJson } from '../shared/values.js';
 export interface Delegation {
     projectIds: readonly string[];
     maxAssignments: number;
@@ -153,7 +154,7 @@ export function coordination(options: {
             const descendantRecovery = matches.length === 1 ? inspectCoordinatorDescendantRecovery(store, assignment.id, reader) : undefined;
             const observed = {...base, ...(detail ? {originalRecovery:originalRecovery(detail)} : {}),
                 ...(descendantRecovery ? {descendantRecovery} : {})};
-            return Buffer.byteLength(JSON.stringify(observed)) <= coordinationBytes ? observed : base;
+            return jsonByteLength(observed) <= coordinationBytes ? observed : base;
         }
         if (outcome.operation !== 'change') return base;
         const recordedResult = matches.length === 1
@@ -164,9 +165,9 @@ export function coordination(options: {
             : recordedResult,
             ...(matches.length === 1 && outcome.state === 'UNAVAILABLE' && outcome.resultId && recordedResult.state === 'unavailable' && !outcome.resume
                 ? {originalRecovery:originalRecovery({kind:'current-result-unreadable'})} : {}) };
-        if (Buffer.byteLength(JSON.stringify(delivered)) <= coordinationBytes) return delivered;
+        if (jsonByteLength(delivered) <= coordinationBytes) return delivered;
         const omitted = { ...base, recordedResult: { state: 'unavailable' as const, reason: 'status-output-bound' } };
-        return Buffer.byteLength(JSON.stringify(omitted)) <= coordinationBytes ? omitted : base;
+        return jsonByteLength(omitted) <= coordinationBytes ? omitted : base;
     };
     const controls = {
         recoverAssignment: input => recoverGovernedAssignment({ ...options, busy: options.busyWork ?? (() => false) }, input),
@@ -215,7 +216,7 @@ export function coordination(options: {
                 entry();
                 const producer = store.one('SELECT data FROM runs WHERE id=?', identity.runId), producerData = producer ? JSON.parse(producer.data) : {};
                 const sourceMode = Object.hasOwn(producerData, 'conversationModelMode') ? captureConversationMode(producerData.conversationModelMode) : undefined;
-                if (sourceMode && JSON.stringify(sourceMode) !== JSON.stringify(options.modelMode))
+                if (sourceMode && !sameJson(sourceMode, options.modelMode))
                     throw Error('APPLICATION_MODEL_UNAVAILABLE: assignment source model binding changed');
                 if (options.modelMode && !sourceMode)
                     throw Error('APPLICATION_MODEL_UNAVAILABLE: assignment source model binding absent');

@@ -1,5 +1,6 @@
 import type { HistoricalBaselineDecision, HistoricalBaselineInput } from './types.js';
 import { jsonSha256 } from '../shared/digest.js';
+import { jsonByteLength } from '../shared/values.js';
 
 // The existing complete role-input envelope, not a larger transport allowance.
 const maximumBytes = 2 * 1024 * 1024;
@@ -15,12 +16,12 @@ function object(value: unknown, required: string[], optional: string[], budget: 
     const row = value as ObjectValue, keys = Object.keys(row);
     if (![Object.prototype, null].includes(Object.getPrototypeOf(row)) || Object.getOwnPropertyNames(row).length !== keys.length || Object.values(Object.getOwnPropertyDescriptors(row)).some(field => !Object.hasOwn(field, 'value')) || Object.getOwnPropertySymbols(row).length || required.some(key => !Object.hasOwn(row, key)) || keys.some(key => !required.includes(key) && !optional.includes(key))) fail('unknown or missing field');
     add(budget, 2 + Math.max(0, keys.length - 1));
-    for (const key of keys) add(budget, Buffer.byteLength(JSON.stringify(key)) + 1);
+    for (const key of keys) add(budget, jsonByteLength(key) + 1);
     return row;
 }
 function text(value: unknown, budget: Budget, empty = false): asserts value is string {
     if (typeof value !== 'string' || !empty && !value.trim() || value.length > 32768 || Buffer.byteLength(value) > 32768 || Buffer.from(value).toString('utf8') !== value) fail('invalid UTF-8 text');
-    add(budget, Buffer.byteLength(JSON.stringify(value)));
+    add(budget, jsonByteLength(value));
 }
 function sha(value: unknown, budget: Budget) {
     text(value, budget);

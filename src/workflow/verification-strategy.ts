@@ -1,4 +1,5 @@
 import type { AtomicVerificationStrategy, CheckSpec, VerificationStrategy, PlanningVerificationProfile, PlanProposal } from './types.js';
+import { jsonByteLength } from '../shared/values.js';
 
 export function pendingCheckForAmendment<T extends {id: string; kind: string}>(obligations: readonly T[], obligationId: string): T {
     const obligation = obligations.find(item => item?.kind === 'check' && item.id === obligationId);
@@ -65,7 +66,7 @@ export function verificationReferenceDiagnostics(plan: PlanProposal, maxBytes = 
     const add = (kind: string, pointer: string, checkId: string | undefined, reference: string, expectedPointer: string, caseId?: string) => {
         total++;
         const problem = { kind, pointer, ...(checkId === undefined ? {} : {checkId: bounded(checkId)}), ...(caseId === undefined ? {} : { caseId: bounded(caseId) }), reference: bounded(reference), expectedPointer };
-        if (problems.length < 12 && Buffer.byteLength(JSON.stringify({ version: 1, pointerDomain: 'canonical-plan', problems: [...problems, problem], omittedProblems: 1000000 })) <= maxBytes) problems.push(problem);
+        if (problems.length < 12 && jsonByteLength({ version: 1, pointerDomain: 'canonical-plan', problems: [...problems, problem], omittedProblems: 1000000 }) <= maxBytes) problems.push(problem);
     };
     for (const [ci, check] of checks.entries()) {
         for (const [gi, id] of check.guaranteeIds.entries()) if (!requirements.has(id))
@@ -127,7 +128,7 @@ export function coverageIssue(plan: PlanProposal): string | null {
     for (const [checkIndex, check] of plan.verification.checks.entries()) {
         for (const [caseIndex, c] of (check.cases ?? []).entries()) {
             count++;
-            bytes += Buffer.byteLength(JSON.stringify(c));
+            bytes += jsonByteLength(c);
             if (seen.has(c.id))
                 return 'Duplicate verification case ID';
             seen.add(c.id);

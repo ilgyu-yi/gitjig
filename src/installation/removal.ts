@@ -6,6 +6,7 @@ import { privateDirectory, privateFile, acquireOwner } from '../controller/owner
 import { inventoryTree, assetIdentity, type Asset } from './tree.js';
 import { writeOwnedJson } from './transaction.js';
 import { sha256 } from '../shared/digest.js';
+import { sameJson } from '../shared/values.js';
 async function exists(file: string) {
     try {
         await fs.lstat(file);
@@ -23,7 +24,7 @@ async function matchingFile(file: string, expected: Extract<Asset, {
 /** Delete only the exact individually rechecked inventory, never recursively delete an owner-supplied root. */
 async function removeMatchingTree(root: string, expected: readonly Asset[]) {
     const actual = await inventoryTree(root);
-    if (JSON.stringify(actual) !== JSON.stringify(expected))
+    if (!sameJson(actual, expected))
         return false;
     const rootInfo = await fs.lstat(root);
     if (!rootInfo.isDirectory() || rootInfo.uid !== process.getuid?.() || (rootInfo.mode & 0o077) !== 0)
@@ -92,7 +93,7 @@ export async function removeInstallation(home: string) {
                 await privateFile(manifestPath);
                 const m = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
                 const actual = await inventoryTree(version);
-                if (m.format !== 1 || m.payloadId !== id || assetIdentity(actual) !== id || JSON.stringify(actual) !== JSON.stringify(m.assets))
+                if (m.format !== 1 || m.payloadId !== id || assetIdentity(actual) !== id || !sameJson(actual, m.assets))
                     throw Error('Version contains changed or foreign assets');
                 if (!await removeMatchingTree(version, m.assets))
                     throw Error('Version differs from owned inventory');

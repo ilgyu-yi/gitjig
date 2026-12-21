@@ -6,7 +6,7 @@ import { isOwnedRelativeInputPath } from './owned-input-path.js';
 import { firstOverlongReadLine } from '../pi/read-range.js';
 import type { InputBundle, Role, SourceInput } from './types.js';
 import { sha256 } from '../shared/digest.js';
-import { isRecord } from '../shared/values.js';
+import { isRecord, jsonByteLength } from '../shared/values.js';
 
 export const SOURCE_DELIVERY_FILE_LIMIT = INDEXED_INPUT_EVIDENCE_LIMIT;
 // The existing captured-workspace catalogue bounds also bound host source custody.
@@ -96,7 +96,7 @@ export function sourceDeliveryManifests(context: Record<string, unknown>): Sourc
     if (!Object.hasOwn(context,'sourceDelivery')) return [];
     const value = context.sourceDelivery;
     if (!isRecord(value) || !exact(value,['version','sources']) || value.version !== 1 || !Array.isArray(value.sources) ||
-        !value.sources.length || value.sources.length > 100000 || Buffer.byteLength(JSON.stringify(value)) > INDEXED_INPUT_EVIDENCE_LIMIT) unavailable();
+        !value.sources.length || value.sources.length > 100000 || jsonByteLength(value) > INDEXED_INPUT_EVIDENCE_LIMIT) unavailable();
     const seen = new Set<string>(), paths = new Set<string>(), ids = new Set<string>();
     let total = 0;
     const manifests = ((value as SourceDelivery).sources as unknown[]).map(input => {

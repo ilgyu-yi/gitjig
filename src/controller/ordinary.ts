@@ -41,6 +41,7 @@ import { validateContextAssignmentLaunch, ContextAssignmentRetained } from './co
 import { conversationLanguagePolicy } from './conversation-language.js';
 import { captureWaitContinuationFailure, type WaitContinuationFailure } from './conversation-progress.js';
 import { jsonSha256, sha256 } from '../shared/digest.js';
+import { jsonByteLength, sameJson } from '../shared/values.js';
 interface OrdinaryHost {
     busyWork?(id: string): boolean;
     goals: Pick<import("./goals.js").Goals, "admit" | "context" | "assertCurrent" | "settled" | "canResume" | "isPendingReview" | "attach" | "observeDependencies" | "ownerRootProfileForInput">;
@@ -208,11 +209,11 @@ export class Ordinary {
                         throw Error('Original interrupted input changed; reopen /inputs');
                     const changed = !interruptedRuntimeMatches(retry, runtimeProfile) ? 'runtime'
                         : retry.modelIdentity !== modelIdentity ? 'model'
-                            : JSON.stringify(retry.projectProtection) !== JSON.stringify(protection) ? 'protection' : undefined;
+                            : !sameJson(retry.projectProtection, protection) ? 'protection' : undefined;
                     if (changed)
                         throw new InterruptedInputBindingChanged(changed, retry.inputId, retry.workId, retry.receipt.runId);
                 }
-                if (options.manual && (this.h.interactions.inspect(cid).directionRevision !== view.directionRevision || input.mode !== 'manual' || JSON.stringify(JSON.parse(input.data).manual) !== JSON.stringify(options.manual) || this.h.store.one("SELECT id FROM conversation_inputs WHERE conversation=? AND id<>? AND state IN ('QUEUED','NATIVE_PENDING','INITIAL_RESERVED','RECONCILIATION_REQUIRED')", cid, input.id)))
+                if (options.manual && (this.h.interactions.inspect(cid).directionRevision !== view.directionRevision || input.mode !== 'manual' || !sameJson(JSON.parse(input.data).manual, options.manual) || this.h.store.one("SELECT id FROM conversation_inputs WHERE conversation=? AND id<>? AND state IN ('QUEUED','NATIVE_PENDING','INITIAL_RESERVED','RECONCILIATION_REQUIRED')", cid, input.id)))
                     throw new Error('Pending input changed before manual history admission');
                 const runId = randomUUID();
                 options.supersedeWait?.(input.id, runId);
@@ -437,7 +438,7 @@ export class Ordinary {
                     if (current.resource !== 'WAITING') return;
                     const failure = captureWaitContinuationFailure(this.h.store, cid, reason);
                     const state = JSON.parse(current.data);
-                    const changed = JSON.stringify(state.continuationFailure) !== JSON.stringify(failure);
+                    const changed = !sameJson(state.continuationFailure, failure);
                     if (changed || state.continuationError !== message) {
                         this.h.store.run('UPDATE conversation_state SET data=? WHERE conversation=?', JSON.stringify({ ...state,
                             continuationError: message, continuationFailure: failure }), cid);
@@ -666,10 +667,10 @@ export class Ordinary {
                                     const target = targetContext();
                                     if (!ownsAssignment() || !subject || !current || assignment?.target !== cid || assignment.work !== subject.id ||
                                         !target || target.work !== subject.id || target.project !== subject.project ||
-                                        JSON.stringify(current) !== JSON.stringify(subject) || ['CANCELLED', 'UNKNOWN', 'INTERRUPTED'].includes(current.state) ||
+                                        !sameJson(current, subject) || ['CANCELLED', 'UNKNOWN', 'INTERRUPTED'].includes(current.state) ||
                                         current.epoch !== (result as {epoch: number}).epoch ||
                                         JSON.stringify(targetContext()) !== originalTarget || sourceImpacts() !== originalImpacts ||
-                                        JSON.stringify(this.h.store.one('SELECT * FROM change_state WHERE work=?', subject.id)) !== JSON.stringify(originalChange))
+                                        !sameJson(this.h.store.one('SELECT * FROM change_state WHERE work=?', subject.id), originalChange))
                                         throw Error('Original governed result context changed before publication');
                                     if (((result as {reviewReady: boolean}).reviewReady ? recoveredCompletionHold(this.h.store, assignmentId) : null) !== originalHold)
                                         throw Error('Original governed completion hold changed before publication');
@@ -684,7 +685,7 @@ export class Ordinary {
                                 const recordedResult = this.h.inspectResult(subject.id);
                                 if (recordedResult.workId !== subject.id || recordedResult.projectId !== subject.project ||
                                     recordedResult.state !== subject.state || recordedResult.recordedPhase !== originalChange.phase ||
-                                    JSON.stringify(recordedResult.provenance) !== JSON.stringify({baseVersion: originalChange.base,
+                                    !sameJson(recordedResult.provenance, {baseVersion: originalChange.base,
                                         candidateVersion: originalChange.candidate, planVersion: originalChange.plan, verificationVersion: originalChange.verification}))
                                     throw Error('Original governed result reading identity differs');
                                 const readingFingerprint = JSON.stringify(recordedResult);
@@ -991,7 +992,7 @@ export class Ordinary {
                 const current = entries.filter(e => e.type === 'message' && e.message.role === 'assistant').at(-1);
                 const proof = { runId: a.runId, generation: a.identity.generation, inputId: input.id, sessionId: pi.sessionManager.getSessionId(), nativeEntryId: current?.id ?? '', checkpoint: cp };
                 const body = last?.content;
-                const valid = current?.type === 'message' && current.message.role === 'assistant' && JSON.stringify(current.message) === JSON.stringify(last) && entries.some(e => e.type === 'message' && e.message.role === 'user') && Array.isArray(body) && body.some(b => b.type === 'text' && typeof b.text === 'string' && b.text.length > 0) && body.every(b => b.type === 'text' ? typeof b.text === 'string' : b.type === 'thinking' && typeof b.thinking === 'string');
+                const valid = current?.type === 'message' && current.message.role === 'assistant' && sameJson(current.message, last) && entries.some(e => e.type === 'message' && e.message.role === 'user') && Array.isArray(body) && body.some(b => b.type === 'text' && typeof b.text === 'string' && b.text.length > 0) && body.every(b => b.type === 'text' ? typeof b.text === 'string' : b.type === 'thinking' && typeof b.thinking === 'string');
                 if (valid) {
                     const text = body.filter((b): b is {
                         type: 'text';
@@ -999,7 +1000,7 @@ export class Ordinary {
                     } => b.type === 'text').map(b => ({ type: 'text' as const, text: b.text }));
                     answer = { kind: 'ordinary-answer/v1', state: 'delivered', producer: proof, text, textSha256: jsonSha256(text) };
                     // Leave room for the complete immutable result/audience/provenance envelope.
-                    if (Buffer.byteLength(JSON.stringify(answer)) > 96 * 1024) {
+                    if (jsonByteLength(answer) > 96 * 1024) {
                         answer = { kind: 'ordinary-answer/v1', state: 'unavailable', code: 'ANSWER_BOUND', producer: proof };
                         status = 'unavailable';
                     }

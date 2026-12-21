@@ -2,6 +2,7 @@ import { historicalGrantRoot } from './historical-grant.js';
 import type { Store } from './store.js';
 import type { PublicationView } from './publication-types.js';
 import { sealPublicationPayload, validatePublicationTargetPolicy } from '../platform/github-publication.js';
+import { sameJson } from '../shared/values.js';
 const prefix = `WITH catalogue AS (SELECT rowid AS position,id,work,target,grant_id,phase,
  CASE WHEN length(CAST(data AS BLOB))<=1048576 THEN data ELSE NULL END AS data,
  CASE WHEN length(CAST(data AS BLOB))<=1048576 AND json_valid(data) THEN json_extract(data,'$.kind') ELSE NULL END AS family,
@@ -24,7 +25,7 @@ export function retainedPublication(store: Store, id: string, inspect: (id: stri
         const grantRow = store.one('SELECT id,root,target,CASE WHEN length(CAST(data AS BLOB))<=65536 THEN data ELSE NULL END AS data FROM effect_delegations WHERE id=?', row.grant_id), grant = json(grantRow?.data);
         const work = store.one('SELECT id,project,source FROM works WHERE id=?', row.work);
         if (data.kind !== 'publication' || target.kind !== 'github-publication' || grant.kind !== 'publication' || grantRow.target !== row.target || !work || !store.one('SELECT id FROM sources WHERE id=?', work.source) ||
-            JSON.stringify(data.target) !== JSON.stringify(target.target) || data.visibility !== target.visibility || !['public', 'private'].includes(target.visibility) || !['PREPARED', 'RESERVED', 'INVOKING', 'CONFIRMED', 'REFUSED', 'UNKNOWN'].includes(row.phase))
+            !sameJson(data.target, target.target) || data.visibility !== target.visibility || !['public', 'private'].includes(target.visibility) || !['PREPARED', 'RESERVED', 'INVOKING', 'CONFIRMED', 'REFUSED', 'UNKNOWN'].includes(row.phase))
             throw Error('Contradictory original publication');
         validatePublicationTargetPolicy(target.target, target.carrierPolicy);
         const action = data.action?.kind === 'create-comment' ? 'create-comment:' + data.action.purpose : data.action?.kind;

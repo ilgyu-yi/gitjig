@@ -3,7 +3,7 @@ import { parseUniqueJson } from './json.js';
 import { restoreMetadataIdentities } from './metadata-identities.js';
 import { readRolePromptAdmission } from './role-prompt-admission.js';
 import type { Role } from './types.js';
-import { isRecord } from '../shared/values.js';
+import { isRecord, jsonByteLength } from '../shared/values.js';
 import { isSha256, sha256 } from '../shared/digest.js';
 
 const legacyWireLimit = 256 * 1024;
@@ -80,7 +80,7 @@ function jsonBytes(value: unknown, limit: number, exceeds = invalid): number {
     }
     function measureString(text: string) {
         if (Buffer.byteLength(text) > limit) exceeds();
-        add(Buffer.byteLength(JSON.stringify(text)));
+        add(jsonByteLength(text));
     }
     function visit(node: unknown, depth: number) {
         if (depth > 100) invalid();

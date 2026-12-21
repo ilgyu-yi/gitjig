@@ -10,6 +10,7 @@ import { showExactInspection, showExactReview, type ReviewPageHost } from './exa
 import { translator, uiText, type UiLocale } from './i18n.js';
 import { chooseUiItem, type UiChoiceHost } from './choices.js';
 import { quoteIdentity } from './inspection-text.js';
+import { sameJson } from '../shared/values.js';
 interface Host extends RecoveryNavigation, UiChoiceHost, ReviewPageHost {
     locale?: UiLocale;
     guard(): void;
@@ -121,7 +122,7 @@ export async function browseIntegrationTargets(host: Host, c: Controller, projec
             const request = captured.request;
             const fresh = () => {
                 host.guard();
-                if (JSON.stringify(c.listProjects().find(p => p.id === request.projectId)) !== JSON.stringify(project))
+                if (!sameJson(c.listProjects().find(p => p.id === request.projectId), project))
                     throw Error('Original project changed; reopen receiver registration');
             };
             if (!await showExactReview(host, t('integration.localReviewTitle'), {
@@ -205,7 +206,7 @@ export async function browseIntegrationTargets(host: Host, c: Controller, projec
         if (!row)
             throw Error('Unknown retained integration target');
         const current = c.inspectIntegrationTarget(row.targetId);
-        if (JSON.stringify(current) !== JSON.stringify(row))
+        if (!sameJson(current, row))
             throw Error('Original target changed; refresh its list');
         const expected = result && host.first && current.state === 'RETAINED'
             ? c.inspectFirstIntegrationPreparation(result.workId, row.targetId)
@@ -226,7 +227,7 @@ export async function browseIntegrationTargets(host: Host, c: Controller, projec
             ...result ? [] : [back],
         ]);
         host.guard();
-        if (JSON.stringify(c.inspectIntegrationTarget(row.targetId)) !== JSON.stringify(current))
+        if (!sameJson(c.inspectIntegrationTarget(row.targetId), current))
             throw Error('Original target changed; refresh its list');
         if (!action || action === 'back')
             continue;
@@ -255,7 +256,7 @@ export async function browseIntegrationTargets(host: Host, c: Controller, projec
             throw Error('Unknown integration target action');
         await showExactInspection(host, 'Original integration target · observed identity only', { scope: 'Historical target registration, not refreshed permission, a grant, a prepared change or a send. Unknown/malformed targets stay retained. Hosted registration and work/delegation/preparation have their separate entries.', target: current }, () => {
             host.guard();
-            if (JSON.stringify(c.inspectIntegrationTarget(row.targetId)) !== JSON.stringify(current))
+            if (!sameJson(c.inspectIntegrationTarget(row.targetId), current))
                 throw Error('Original target changed; refresh its list');
         }, 'no native request', host.locale ?? 'en');
     }

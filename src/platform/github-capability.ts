@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { hostedOperationSignal, nativeReadTransport, type ReadLimits, type ReadResponse, type ReadTransport } from './github-transport.js';
+import { sameJson } from '../shared/values.js';
 export interface CapabilityTarget {
     owner: string;
     repository: string;
@@ -200,7 +201,7 @@ class CapabilityReader {
             const sharedAction = captured.action === 'merge-pull-request' || captured.action === 'existing-ref-forward';
             const actual = await this.repositoryTarget(context, signal, this.allowShared && sharedAction);
             const userScopes = scopes(header(actual.userResponse, 'x-oauth-scopes')), repoScopes = scopes(header(actual.repoResponse, 'x-oauth-scopes'));
-            if (JSON.stringify(userScopes) !== JSON.stringify(repoScopes))
+            if (!sameJson(userScopes, repoScopes))
                 return fail('Fresh granted scope headers conflict');
             context.scopes = userScopes;
             const broad = userScopes.includes('repo') || (captured.target.visibility === 'public' && userScopes.includes('public_repo'));

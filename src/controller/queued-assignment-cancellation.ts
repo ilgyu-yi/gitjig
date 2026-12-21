@@ -1,6 +1,7 @@
 import type { Store } from './store.js';
 import { hash } from './change-files.js';
 import { sameNativeIdentity } from './native-identity.js';
+import { jsonByteLength } from '../shared/values.js';
 
 export interface QueuedAssignmentCancellationInput {
     conversationId: string;
@@ -72,7 +73,7 @@ export function inspectQueuedAssignmentCancellation(store: Store, input: QueuedA
         store.one("SELECT id FROM runs WHERE json_valid(data) AND (json_extract(data,'$.conversation')=? OR json_extract(data,'$.initialInputId')=?) LIMIT 1", assignment.target, original.id) ||
         store.one("SELECT id FROM goals WHERE conversation=? LIMIT 1", assignment.target)) held();
     const snapshot = { assignment, source, target, assignments, inputs, instructions, dependencies, producer, producerWork, producerInput };
-    if (Buffer.byteLength(JSON.stringify(snapshot)) > 512 * 1024) held();
+    if (jsonByteLength(snapshot) > 512 * 1024) held();
     return {
         conversationId: input.conversationId, generation: caller.conversation.generation as number,
         assignmentId: assignment.id as string, sourceConversationId: assignment.source_conversation as string,

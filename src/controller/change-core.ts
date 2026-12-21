@@ -85,6 +85,7 @@ import type { BeginChangeOptions, ChangeOperation, CheckChangeOperation, ChangeV
 import type { Role, RoleResult, RoleExecution, InputBundle, PlanProposal, ImplementationCarry, VerificationStrategy, PlanningVerificationProfile, SourceFitReferences, CheckSpec, CheckAmendmentProposal } from '../workflow/types.js';
 import { nativeRoleEntries } from '../workflow/native-role-records.js';
 import { sha256 } from '../shared/digest.js';
+import { jsonByteLength } from '../shared/values.js';
 class SourceScopeChangeRequiresPlanning extends Error {
     constructor(readonly candidate: string, readonly assertCurrent: () => void) {
         super('Accepted source scope change requires fresh planning on this same work');
@@ -257,7 +258,7 @@ interface BaseClassificationProof {
     fingerprint: string;
 }
 function controlIds(ids: readonly string[]) {
-    return {count: ids.length, ids: ids.filter(id => Buffer.byteLength(JSON.stringify(id)) <= 160).slice(0, 8)};
+    return {count: ids.length, ids: ids.filter(id => jsonByteLength(id) <= 160).slice(0, 8)};
 }
 class ConsumerControlMismatch extends Error {
     readonly feedback;
@@ -3072,7 +3073,7 @@ export class ChangeCore {
                 }
                 const planHash = hash(plan), candidateLink = { occurrenceId: occurrence.id, observationOutputId: output.id, producerOutputId: output.id, planHash, plannerOutputId: planner.output.id, pairSemantics: capturedPair ? 'Original host-captured planner identity and initial scope; not current eligibility or plan acceptance' : ld.plannerOutput === undefined ? 'Unique exact plan equality within original input versions; not a historical host-assigned pair' : 'Unique exact retained plannerOutput/plan equality within original input versions; not a historical host-assigned pair' };
                 const nextPlans = new Map(plans).set(planHash, { planHash, plan: structuredClone(plan) }), nextProducers = new Map(producers).set(origin.output.id, origin.witness).set(planner.output.id, planner.witness);
-                if (Buffer.byteLength(JSON.stringify({ semantics, links: [...links, candidateLink], plans: [...nextPlans.values()], producers: [...nextProducers.values()], unavailable })) > 2 * 1024 * 1024)
+                if (jsonByteLength({ semantics, links: [...links, candidateLink], plans: [...nextPlans.values()], producers: [...nextProducers.values()], unavailable }) > 2 * 1024 * 1024)
                     throw new Error('HISTORICAL_EVIDENCE_BOUND_UNAVAILABLE');
                 links.push(candidateLink);
                 plans.set(planHash, nextPlans.get(planHash));
@@ -4057,7 +4058,7 @@ export class ChangeCore {
         for (const entry of sources) {
             const raw = entry.raw, received = entry.findings;
             if (!received.length && !entry.retainEmpty) continue;
-            const extractedFits = Buffer.byteLength(JSON.stringify(received)) <= 128 * 1024;
+            const extractedFits = jsonByteLength(received) <= 128 * 1024;
             const tooLarge = Buffer.byteLength(raw) > 128 * 1024, retained = tooLarge ? Buffer.from(raw).subarray(0, 128 * 1024).toString('utf8') : raw;
             this.collect(work, launchId, { ...execution, role, protocol: null, rawFinal: retained, rawFinalTruncated: tooLarge, harvestedFindings: extractedFits ? received : [], omittedFindingCount: extractedFits ? 0 : received.length, nativeEntryId: entry.id, issues: [], exposures: [], terminal: 'incomplete',
                 ...(entry.materialSources ? {materialSources:entry.materialSources} : {}), ...(entry.accountingKey ? {accountingKey:entry.accountingKey} : {}), ...(entry.materialAssessment ? {materialAssessment:entry.materialAssessment} : {}), ...(entry.nativeTextProjection?{nativeTextProjection:entry.nativeTextProjection}:{}) }, false, true);
@@ -5658,7 +5659,7 @@ export class ChangeCore {
         const selection={version,workId:work,taskSourceId:owner.source,base:{versionId:r.base,digest:this.version(r.base).hash},fromContractsVersion:contracts,fromContractsHash:this.version(contracts).hash,
             original:this.historicalBaselineTuple(original),previous:this.historicalBaselineTuple(latest),duties,witnesses,dutyProjectionHash:hash(retainedBaselineProjection(latest.plan.data.plan,paths))};
         const complete=version===2?{...selection,originalCriteria:{versionId:originalContracts,digest:this.version(originalContracts).hash},previousCarry:this.previousHistoricalCarry(work,latest,selection)}:selection;
-        if(Buffer.byteLength(JSON.stringify(complete))>2*1024*1024)throw Error('Complete historical BASE selection exceeds role input bound');
+        if(jsonByteLength(complete)>2*1024*1024)throw Error('Complete historical BASE selection exceeds role input bound');
         return complete;
     }
     private unadoptedCriteriaBasis(work: string, displacedVersionId: string) {
@@ -5951,7 +5952,7 @@ export class ChangeCore {
             evidenceId: entry.diagnostic.evidenceId, requirementId: entry.diagnostic.requirementId, strategyDigest: scopeStrategyDigest(entry.strategy),
         })) });
         const evidence = captured.failures.map(({strategy, diagnostic}) => ({ ...diagnostic, strategy }));
-        if (Buffer.byteLength(JSON.stringify([captured.original, evidence, captured.heldDirections])) > 128 * 1024)
+        if (jsonByteLength([captured.original, evidence, captured.heldDirections]) > 128 * 1024)
             throw Error('Original scope replan evidence exceeds its bounded input');
         return { ...captured, profile, evidence, assertCurrent: () => {
             if (read()?.checkpoint !== captured.checkpoint) throw Error('Original failed scope changed before replan');
@@ -6867,10 +6868,10 @@ export class ChangeCore {
                         issue: message.slice(0, 1024), omittedMessageCharacters: Math.max(0, message.length - 1024),
                         interpretation: 'Host validation observation of this exact current proposal at the planning handoff. Independent challenge and adjudication remain required. No semantic verdict, corrected plan, finding disposition, retry or action authority is supplied.',
                     };
-                    const remaining = 8192 - Buffer.byteLength(JSON.stringify(proposalDiagnostics)) - 64;
+                    const remaining = 8192 - jsonByteLength(proposalDiagnostics) - 64;
                     const references = verificationReferenceDiagnostics(a.protocol.plan, Math.min(4096, remaining));
                     if (references) proposalDiagnostics.referenceDiagnostics = references;
-                    if (Buffer.byteLength(JSON.stringify(proposalDiagnostics)) > 8192) throw Error('Current proposal diagnostics exceed bounded profile');
+                    if (jsonByteLength(proposalDiagnostics) > 8192) throw Error('Current proposal diagnostics exceed bounded profile');
                 }
             }
             const proposalFeedback = proposalDiagnostics ? { currentProposalDiagnostics: proposalDiagnostics } : {};
@@ -7114,7 +7115,7 @@ export class ChangeCore {
             const witnessIds = selected.witness.witnessIds;
             const context = { originalPlan: plan.data.plan as PlanProposal, requirementId: selected.decision.requirementId,
                 assessment: selected.decision, witnessIds, witnessDigest: hash(witnessIds.map(id => this.verificationRecord(work, id))), ...subject };
-            if (hash(context.originalPlan) !== plan.hash || Buffer.byteLength(JSON.stringify(context)) > 128 * 1024) return;
+            if (hash(context.originalPlan) !== plan.hash || jsonByteLength(context) > 128 * 1024) return;
             const original = this.s.one('SELECT t.data FROM role_outputs o JOIN role_launches l ON l.id=o.launch JOIN runs t ON t.id=l.run WHERE o.id=?', selected.outputId);
             const history = original && parse(original.data).historyRef;
             const historyIdentity = this.materialHistoryIdentity(history);
@@ -7750,10 +7751,10 @@ export class ChangeCore {
             if (!assertions.length && !cases.length) return;
             // Retain exact IDs and room for both kinds of evidence in bounded views.
             const visible = (ids: readonly string[]) =>
-                ids.filter(id => Buffer.byteLength(JSON.stringify(id)) <= 160).slice(0, 2);
+                ids.filter(id => jsonByteLength(id) <= 160).slice(0, 2);
             const assertionIds = visible(assertions), caseIds = visible(cases);
             const boundedValue = ({kind, value}: typeof mismatches[number]['expected']) =>
-                ({kind, value: Buffer.byteLength(JSON.stringify(value)) <= 400 ? value : null});
+                ({kind, value: jsonByteLength(value) <= 400 ? value : null});
             const caseValues = includeCaseValues && caseIds.length ? mismatches.filter(({id}) => caseIds.includes(id))
                 .map(({id, expected, observed}) => ({id, expected: boundedValue(expected), observed: boundedValue(observed)})) : undefined;
             return {failures: {assertionIds, caseIds, omitted:assertions.length + cases.length - assertionIds.length - caseIds.length,
@@ -7813,7 +7814,7 @@ export class ChangeCore {
                 inputId:input.input_id, sourceId:input.source, directionRevision:input.revision,
                 sourceOrigin:input.sourceOrigin ?? 'unknown', text:input.text,
             }));
-            if (Buffer.byteLength(JSON.stringify([failures, heldDirections])) > 128 * 1024) return;
+            if (jsonByteLength([failures, heldDirections]) > 128 * 1024) return;
             return {fingerprint:captured.key, failures, heldDirections, assertCurrent: () => {
                 if (checkpoint()?.key !== captured.key) throw Error('Original check replan changed; reopen its review');
             }, assertEvidenceCurrent: () => {
@@ -8406,11 +8407,11 @@ export class ChangeCore {
         let current: ReturnType<typeof loadCriteriaSync> | null = null, unavailable: string | null = null;
         try {
             current = loadCriteriaSync();
-            if (Buffer.byteLength(JSON.stringify(current.assets)) > 2 * 1024 * 1024) throw new Error('Selected workflow rules exceed the review bound');
+            if (jsonByteLength(current.assets) > 2 * 1024 * 1024) throw new Error('Selected workflow rules exceed the review bound');
         } catch (error) { current = null; unavailable = String(error); }
         const names = ['MISSION.md', 'PRINCIPLES.md', 'DESIGN.md', 'CONTRACTS.md'];
         const retained = version.data.assets as Record<string, { sha256: string; selected: string }> | undefined;
-        const retainedAvailable = !!retained && names.every(name => typeof retained[name]?.selected === 'string' && /^[a-f0-9]{64}$/u.test(retained[name]!.sha256)) && Buffer.byteLength(JSON.stringify(retained)) <= 2 * 1024 * 1024 && hash(retained) === version.hash;
+        const retainedAvailable = !!retained && names.every(name => typeof retained[name]?.selected === 'string' && /^[a-f0-9]{64}$/u.test(retained[name]!.sha256)) && jsonByteLength(retained) <= 2 * 1024 * 1024 && hash(retained) === version.hash;
         let historicalBaselineUnavailable=false,historicalBaseDiagnostic:string|undefined;
         let supersededUnadoptedCriteria: NonNullable<ReturnType<ChangeCore['currentHistoricalBaselineSelection']>>['superseded'];
         if(current&&current.hash!==version.hash&&this.verificationMode(work)?.baselinePlanId){
@@ -8897,7 +8898,7 @@ export class ChangeCore {
         if (!Array.isArray(decoded?.findings) || decoded.findings.length!==count) return false;
         for (const finding of decoded.findings) {
             assertFinding(finding);
-            if (Buffer.byteLength(JSON.stringify(finding))>128*1024) return false;
+            if (jsonByteLength(finding)>128*1024) return false;
         }
         const actual=this.s.all('SELECT * FROM finding_occurrences WHERE output=? ORDER BY ordinal',output.id);
         const original=actual[0], surrogate=original && parse(original.data);

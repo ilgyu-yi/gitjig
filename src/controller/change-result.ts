@@ -2,7 +2,7 @@ import {validateManifest} from './capture.js';
 import {delta, effective, hash} from './change-files.js';
 import type {ChangeResultView} from './change-types.js';
 import {providerUsageLimit, providerUsageLimitRole} from '../workflow/provider-failure.js';
-import {isRecord} from '../shared/values.js';
+import { isRecord, jsonByteLength } from '../shared/values.js';
 
 /** Recorded process/report facts are independent of coverage, verdict and repair eligibility.
  * Never infer a process start from cancellation, or a failure's cause from stderr.
@@ -66,7 +66,7 @@ export function recordedResultSummary(result: ChangeResultView) {
             'Candidate location is recorded metadata, not verified existence or comparison with the original project.',
         ],
     };
-    const oversized = () => Buffer.byteLength(JSON.stringify(summary)) > 4096;
+    const oversized = () => jsonByteLength(summary) > 4096;
     // A long location must not consume the budget for outcomes and navigation.
     if (summary.candidate && Buffer.byteLength(summary.candidate.path!) > 1024) {
         summary.candidate.path = null; summary.candidateLocationOmitted = true;
@@ -87,7 +87,7 @@ export function resultEntries<T>(entries: readonly T[], maximumEntries = 100, ma
     const visible: T[] = [];
     let bytes = 0;
     for (const entry of entries) {
-        const size = Buffer.byteLength(JSON.stringify(entry));
+        const size = jsonByteLength(entry);
         if (visible.length >= maximumEntries || bytes + size > maximumBytes) break;
         bytes += size;
         visible.push(entry);

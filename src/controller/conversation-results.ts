@@ -24,6 +24,7 @@ import type { Role } from '../workflow/types.js';
 import { originalCallerRun, runSettlementRows } from './run-census.js';
 import { coordinationBytes } from './coordination-limits.js';
 import { jsonSha256, sha256 } from '../shared/digest.js';
+import { jsonByteLength } from '../shared/values.js';
 export const coordinatorReportRequiredFailure = 'COORDINATOR_REPORT_REQUIRED: submit an English conversation_report before the final human reply';
 export const ordinaryResponseTimeoutFailure = 'RESPONSE_TIMEOUT: the host response time limit expired before completion. The original run and partial native history are retained; no automatic retry was started.';
 const nativeProfileMismatchReasons = ['plugins', 'tools', 'MCP-servers', 'duplicate-init'] as const;
@@ -212,7 +213,7 @@ export function publishConversationResult(s: Store, cid: string, assignmentId: s
     }
     const previous = s.one('SELECT id FROM conversation_results WHERE conversation=? ORDER BY rowid DESC LIMIT 1', cid)?.id ?? null;
     const view = { resultId: id, conversationId: cid, workId, previous, ...data };
-    if (Buffer.byteLength(JSON.stringify(view)) > coordinationBytes) {
+    if (jsonByteLength(view) > coordinationBytes) {
         if (reportRequired) {
             data.result = {
                 conversationId: cid, workId, runId: outcome.runId, status: 'unavailable', cleanup: rd?.cleanup, failure: 'COORDINATOR_REPORT_TOTAL_BOUND'
@@ -226,7 +227,7 @@ export function publishConversationResult(s: Store, cid: string, assignmentId: s
             };
         }
     }
-    if (Buffer.byteLength(JSON.stringify({ ...view, ...data })) > coordinationBytes)
+    if (jsonByteLength({ ...view, ...data }) > coordinationBytes)
         throw Error('Result provenance exceeds bounded coordination output');
     s.run('INSERT INTO conversation_results VALUES(?,?,?,?,?)', id, cid, workId, previous, JSON.stringify(data));
     const currentParent = s.one('SELECT parent FROM conversation_relations WHERE child=?', cid)?.parent;
@@ -254,7 +255,7 @@ function publicationView(s: Store, row: PublicationRow, data: ReturnType<typeof 
             throw Error('Result producer binding unavailable');
     }
     const view = { resultId: row.id, conversationId: row.conversation, workId: row.work, previous: row.previous, ...data };
-    if (Buffer.byteLength(JSON.stringify(view)) > coordinationBytes)
+    if (jsonByteLength(view) > coordinationBytes)
         throw Error('Result exceeds bounded coordination output');
     return view;
 }
@@ -843,7 +844,7 @@ function directRecordedDelegatedResults(s: Store, conversationId: string): Recor
                     const timeoutEvidence = raw.responseTimeout === undefined ? undefined :
                         ordinaryResponseTimeoutEvidence(s,raw.runId,rd ?? {},data.inputId,raw.responseTimeout);
                     const allowed = ['conversationId','workId','runId','status','cleanup','failure','responseTimeout','coordinatorReport'];
-                    charge(Buffer.byteLength(JSON.stringify([run,input,source,work])));
+                    charge(jsonByteLength([run,input,source,work]));
                     if (publication.version !== 2 || original.id !== 'result-' + jsonSha256([assignment.target,['ordinary-run',raw.runId]]) ||
                         raw.conversationId !== assignment.target || raw.workId !== assignment.work ||
                         run?.work !== assignment.work || run.phase !== 'SETTLED' || run.reservation !== 'consumed' ||
@@ -1609,7 +1610,7 @@ export async function inspectConversationResultDetail(s: Store, home: string, re
         const next = cursor + end-offset;
         const page = { kind: result.detailRef.kind === 'governed-work-detail/v2' ? 'governed-work-detail-page/v2' : 'governed-work-detail-page/v1', resultId: request.resultId, fingerprint: result.detailRef.sha256,
             bytes: result.detailRef.bytes, cursor, nextCursor: next === result.detailRef.bytes ? null : next, encoding: 'utf8', text: new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(offset, end)) };
-        if (Buffer.byteLength(JSON.stringify(page)) <= 8 * 1024) return page;
+        if (jsonByteLength(page) <= 8 * 1024) return page;
         end = offset + Math.floor((end - offset) * 0.75);
         if (end <= offset) throw Error('Governed detail page envelope unavailable');
     }

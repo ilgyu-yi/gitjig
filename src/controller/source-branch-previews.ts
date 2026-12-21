@@ -4,6 +4,7 @@ import type { Store } from './store.js';
 import type { NativeGitNamespaceProof } from '../effects/types.js';
 import { durablePreviewProtocol, samePreviewDatabaseScope, validPreviewWriterWitness, type PreviewWriterWitness, type SourcePreviewWriter } from './source-preview-writer.js';
 import { isSha256, jsonSha256 } from '../shared/digest.js';
+import { sameJson } from '../shared/values.js';
 
 export const sourcePreviewFactoryProtocol = 'owned-native-git-prebirth/v1' as const;
 
@@ -105,12 +106,12 @@ export class SourceBranchPreviews {
         return proof.protocol === sourcePreviewFactoryProtocol && proof.runsDirectory === path.join(admission.clientRoot, 'runs') && identity(proof.runsDevice) && identity(proof.runsInode) && proof.runsOwnerUid === admission.ownerUid && identity(proof.gitBinary) && path.isAbsolute(proof.gitBinary) && path.normalize(proof.gitBinary) === proof.gitBinary;
     }
     private assertWriter(admission: Admission) {
-        if (!this.writer || !admission.durableGate || JSON.stringify(this.writer.assertCurrent()) !== JSON.stringify(admission.durableGate.writer))
+        if (!this.writer || !admission.durableGate || !sameJson(this.writer.assertCurrent(), admission.durableGate.writer))
             throw Error('Original durable preview writer differs');
     }
     private validUnopenedEvidence(admission: Admission, boundary: unknown, evidence: any): evidence is UnopenedGateEvidence {
         const gate = admission.durableGate;
-        if (!gate || !evidence || !keys(evidence, ['currentWriter', 'owner', 'namespace', 'clientEntries', 'emptyChildren']) || !validPreviewWriterWitness(evidence.currentWriter, this.installationHome) || !samePreviewDatabaseScope(gate.writer, evidence.currentWriter) || !evidence.owner || !keys(evidence.owner, ['boundary', 'formerPid', 'result']) || evidence.owner.boundary !== boundary || evidence.owner.formerPid !== gate.writer.owner.pid || !['joined-live', 'former-owner-inactive'].includes(String(boundary)) || evidence.owner.result !== (boundary === 'joined-live' ? 'factory-tail-joined' : 'ESRCH') || boundary === 'joined-live' && JSON.stringify(evidence.currentWriter) !== JSON.stringify(gate.writer) || !Array.isArray(evidence.namespace) || !evidence.namespace.length || evidence.namespace.length > 7 || !Array.isArray(evidence.emptyChildren)) return false;
+        if (!gate || !evidence || !keys(evidence, ['currentWriter', 'owner', 'namespace', 'clientEntries', 'emptyChildren']) || !validPreviewWriterWitness(evidence.currentWriter, this.installationHome) || !samePreviewDatabaseScope(gate.writer, evidence.currentWriter) || !evidence.owner || !keys(evidence.owner, ['boundary', 'formerPid', 'result']) || evidence.owner.boundary !== boundary || evidence.owner.formerPid !== gate.writer.owner.pid || !['joined-live', 'former-owner-inactive'].includes(String(boundary)) || evidence.owner.result !== (boundary === 'joined-live' ? 'factory-tail-joined' : 'ESRCH') || boundary === 'joined-live' && !sameJson(evidence.currentWriter, gate.writer) || !Array.isArray(evidence.namespace) || !evidence.namespace.length || evidence.namespace.length > 7 || !Array.isArray(evidence.emptyChildren)) return false;
         const allowed = [this.installationHome, path.join(this.installationHome, 'effects'), path.dirname(admission.clientRoot), admission.clientRoot, ...['home', 'no-hooks', 'runs'].map(name => path.join(admission.clientRoot, name))], seen = new Set<string>();
         if (!evidence.namespace.every((item: any) => {
             if (!item || !allowed.includes(item.file) || seen.has(item.file)) return false;
@@ -120,7 +121,7 @@ export class SourceBranchPreviews {
         const absent = evidence.namespace.findIndex((item: any) => item.absent === true);
         if (absent >= 0) return absent > 0 && absent < 4 && absent === evidence.namespace.length - 1 && evidence.namespace.every((item: any, index: number) => item.file === allowed[index]) && evidence.clientEntries === null && evidence.emptyChildren.length === 0;
         if (!Array.isArray(evidence.clientEntries) || evidence.clientEntries.length > 3 || new Set(evidence.clientEntries).size !== evidence.clientEntries.length || evidence.clientEntries.some((name: unknown) => !['home', 'no-hooks', 'runs'].includes(String(name))) || evidence.namespace.length !== 4 + evidence.clientEntries.length || !evidence.namespace.slice(0, 4).every((item: any, index: number) => item.file === allowed[index])) return false;
-        return JSON.stringify([...evidence.emptyChildren].sort()) === JSON.stringify([...evidence.clientEntries].sort()) && evidence.namespace.slice(4).every((item: any, index: number) => item.file === path.join(admission.clientRoot, evidence.clientEntries[index]));
+        return sameJson([...evidence.emptyChildren].sort(), [...evidence.clientEntries].sort()) && evidence.namespace.slice(4).every((item: any, index: number) => item.file === path.join(admission.clientRoot, evidence.clientEntries[index]));
     }
     private record(row: Pick<Projection, 'id' | 'work'>, purpose: string, raw: object, sourceId: string = randomUUID()) {
         this.writer?.assertCurrent();
@@ -215,12 +216,12 @@ export class SourceBranchPreviews {
             if (!this.writer || !gate || row.state !== 'UNRESOLVED' || row.root_source !== null || !this.validUnopenedEvidence(row.admission, input.boundary, input.evidence) || this.store.one('SELECT id FROM sources WHERE id=?', gate.rootReceiptId))
                 throw Error('Qualified unopened durable gate required; historical uncertainty remains held');
             const witness = this.writer.assertCurrent();
-            if (!samePreviewDatabaseScope(gate.writer, witness) || JSON.stringify(witness) !== JSON.stringify(input.evidence.currentWriter)) throw Error('Original durable database identity differs');
+            if (!samePreviewDatabaseScope(gate.writer, witness) || !sameJson(witness, input.evidence.currentWriter)) throw Error('Original durable database identity differs');
             const validation: unknown = validate();
             if (validation !== undefined) { void Promise.resolve(validation).catch(() => {}); throw Error('Durable gate validation must be synchronous'); }
             const latest = this.store.one('SELECT admission_source,root_source,state FROM source_branch_previews WHERE id=?', previewId);
             if (!latest || latest.state !== 'UNRESOLVED' || latest.admission_source !== row.admission_source || latest.root_source !== null || this.store.one('SELECT id FROM sources WHERE id=?', gate.rootReceiptId)) throw Error('Final unopened gate correspondence changed');
-            if (JSON.stringify(this.inspect(previewId).admission) !== JSON.stringify(row.admission)) throw Error('Final unopened gate admission changed');
+            if (!sameJson(this.inspect(previewId).admission, row.admission)) throw Error('Final unopened gate admission changed');
             this.writer.assertCurrent();
             const sourceId = this.record(row, 'terminal', { admissionSourceId: row.admission_source, rootSourceId: null, kind: 'durable-gate-never-enabled', protocol: durablePreviewProtocol, boundary: input.boundary, rootReceiptId: gate.rootReceiptId, clientRoot: row.admission.clientRoot, evidence: input.evidence, receiptDigest: jsonSha256(input.evidence) });
             this.writer.assertCurrent();

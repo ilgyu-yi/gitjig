@@ -1,7 +1,7 @@
 import { basename, isAbsolute, join } from 'node:path';
 import { indexedJsonRecords, INDEXED_INPUT_EVIDENCE_LIMIT } from './indexed-json.js';
 import { isSha256, jsonSha256, sha256 } from '../shared/digest.js';
-import { isRecord } from '../shared/values.js';
+import { isRecord, sameJson, jsonByteLength } from '../shared/values.js';
 
 const uuid = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
 const exact = (value: Record<string, unknown>, keys: string[]) => Object.keys(value).sort().join(',') === keys.sort().join(',');
@@ -52,7 +52,7 @@ export function historicalProvenanceManifest(context: Record<string, unknown>): 
         new Set(view.indexLines).size !== rows.length || Array.from(view.indexLines).some(line => !Number.isSafeInteger(line) || line < 2 || line >= manifest.records + 2) ||
         rows.some(row => !isRecord(row) || typeof row.outputId !== 'string' || !row.outputId || !isRecord(row.initialView) || ['runId','nativeSessionId','outputRawSha256'].some(key => Object.hasOwn(row,key)) ||
             ['textUtf8Bytes','textSha256'].some(key => Object.hasOwn(row.initialView as Record<string,unknown>,key))) || new Set(rows.map(row => (row as Record<string,unknown>).outputId)).size !== rows.length) return invalid();
-    if(version===2 && (JSON.stringify(view.readBoundPaths)!==JSON.stringify(readBoundPaths)||rows.some(row=>{
+    if(version===2 && (!sameJson(view.readBoundPaths, readBoundPaths)||rows.some(row=>{
         const fields=(row as Record<string,unknown>).readBoundFields;
         return !Array.isArray(fields)||new Set(fields).size!==fields.length||Array.from(fields).some(index=>{
             if(!Number.isSafeInteger(index)||index<0||index>=readBoundPaths.length)return true;
@@ -119,7 +119,7 @@ export function prepareHistoricalProvenance(canonical: unknown, input: { id: str
     const manifest = captureHistoricalProvenanceManifest({ ...common, path: join(input.artifactRoot, `role-provenance-${input.id}.jsonl`), bytes, sha256: sha256(encoded.contents) });
     const indexLines = records.map(record => encoded.index.findIndex(locator => locator.id === record.outputId) + 2);
     const value = { ...canonical, producers, producerProvenance: { version, meaning:version===2?membershipMeaning:meaning, manifest, indexLines, ...(version===2?{readBoundPaths}: {}) } };
-    if (Buffer.byteLength(JSON.stringify(value)) >= Buffer.byteLength(JSON.stringify(canonical))) return captured(canonical,undefined,canonical);
+    if (jsonByteLength(value) >= jsonByteLength(canonical)) return captured(canonical,undefined,canonical);
     historicalProvenanceManifest({ stage: input.stage, historicalProvenanceInput: {version,id:input.id}, historicalPlanningOperands:value });
     return captured(value,{manifest,contents:encoded.contents},canonical);
 }

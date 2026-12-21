@@ -6,6 +6,7 @@ import type { HostCommandOutcome } from './host-commands.js';
 import { chooseUiItem, type UiChoiceHost } from './choices.js';
 import { uiText, type UiLocale } from './i18n.js';
 import { integrationStatus } from './integration-presentation.js';
+import { sameJson } from '../shared/values.js';
 interface Host extends UiChoiceHost, ReviewPageHost {
     locale?: UiLocale;
     guard(): void;
@@ -40,7 +41,7 @@ export async function browseContributions(host: Host, controller: Controller) {
         if (!row)
             throw Error('Unknown tracked resource selection');
         const freshRow = controller.listTrackedResources().resources.find(current => current.resourceId === row.resourceId);
-        if (JSON.stringify(freshRow) !== JSON.stringify(row))
+        if (!sameJson(freshRow, row))
             throw Error('Tracked resource changed; reopen its retained list');
         if (row.state === 'UNAVAILABLE') {
             await host.show('Unavailable retained resource · no repair performed', detail(row));
@@ -52,9 +53,9 @@ export async function browseContributions(host: Host, controller: Controller) {
             const fresh = () => {
                 host.guard();
                 const retained = controller.listTrackedResources().resources.find(current => current.resourceId === row.resourceId);
-                if (JSON.stringify(retained) !== JSON.stringify(row))
+                if (!sameJson(retained, row))
                     throw Error('Original contribution identity changed; reopen its retained list');
-                if (JSON.stringify(controller.inspectContributions({ resourceId: row.resourceId })) !== JSON.stringify(original))
+                if (!sameJson(controller.inspectContributions({ resourceId: row.resourceId }), original))
                     throw Error('Original contribution observations changed; inspect the retained resource again');
             };
             const action = await host.choose(`Retained ${row.input.kind} #${row.input.number} · ${row.input.repository.owner}/${row.input.repository.repository}`, ['Inspect retained observations', ...host.refresh ? ['Refresh selected native observations · read requests'] : [], ...host.setParent ? ['Edit summary parent · local routing'] : [], 'Prepare local summary revision · no publication', 'Prepare publication from current local summary · no send', 'Back']);
@@ -132,7 +133,7 @@ export async function browseContributions(host: Host, controller: Controller) {
                     fresh();
                     if (parent) {
                         const now = controller.listTrackedResources().resources.find(candidate => candidate.resourceId === parent.resourceId);
-                        if (JSON.stringify(now) !== JSON.stringify(parent) || JSON.stringify(controller.inspectContributions({ resourceId: parent.resourceId })) !== JSON.stringify(parentView))
+                        if (!sameJson(now, parent) || !sameJson(controller.inspectContributions({ resourceId: parent.resourceId }), parentView))
                             throw Error('Selected summary parent changed; reopen its retained list');
                     }
                 };

@@ -2,8 +2,8 @@ import { basename, isAbsolute, join } from 'node:path';
 import { indexedJsonRecords, INDEXED_INPUT_EVIDENCE_LIMIT } from './indexed-json.js';
 import { parseUniqueJson } from './json.js';
 import type { Role } from './types.js';
-import { isSha256, sha256 } from '../shared/digest.js';
-import { isRecord } from '../shared/values.js';
+import { isSha256, sha256, jsonSha256 } from '../shared/digest.js';
+import { isRecord, jsonByteLength } from '../shared/values.js';
 const names = ['MISSION.md', 'PRINCIPLES.md', 'DESIGN.md', 'CONTRACTS.md'] as const;
 type AssetName = typeof names[number];
 export interface CriteriaDefinition {
@@ -83,7 +83,6 @@ export interface CriteriaDeliveryView {
         text: string;
     }[];
 }
-const encodedHash = (value: unknown) => sha256(JSON.stringify(value));
 const uuid = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
 const invalid = (): never => { throw Error('Original workflow criteria delivery unavailable or corrupt'); };
 const carrierLimit = (logicalBytes:number,wireBytes:number|undefined,records:number):never => {
@@ -121,7 +120,7 @@ const operatingCores: Partial<Record<CriteriaDeliveryView['profile'], readonly s
 };
 function records(definition: CriteriaDefinition, side: DefinitionRecord['side']) {
     if (!definition || typeof definition.id !== 'string' || !definition.id.trim() || !isSha256(definition.hash) || typeof definition.text !== 'string' ||
-        !isRecord(definition.assets) || !exact(definition.assets, names) || encodedHash(definition.assets) !== definition.hash)
+        !isRecord(definition.assets) || !exact(definition.assets, names) || jsonSha256(definition.assets) !== definition.hash)
         return invalid();
     const marker = '\n# MISSION.md\n', start = definition.text.indexOf(marker);
     if (start < 0)
@@ -296,9 +295,9 @@ export function prepareCriteriaDelivery(current: CriteriaDefinition, prior: Crit
                         additionalChangedBlocks.push({ recordId: record.id, ...block });
         }
     const aliasCarrier=version===4;
-    const logicalBytes=aliasCarrier?Buffer.byteLength(JSON.stringify(all)):undefined;
+    const logicalBytes=aliasCarrier?jsonByteLength(all):undefined;
     if(logicalBytes!==undefined&&logicalBytes>INDEXED_INPUT_EVIDENCE_LIMIT)return carrierLimit(logicalBytes,undefined,all.length);
-    const arraySha256 = encodedHash(all), common = { version: aliasCarrier?2 as const:1 as const, kind: 'workflow-criteria' as const, id: input.id, workId: input.workId, epoch: input.epoch, role: input.role, stage: input.stage,
+    const arraySha256 = jsonSha256(all), common = { version: aliasCarrier?2 as const:1 as const, kind: 'workflow-criteria' as const, id: input.id, workId: input.workId, epoch: input.epoch, role: input.role, stage: input.stage,
         records: all.length, arraySha256, encoding: aliasCarrier?'utf8-json-record-alias-v2' as const:'utf8-json-chunks-v1' as const, indexStartLine: 2 as const, indexLines: all.length };
     const delivery = all.map(record => {
         const shared = record.side === 'prior' ? c.records.find(other => other.asset === record.asset && other.section === record.section && other.text === record.text && eager.some(item => item.id === other.id)) : undefined;
@@ -360,10 +359,10 @@ export function resolveCriteriaDelivery(contents: string, view: CriteriaDelivery
         }else record=wire as unknown as DefinitionRecord;
         if (!isRecord(record) || !exact(record, ['id', 'side', 'asset', 'section', 'text']) || record.id !== locator.id || !['current', 'prior'].includes(record.side) || !names.includes(record.asset) || typeof record.section !== 'string' || typeof record.text !== 'string')
             return invalid();
-        if(manifest.version===2){logicalBytes+=Buffer.byteLength(JSON.stringify(record))+(decoded.length?1:0);if(logicalBytes>INDEXED_INPUT_EVIDENCE_LIMIT)return invalid();}
+        if(manifest.version===2){logicalBytes+=jsonByteLength(record)+(decoded.length?1:0);if(logicalBytes>INDEXED_INPUT_EVIDENCE_LIMIT)return invalid();}
         decoded.push(record);
     }
-    if (next !== lines.length + 1 || encodedHash(decoded) !== manifest.arraySha256 || new Set(decoded.map(record => record.id)).size !== decoded.length)
+    if (next !== lines.length + 1 || jsonSha256(decoded) !== manifest.arraySha256 || new Set(decoded.map(record => record.id)).size !== decoded.length)
         return invalid();
     const identities = header.definitions as {
         current: DefinitionIdentity;
@@ -381,7 +380,7 @@ export function resolveCriteriaDelivery(contents: string, view: CriteriaDelivery
         const assets = Object.fromEntries(names.map(name => [name, { sha256: identity.assets[name], selected: decoded.filter(record => record.side === side && record.asset === name).map(record => record.text).join('') }])) as CriteriaDefinition['assets'];
         const text = identity.prefix + names.map(name => `\n# ${name}\n${assets[name].selected}`).join('\n');
         const definition = { id: identity.id, hash: identity.hash, text, assets }, canonical = records(definition, side);
-        if (sha256(text) !== identity.textSha256 || encodedHash(canonical.records) !== encodedHash(decoded.filter(record => record.side === side)))
+        if (sha256(text) !== identity.textSha256 || jsonSha256(canonical.records) !== jsonSha256(decoded.filter(record => record.side === side)))
             return invalid();
         return definition;
     };
@@ -395,7 +394,7 @@ export function resolveCriteriaDelivery(contents: string, view: CriteriaDelivery
     // Compare with the captured presentation, then verify what its recipe actually
     // supplied. This never calls the current operating-profile writer.
     if (header.presentation.profile !== view.profile || !Array.isArray(header.presentation.delivery) ||
-        header.presentation.delivery.length !== decoded.length || encodedHash(header.presentation.additionalChangedBlocks) !== encodedHash(view.additionalChangedBlocks))
+        header.presentation.delivery.length !== decoded.length || jsonSha256(header.presentation.additionalChangedBlocks) !== jsonSha256(view.additionalChangedBlocks))
         return invalid();
     const eager = new Set<string>();
     for (const part of header.operating.parts)
@@ -438,7 +437,7 @@ export function resolveCriteriaDelivery(contents: string, view: CriteriaDelivery
                     for (const block of changes)
                         expectedChanges.push({ recordId: record.id, ...block });
         }
-    if (encodedHash(expectedChanges) !== encodedHash(view.additionalChangedBlocks))
+    if (jsonSha256(expectedChanges) !== jsonSha256(view.additionalChangedBlocks))
         return invalid();
     return { current, prior, operating };
 }

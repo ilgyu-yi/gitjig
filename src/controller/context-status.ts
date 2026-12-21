@@ -2,7 +2,7 @@ import { contextRelativePath, parseFileReferences, type InputContextManifest, ty
 import { validateManifest } from './capture.js';
 import type { Store } from './store.js';
 import { sha256 } from '../shared/digest.js';
-import { isUuid } from '../shared/values.js';
+import { isUuid, sameJson } from '../shared/values.js';
 export interface ConversationContextStatus {
     readonly rows: readonly string[];
     readonly more: boolean;
@@ -13,12 +13,12 @@ const modes = new Set(['idle', 'steer', 'follow-up', 'manual']);
 const invalid = () => { throw new Error('Invalid retained context'); };
 function admittedManifest(store: Store, row: any): InputContextManifest {
     const m = JSON.parse(row.data).context as InputContextManifest, origin = JSON.parse(row.source_origin);
-    if (!m || !isUuid(m.operationId) || m.format !== 'gitjig-input-context-1' || JSON.stringify(m) !== JSON.stringify(origin.context) ||
+    if (!m || !isUuid(m.operationId) || m.format !== 'gitjig-input-context-1' || !sameJson(m, origin.context) ||
         row.source_conversation !== row.conversation || m.conversationId !== row.conversation || m.inputId !== row.id || m.sourceId !== row.source ||
         !Number.isSafeInteger(m.submissionGeneration) || m.submissionGeneration < 0 || m.submissionGeneration > row.generation ||
         !Number.isSafeInteger(row.generation) || row.generation < 0 || !Object.hasOwn(states, row.state) || !modes.has(row.mode) ||
         m.rawSha256 !== sha256(row.source_raw) || m.textSha256 !== sha256(row.text) || !Array.isArray(m.files) || m.files.length > 16 ||
-        JSON.stringify(parseFileReferences(row.source_raw).references) !== JSON.stringify(m.references) || parseFileReferences(row.source_raw).text !== row.text ||
+        !sameJson(parseFileReferences(row.source_raw).references, m.references) || parseFileReferences(row.source_raw).text !== row.text ||
         (m.projectId === null ? m.sourceRoot !== null || m.files.length > 0 : store.one('SELECT root FROM projects WHERE id=?', m.projectId)?.root !== m.sourceRoot))
         invalid();
     const seen = new Set<string>();

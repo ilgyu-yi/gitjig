@@ -5,7 +5,7 @@ import { validateModelChoice, type ModelChoiceInput } from './model-choice.js';
 import { captureNativeModelSelection } from '../pi/model-identity.js';
 import type { RunConversationOptions, ApplicationConversationOperation, ConversationModelMode } from './interaction-types.js';
 import type { Store } from './store.js';
-import { isRecord, isUuid } from '../shared/values.js';
+import { isRecord, isUuid, sameJson } from '../shared/values.js';
 export interface ApplicationModelOperation {
     version: 1;
     baselineRevision: number;
@@ -119,7 +119,7 @@ export function subjectRoleModel(store: Store, workId: string): {
     const sourceData = JSON.parse(run.data), input = store.one('SELECT * FROM conversation_inputs WHERE id=?', sourceData.initialInputId ?? null);
     const source = input ? store.one('SELECT * FROM sources WHERE id=?', input.source) : undefined;
     if (sourceData.kind !== 'ordinary-conversation' || sourceData.conversation !== binding.conversationId ||
-        JSON.stringify(captureOrdinaryRoleBinding(sourceData.ordinaryRoleBinding)) !== JSON.stringify(binding) || JSON.stringify(captureConversationMode(sourceData.conversationModelMode)) !== JSON.stringify(mode) ||
+        !sameJson(captureOrdinaryRoleBinding(sourceData.ordinaryRoleBinding), binding) || !sameJson(captureConversationMode(sourceData.conversationModelMode), mode) ||
         !input || input.work !== work.id || input.conversation !== binding.conversationId || !positive(input.generation) || !source || source.conversation !== binding.conversationId || sourceData.raw !== input.text)
         return fail();
     let baseline: WorkModelBaseline | undefined, explicit: {
@@ -155,7 +155,7 @@ export function assertOrdinaryEffectSource(store: Store, workId: string, identit
     const selected = subjectRoleModel(store, workId), run = store.one('SELECT * FROM runs WHERE id=?', identity.runId), data = run ? JSON.parse(run.data) : null;
     const input = data ? store.one('SELECT * FROM conversation_inputs WHERE id=?', data.initialInputId ?? null) : undefined;
     if (identity.workId !== workId || !run || run.work !== workId || !input || input.generation !== identity.generation || input.work !== workId || input.conversation !== identity.conversationId || data?.conversation !== identity.conversationId || data.initialInputId !== identity.initialInputId ||
-        selected.ordinary && (selected.ordinary.sourceRunId !== identity.runId || selected.ordinary.conversationId !== identity.conversationId || JSON.stringify(captureOrdinaryRoleBinding(data.ordinaryRoleBinding)) !== JSON.stringify(selected.ordinary)) ||
+        selected.ordinary && (selected.ordinary.sourceRunId !== identity.runId || selected.ordinary.conversationId !== identity.conversationId || !sameJson(captureOrdinaryRoleBinding(data.ordinaryRoleBinding), selected.ordinary)) ||
         !selected.ordinary && Object.hasOwn(data ?? {}, 'ordinaryRoleBinding'))
         throw Error('APPLICATION_MODEL_UNAVAILABLE: queued ordinary role source changed');
 }

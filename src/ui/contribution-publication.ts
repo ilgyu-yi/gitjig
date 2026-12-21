@@ -2,6 +2,7 @@ import type { UiLocale } from './i18n.js';
 import type { Controller } from '../controller/controller.js';
 import type { PublicationView, RegisterPublicationTarget } from '../controller/publication-types.js';
 import { showExactReview, type ReviewPageHost } from './exact-review.js';
+import { sameJson } from '../shared/values.js';
 export type SummaryPublicationRequest = {
     resourceId: string;
     revisionId: string;
@@ -28,7 +29,7 @@ export async function prepareSummaryPublication(host: Host, c: Controller, resou
         return target.owner === r.owner && target.repository === r.repository && target.repositoryId === r.repositoryId && target.repositoryNodeId === r.repositoryNodeId;
     }, freshSummary = () => {
         sourceFresh();
-        if (JSON.stringify(c.inspectCurrentContributionSummary(resourceId)) !== JSON.stringify(proof))
+        if (!sameJson(c.inspectCurrentContributionSummary(resourceId), proof))
             throw Error('Original local summary revision or membership changed; prepare and inspect the current summary again');
     };
     const all = c.listPublicationTargets().targets, targets = all.filter(row => row.state === 'RETAINED' && same(row.target)), labels = targets.map(row => row.state === 'RETAINED' ? `${row.target.owner}/${row.target.repository} · actor ${row.target.actorUserId} · ${row.visibility} · ${row.targetId}` : ''), unavailable = all.filter(row => row.state === 'UNAVAILABLE');
@@ -64,7 +65,7 @@ export async function prepareSummaryPublication(host: Host, c: Controller, resou
         targetView = { sourceTarget: original, registration, scope: 'Explicit new target. No allowed mentions or configured private literals. Existing target policies are separate; no repository permission is granted.' };
         freshTarget = () => {
             freshSummary();
-            if (JSON.stringify(c.inspectRepositoryConfigurationTarget(original.targetId)) !== JSON.stringify(original))
+            if (!sameJson(c.inspectRepositoryConfigurationTarget(original.targetId), original))
                 throw Error('Original registered repository identity changed; reopen target selection');
         };
     }
@@ -76,7 +77,7 @@ export async function prepareSummaryPublication(host: Host, c: Controller, resou
         targetView = selected;
         freshTarget = () => {
             freshSummary();
-            if (JSON.stringify(c.listPublicationTargets().targets.find(row => row.targetId === selected.targetId)) !== JSON.stringify(selected))
+            if (!sameJson(c.listPublicationTargets().targets.find(row => row.targetId === selected.targetId), selected))
                 throw Error('Original publication target or carrier policy changed; reopen target selection');
         };
     }

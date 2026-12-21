@@ -9,6 +9,7 @@ import type { RuntimeProfile } from './types.js';
 import { validateManifest } from './capture.js';
 import { lifecycleReasons } from './completed-resources.js';
 import { jsonSha256 } from '../shared/digest.js';
+import { sameJson } from '../shared/values.js';
 
 function firstRetainedInput(store: Store, id: string) {
     const conversation = store.one('SELECT * FROM conversations WHERE id=?', id);
@@ -114,7 +115,7 @@ export async function inspectInterruptedInputRetry(store: Store, stateRoot: stri
     const fingerprint = jsonSha256([original.fingerprint, reviewed]);
     const assertCurrent = () => {
         original.assertCurrent();
-        if (JSON.stringify(context()) !== JSON.stringify(reviewed)) throw Error('Original work or remaining allowance changed during review');
+        if (!sameJson(context(), reviewed)) throw Error('Original work or remaining allowance changed during review');
     };
     const assertOriginal = async () => {
         if (await retainedPreparedInput(store, stateRoot, input.id, run.id, data, original.generation) !== original.expected)
@@ -122,7 +123,7 @@ export async function inspectInterruptedInputRetry(store: Store, stateRoot: stri
         const current = await readNativeHistoryWitness(file, checkpoint);
         if (current.historyIdentity !== historyIdentity || current.checkpoint.sha256 !== checkpoint.sha256 ||
             store.one('SELECT data FROM runs WHERE id=?', run.id)?.data !== run.data ||
-            JSON.stringify(store.one('SELECT * FROM sources WHERE id=?', input.source)) !== JSON.stringify(source) ||
+            !sameJson(store.one('SELECT * FROM sources WHERE id=?', input.source), source) ||
             nativeHistoryIdentity(file) !== historyIdentity)
             throw Error('Original native input evidence changed before model dispatch');
     };

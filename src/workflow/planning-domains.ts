@@ -1,7 +1,7 @@
 import { isPlanningGrammar } from './types.js';
 import { planningVerificationProfile } from './role-input.js';
 import type { Role } from './types.js';
-import { isRecord } from '../shared/values.js';
+import { isRecord, sameJson, jsonByteLength } from '../shared/values.js';
 import { sha256 } from '../shared/digest.js';
 
 type CurrentPlanPath = readonly [string] | readonly [string, string];
@@ -25,7 +25,7 @@ function plannerPlanReference(role: Role, context: Record<string, unknown>, vers
 function mapPlannerPlanReference(context: Record<string, unknown>, restore: boolean): Record<string, unknown> {
     const { planProposal, plannerOutput } = context;
     if (!isRecord(planProposal) || !isRecord(plannerOutput) || !Object.hasOwn(plannerOutput, 'plan') ||
-        JSON.stringify(plannerOutput.plan) !== JSON.stringify(restore ? proposalReference : planProposal)) unavailable();
+        !sameJson(plannerOutput.plan, restore ? proposalReference : planProposal)) unavailable();
     return { ...context, plannerOutput: { ...plannerOutput, plan: restore ? planProposal : proposalReference } };
 }
 
@@ -74,8 +74,8 @@ function mapDiagnosticPointers(context: Record<string, unknown>, forward: boolea
         !Array.isArray(reference.problems) || reference.problems.length > 12 ||
         !Number.isSafeInteger(reference.omittedProblems) || (reference.omittedProblems as number) < 0) unavailable();
     const allowance = forward ? 0 : 512;
-    if (Buffer.byteLength(JSON.stringify(diagnostic)) > 8192 + allowance ||
-        Buffer.byteLength(JSON.stringify(reference)) > 4096 + allowance) unavailable();
+    if (jsonByteLength(diagnostic) > 8192 + allowance ||
+        jsonByteLength(reference) > 4096 + allowance) unavailable();
     const problems = reference.problems.map(problem => {
         if (!isRecord(problem)) unavailable();
         return { ...problem, pointer: pointer(problem.pointer), expectedPointer: pointer(problem.expectedPointer) };
@@ -83,8 +83,8 @@ function mapDiagnosticPointers(context: Record<string, unknown>, forward: boolea
     const mappedReference = { ...reference, pointerDomain: outputDomain, problems };
     const mapped = { ...diagnostic, referenceDiagnostics: mappedReference };
     const outputAllowance = forward ? 512 : 0;
-    if (Buffer.byteLength(JSON.stringify(mapped)) > 8192 + outputAllowance ||
-        Buffer.byteLength(JSON.stringify(mappedReference)) > 4096 + outputAllowance) unavailable();
+    if (jsonByteLength(mapped) > 8192 + outputAllowance ||
+        jsonByteLength(mappedReference) > 4096 + outputAllowance) unavailable();
     return { ...context, currentProposalDiagnostics: mapped };
 }
 
@@ -112,7 +112,7 @@ export function restorePlanningDomains(role: Role, context: Record<string, unkno
         return context;
     }
     if (!isRecord(profile) || profile.version !== capturedVersion) unavailable();
-    if (JSON.stringify(context.requirementsView) !== JSON.stringify(requirementsView(planVersion))) unavailable();
+    if (!sameJson(context.requirementsView, requirementsView(planVersion))) unavailable();
     const { requirementsView: _view, ...withoutView } = reference ? mapPlannerPlanReference(context, true) : context;
     const restored = { ...mapDiagnosticPointers(mapCurrentPlans(role, withoutView, 'verificationRequirements', 'requirements'), false),
         planningVerificationProfile: { ...profile, baseline: rename(profile.baseline,

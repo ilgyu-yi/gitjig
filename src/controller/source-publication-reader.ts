@@ -4,6 +4,7 @@ import path from 'node:path';
 import { administration, sourceStat, type SourceCapture } from '../effects/source-snapshot-projection.js';
 import type { SourceSnapshotProjectionReceipt } from '../effects/types.js';
 import { sha256 } from '../shared/digest.js';
+import { jsonByteLength } from '../shared/values.js';
 
 export const sourcePublicationWindowBytes = 64 * 1024;
 type SourcePublicationSection = 'product' | 'whole-file' | 'omissions';
@@ -61,7 +62,7 @@ export function sourcePublicationReader(input: {
                 throw Error('Bounded publication page required');
             const entries = []; let bytes = 0, index = cursor;
             while (index < rows.length && entries.length < limit) {
-                const row = rows[index]!, size = Buffer.byteLength(JSON.stringify(row));
+                const row = rows[index]!, size = jsonByteLength(row);
                 if (size > sourcePublicationWindowBytes - 1024) throw Error('Publication row exceeds readable page bound');
                 if (bytes + size > sourcePublicationWindowBytes - 1024) break;
                 entries.push(structuredClone(row)); bytes += size; index++;

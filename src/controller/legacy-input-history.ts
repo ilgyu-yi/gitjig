@@ -4,6 +4,7 @@ import { validateManifest } from './capture.js';
 import { inspectCapturedInputSource } from './input-context.js';
 import type { Store } from './store.js';
 import { jsonSha256 } from '../shared/digest.js';
+import { sameJson } from '../shared/values.js';
 
 const noNativeInput = (data: Record<string, unknown>) =>
     ['nativeInputObserved', 'modelDispatchAttempted', 'attainedNative'].every(key => !Object.hasOwn(data, key) || data[key] === false) &&
@@ -56,7 +57,7 @@ export function legacyInputHistory(store: Store, stateRoot: string, conversation
             return 'held';
         const { row, origin, value } = inspectCapturedInputSource(store, input.id);
         if (row.source !== input.source || origin.kind !== 'owner-conversation-input' || origin.uid !== process.getuid?.() ||
-            !value?.files.length || !value.references.length || JSON.stringify(value) !== JSON.stringify(data.inputContext) ||
+            !value?.files.length || !value.references.length || !sameJson(value, data.inputContext) ||
             !value.references.every(reference => value.files.some(file => file.path === reference.path)))
             return 'held';
         validateManifest(data.manifest);

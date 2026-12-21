@@ -770,8 +770,8 @@ export class Goals {
         const activation = freshOwner ? pendingOwnerRoot(this.h.ownerRootProfile()) : null;
         const definitionHash = hash(definitionFields(data));
         const entryBase = { version: 1, goalId: row.id, goalRevision: row.revision, conversationId: view.conversationId, definitionHash, activation };
-        if (freshOwner && Buffer.byteLength(JSON.stringify({ ownerGoalStart: { ...entryBase, inputId: 'x'.repeat(36), sourceId: 'x'.repeat(36),
-                ownerEventId: 'x'.repeat(36), directionRevision: view.directionRevision + 1 } })) > 65536)
+        if (freshOwner && jsonByteLength({ ownerGoalStart: { ...entryBase, inputId: 'x'.repeat(36), sourceId: 'x'.repeat(36),
+                ownerEventId: 'x'.repeat(36), directionRevision: view.directionRevision + 1 } }) > 65536)
             throw Error('Captured goal owner start exceeds its bounded input profile');
         const previousRecipe = this.recipes.get(row.id);
         this.recipes.set(row.id, request);
@@ -1237,7 +1237,7 @@ export class Goals {
                 text(v.nextAction);
                 text(v.reason);
             }
-            if (Buffer.byteLength(JSON.stringify(captured)) > 64 * 1024)
+            if (jsonByteLength(captured) > 64 * 1024)
                 throw Error('Goal report exceeds bound');
             this.s.run('UPDATE goal_attempts SET data=? WHERE id=?', JSON.stringify({
                 ...ad,

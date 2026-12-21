@@ -10,6 +10,7 @@ import type { PiProjectOperations } from '../pi/operations.js';
 import { tmpdir } from 'node:os';
 import { realpath } from 'node:fs/promises';
 import { userConversationLanguage } from '../pi/language-policy.js';
+import { jsonByteLength } from '../shared/values.js';
 export async function runConversation(options: {
     controller: Controller;
     runId: string;
@@ -79,7 +80,7 @@ export async function runConversation(options: {
             controller.recordNativeInput(runId);
         }
         else if (event.type === 'tool_execution_end') {
-            const usable = Buffer.byteLength(JSON.stringify(event.result)) <= 2 * 1024 * 1024;
+            const usable = jsonByteLength(event.result) <= 2 * 1024 * 1024;
             if (!usable)
                 limitations.push(`Native result ${event.toolCallId} unavailable: exceeds2MiB observation bound`);
             controller.observeOperation(runId, { kind: 'native-event', type: event.type, historyRef, toolCallId: event.toolCallId, toolName: event.toolName, isError: event.isError, ...(usable ? { result: event.result } : { resultStatus: 'unavailable-over-limit', limitBytes: 2 * 1024 * 1024 }) });

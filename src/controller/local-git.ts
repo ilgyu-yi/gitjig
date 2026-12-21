@@ -6,6 +6,7 @@ import { inside } from './ownership.js';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { jsonSha256, sha256 } from '../shared/digest.js';
+import { sameJson } from '../shared/values.js';
 interface LocalGitIndex {
     objectFormat: 'sha1' | 'sha256';
     entries: {
@@ -242,7 +243,7 @@ export async function inspectLocalGit(input: {
             commits.push({ commit: fields[i]!, author: fields[i + 1]!, authoredAt: fields[i + 2]!, subject: fields[i + 3]! });
     }
     const after = status(await run(['status', '--porcelain=v2', '-z', '--branch', '--no-ahead-behind', '--untracked-files=all', '--ignore-submodules=all', '--renames']));
-    if (!configuration.equals(await run(['config', '--includes', '--null', '--list'])) || JSON.stringify(before) !== JSON.stringify(after))
+    if (!configuration.equals(await run(['config', '--includes', '--null', '--list'])) || !sameJson(before, after))
         throw refuse('Repository configuration or observed status changed during inspection; no valid observation is available', 'Stop configuration-changing tools and inspect any configured helpers and their possible effects. This drift refusal does not prove that no helper ran. Retry only with stable trusted configuration.');
     if (index && index.fingerprint !== (await readIndex()).fingerprint)
         throw refuse('Git index changed during inspection; retry with stable source and index');

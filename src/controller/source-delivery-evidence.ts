@@ -1,10 +1,10 @@
 import fs from 'node:fs/promises';
 import { constants, lstatSync, realpathSync } from 'node:fs';
 import { SOURCE_DELIVERY_FILE_LIMIT, type SourceDeliveryManifest } from '../workflow/source-delivery.js';
-import { sha256 } from '../shared/digest.js';
+import { sha256, jsonSha256 } from '../shared/digest.js';
 
 const fingerprint = (stat: {dev:bigint;ino:bigint;size:bigint;mtimeNs:bigint;ctimeNs:bigint}) =>
-    sha256(JSON.stringify([stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].map(String)));
+    jsonSha256([stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].map(String));
 const unavailable = (): never => { throw Error('HISTORICAL_SOURCE_DELIVERY_UNAVAILABLE'); };
 
 /** Authenticate a retained original source artifact without initializing execution. */

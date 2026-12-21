@@ -11,6 +11,7 @@ import { nativeClaudeEnvironment, nativeClaudeSettings, assertNativeClaudeHome, 
 import type { NativeProcessIdentity } from './native-process.js';
 import { captureSessionPreferences } from './session-preferences.js';
 import { OWNED_CLAUDE_OUTPUT_TOKENS, ownedClaudeOutputLimit, ownedClaudeOutputEnvironment, assertOwnedClaudeResponseOutput } from './claude-output-policy.js';
+import { sameJson } from '../shared/values.js';
 export async function validateClaudeHostConfiguration(input: {
     cwd: string;
     agentDir: string;
@@ -28,7 +29,7 @@ export async function validateClaudeHostConfiguration(input: {
         }
         const data = value as Record<string, unknown>;
         if (!data || Object.keys(data).some(key => !['askClaude', 'provider', 'startupNoticeShown'].includes(key)) ||
-            JSON.stringify(data.askClaude) !== JSON.stringify(expected.askClaude) || JSON.stringify(data.provider) !== JSON.stringify(expected.provider))
+            !sameJson(data.askClaude, expected.askClaude) || !sameJson(data.provider, expected.provider))
             throw new Error('Bridge requires the fixed no-helper host configuration');
     }
 }

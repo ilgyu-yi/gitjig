@@ -12,6 +12,7 @@ import {operationalLimitSettings} from '../app/operational-limits.js';
 import type { FileEntry } from '@earendil-works/pi-coding-agent';
 import {expandNativeTransport} from '../workflow/native-transport.js';
 import { jsonSha256, sha256 } from '../shared/digest.js';
+import { jsonByteLength, sameJson } from '../shared/values.js';
 export interface NativeHistoryCheckpoint {
     sessionId: string;
     leafId: string;
@@ -127,7 +128,7 @@ export function readExpandedNativeCheckpointEntries(file:string,expected:NativeH
     if(!decoded){
         const physical=parseNativeHistory(bytes,expected).entries;
         const entries=immutableEntries(expandNativeTransport(physical));
-        decoded={entries,sessionId:(physical[0] as any).id,physicalIds:new Set(physical.filter(entry=>entry.type!=='session').map(entry=>entry.id)),weight:bytes.length+Buffer.byteLength(JSON.stringify(entries))};
+        decoded={entries,sessionId:(physical[0] as any).id,physicalIds:new Set(physical.filter(entry=>entry.type!=='session').map(entry=>entry.id)),weight:bytes.length+jsonByteLength(entries)};
         if(checkpointDecodeCount>0&&decoded.weight<=checkpointDecodeLimit){
             while(decodedCheckpoints.size>=checkpointDecodeCount||decoded.weight>checkpointDecodeLimit-checkpointDecodeBytes){
                 const oldest=decodedCheckpoints.keys().next().value!;
@@ -175,7 +176,7 @@ export function readSelectedRoleInitialInput(entries: readonly NativeRoleEntry[]
     if (launch.nativeRoleIntent !== undefined && launch.nativeRoleIntent !== null) {
         const request = intents[0]?.data?.request;
         if (intents.length !== 1 || !request ||
-            JSON.stringify(nativeRoleIntentReceipt(request)) !== JSON.stringify(launch.nativeRoleIntent) ||
+            !sameJson(nativeRoleIntentReceipt(request), launch.nativeRoleIntent) ||
             nativeRolePromptDeclaration(request.binding) !== admission)
             throw Error('Original native role prompt resource binding changed');
     } else if (intents.some(entry => Object.hasOwn(entry.data?.request?.binding ?? {}, 'rolePromptMaximumBytes'))) {

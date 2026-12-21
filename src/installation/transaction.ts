@@ -8,6 +8,7 @@ import { privateDirectory, privateFile, acquireOwner } from '../controller/owner
 import { copyAssetTree, inventoryTree, assetIdentity, matchesAssetInventory } from './tree.js';
 import { nodeProfile, requiredPayload, type BundleManifest } from './bundle.js';
 import { sha256 } from '../shared/digest.js';
+import { sameJson } from '../shared/values.js';
 async function syncDirectory(directory: string) {
     const h = await fs.open(directory, 'r');
     try {
@@ -91,7 +92,7 @@ export async function validateBundle(root: string): Promise<BundleManifest> {
     if (manifest.installer?.path !== 'install' || manifest.installer.mode !== 0o500 || (installerStat.mode & 0o777) !== manifest.installer.mode || sha256(await fs.readFile(installer)) !== manifest.installer.sha256)
         throw Error('Owned offline installer differs');
     const actual = await inventoryTree(path.join(root, 'payload')), bootstrap = await inventoryTree(path.join(root, 'bootstrap'));
-    if (JSON.stringify(manifest.platform) !== JSON.stringify(nodeProfile))
+    if (!sameJson(manifest.platform, nodeProfile))
         throw Error('Bundle runtime provenance differs from pinned profile');
     for (const file of requiredPayload)
         if (!actual.some(a => a.path === file && a.kind === 'file' && a.bytes > 0))
@@ -99,7 +100,7 @@ export async function validateBundle(root: string): Promise<BundleManifest> {
     for (const file of ['node', 'NODE-LICENSE', 'bootstrap.js', 'tree.js', 'package.json', 'launcher', 'child.js', 'private-files.js', 'child-supervisor.js'])
         if (!bootstrap.some(a => a.path === file && a.kind === 'file' && a.bytes > 0))
             throw Error('Required bootstrap asset missing: ' + file);
-    if (!matchesAssetInventory(actual, manifest.assets, manifest.payloadId) || JSON.stringify(bootstrap) !== JSON.stringify(manifest.bootstrap))
+    if (!matchesAssetInventory(actual, manifest.assets, manifest.payloadId) || !sameJson(bootstrap, manifest.bootstrap))
         throw Error('Bundle asset inventory differs');
     if (sha256(await fs.readFile(path.join(root, 'bootstrap/node'))) !== manifest.platform.sha256)
         throw Error('Bundle Node identity differs');
@@ -226,7 +227,7 @@ export async function stageBundleCandidate(input: StageBundleInput) {
         await privateFile(manifestFile);
         try {
             const old = JSON.parse(await fs.readFile(manifestFile, 'utf8'));
-            if (JSON.stringify(old) !== JSON.stringify(manifest))
+            if (!sameJson(old, manifest))
                 throw Error('Existing version manifest differs');
         }
         catch (e) {

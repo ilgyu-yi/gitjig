@@ -1,7 +1,7 @@
 import { basename, isAbsolute, join } from 'node:path';
 import { indexedJsonRecords, INDEXED_INPUT_EVIDENCE_LIMIT } from './indexed-json.js';
-import { sha256 } from '../shared/digest.js';
-import { isRecord } from '../shared/values.js';
+import { sha256, jsonSha256 } from '../shared/digest.js';
+import { isRecord, sameJson, jsonByteLength } from '../shared/values.js';
 const DISPOSITION_HISTORY_LIMIT = INDEXED_INPUT_EVIDENCE_LIMIT;
 interface DispositionRecord { id: string; occurrence: string; launch: string; status: string; data: unknown; }
 export interface DispositionHistoryManifest {
@@ -38,7 +38,7 @@ export function buildDispositionHistory(input: { id: string; workId: string; epo
         if (!record || ['id', 'occurrence', 'launch', 'status'].some(key => typeof record[key as keyof DispositionRecord] !== 'string' || !String(record[key as keyof DispositionRecord]).trim()) || seen.has(record.id)) throw Error('Disposition history record identity unavailable');
         seen.add(record.id); latest.set(record.occurrence, record);
     }
-    const arraySha256 = sha256(JSON.stringify(records)), header = { version, kind: 'disposition-history', id: input.id, workId: input.workId, epoch: input.epoch, role: 'adjudicator', stage, encoding: 'utf8-json-chunks-v1', records: records.length, arraySha256, indexStartLine: 2, indexLines: records.length };
+    const arraySha256 = jsonSha256(records), header = { version, kind: 'disposition-history', id: input.id, workId: input.workId, epoch: input.epoch, role: 'adjudicator', stage, encoding: 'utf8-json-chunks-v1', records: records.length, arraySha256, indexStartLine: 2, indexLines: records.length };
     const { contents } = indexedJsonRecords(records, record => record.id, header, record => ({ occurrence: record.occurrence }));
     const bytes = Buffer.byteLength(contents);
     if (bytes > DISPOSITION_HISTORY_LIMIT) throw Error('Disposition history exceeds the supported1MiB evidence read profile; original history retained, nothing clipped');
@@ -72,14 +72,14 @@ export function latestDispositionFootprint(context: Record<string, unknown>, rol
             Array.from(view.indexLines).some(line => !Number.isSafeInteger(line) || line < 2 || line >= manifest.records + 2) ||
             Array.from(rows).some(row => !isRecord(row) || !isRecord(row.data) || Object.hasOwn(row.data, 'reason') || Object.hasOwn(row.data, 'witnesses'))) return latestInvalid();
     }
-    return sha256(JSON.stringify({ input: context.latestDispositionInput, view: view ?? null, manifest, rows }));
+    return jsonSha256({ input: context.latestDispositionInput, view: view ?? null, manifest, rows });
 }
 
 /** Only known explanation fields become read-bound; every original record stays exact. */
 export function prepareLatestDispositions(context: Record<string, unknown>, role: string | undefined, history: ReturnType<typeof buildDispositionHistory>): Record<string, unknown> {
     if (!latestProfile(context, role)) return context;
-    if (Object.hasOwn(context, 'latestDispositionView') || JSON.stringify(context.dispositions) !== JSON.stringify(history.latest) ||
-        JSON.stringify(context.dispositionHistory) !== JSON.stringify(history.manifest)) return latestInvalid();
+    if (Object.hasOwn(context, 'latestDispositionView') || !sameJson(context.dispositions, history.latest) ||
+        !sameJson(context.dispositionHistory, history.manifest)) return latestInvalid();
     latestDispositionFootprint(context, role);
     if (!history.latest.length || history.latest.some(row => !isRecord(row.data) || !Object.hasOwn(row.data, 'reason') || !Object.hasOwn(row.data, 'witnesses'))) return context;
     if (Buffer.byteLength(history.contents) !== history.manifest.bytes || sha256(history.contents) !== history.manifest.sha256) return latestInvalid();
@@ -98,5 +98,5 @@ export function prepareLatestDispositions(context: Record<string, unknown>, role
     });
     const projected = { ...context, dispositions, latestDispositionView: { version: 1, meaning: latestMeaning, indexLines } };
     latestDispositionFootprint(projected, role);
-    return Buffer.byteLength(JSON.stringify(projected)) < Buffer.byteLength(JSON.stringify(context)) ? projected : context;
+    return jsonByteLength(projected) < jsonByteLength(context) ? projected : context;
 }
