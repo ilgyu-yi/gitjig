@@ -11,7 +11,7 @@ import { EventEmitter } from 'node:events';
 import { Type } from 'typebox';
 import Ajv2020 from 'ajv/dist/2020.js';import {AjvJsonSchemaValidator} from '@modelcontextprotocol/sdk/validation/ajv';
 const metadataValidator=new AjvJsonSchemaValidator(new Ajv2020({strict:true,validateSchema:true,coerceTypes:false,useDefaults:false,removeAdditional:false}));
-const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gitjig109-mcp-')));
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gitjig-mcp-transport-')));
 fs.chmodSync(root, 0o700);
 const cwd = path.join(root, 'cwd'), agentDir = path.join(root, 'pi');
 fs.mkdirSync(cwd, { mode: 0o700 }); fs.mkdirSync(agentDir, { mode: 0o700 });
@@ -60,7 +60,7 @@ const host = createClaudeBridgeHost({ cwd, pathToClaudeCodeExecutable: process.e
         };
         launch.admit = () => init(launch.toolName);
         launch.finish = () => send({ type: 'result', subtype: 'success', is_error: false, session_id: 'native-' + ownerSessionId,
-            duration_ms: 1, duration_api_ms: 1, num_turns: 1, result: 'SYNTHETIC109', total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 } });
+            duration_ms: 1, duration_api_ms: 1, num_turns: 1, result: 'SYNTHETIC-RESULT', total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 } });
         const stdin = new Writable({ write(chunk, _encoding, done) {
             buffer += chunk.toString();
             let end;
@@ -130,7 +130,7 @@ const sessions = [];
 async function sessionFor(name) {
     const runtime = await sdk.ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
     const settingsManager = sdk.SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false }, cacheWarming: 'off' }, { projectTrusted: false });
-    const loader = new sdk.DefaultResourceLoader({ cwd, agentDir, settingsManager, extensionFactories: [{ name: 'full-bridge109', factory: host.extension }],
+    const loader = new sdk.DefaultResourceLoader({ cwd, agentDir, settingsManager, extensionFactories: [{ name: 'full-bridge', factory: host.extension }],
         noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
         disabledBuiltinExtensions: ['mcp', 'codemode', 'tool_search'], systemPrompt: 'Synthetic role MCP ownership only.' });
     await loader.reload();
@@ -148,7 +148,7 @@ async function sessionFor(name) {
     return session;
 }
 
-test('private194 full public Pi/SDK metadata lowering, admission, denied executor and parked-owner/live-sibling scope', { timeout: 20000 }, async t => {
+test('full public Pi/SDK metadata lowering, admission, denied executor and parked-owner/live-sibling scope', { timeout: 20000 }, async t => {
     t.diagnostic('Retained synthetic full public MCP world: ' + root);
     try {
         const healthy = await sessionFor('role_probe');

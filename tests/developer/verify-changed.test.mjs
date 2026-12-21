@@ -110,7 +110,7 @@ test('NUL Git paths preserve spaces/newlines/deletions; aliases have one build a
 
 test('actual filesystem bundle guard rejects stale source/dist/package/lock/criteria before any activation',async()=>{
  const fs=await import('node:fs/promises'),os=await import('node:os'),path=await import('node:path'),{createHash}=await import('node:crypto');
- const base=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig139-bundle-'))),current=path.join(base,'current'),frozen=path.join(base,'frozen'),bundle=path.join(base,'bundle'),payload=path.join(bundle,'payload');
+ const base=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-verify-changed-bundle-'))),current=path.join(base,'current'),frozen=path.join(base,'frozen'),bundle=path.join(base,'bundle'),payload=path.join(bundle,'payload');
  const hash=b=>createHash('sha256').update(b).digest('hex');
  try{
   for(const root of [current,frozen,payload]){await fs.mkdir(path.join(root,'dist'),{recursive:true});await fs.mkdir(path.join(root,'docs'));await fs.mkdir(path.join(root,'runtime'));if(root!==payload){await fs.mkdir(path.join(root,'src'));await fs.writeFile(path.join(root,'src/a.ts'),'const a=1;');}}
@@ -125,7 +125,7 @@ test('actual filesystem bundle guard rejects stale source/dist/package/lock/crit
 
 test('real CLI missing integration prerequisites refuses before even a harmless build canary',async()=>{
  const fs=await import('node:fs/promises'),os=await import('node:os'),path=await import('node:path'),{execFile}=await import('node:child_process'),{promisify}=await import('node:util');const execute=promisify(execFile);
- const root=await fs.mkdtemp(path.join(os.tmpdir(),'gitjig139-no-build-')),marker=path.join(root,'BUILD_RAN');
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-verify-changed-no-build-')),marker=path.join(root,'BUILD_RAN');
  try{await fs.mkdir(path.join(root,'tools'),{recursive:true});await fs.writeFile(path.join(root,'tools/build.mjs'),`import fs from 'node:fs';fs.writeFileSync(${JSON.stringify(marker)},'unexpected')`);let error;
   try{await execute(process.execPath,[new URL('../../tools/verify-changed.mjs',import.meta.url).pathname,'--group','acceptance'],{cwd:root,env:{PATH:'/usr/bin:/bin'},timeout:5000});}catch(e){error=e;}
   assert.equal(error?.code,2);const observation=JSON.parse(error.stdout);assert.ok(observation.missingPrerequisites.some(x=>x.includes('GITJIG_BUNDLE_RECEIPT')));await assert.rejects(fs.stat(marker),e=>e.code==='ENOENT');
@@ -135,7 +135,7 @@ test('real CLI missing integration prerequisites refuses before even a harmless 
 
 test('actual unit CLI completes a fake build and harmless focused fixtures without any bundle operand',async()=>{
  const fs=await import('node:fs/promises'),os=await import('node:os'),path=await import('node:path'),{execFile}=await import('node:child_process'),{promisify}=await import('node:util');const execute=promisify(execFile);
- const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig139-unit-'))),marker=path.join(root,'observed.jsonl');let retained;
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-verify-changed-unit-'))),marker=path.join(root,'observed.jsonl');let retained;
  try{
   await fs.mkdir(path.join(root,'tools'),{recursive:true});await fs.writeFile(path.join(root,'tools/build.mjs'),`import fs from 'node:fs';fs.appendFileSync(${JSON.stringify(marker)},'BUILD\\n')`);
   const testFiles=feedbackCommands(aliasPlan('unit')).flatMap(command=>command.args.filter(arg=>arg.endsWith('.test.mjs')));await fs.mkdir(path.join(root,'tests/normal-hosted'),{recursive:true});await fs.writeFile(path.join(root,'tests/normal-hosted/no-external.mjs'),'// harmless empty fixture import; no product or network\n');
@@ -153,7 +153,7 @@ test('actual unit CLI completes a fake build and harmless focused fixtures witho
 
 test('actual CLI fixed Docker executable refusal occurs before fake build despite a complete declared engine environment',async()=>{
  const fs=await import('node:fs/promises'),os=await import('node:os'),path=await import('node:path'),{execFile}=await import('node:child_process'),{promisify}=await import('node:util');const execute=promisify(execFile);
- const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig139-docker-'))),marker=path.join(root,'BUILD_RAN');
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-verify-changed-docker-'))),marker=path.join(root,'BUILD_RAN');
  try{
   await fs.mkdir(path.join(root,'tools'),{recursive:true});await fs.writeFile(path.join(root,'tools/build.mjs'),`import fs from 'node:fs';fs.writeFileSync(${JSON.stringify(marker)},'unexpected')`);
   const receipt=path.join(root,'bundle-receipt.json'),source=path.join(root,'frozen'),preload=path.join(root,'missing-docker.mjs');await fs.writeFile(receipt,'{}');await fs.mkdir(source);
