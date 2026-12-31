@@ -1,6 +1,6 @@
 import type { HistoricalBaselineDecision, HistoricalBaselineInput } from './types.js';
 import { jsonSha256 } from '../shared/digest.js';
-import { jsonByteLength } from '../shared/values.js';
+import { freezeJson, jsonByteLength } from '../shared/values.js';
 
 // The existing complete role-input envelope, not a larger transport allowance.
 const maximumBytes = 2 * 1024 * 1024;
@@ -94,10 +94,6 @@ function canonical(value: unknown): unknown {
     if (value && typeof value === 'object') return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical((value as ObjectValue)[key])]));
     return value;
 }
-function freeze<T>(value: T): T {
-    if (value && typeof value === 'object') { for (const child of Object.values(value)) freeze(child); Object.freeze(value); }
-    return value;
-}
 function capture(value: unknown, sealed: boolean): HistoricalBaselineInput {
     const version = (value as { version?: unknown } | null)?.version;
     const budget = { bytes: 0 },
@@ -154,7 +150,7 @@ function capture(value: unknown, sealed: boolean): HistoricalBaselineInput {
     if (sealed && inputHash !== expected) fail('declaration hash mismatch');
     // Include the seal in the same complete envelope before cloning.
     if (!sealed) add(budget, Buffer.byteLength('"inputHash":"' + expected + '",'));
-    return freeze(JSON.parse(JSON.stringify({ ...body, inputHash: expected }))) as HistoricalBaselineInput;
+    return freezeJson(JSON.parse(JSON.stringify({ ...body, inputHash: expected }))) as HistoricalBaselineInput;
 }
 type Unsealed<T> = T extends unknown ? Omit<T, 'inputHash'> : never;
 export function sealHistoricalBaselineInput(value: Unsealed<HistoricalBaselineInput>): HistoricalBaselineInput { return capture(value, false); }

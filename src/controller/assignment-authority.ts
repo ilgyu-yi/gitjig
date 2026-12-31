@@ -1,3 +1,4 @@
+import { isOwnerRecoveryReason } from '../shared/delegation.js';
 import { runCensus, settledMergeHttpRun, settledRun, standardRunCleanup, unsettledLineageRun } from './run-census.js';
 import { originalGovernedAssignment as original, readAssignmentAuthority } from './assignment-recovery-history.js';
 import { validateRecoveredInheritedAssignment, contextAssignmentRecoveryScope } from './context-origin.js';
@@ -246,7 +247,7 @@ export function recoverGovernedAssignment(h: {
     observedDirectionRevision: number;
     reason: string;
 }) {
-    if (typeof input.reason !== 'string' || !input.reason.trim() || Buffer.byteLength(input.reason) > 4096 ||
+    if (!isOwnerRecoveryReason(input.reason) ||
         !Number.isSafeInteger(input.expectedWorkEpoch) || input.expectedWorkEpoch < 1 || !Number.isSafeInteger(input.observedDirectionRevision) ||
         input.observedDirectionRevision < 0)
         throw Error('Explicit original assignment epoch, target direction and bounded reason required');

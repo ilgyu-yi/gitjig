@@ -106,7 +106,7 @@ async function privateDirectory(file: string) {
 function startupFields(value: unknown): StartupConfiguration {
     value = structuredClone(value);
     if (!isRecord(value) || value.version !== 1 || Object.keys(value).some(key => !['version', 'runtime', 'bridge'].includes(key)))
-        throw Error('Startup setup requires version1 and only optional runtime/bridge');
+        throw Error('Startup setup requires version 1. Only runtime and bridge are optional.');
     const result: StartupConfiguration = { version: 1 };
     if (value.runtime !== undefined) {
         const runtime = value.runtime;

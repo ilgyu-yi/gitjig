@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { acceptanceContextResources, type CreatedAcceptanceContext } from './hosted-context.js';
 import { GitHubReadClient } from './github-read-client.js';
 import {
-    checkGitHubRead, maximumRepositoryReadLimits, repositoryReadDefaults, githubReadSignal, hostedOperationSignal, hostedPreflightFreshnessMs, nativeConfigurationTransport, type NativeConfigurationTransport, type ReadLimits,
+    checkGitHubRead, resolveReadLimits, githubReadSignal, hostedOperationSignal, hostedPreflightFreshnessMs, nativeConfigurationTransport, type NativeConfigurationTransport, type ReadLimits,
     type ReadTransport
 } from './github-transport.js';
 import { createNativeCapabilityObserver, createNativePublicOwnerCapabilityObserver } from './github-capability.js';
@@ -17,13 +17,8 @@ import type {
 import { sha256 } from '../shared/digest.js';
 const canonicalOrigin = 'https://api.github.com';
 const mergeKeys = { merge: 'allow_merge_commit', squash: 'allow_squash_merge', rebase: 'allow_rebase_merge' } as const;
-function limits(input?: Partial<ReadLimits>): ReadLimits {
-    const value = { ...repositoryReadDefaults, ...input };
-    const max = maximumRepositoryReadLimits;
-    for (const key of Object.keys(value) as (keyof ReadLimits)[])
-        if (!Object.hasOwn(max, key) || !Number.isSafeInteger(value[key]) || value[key] < 1 || value[key] > max[key])
-            throw Error('Finite configuration read limits required');
-    return value;
+function configurationLimits(input?: Partial<ReadLimits>): ReadLimits {
+    return resolveReadLimits(input, { invalid: 'Finite configuration read limits required' });
 }
 function route(t: ConfigurationTarget) {
     if (t.host !== 'github.com' || !['public', 'private'].includes(t.visibility))
@@ -632,8 +627,8 @@ export function openGitHubConfigurationReader(options: {
     token: string;
     limits?: Partial<ReadLimits>;
 }) {
-    const b = limits(options.limits);
-    return configurationFacade(new ConfigurationReader(nativeConfigurationTransport(options.token, b), b, 'public-personal-owner/v1'));
+    const bounds = configurationLimits(options.limits);
+    return configurationFacade(new ConfigurationReader(nativeConfigurationTransport(options.token, bounds), bounds, 'public-personal-owner/v1'));
 }
 /** Internal opaque context join; public configuration remains physically disabled. */
 export function createContextConfigurationClient(context: CreatedAcceptanceContext) {
@@ -695,12 +690,12 @@ export function createOwnedConfigurationFixture(options: {
     if (origin.protocol !== 'http:' || origin.hostname !== '127.0.0.1' || !origin.port || origin.pathname !== '/' || origin.search || origin.hash ||
         origin.username || origin.password)
         throw Error('Owned configuration fixture required');
-    const b = limits(options.limits), native = nativeConfigurationTransport(options.token, b);
+    const bounds = configurationLimits(options.limits), native = nativeConfigurationTransport(options.token, bounds);
     return new ConfigurationReader((url, request, signal) => {
         if (url.origin !== canonicalOrigin)
             throw Error('Configuration canonical endpoint changed');
         return native(new URL(url.pathname + url.search, origin.origin), request, signal);
-    }, b, 'owned-fixture-only');
+    }, bounds, 'owned-fixture-only');
 }
 /** Canonical final payload bytes; equality is a data identity, never an effect permit. */
 export function configurationPayloadBytes(step: ConfigurationStep): Uint8Array {
@@ -723,7 +718,7 @@ export function createOwnedPublicOwnerConfigurationClient(options: {
     if (origin.protocol !== 'http:' || origin.hostname !== '127.0.0.1' || !origin.port || origin.pathname !== '/' || origin.search || origin.hash ||
         origin.username || origin.password)
         throw Error('Owned public-owner fixture required');
-    const bounds = limits(options.limits), native = nativeConfigurationTransport(options.token, bounds);
+    const bounds = configurationLimits(options.limits), native = nativeConfigurationTransport(options.token, bounds);
     return configurationFacade(new ConfigurationReader((url, request, signal) => {
         if (url.origin !== canonicalOrigin)
             throw Error('Configuration canonical endpoint changed');

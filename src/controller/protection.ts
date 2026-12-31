@@ -48,7 +48,7 @@ export function assertRunProtection(store: Store, runId: string) {
 }
 function literals(value: readonly string[]) {
     if (!Array.isArray(value) || value.length > 64)
-        throw Error('Protected paths must be a finite array of at most64 paths');
+        throw Error('Protected paths must be an array of at most 64 paths');
     const paths = value.map(p => {
         if (typeof p !== 'string' || !p || p.length > 1024 || path.isAbsolute(p) || /[\0\\*?\[\]{}!,]/.test(p) ||
             p.split('/').some(part => !part || part === '.' || part === '..'))
@@ -63,7 +63,7 @@ async function supported(root: string, paths: readonly string[]) {
     let entries = 0;
     async function visit(target: string, boundary: string): Promise<void> {
         if (++entries > 10000)
-            throw Error('Protection population exceeds10000 entries');
+            throw Error('Protection population exceeds 10,000 entries');
         const st = await fs.lstat(target);
         if (st.isSymbolicLink()) {
             const actual = await fs.realpath(target);
@@ -156,7 +156,7 @@ export class ProjectProtection {
         return {
             projectId, ...binding, boundRuns,
             limitations: ['Existing literal paths only; no globs/future paths/hardlink topology',
-                'Configured policy is not a claim of actual loaded or verified enforcement; boundRuns retains up to64 admitted bindings',
+                'Verify the policy actually loaded for each run. boundRuns shows bindings from the latest 64 project runs.',
                 'Criteria-file repair exception unavailable: explicit owner change and re-admission required']
         };
     }

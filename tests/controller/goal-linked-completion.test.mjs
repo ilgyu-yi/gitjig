@@ -41,8 +41,8 @@ async function linkedGoalCompletion(t,rich=false,richBytes=140000){
   const select=core.h.reviewer;core.h.reviewer=async(...args)=>{const selected=await select(...args),stream=selected.definition.streamSimple;return {...selected,provider:selected.provider+'-small-review-context',definition:{...selected.definition,models:selected.definition.models.map(value=>({...value,contextWindow:32000,maxTokens:1024})),streamSimple(...parameters){reviewDispatches++;return stream(...parameters);}}};};
  }
  if(richBytes>140000){
-  const raw='x'.repeat(600000),before=c.store.all('SELECT * FROM conversation_inputs ORDER BY rowid');await assert.rejects(c.queueConversationInput({conversationId:f.parent,expectedGeneration:c.inspectConversation(f.parent).generation,text:raw,mode:'idle'}),/512KiB/);assert.deepEqual(c.store.all('SELECT * FROM conversation_inputs ORDER BY rowid'),before,'Owner input must not acquire the generated review allowance');
-  assert.throws(()=>c.interactions.enqueueGenerated({conversationId:f.parent,expectedGeneration:c.inspectConversation(f.parent).generation,text:raw,mode:'idle'},{goalId:goal.goalId,revision:goal.revision}),/512KiB/);
+  const raw='x'.repeat(600000),before=c.store.all('SELECT * FROM conversation_inputs ORDER BY rowid');await assert.rejects(c.queueConversationInput({conversationId:f.parent,expectedGeneration:c.inspectConversation(f.parent).generation,text:raw,mode:'idle'}),/512 KiB/);assert.deepEqual(c.store.all('SELECT * FROM conversation_inputs ORDER BY rowid'),before,'Owner input must not acquire the generated review allowance');
+  assert.throws(()=>c.interactions.enqueueGenerated({conversationId:f.parent,expectedGeneration:c.inspectConversation(f.parent).generation,text:raw,mode:'idle'},{goalId:goal.goalId,revision:goal.revision}),/512 KiB/);
  }
  c.startGoal({goalId:goal.goalId,expectedRevision:goal.revision,model});const done=await c.waitGoal(goal.goalId);
  if(richBytes>140000&&process.env.GITJIG_TEST_GOAL_RESOURCE_CASE==='context-small'){

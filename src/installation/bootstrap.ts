@@ -2,8 +2,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createHash } from 'node:crypto';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { installationRecovery, runInstallationCommand } from './child.js';
 import { inventoryTree, matchesAssetInventory } from './tree.js';
 import { readPrivateBytes, readPrivateJson } from './private-files.js';

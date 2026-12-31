@@ -1,4 +1,5 @@
 import { isAbsolute } from 'node:path';
+import { isPageSize } from '../shared/values.js';
 import type { Store } from './store.js';
 import type { EffectView } from './effect-types.js';
 import { historicalGrantRoot } from './historical-grant.js';
@@ -137,8 +138,8 @@ export function listRetainedIntegrations(store: Store, options: RetainedIntegrat
     const pageScope = scope + (workId === undefined ? '' : ' AND work=?');
     const args = workId === undefined ? [] : [workId];
     const limit = options.limit ?? 25;
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
-        throw Error('Integration-list limit must be between1 and100');
+    if (!isPageSize(limit))
+        throw Error('Integration-list limit must be between 1 and 100');
     let position = Number.MAX_SAFE_INTEGER;
     if (options.before !== undefined) {
         const cursor = store.one(prefix + ' SELECT position FROM catalogue WHERE id=? AND ' + pageScope, options.before, ...args);

@@ -1,23 +1,25 @@
-import { settleWithCapacity } from './capacity-settlement.js';
+import { isDelegationLimit, isOwnerRecoveryReason } from '../shared/delegation.js';
+import { settleWithCapacity, hasNoAllocatedProducer } from './capacity-settlement.js';
 import { maximumGitOutputBytes, maximumNativeGitCommandTimeoutMs } from '../app/operational-limits.js';
 import { hostedOperationSignal } from '../platform/github-transport.js';
 import { captureSourceNativeProfile, type SourceNativeProfileControls } from './source-native-profile.js';
-import { hasNoAllocatedProducer } from './capacity-settlement.js';
 import { effectiveAssignmentAuthority, propagateRecoveredOwnerSources } from './assignment-authority.js';
-import { NativeGitCleanupError, NativeGitNotAllocatedError } from '../effects/native-git.js';
+import { NativeGitCleanupError, NativeGitNotAllocatedError, type NativeGitClient } from '../effects/native-git.js';
 import { readOwnedNativeGitBinary } from '../effects/native-initialized.js';
 import { modelConfigurationIdentity } from '../pi/model-identity.js';
 import { integrationDelegation } from './integration-delegation.js';
 import { integrationGrantHistory } from './integration-grant-history.js';
 import { integrationStart, registeredSourcePull, sourcePublicationPredecessor } from './integration-start.js';
-import { captureLocalReceiverInput, receiverInputMessage } from './integration-registration-input.js';
+import { captureLocalReceiverInput, isReceiverLiteral, receiverInputMessage } from './integration-registration-input.js';
 import { integrationTransmissionHolds } from './integration-transmission.js';
 import { integrationSendReview } from './integration-dispatch.js';
 import { integrationReadContext, integrationReadIdentity } from './integration-recovery.js';
 import { settleRecoveredEffectAssignment } from './effect-assignment-settlement.js';
 import { ownerHandoffMode } from './merge-handoff.js';
 import { mergeDiagnosticContinuation } from './merge-wait.js';
-import type { EffectsProfile } from './effect-types.js';
+import type {
+    EffectsProfile, RegisterLocalTarget, DelegateIntegration, PrepareIntegration, EffectView, CurrentEvidence
+} from './effect-types.js';
 import { listRetainedIntegrations, retainedIntegration, type RetainedIntegrationPage } from './integration-registry.js';
 import { assertOwnerRootActivated, ownerRootActivation, ownerRootProfile } from './owner-activation.js';
 import { assertNoPendingRulesetWrite } from './policy-handoff.js';
@@ -40,12 +42,10 @@ import type { ChangeOperation } from './change-types.js';
 import type { Interactions } from './interaction.js';
 import { CapacityUnavailable, type Capacity } from './capacity.js';
 import type { NativeIdentity } from './interaction-types.js';
-import type { RegisterLocalTarget, DelegateIntegration, PrepareIntegration, EffectView, CurrentEvidence } from './effect-types.js';
 import type { LocalBareTarget, ForwardSend, NativeGitFileMetadata } from '../effects/types.js';
 import { hash, matchesRetained } from './change-files.js';
 import type { Manifest } from './capture.js';
 import type { SourceSnapshotActions, SourceSnapshotDispatch } from './source-snapshot-actions.js';
-import type { NativeGitClient } from '../effects/native-git.js';
 import { sourceAttemptReason } from './source-snapshot-execution.js';
 import { privateDirectory, inside } from './ownership.js';
 import { boundedSqlText } from './sql-bounds.js';
@@ -147,7 +147,7 @@ export class Effects {
         validate?: () => void;
     }) {
         if (jsonByteLength(request) > 131072)
-            throw Error('Integration target input exceeds bounded128KiB registry limit');
+            throw Error(receiverInputMessage.size);
         const options = structuredClone(request),
             profile = structuredClone(controls?.gitProfile ?? this.h.options.effectsProfile),
             validate = controls?.validate,
@@ -159,7 +159,7 @@ export class Effects {
         const capturedSession = this.hostedSession;
         const data = hostedTarget(options);
         if (jsonByteLength(data) > 131072)
-            throw Error('Observed integration target exceeds bounded128KiB registry limit');
+            throw Error('Observed integration target exceeds the 128 KiB registry limit');
         const project = this.s.one('SELECT * FROM projects WHERE id=?', options.projectId);
         if (!project)
             throw Error('Registered project required');
@@ -571,6 +571,8 @@ export class Effects {
         if (projectPath !== project.root || !projectIdentity.isDirectory() || projectIdentity.isSymbolicLink())
             throw Error('Original project root unavailable');
         const canonical = await fs.realpath(options.path);
+        if (!isReceiverLiteral(canonical))
+            throw Error(receiverInputMessage.receiverPath);
         for (const p of this.s.all('SELECT root FROM projects'))
             if (inside(canonical, p.root) || inside(p.root, canonical))
                 throw Error('Authenticated receiver must be outside all project scopes');
@@ -606,7 +608,7 @@ export class Effects {
                 authorizedDeltaPaths: [...options.authorizedDeltaPaths], ownerUid: process.getuid?.()
             };
             if (jsonByteLength(data) > 131072)
-                throw Error('Observed integration target exceeds bounded128KiB registry limit');
+                throw Error('Observed integration target exceeds the 128 KiB registry limit');
             this.s.tx(() => {
                 guard();
                 if (hash(this.s.one('SELECT * FROM projects WHERE id=?', options.projectId)) !== projectFingerprint)
@@ -660,8 +662,8 @@ export class Effects {
         const family = target.data.kind ?? 'local-git';
         if (!(family === 'github-existing-ref'
             ? ['ordinary', 'owner-override'].includes(options.mode)
-            : options.mode === 'ordinary') || !Number.isSafeInteger(options.operationLimit) || options.operationLimit < 1 ||
-            options.operationLimit > 100 || !['work', 'delegation-lineage'].includes(options.scope ?? 'work'))
+            : options.mode === 'ordinary') || !isDelegationLimit(options.operationLimit) ||
+            !['work', 'delegation-lineage'].includes(options.scope ?? 'work'))
             throw Error('Invalid finite ordinary integration grant');
         if (options.scope !== 'delegation-lineage' && w.project !== target.project)
             throw Error('Grant work/project differs');
@@ -1855,8 +1857,8 @@ export class Effects {
         reason: string;
         signal?: AbortSignal;
     }, validate: () => unknown) {
-        if (typeof input.reason !== 'string' || !input.reason.trim() || Buffer.byteLength(input.reason) > 4096)
-            throw Error('A bounded owner reauthorization reason of1..4096 bytes is required');
+        if (!isOwnerRecoveryReason(input.reason))
+            throw Error('Enter a nonblank owner reauthorization reason of at most 4,096 bytes');
         const current = () => {
             this.h.assertOwnerConfigurationAdmission();
             input.signal?.throwIfAborted();

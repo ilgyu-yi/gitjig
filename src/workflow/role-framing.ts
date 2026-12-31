@@ -18,13 +18,13 @@ import { validateSourceDelivery, sourcePromptInput } from './source-delivery.js'
 import { consumerControlExpectsPass, verificationCommandContract, verificationReportExample } from './verification-contract.js';
 import { internalResultLanguage } from '../pi/language-policy.js';
 import {
-    assertSupportedRoleProfile, planningDecisionCarry, adjudicationDiagnosisEligibility, adjudicationDecisionReferences, roleInputPrefix,
-    planningProposalApproval, sourceFitInput, sourceFitRequirements, sourceFitReferencesInput, planningCriteriaRefreshRequirement,
-    historicalBaselineInput, verificationReviewRequirements, requirementSourceIds, planningVerificationProfile
+    assertSupportedRoleProfile, planningDecisionCarry, adjudicationDiagnosisEligibility, adjudicationDecisionReferences,
+    roleInputPrefix, planningProposalApproval, sourceFitInput, sourceFitRequirements, sourceFitReferencesInput,
+    planningCriteriaRefreshRequirement, historicalBaselineInput, verificationReviewRequirements, requirementSourceIds,
+    planningVerificationProfile, reviewResolutionInput
 } from './role-input.js';
 import { roleOutputSchema } from './role-output-shape.js';
 import { adjudicationSubjectActions, subjectActionInputVersion } from './subject-actions.js';
-import { reviewResolutionInput } from './role-input.js';
 import type { RunRoleOptions, Role, InputBundle } from './types.js';
 import { legacyRolePromptBytes, readRolePromptAdmission } from './role-prompt-admission.js';
 import { sha256 } from '../shared/digest.js';

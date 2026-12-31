@@ -4,7 +4,7 @@ import path from 'node:path';
 import { administration, sourceStat, type SourceCapture } from '../effects/source-snapshot-projection.js';
 import type { SourceSnapshotProjectionReceipt } from '../effects/types.js';
 import { sha256 } from '../shared/digest.js';
-import { jsonByteLength } from '../shared/values.js';
+import { isPageSize, jsonByteLength } from '../shared/values.js';
 
 export const sourcePublicationWindowBytes = 64 * 1024;
 type SourcePublicationSection = 'product' | 'whole-file' | 'omissions';
@@ -60,7 +60,7 @@ export function sourcePublicationReader(input: {
             if (!request || Object.keys(request).some(k => !['section', 'cursor', 'limit'].includes(k)) ||
                 !Object.hasOwn(sections, request.section)) throw Error('Exact publication section required');
             const rows = sections[request.section], cursor = request.cursor ?? 0, limit = request.limit ?? 25;
-            if (!Number.isSafeInteger(cursor) || cursor < 0 || cursor > rows.length || !Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+            if (!Number.isSafeInteger(cursor) || cursor < 0 || cursor > rows.length || !isPageSize(limit))
                 throw Error('Bounded publication page required');
             const entries = []; let bytes = 0, index = cursor;
             while (index < rows.length && entries.length < limit) {

@@ -1,22 +1,73 @@
-import {runtimeFixtureProfile} from '../runtime/profile.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import {openController} from '../../dist/controller/index.js';
-import {configureOwnedPublicationFixture} from '../../.qualification/controller-testing.js';
-import {publicationServer,target,issue} from './publication-fixture.mjs';
-import {withValueCases,scripted,settledRoot} from './effect-fixture.mjs';
-test('new original owner source during reviewed-summary preflight holds ALL raw sources on SAME governed W, sends0, then explicit same-child replan/new checks/review recovers same publication op',{timeout:20000},async()=>{
- const f=await publicationServer(),root=await fs.realpath(await fs.mkdtemp(path.resolve('.runtime-fixtures/publication-source-'))),home=path.join(root,'home'),source=path.join(root,'source');await fs.mkdir(source);await fs.writeFile(path.join(source,'consumer.cjs'),'module.exports=2;\n');await fs.writeFile(path.join(source,'check.cjs'),withValueCases("console.log(JSON.stringify({version:1,assertions:[{id:'three',passed:require('./consumer.cjs')===3}]}));\n"));
- const runtimeProfile=runtimeFixtureProfile(),c=await openController({installationHome:home,runtimeProfile,interactionDelegation:{projectIds:['P'],maxAssignments:1}});process.env.TMPDIR=path.join(home,'artifacts');let passed=false,hold;
- try{await c.registerProject({id:'P',sourceRoot:source});const t=c.registerPublicationTarget({target,visibility:'public'});configureOwnedPublicationFixture(c,{origin:f.origin,token:'fixture-original'});const initial=await c.prepareOwnerPublication({targetId:t.targetId,action:issue()});assert.equal((await c.dispatchPublication({operationId:initial.operationId})).phase,'CONFIRMED');c.configurePublicationDelegations([{targetId:t.targetId,actions:['create-comment:reviewed-summary'],operationLimit:1,projectIds:['P']}]);
- const model=scripted((context,turn)=>{const receipt=name=>{const r=context.messages.filter(m=>m.role==='toolResult'&&m.toolName===name).at(-1);return JSON.parse(r.content.filter(x=>x.type==='text').map(x=>x.text).join(''));};if(turn===0)return{tool:{name:'conversation_assign',arguments:{projectId:'P',operation:'change',instructions:'Consumer exports3 with actual current tests and independent review',resultDependency:true}}};if(turn===1)return{tool:{name:'conversation_wait',arguments:{resultHandles:[receipt('conversation_assign').assignmentId]}}};if(turn===2){hold=f.holdNextUser();return{tool:{name:'conversation_publish',arguments:{targetId:t.targetId,reviewedAssignmentId:receipt('conversation_assign').assignmentId,action:{kind:'create-comment',parent:{kind:'issue',number:1,nodeId:'I100'},purpose:'reviewed-summary',body:'Scoped current verification summary; no landing claim'}}}};}if(turn===3)return{tool:{name:'conversation_wait',arguments:{resultHandles:[receipt('conversation_publish').assignmentId]}}};if(turn===4)return{tool:{name:'conversation_status',arguments:{conversationId:receipt('conversation_assign').conversationId}}};if(turn===5)return{tool:{name:'conversation_assign',arguments:{conversationId:receipt('conversation_assign').conversationId,observedDirectionRevision:receipt('conversation_status').directionRevision,projectId:'P',operation:'change',instructions:'Consume actual original owner value4 source and implement/review value4 on SAME retained governed W',resultDependency:true}}};if(turn===6)return{tool:{name:'conversation_wait',arguments:{resultHandles:[receipt('conversation_assign').assignmentId]}}};if(turn===7)return{tool:{name:'conversation_publish',arguments:{targetId:t.targetId,reviewedAssignmentId:receipt('conversation_assign').assignmentId,action:{kind:'create-comment',parent:{kind:'issue',number:1,nodeId:'I100'},purpose:'reviewed-summary',body:'Scoped current verification summary; no landing claim'}}}};if(turn===8)return{tool:{name:'conversation_wait',arguments:{resultHandles:[receipt('conversation_publish').assignmentId]}}};return{text:'Updated verification summary retained; original source/task/counters preserved'};});
- const parent=c.createConversation();await c.queueConversationInput({conversationId:parent.conversationId,expectedGeneration:0,text:'Implement exports3, review it independently, then publish only the actual verified summary',mode:'idle'});const first=await c.runConversation({conversationId:parent.conversationId,model});assert.equal(first.status,'waiting');for(let n=0;n<2000&&!hold;n++)await new Promise(r=>setTimeout(r,5));assert.ok(hold);await hold.entered;
- const pending=c.store.all("SELECT * FROM effect_operations WHERE json_extract(data,'$.assignmentId') IS NOT NULL")[0],subject=pending.work,oldCandidate=c.inspectChange(subject).candidateVersion;assert.ok(c.inspectChange(subject).reviewReady);const oldBaseline=JSON.parse(pending.data).procedureBaseline;assert.ok(oldBaseline);
- const sourceChange=await c.queueConversationInput({conversationId:parent.conversationId,expectedGeneration:c.inspectConversation(parent.conversationId).generation,text:'New actual owner criterion: consumer must now export value4 and the published summary must describe value4, preserve original task',mode:'idle'});hold.release();
- for(let n=0;n<500&&c.inspectPublication(pending.id).phase!=='REFUSED';n++)await new Promise(r=>setTimeout(r,5));assert.equal(c.inspectPublication(pending.id).phase,'REFUSED');assert.equal(f.rows.length,1);assert.equal(c.inspectChange(subject).reviewReady,false);assert.ok(c.interactionCore.impacts(subject).some(i=>i.source===sourceChange.sourceId&&i.data.effectHold));
- c.extendResolutionAllowance({workId:subject,additional:8,reason:'Owner authorizes finite additional independent source-fit/replan/review attempts for actual changed value4 criterion'});await c.runConversation({conversationId:parent.conversationId,model});for(let n=0;n<2500&&!settledRoot(c,parent.conversationId,first.workId,5);n++)await new Promise(r=>setTimeout(r,5));assert.ok(settledRoot(c,parent.conversationId,first.workId,5),JSON.stringify({ops:c.store.all('SELECT * FROM effect_operations'),assign:c.store.all('SELECT * FROM conversation_assignments')}));
- const ops=c.store.all('SELECT * FROM effect_operations');assert.equal(ops.length,2);const summary=ops.find(o=>o.id===pending.id),data=JSON.parse(summary.data);assert.equal(summary.phase,'CONFIRMED',summary.data);assert.equal(summary.work,subject);assert.notEqual(c.inspectChange(subject).candidateVersion,oldCandidate);assert.ok(c.inspectChange(subject).reviewReady);assert.equal(f.rows.length,2);assert.ok(data.action.body.includes(data.evidence.candidateDigest));assert.notEqual(data.procedureBaseline.candidateDigest,oldBaseline.candidateDigest);assert.equal(data.procedureBaseline.candidateDigest,data.evidence.candidateDigest);assert.deepEqual(data.procedureBaseline.versions,data.evidence.versions);assert.equal(data.procedureBaselineDelivered,true);assert.equal(c.store.one('SELECT COUNT(*) AS n FROM effect_delegations WHERE root=?',first.workId).n,1);assert.ok(c.inspectWork(subject).allowance.consumed>8);assert.ok(c.interactionCore.impacts(subject).some(i=>i.source===sourceChange.sourceId&&!i.data.effectHold));assert.equal(await fs.readFile(path.join(source,'consumer.cjs'),'utf8'),'module.exports=2;\n');passed=true;
- }finally{await c.close();await f.close();if(passed)await fs.rm(root,{recursive:true,force:true});else console.error('Retained summary fixture '+root);}
-});
+import { scripted, settledRoot } from './effect-fixture.mjs';
+import { withPublicationProject, startSummary, summaryStep } from './publication-runtime-fixture.mjs';
+import { replanAfterRevision, reviseAssignment } from './assignment-steps-fixture.mjs';
+
+test('new owner scope stops a reviewed summary until the same child replans and verifies the revised candidate', { timeout: 180_000 }, t =>
+    withPublicationProject({}, async ({ c, server, source, targetId }) => {
+        const entered = Promise.withResolvers();
+        let hold;
+        const model = scripted((context, turn) => {
+            if (turn === 2) {
+                hold = server.holdNextUser();
+                entered.resolve(hold.entered);
+            }
+            if (turn < 4) return summaryStep(context, turn, targetId);
+            if (turn < 10) return reviseAssignment(context, turn - 4);
+            if (turn < 12) return summaryStep(context, turn - 8, targetId);
+            return { text: 'The updated verification summary was published for the original task.' };
+        });
+        const { conversationId, first } = await startSummary(c, model);
+        const abort = () => { hold?.release(); entered.resolve(); };
+        t.signal.addEventListener('abort', abort, { once: true });
+        let pending, workId, oldCandidate, oldBaseline, revision;
+        try {
+            await Promise.race([entered.promise, c.ordinaryCore.drain()]);
+            t.signal.throwIfAborted();
+            assert.ok(hold, 'The parent settled before publication preflight');
+            pending = c.store.one("SELECT * FROM effect_operations WHERE json_extract(data,'$.assignmentId') IS NOT NULL");
+            workId = pending.work;
+            const ready = c.inspectChange(workId);
+            assert.equal(ready.reviewReady, true);
+            oldCandidate = ready.candidateVersion;
+            oldBaseline = JSON.parse(pending.data).procedureBaseline;
+            assert.ok(oldBaseline);
+            revision = await c.queueConversationInput({
+                conversationId, expectedGeneration: c.inspectConversation(conversationId).generation, mode: 'idle',
+                text: 'The consumer must now export value4 and the published summary must describe value4. Preserve the original task.',
+            });
+        } finally {
+            hold?.release();
+            t.signal.removeEventListener('abort', abort);
+        }
+        await c.ordinaryCore.drain();
+        assert.equal(c.inspectPublication(pending.id).phase, 'REFUSED');
+        assert.equal(server.rows.length, 1);
+        assert.equal(c.inspectChange(workId).reviewReady, false);
+        const impacts = () => c.interactionCore.impacts(workId).filter(i => i.source === revision.sourceId);
+        assert.ok(impacts().some(i => i.data.effectHold));
+
+        c.extendResolutionAllowance({ workId, additional: 8, reason: 'Reassess the owner revision and review the new plan.' });
+        await replanAfterRevision(c, { conversationId, model, workId, revision });
+        assert.ok(settledRoot(c, conversationId, first.workId, 6));
+        const ops = c.store.all('SELECT * FROM effect_operations');
+        assert.equal(ops.length, 2);
+        const summary = ops.find(o => o.id === pending.id), data = JSON.parse(summary.data);
+        assert.equal(summary.phase, 'CONFIRMED', summary.data);
+        assert.equal(summary.work, workId);
+        assert.notEqual(c.inspectChange(workId).candidateVersion, oldCandidate);
+        assert.equal(server.rows.length, 2);
+        assert.ok(data.action.body.includes(data.evidence.candidateDigest));
+        assert.ok(server.rows[1].body.includes(data.action.body));
+        assert.notEqual(data.procedureBaseline.candidateDigest, oldBaseline.candidateDigest);
+        assert.equal(data.procedureBaseline.candidateDigest, data.evidence.candidateDigest);
+        assert.deepEqual(data.procedureBaseline.versions, data.evidence.versions);
+        assert.equal(data.procedureBaselineDelivered, true);
+        assert.equal(c.store.one('SELECT COUNT(*) AS n FROM effect_delegations WHERE root=?', first.workId).n, 1);
+        assert.ok(c.inspectWork(workId).allowance.consumed > 8);
+        assert.ok(impacts().some(i => !i.data.effectHold));
+        assert.equal(await fs.readFile(path.join(source, 'consumer.cjs'), 'utf8'), 'module.exports=2;\n');
+    }));

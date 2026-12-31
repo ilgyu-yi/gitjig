@@ -155,6 +155,7 @@ export function inspectPendingInputs(store: Store, stateRoot: string, conversati
         const busy = !!work && workBusy(work.id);
         const waitDelivery = stateData.explicitContinuation?.inputId === input.id && !goal && !busy &&
             queuedWaitContinuation(store, conversationId, input.id);
+        const refusal = waitDelivery && waitDelivery.publicationDiagnostic;
         const roleWithdrawable = !!(roleLaunch && ['COMPLETE', 'UNUSABLE'].includes(roleLaunch.status) &&
             work && workData.kind === 'governed-change' && !['UNKNOWN', 'CANCELLED'].includes(work.state) && state.work === work.id &&
             state.resource === 'IDLE' && !state.archived && !stateData.lifecycle?.deleted && !goal && !busy &&
@@ -239,6 +240,7 @@ export function inspectPendingInputs(store: Store, stateRoot: string, conversati
             ...(queuedGoalContinuation ? { queuedGoalContinuation, exhaustedGoalWorkId: exhaustedWork } : {}),
             withdrawEligible: eligible || roleWithdrawable,
             ...(waitDelivery ? { waitDelivery: true } : {}),
+            ...(refusal ? { refusedSummary: refusal.review } : {}),
             undispatched,
             blockingWorkIds: [...blockingWorkIds],
             interrupted,

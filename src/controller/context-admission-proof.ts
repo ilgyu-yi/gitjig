@@ -1,3 +1,4 @@
+import { isOwnerRecoveryReason } from '../shared/delegation.js';
 import type { Store } from './store.js';
 import type { ContextOrigin, ContextFamily } from './context-origin.js';
 import { hash } from './change-files.js';
@@ -93,7 +94,7 @@ export function contextAdmissionProof(s: Store, cid: string, origin: ContextOrig
             !Number.isSafeInteger(event.fromEpoch) || event.fromEpoch < 1 || event.toEpoch !== event.fromEpoch + 1 ||
             !Number.isSafeInteger(event.toEpoch) || event.toEpoch > newerFrom ||
             !Number.isSafeInteger(event.sourceEpoch) || event.sourceEpoch <= origin.effects.sourceEpoch! || event.sourceEpoch > newerRoot ||
-            typeof event.reason !== 'string' || !event.reason.trim() || Buffer.byteLength(event.reason) > 4096 || !Array.isArray(event.histories) ||
+            !isOwnerRecoveryReason(event.reason) || !Array.isArray(event.histories) ||
             event.histories.length !== 2)
             throw Error('Original context admission event correspondence changed');
         for (const [index, h] of event.histories.entries()) {

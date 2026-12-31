@@ -1,4 +1,5 @@
 import type { RepositoryConfigurationView } from './configuration-types.js';
+import { isPageSize } from '../shared/values.js';
 import type { Store } from './store.js';
 import { validateRepositoryConfigurationTarget } from '../platform/configuration-session.js';
 const targetFamily = "json_extract(data,'$.kind') IN ('github-configuration','native-repository-configuration')";
@@ -11,7 +12,7 @@ export interface ConfigurationDiscoveryOptions {
 }
 function scope(store: Store, kind: 'targets' | 'plans', options: ConfigurationDiscoveryOptions) {
     const allowed = kind === 'targets' ? ['limit', 'before'] : ['limit', 'before', 'targetId'], limit = options.limit ?? 50;
-    if (Object.keys(options).some(k => !allowed.includes(k)) || !Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+    if (Object.keys(options).some(k => !allowed.includes(k)) || !isPageSize(limit))
         throw Error('Repository discovery requires a limit from 1 to 100 and supported options');
     const table = kind === 'targets' ? 'effect_targets' : 'effect_operations',
         family = kind === 'targets' ? targetFamily : operationFamily,

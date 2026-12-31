@@ -119,7 +119,7 @@ export function parseProviderConfigurationProfile(input: unknown): ProviderConfi
         for (const [key, value] of Object.entries(fields)) {
             if (key === 'required_approvals') {
                 if (!Number.isSafeInteger(value) || Number(value) < 0 || Number(value) > 100)
-                    throw Error('Supported Gitea required approvals are integers from0 to100');
+                    throw Error('Gitea required approvals must be an integer between 0 and 100');
             }
             else if (key === 'status_check_contexts') {
                 if (!Array.isArray(value) || value.length > 100 || new Set(value.map(x => text(x, 256))).size !== value.length)

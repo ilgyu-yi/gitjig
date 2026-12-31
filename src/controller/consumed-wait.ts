@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { hash } from './change-files.js';
 import { parseFileReferences } from './input-context.js';
 import { readMergeWaitDiagnostic } from './merge-wait.js';
+import { readPublicationWaitDiagnostic } from './publication-wait.js';
 import { explicitWaitResultPrefix, readWaitAttempts, readWaitInput } from './wait-input.js';
 import type { Store } from './store.js';
 import { acceptedWaitDirection } from './wait-direction.js';
@@ -58,19 +59,31 @@ export function queuedWaitContinuation(store: Store, conversationId: string, inp
         if (direction?.source !== input.source || object(direction.data).inputId !== inputId) return;
         if (input.entries.length !== receipt.resultIds.length) return;
         const results = [], mergeDiagnostics: string[] = [];
+        let refusedSummary = false;
         for (const [index, entry] of input.entries.entries()) {
             if (entry?.assignmentId !== receipt.waitHandles[index] || entry.resultId !== receipt.resultIds[index] ||
                 !['COMPLETE', 'UNAVAILABLE'].includes(entry.outcome)) return;
             const row = store.one(`SELECT conversation,work,${boundedSqlText('data', 131072)} AS data FROM conversation_results WHERE id=?`, entry.resultId);
-            if (row?.conversation !== entry.conversationId || row.work !== entry.workId || object(row.data).assignmentId !== entry.assignmentId) return;
-            if (object(row.data).result?.sourceAdvanceRequired) {
+            if (row?.conversation !== entry.conversationId || row.work !== entry.workId) return;
+            const { result, assignmentId } = object(row.data);
+            if (assignmentId !== entry.assignmentId) return;
+            if (result?.purpose === 'reviewed-summary') {
+                if (entry.outcome === 'UNAVAILABLE' && result.phase === 'REFUSED') refusedSummary = true;
+                else if (entry.outcome !== 'COMPLETE' || result.phase !== 'CONFIRMED') return;
+            }
+            if (result?.sourceAdvanceRequired) {
                 if (entry.outcome !== 'UNAVAILABLE' || !readMergeWaitDiagnostic(store, actor, entry.assignmentId, entry.resultId, true, recoveredOwner)) return;
                 mergeDiagnostics.push(entry.assignmentId);
             }
             results.push(row);
         }
         if (!isDeepStrictEqual(mergeDiagnostics, receipt.mergeDiagnosticAssignments ?? [])) return;
-        return { digest: hash([owner, waiting, input, direction, results, attempts]), hasMergeDiagnostics: mergeDiagnostics.length > 0, recoveredOwner };
+        const publicationDiagnostic = refusedSummary ? publicationDiagnosticCurrent(store, receipt) : undefined;
+        if (refusedSummary !== Object.hasOwn(receipt, 'publicationDiagnosticDigest') || refusedSummary && !publicationDiagnostic) return;
+        return {
+            digest: hash([owner, waiting, input, direction, results, attempts]), hasMergeDiagnostics: mergeDiagnostics.length > 0,
+            recoveredOwner, publicationDiagnostic: publicationDiagnostic || undefined
+        };
     } catch { return undefined; }
 }
 
@@ -116,10 +129,30 @@ export function recoverInterruptedMergeDiagnostic(store: Store, conversationId: 
 }
 
 /** Final reservation check after ordinary admission binds the effective delegation. */
-export function assertMergeDiagnosticAdmission(store: Store, conversationId: string, inputId: string, runId: string) {
+function publicationDiagnosticCurrent(store: Store, receipt: any) {
+    const { sourceIdentity: actor, inputId, publicationDiagnosticDigest: digest } = receipt;
+    if (typeof digest !== 'string' || !ids(receipt.waitHandles) || receipt.waitHandles.length !== 1 ||
+        !ids(receipt.resultIds) || receipt.resultIds.length !== 1 || receipt.directionRevision !== actor.directionRevision + 1) return false;
+    const diagnostic = readPublicationWaitDiagnostic(store, actor, receipt.waitHandles[0], receipt.resultIds[0],
+        receipt.newRunId === undefined ? undefined : inputId);
+    if (!diagnostic || digest !== diagnostic.publicationDiagnostic.digest) return false;
+    const { publicationDiagnostic, ...entry } = diagnostic;
+    const input = readWaitInput(store, actor, inputId);
+    const state = store.one('SELECT direction FROM conversation_state WHERE conversation=?', actor.conversationId);
+    return state?.direction === receipt.directionRevision && input?.source === receipt.sourceId &&
+        input?.text === explicitWaitResultPrefix + JSON.stringify([entry]) && publicationDiagnostic;
+}
+
+export function assertWaitDiagnosticAdmission(store: Store, conversationId: string, inputId: string, runId: string) {
     const state = store.one('SELECT data FROM conversation_state WHERE conversation=?', conversationId);
     const receipt = state && object(state.data).explicitContinuation;
-    if (receipt?.inputId !== inputId || !Object.hasOwn(receipt, 'mergeDiagnosticAssignments')) return;
+    if (receipt?.inputId !== inputId) return;
+    if (Object.hasOwn(receipt, 'publicationDiagnosticDigest')) {
+        if (!queuedWaitContinuation(store, conversationId, inputId, runId))
+            throw Error('Original publication diagnostic changed before reservation');
+        return hash(receipt);
+    }
+    if (!Object.hasOwn(receipt, 'mergeDiagnosticAssignments')) return;
     if (!queuedWaitContinuation(store, conversationId, inputId, runId)?.hasMergeDiagnostics)
         throw Error('Original PR source diagnostic scope changed before reservation');
     return hash(receipt);
@@ -136,33 +169,42 @@ function mergeDiagnosticProofs(store: Store, receipt: any) {
 }
 
 /** The resource setup awaits can outlast the original diagnostic's authority. */
-export function assertMergeDiagnosticDispatch(store: Store, conversationId: string, originalReceipt?: string) {
+export function assertWaitDiagnosticDispatch(store: Store, conversationId: string, originalReceipt?: string) {
     if (!originalReceipt) return;
     const state = store.one('SELECT data FROM conversation_state WHERE conversation=?', conversationId);
     const receipt = state && object(state.data).explicitContinuation;
+    if (receipt && Object.hasOwn(receipt, 'publicationDiagnosticDigest')) {
+        if (hash(receipt) !== originalReceipt || !publicationDiagnosticCurrent(store, receipt))
+            throw Error('Original publication diagnostic changed before dispatch');
+        return;
+    }
     if (!receipt || hash(receipt) !== originalReceipt || !mergeDiagnosticProofs(store, receipt))
         throw Error('Original PR source diagnostic scope changed before dispatch');
 }
 
 /** Called inside the transaction cancelling the exact linked work or assignment. */
-export function withdrawUndispatchedMergeDiagnostic(store: Store, conversationId: string, assignmentId: string) {
+export function withdrawUndispatchedWaitDiagnostic(store: Store, conversationId: string, assignmentId: string) {
     const state = store.one(`SELECT resource,CASE WHEN json_valid(data) THEN json_extract(data,'$.runId') END AS activeRun,
         CASE WHEN length(CAST(data AS BLOB))<=131072 AND json_valid(data) THEN
         CASE WHEN json_type(data,'$.explicitContinuation')='object' THEN json_extract(data,'$.explicitContinuation') END END AS receipt
         FROM conversation_state WHERE conversation=?`, conversationId);
     if (typeof state?.receipt !== 'string') return;
     const receipt = object(state.receipt);
-    if (!ids(receipt?.mergeDiagnosticAssignments) || !receipt.mergeDiagnosticAssignments.includes(assignmentId)) return;
-    if (state.resource === 'IDLE' && queuedWaitContinuation(store, conversationId, receipt.inputId)?.hasMergeDiagnostics) {
-        store.run(`UPDATE conversation_inputs SET state='CANCELLED',data=json_set(data,'$.cancelledMergeDependency',?)
-            WHERE id=? AND conversation=? AND state='QUEUED'`, assignmentId, receipt.inputId, conversationId);
-    } else if (typeof receipt.newRunId === 'string' && state.activeRun === receipt.newRunId && mergeDiagnosticProofs(store, receipt)) {
-        const input = store.one(`UPDATE conversation_inputs SET state='CANCELLED',data=json_set(data,'$.cancelledMergeDependency',?)
+    const publication = receipt?.publicationDiagnosticDigest && receipt.waitHandles?.[0] === assignmentId;
+    if (!publication && (!ids(receipt?.mergeDiagnosticAssignments) || !receipt.mergeDiagnosticAssignments.includes(assignmentId))) return;
+    const key = publication ? '$.cancelledPublicationDependency' : '$.cancelledMergeDependency';
+    const queued = state.resource === 'IDLE' ? queuedWaitContinuation(store, conversationId, receipt.inputId) : undefined;
+    if (publication ? queued?.publicationDiagnostic : queued?.hasMergeDiagnostics) {
+        store.run(`UPDATE conversation_inputs SET state='CANCELLED',data=json_set(data,?,?)
+            WHERE id=? AND conversation=? AND state='QUEUED'`, key, assignmentId, receipt.inputId, conversationId);
+    } else if (typeof receipt.newRunId === 'string' && state.activeRun === receipt.newRunId &&
+        (publication ? publicationDiagnosticCurrent(store, receipt) : mergeDiagnosticProofs(store, receipt))) {
+        const input = store.one(`UPDATE conversation_inputs SET state='CANCELLED',data=json_set(data,?,?)
             WHERE id=? AND conversation=? AND source=? AND state='INITIAL_RESERVED' AND EXISTS (SELECT 1 FROM runs r
             WHERE r.id=? AND r.work=conversation_inputs.work AND CASE WHEN json_valid(r.data) THEN
                 json_extract(r.data,'$.initialInputId')=conversation_inputs.id AND json_type(r.data,'$.nativePromptAttempted') IS NULL END)
             RETURNING work`,
-            assignmentId, receipt.inputId, conversationId, receipt.sourceId, receipt.newRunId);
+            key, assignmentId, receipt.inputId, conversationId, receipt.sourceId, receipt.newRunId);
         return input?.work as string | undefined;
     }
 }

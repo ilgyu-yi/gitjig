@@ -59,10 +59,19 @@ const environment = {PATH: '/usr/bin:/bin', HOME: nativeHome, TMPDIR: artifacts}
 const file = fs.realpathSync(process.execPath);
 const input = {cwd, agentDir, environment, executable: {file, sha256: createHash('sha256').update(fs.readFileSync(file)).digest('hex')}};
 let expected;
-if (mode === 'public-account') {fs.mkdirSync(account, {mode: 0o755}); expected = /owner-private/;}
+// Set unsafe permissions after creation so a private umask cannot mask the defect.
+if (mode === 'public-account') {
+    fs.mkdirSync(account, {mode: 0o700});
+    fs.chmodSync(account, 0o755);
+    expected = /owner-private/;
+}
 if (mode === 'linked-account') {fs.symlinkSync(project, account); expected = /canonical/;}
 if (mode === 'dangling-account') {fs.symlinkSync(path.join(root, 'ABSENT'), account); expected = /ENOENT/;}
-if (mode === 'unsafe-settings') {fs.writeFileSync(settings, '{}', {mode: 0o644}); expected = /owner-private regular file/;}
+if (mode === 'unsafe-settings') {
+    fs.writeFileSync(settings, '{}', {mode: 0o600});
+    fs.chmodSync(settings, 0o644);
+    expected = /owner-private regular file/;
+}
 if (mode === 'explicit-missing') {environment.CLAUDE_CONFIG_DIR = account; expected = /ENOENT/;}
 if (mode === 'missing-home') {delete environment.HOME; expected = /HOME.*canonical/;}
 if (mode === 'invalid-home-override') {input.nativeAccountHome = ''; expected = /HOME.*canonical/;}

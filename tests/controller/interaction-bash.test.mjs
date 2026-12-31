@@ -1,19 +1,25 @@
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/compat';
+import { configuredRuntimeProfile, runtimeFixtureRoot } from '../runtime/profile.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { openController } from '../../dist/controller/index.js';
-test('idle native !/!! retains exact owner source, zero model dispatch, owned runtime and sleeping-command response interrupt', { timeout: 10000 }, async () => {
-    const runtimeProfile = { dockerBinary: '/opt/homebrew/bin/docker', dockerContext: process.env.GITJIG_DOCKER_CONTEXT, image: process.env.GITJIG_RUNTIME_IMAGE };
-    assert.ok(runtimeProfile.image && runtimeProfile.dockerContext);
-    await fs.mkdir('.runtime-fixtures', { recursive: true });
-    const root = await fs.realpath(await fs.mkdtemp(path.resolve('.runtime-fixtures/bash-'))), home = path.join(root, 'home'), source = path.join(root, 'source');
+test('idle native !/!! retains exact owner source, zero model dispatch, owned runtime and sleeping-command response interrupt', { timeout: 10000 }, async t => {
+    const runtimeProfile = configuredRuntimeProfile();
+    const root = await fs.mkdtemp(path.join(await runtimeFixtureRoot(), 'bash-')), home = path.join(root, 'home'), source = path.join(root, 'source');
     await fs.mkdir(source);
     await fs.writeFile(path.join(source, 'owned.txt'), 'owner original');
     const c = await openController({ installationHome: home, runtimeProfile });
     await c.registerProject({ id: 'P', sourceRoot: source });
+    const previousTmp = process.env.TMPDIR;
     process.env.TMPDIR = path.join(home, 'artifacts');
+    t.after(async () => {
+        if (previousTmp === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = previousTmp;
+        if (t.passed) await fs.rm(root, { recursive: true, force: true });
+        else t.diagnostic('Retained interaction fixture ' + root);
+    });
     let modelCalls = 0;
     const model = { provider: 'bash-only', modelId: 'fixture', definition: { apiKey: 'fixture-key', baseUrl: 'http://unused.invalid', api: 'bash-only-api', models: [{ id: 'fixture', name: 'fixture', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32000, maxTokens: 1000 }], streamSimple(m) {
                 modelCalls++;
@@ -64,6 +70,5 @@ test('idle native !/!! retains exact owner source, zero model dispatch, owned ru
     }
     finally {
         await c.close();
-        await fs.rm(root, { recursive: true, force: true });
     }
 });

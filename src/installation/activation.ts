@@ -5,11 +5,10 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { acquireOwner, privateDirectory, privateFile } from '../controller/ownership.js';
-import { stageBundleCandidate, writeOwnedJson, backupOwnedDatabase } from './transaction.js';
-import { assetIdentity, copyAssetTree, inventoryTree } from './tree.js';
+import { stageBundleCandidate, entryExists, syncDirectory, writeOwnedJson, backupOwnedDatabase } from './transaction.js';
+import { assetIdentity, copyAssetTree, inventoryTree, type Asset } from './tree.js';
 import { installationSdkVersion } from './handshake.js';
 import { readPrivateBytes } from './private-files.js';
-import type { Asset } from './tree.js';
 import { sha256 } from '../shared/digest.js';
 import { sameJson } from '../shared/values.js';
 interface Binding {
@@ -43,26 +42,6 @@ async function optionalJson(file: string) {
     catch (e) {
         if ((e as NodeJS.ErrnoException).code === 'ENOENT')
             return undefined;
-        throw e;
-    }
-}
-async function syncDirectory(directory: string) {
-    const h = await fs.open(directory, 'r');
-    try {
-        await h.sync();
-    }
-    finally {
-        await h.close();
-    }
-}
-async function exists(file: string) {
-    try {
-        await fs.lstat(file);
-        return true;
-    }
-    catch (e) {
-        if ((e as NodeJS.ErrnoException).code === 'ENOENT')
-            return false;
         throw e;
     }
 }
@@ -140,26 +119,26 @@ async function restoreBeforeAdmission(home: string, j: Journal) {
     const p = parts(home, j), originalPhase = j.phase;
     await privateDirectory(p.directory);
     await checkpoint(home, j, 'ROLLBACK');
-    if (await exists(p.original)) {
+    if (await entryExists(p.original)) {
         await privateFile(p.live);
-        if (await exists(p.live))
+        if (await entryExists(p.live))
             await fs.rename(p.live, path.join(p.directory, 'failed-promoted.sqlite'));
         for (const suffix of ['-wal', '-shm']) {
             await privateFile(p.live + suffix);
-            if (await exists(p.live + suffix))
+            if (await entryExists(p.live + suffix))
                 await fs.rename(p.live + suffix, path.join(p.directory, 'failed-promoted.sqlite' + suffix));
         }
         await fs.rename(p.original, p.live);
     }
     else if (!j.hadDatabase && (j.databasePromoted || ['PROMOTING_DB', 'DB_PROMOTED', 'BOUND', 'ROLLBACK'].includes(originalPhase))) {
         await privateFile(p.live);
-        if (await exists(p.live)) {
+        if (await entryExists(p.live)) {
             if (!j.cloneSha256 || sha256(await fs.readFile(p.live)) !== j.cloneSha256)
                 throw Error('First promoted database changed; retain instead of deleting unknown state');
             await fs.rename(p.live, path.join(p.directory, 'failed-first.sqlite'));
         }
     }
-    else if (j.hadDatabase && j.databasePromoted && (!j.originalSha256 || !await exists(p.live) || sha256(await fs.readFile(p.live)) !== j.originalSha256))
+    else if (j.hadDatabase && j.databasePromoted && (!j.originalSha256 || !await entryExists(p.live) || sha256(await fs.readFile(p.live)) !== j.originalSha256))
         throw Error('Original live database is missing; refuse stale snapshot restoration');
     await syncDirectory(path.dirname(p.live));
     await syncDirectory(p.directory);
@@ -169,7 +148,7 @@ async function restoreBeforeAdmission(home: string, j: Journal) {
         await writeOwnedJson(path.join(home, 'binding.json'), j.oldBinding);
         await handshake(home, j.oldBinding.payloadId, j.id + '-rollback');
     }
-    else if (await exists(path.join(home, 'binding.json')))
+    else if (await entryExists(path.join(home, 'binding.json')))
         await fs.rename(path.join(home, 'binding.json'), path.join(p.directory, 'failed-binding.json'));
     await archive(home, j, 'rolled-back');
     return {
@@ -181,10 +160,10 @@ async function restoreBeforeAdmission(home: string, j: Journal) {
 export async function recoverActivation(home: string) {
     await privateDirectory(home, { create: false });
     await assertNoPendingReset(home);
-    if (!await exists(journalFile(home)))
+    if (!await entryExists(journalFile(home)))
         return { recovered: 'nothing-pending' };
     const state = path.join(home, 'state');
-    if (!await exists(state))
+    if (!await entryExists(state))
         throw Error('Owned state directory is missing. Retain the pending activation journal at ' + journalFile(home));
     await privateDirectory(state, { create: false });
     const release = await acquireOwner(state);
@@ -216,7 +195,7 @@ export async function activateBundle(input: {
     let journal: Journal | undefined;
     try {
         await assertNoPendingReset(home);
-        if (await exists(journalFile(home)))
+        if (await entryExists(journalFile(home)))
             throw Error('Recover undecided activation before activation');
         const oldBinding = (await optionalJson(path.join(home, 'binding.json')) ?? null) as Binding | null;
         const oldControllerMarker = await optionalJson(path.join(home, 'controller.json')) as Record<string, unknown>;
@@ -230,7 +209,7 @@ export async function activateBundle(input: {
         } | undefined)?.state !== 'removed') {
             journal = {
                 oldControllerMarker, childProfile: 'installation-child/v1', format: 1, id: randomUUID(), phase: 'PREPARED',
-                payloadId: manifest.payloadId, oldBinding, hadDatabase: await exists(path.join(home, 'state/controller.sqlite')),
+                payloadId: manifest.payloadId, oldBinding, hadDatabase: await entryExists(path.join(home, 'state/controller.sqlite')),
                 databasePromoted: false, snapshotSha256: null
             };
             await privateDirectory(parts(home, journal).directory);
@@ -250,14 +229,14 @@ export async function activateBundle(input: {
         }
         journal = {
             oldControllerMarker, childProfile: 'installation-child/v1', format: 1, id: randomUUID(), phase: 'PREPARED',
-            payloadId: manifest.payloadId, oldBinding, hadDatabase: await exists(path.join(home, 'state/controller.sqlite')),
+            payloadId: manifest.payloadId, oldBinding, hadDatabase: await entryExists(path.join(home, 'state/controller.sqlite')),
             databasePromoted: false, snapshotSha256: null
         };
         const p = parts(home, journal);
         await privateDirectory(p.directory);
         await writeOwnedJson(journalFile(home), journal);
         const bootstrap = path.join(home, 'bootstrap');
-        if (await exists(bootstrap)) {
+        if (await entryExists(bootstrap)) {
             if (!sameJson(await inventoryTree(bootstrap), manifest.bootstrap))
                 throw Error('Bootstrap update is a separately declared operation; current pinned bootstrap differs');
         }
@@ -268,7 +247,7 @@ export async function activateBundle(input: {
             await syncDirectory(home);
         }
         const launcher = path.join(home, 'gitjig');
-        if (await exists(launcher)) {
+        if (await entryExists(launcher)) {
             await privateFile(launcher);
             if (sha256(await fs.readFile(launcher)) !== sha256(await fs.readFile(path.join(bootstrap, 'launcher'))))
                 throw Error('Owned launcher was changed; retain it for explicit repair');

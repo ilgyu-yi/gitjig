@@ -1,9 +1,11 @@
+import { isDelegationLimit } from '../shared/delegation.js';
 import { checkGitHubRead, githubReadSignal, hostedOperationSignal } from '../platform/github-transport.js';
 import { initializeWorkAllowances } from './work-recovery.js';
 import { softwareEvidenceIdentity } from './effect-types.js';
 import { cancelledCapacitySettlement } from './capacity-settlement.js';
 import { assertOwnerRootActivated, ownerRootActivation } from './owner-activation.js';
 import { retainedPublication, listRetainedPublications } from './publication-registry.js';
+import { matchesRetainedPayload, reviewedSummary } from './publication-payload.js';
 import { assertOrdinaryEffectSource } from './application-model.js';
 import { createdAcceptanceSession, type CreatedAcceptanceContext } from '../platform/hosted-context.js';
 import { settleRecoveredEffectAssignment } from './effect-assignment-settlement.js';
@@ -20,8 +22,9 @@ import type {
     RegisterPublicationTarget, DelegatePublication, PrepareOwnerPublication, PublicationView, PublicationCredential,
     PublicationActionClass, PublicationDelegationConfig
 } from './publication-types.js';
-import type { PublicationAction, PublicationInput } from '../platform/github-publication.js';
-import { sealPublicationPayload, validatePublicationTargetPolicy } from '../platform/github-publication.js';
+import {
+    sealPublicationPayload, validatePublicationTargetPolicy, type PublicationAction, type PublicationInput
+} from '../platform/github-publication.js';
 import { openPublicationSession, createOwnedPublicationSession, createOwnedPublicOwnerPublicationSession, type PublicationSession } from '../platform/github-publication-session.js';
 import { jsonByteLength } from '../shared/values.js';
 const actionClass = (a: PublicationAction): PublicationActionClass => a.kind === 'create-comment' ? `create-comment:${a.purpose}` : a.kind;
@@ -48,8 +51,7 @@ export class Publications {
         for (const c of captured) {
             this.target(c.targetId);
             if (!Array.isArray(c.actions) || !c.actions.length || new Set(c.actions).size !== c.actions.length ||
-                c.actions.some((a: PublicationActionClass) => !classes.has(a)) || !Number.isSafeInteger(c.operationLimit) || c.operationLimit < 1 ||
-                c.operationLimit > 100 ||
+                c.actions.some((a: PublicationActionClass) => !classes.has(a)) || !isDelegationLimit(c.operationLimit) ||
                 c.projectIds?.some((p: string | null) => p !== null && !this.s.one('SELECT id FROM projects WHERE id=?', p)))
                 throw Error('Invalid original-root publication delegation profile');
         }
@@ -210,8 +212,7 @@ export class Publications {
         if (!JSON.parse(source.origin).kind.startsWith('owner-'))
             throw Error('Publication grant requires original owner work, not an agent role label');
         if (!Array.isArray(input.actions) || !input.actions.length || new Set(input.actions).size !== input.actions.length ||
-            input.actions.some(a => !classes.has(a)) || !Number.isSafeInteger(input.operationLimit) || input.operationLimit < 1 ||
-            input.operationLimit > 100)
+            input.actions.some(a => !classes.has(a)) || !isDelegationLimit(input.operationLimit))
             throw Error('Finite publication action/operation grant required');
         const projects = [...(input.projectIds ?? [t.project])];
         if (!projects.length || projects.some(p => p !== null && !this.s.one('SELECT id FROM projects WHERE id=?', p)))
@@ -280,8 +281,7 @@ export class Publications {
             normalEvidence = false;
             evidence = await this.h.changes.tentativePublicationEvidence(operationId);
         }
-        const body = action.body + '\n\nController verification: review-ready (not landed).\nCandidate ' + evidence.candidateDigest + '\nChecks ' + evidence.checkIds.join(', ') + '\nIndependent reviews ' + evidence.reviewLaunchIds.join(', ');
-        return { action: { ...action, body }, evidence, normalEvidence };
+        return { action: reviewedSummary(action, evidence), evidence, normalEvidence };
     }
     private noContributionUncertainty(proof: ReturnType<EffectHost['contributionSnapshot']>, exceptId?: string) {
         for (const row of this.s.all("SELECT * FROM effect_operations WHERE json_extract(data,'$.kind')='publication'")) {
@@ -739,6 +739,53 @@ export class Publications {
         caller.assert();
         return this.own(this.reconcileInner({ operationId: id, ...signal ? { signal } : {} }, caller));
     }
+    private judgmentInput(op: { id: string; data: Record<string, any> }, work: { id: string; source: string },
+        action: PublicationAction, contracts: string, occurrences: { id: string; data: string }[]) {
+        const { id } = op;
+        const sealed = sealPublicationPayload({ operationId: id, target: op.data.target, action, carrierPolicy: op.data.carrierPolicy }),
+            fingerprint = this.sourceFingerprint(work.id);
+        const chain = this.h.interactions.impacts(work.id),
+            source = this.s.one('SELECT raw,origin FROM sources WHERE id=?', work.source),
+            payload = Buffer.from(sealed.payloadUtf8).toString('utf8');
+        const sourceWorks = [...new Set([...this.ancestry(work.id), ...this.ancestry(op.data.origin.identity.workId), op.data.ownerRoot.workId])];
+        const originalSourceChain = sourceWorks.map(id => {
+            const w = this.work(id), s = this.s.one('SELECT * FROM sources WHERE id=?', w.source);
+            return {
+                workId: id, sourceId: w.source, raw: s.raw, origin: JSON.parse(s.origin),
+                requirements: this.s.all('SELECT * FROM requirements WHERE work=? ORDER BY version', id),
+                directions: this.h.interactions.impacts(id)
+            };
+        });
+        const content = JSON.stringify({
+            target: op.data.target, action, ...(op.data.contributionSnapshot
+                ? { contributionSnapshot: op.data.contributionSnapshot }
+                : {}),
+            payloadJson: payload, ownerSource: { id: work.source, raw: source.raw, origin: JSON.parse(source.origin) }, originalSourceChain,
+            sourceInputChain: chain, origin: op.data.origin, ownerRoot: op.data.ownerRoot
+        },
+            null, 2),
+            sourceId = 'candidate:publication-action.json';
+        const bundle: InputBundle = {
+            requirements: [{
+                id: 'publication-intent',
+                text: 'Publish only these final bytes when they fit every actual owner source, delegated action/target scope, explicit unreviewed bootstrap/draft or current verified-summary status. Consequential ambiguity requires owner input. Do not claim landing/review completion from publication.',
+                source: work.source
+            }],
+            contracts,
+            sources: [{
+                id: sourceId, version: sealed.payloadHash, side: 'candidate', path: 'publication-action.json', content,
+                sha256: hash(content), exposeInPrompt: true
+            }],
+            requiredScope: [{ sourceId, startLine: 1, endLine: content.split('\n').length }],
+            context: {
+                operationId: id, actionFamily: actionClass(action), originalSourceChain, stage: 'publication-payload-fit',
+                payloadHash: sealed.payloadHash, sourceFingerprint: fingerprint, sourceInputChain: chain,
+                occurrences: occurrences.map(o => ({ id: o.id, ...JSON.parse(o.data) })),
+                instructions: 'Return payloadDecision bound to exact payloadHash/sourceFingerprint. Account ALL held inputs using inputDecisions against publication-intent; classify consequential scope changes/ambiguity honestly. Disposition each prior publication occurrence independently; your own new findings remain pending for a later independent judgment. This action judgment does not clear software proof obligations or global source holds.'
+            }
+        };
+        return { bundle, sealed, fingerprint, chain };
+    }
     private async prepareAgent(id: string, operation: ChangeOperation): Promise<PublicationView> {
         operation = this.h.changes.captureModelOperation(operation);
         if (this.op(id).work !== operation.workId)
@@ -763,50 +810,9 @@ export class Publications {
                         procedureBaselineDelivered: work.state === 'DELIVERED' || !!op.data.procedureBaselineDelivered && hash(softwareEvidenceIdentity(op.data.procedureBaseline)) === hash(softwareEvidenceIdentity(resolved.evidence))
                     });
             }
-            const sealed = sealPublicationPayload({ operationId: id, target: op.data.target, action, carrierPolicy: op.data.carrierPolicy }),
-                fingerprint = this.sourceFingerprint(work.id);
-            const chain = this.h.interactions.impacts(work.id),
-                source = this.s.one('SELECT raw,origin FROM sources WHERE id=?', work.source),
-                payload = Buffer.from(sealed.payloadUtf8).toString('utf8');
-            const sourceWorks = [...new Set([...this.ancestry(work.id), ...this.ancestry(op.data.origin.identity.workId), op.data.ownerRoot.workId])];
-            const originalSourceChain = sourceWorks.map(id => {
-                const w = this.work(id), s = this.s.one('SELECT * FROM sources WHERE id=?', w.source);
-                return {
-                    workId: id, sourceId: w.source, raw: s.raw, origin: JSON.parse(s.origin),
-                    requirements: this.s.all('SELECT * FROM requirements WHERE work=? ORDER BY version', id),
-                    directions: this.h.interactions.impacts(id)
-                };
-            });
-            const content = JSON.stringify({
-                target: op.data.target, action, ...(op.data.contributionSnapshot
-                    ? { contributionSnapshot: op.data.contributionSnapshot }
-                    : {}),
-                payloadJson: payload, ownerSource: { id: work.source, raw: source.raw, origin: JSON.parse(source.origin) }, originalSourceChain,
-                sourceInputChain: chain, origin: op.data.origin, ownerRoot: op.data.ownerRoot
-            },
-                null, 2),
-                sourceId = 'candidate:publication-action.json';
             const occurrences = this.s.all("SELECT f.* FROM finding_occurrences f JOIN role_launches l ON l.id=json_extract(f.data,'$.launchId') WHERE f.work=? AND json_extract(l.data,'$.stage')='publication-payload-fit' AND json_extract(l.data,'$.operationId')=?",
                 work.id, id);
-            const bundle: InputBundle = {
-                requirements: [{
-                    id: 'publication-intent',
-                    text: 'Publish only these final bytes when they fit every actual owner source, delegated action/target scope, explicit unreviewed bootstrap/draft or current verified-summary status. Consequential ambiguity requires owner input. Do not claim landing/review completion from publication.',
-                    source: work.source
-                }],
-                contracts: criteria.text,
-                sources: [{
-                    id: sourceId, version: sealed.payloadHash, side: 'candidate', path: 'publication-action.json', content,
-                    sha256: hash(content), exposeInPrompt: true
-                }],
-                requiredScope: [{ sourceId, startLine: 1, endLine: content.split('\n').length }],
-                context: {
-                    operationId: id, actionFamily: actionClass(action), originalSourceChain, stage: 'publication-payload-fit',
-                    payloadHash: sealed.payloadHash, sourceFingerprint: fingerprint, sourceInputChain: chain,
-                    occurrences: occurrences.map(o => ({ id: o.id, ...JSON.parse(o.data) })),
-                    instructions: 'Return payloadDecision bound to exact payloadHash/sourceFingerprint. Account ALL held inputs using inputDecisions against publication-intent; classify consequential scope changes/ambiguity honestly. Disposition each prior publication occurrence independently; your own new findings remain pending for a later independent judgment. This action judgment does not clear software proof obligations or global source holds.'
-                }
-            };
+            const { bundle, sealed, fingerprint, chain } = this.judgmentInput(op, work, action, criteria.text, occurrences);
             if (work.state === 'DELIVERED')
                 this.s.run('UPDATE works SET state=? WHERE id=?', 'ACTIVE', work.id);
             const judgment = await this.h.changes.publicationJudgment({
@@ -888,8 +894,45 @@ export class Publications {
             throw Error('Publication target registration changed');
         return { receiptId: receipt, credentialSessionId: session.credentialSessionId, credentialInstanceId: observation.credentialInstanceId };
     }
-    private validate(id: string) {
+    private currentPublication(id: string) {
         const op = this.op(id), w = this.work(op.work), t = this.target(op.target), g = this.grant(w.id, t.id, actionClass(op.data.action));
+        if (hash(op.data.actionDescriptor ?? null) !== hash(this.descriptor(op.data.action)))
+            throw Error('Missing/stale/action-mismatched installed publication descriptor');
+        if (w.epoch !== op.data.epoch || w.generation !== op.data.generation || g.id !== op.grant_id || g.epoch !== op.data.grantEpoch ||
+            this.sourceFingerprint(w.id) !== op.data.sourceFingerprint)
+            throw Error('Publication source/work/grant tuple changed; renewed explicit fit required');
+        if (hash(t.data.target) !== hash(op.data.target) || hash(t.data.carrierPolicy) !== hash(op.data.carrierPolicy))
+            throw Error('Publication target/carrier policy changed');
+        return { op, w, t };
+    }
+    /** Validate the original refusal without asking for a transport or a new judgment. */
+    assertRefusalCurrent(id: string, resultHash: string) {
+        const { op, w, t } = this.currentPublication(id);
+        const result = this.inspect(id);
+        if (op.phase !== 'REFUSED' || t.data.visibility !== op.data.visibility || hash(result) !== resultHash)
+            throw Error('Original publication diagnostic changed before resume');
+        // The queued input advances the coordinator direction. Its archived digest
+        // binds the already verified assignment, operation and judgment to that input.
+        const origin = op.data.origin, view = this.h.interactions.inspect(origin.identity.conversationId);
+        if (view.directionRevision === origin.direction + 1) return;
+        this.checkOrigin(op);
+
+        // A comment's wire bytes omit its destination. Rebuild the first judgment's
+        // complete input before enqueueing, while the original direction is current.
+        const [launch, extra] = this.s.all(`SELECT id,data FROM role_launches WHERE work=?
+            AND json_extract(data,'$.stage')='publication-payload-fit'
+            AND json_extract(data,'$.operationId')=? LIMIT 2`, op.work, id);
+        if (!launch || extra || result.findingProjection.retainedLaunchIds[0] !== launch.id)
+            throw Error('Original publication judgment unavailable');
+        const recorded = JSON.parse(launch.data);
+        const action = reviewedSummary(op.data.requestedAction, op.data.procedureBaseline);
+        const { bundle } = this.judgmentInput(op, w, action, loadCriteriaSync().text, []);
+        bundle.context.rolePromptAdmission = recorded.rolePromptAdmission;
+        if (hash(bundle) !== recorded.bundleHash || hash(bundle.contracts) !== recorded.inputVersions?.contracts)
+            throw Error('Original publication judgment input changed');
+    }
+    private validate(id: string) {
+        const { op, w, t } = this.currentPublication(id);
         if (op.data.action.kind === 'create-comment' && op.data.action.purpose === 'contribution-summary') {
             const proof = op.data.contributionSnapshot;
             if (!proof || hash(this.h.contributionSnapshot(proof)) !== hash(proof) || op.data.action.body !== proof.body ||
@@ -899,13 +942,6 @@ export class Publications {
             this.noContributionUncertainty(proof, id);
         }
         this.checkOrigin(op);
-        if (hash(op.data.actionDescriptor ?? null) !== hash(this.descriptor(op.data.action)))
-            throw Error('Missing/stale/action-mismatched installed publication descriptor');
-        if (w.epoch !== op.data.epoch || w.generation !== op.data.generation || g.id !== op.grant_id || g.epoch !== op.data.grantEpoch ||
-            this.sourceFingerprint(w.id) !== op.data.sourceFingerprint)
-            throw Error('Publication source/work/grant tuple changed; renewed explicit fit required');
-        if (hash(t.data.target) !== hash(op.data.target) || hash(t.data.carrierPolicy) !== hash(op.data.carrierPolicy))
-            throw Error('Publication target/carrier policy changed');
         if (this.h.interactions.impacts(w.id).some(i => i.data.effectHold) && !op.data.judgedAuthorization)
             throw Error('Held publication source has no independent disposition');
         const authorization = op.data.ownerAuthorization ?? op.data.judgedAuthorization;
@@ -914,9 +950,8 @@ export class Publications {
             if (!j || j.work !== w.id || j.role !== 'adjudicator' || j.status !== 'COMPLETE' || authorization.criteriaHash !== loadCriteriaSync().hash)
                 throw Error('Actual current publication judgment missing');
         }
-        const sealed = sealPublicationPayload(this.input(op));
-        if (sealed.payloadHash !== op.data.payloadHash || Buffer.from(sealed.payloadUtf8).toString('base64') !== op.data.payloadBase64 ||
-            authorization?.payloadHash !== sealed.payloadHash || authorization?.sourceFingerprint !== op.data.sourceFingerprint)
+        if (!matchesRetainedPayload(this.input(op), op.data) || authorization?.payloadHash !== op.data.payloadHash ||
+            authorization?.sourceFingerprint !== op.data.sourceFingerprint)
             throw Error('Exact owner source/final payload authorization missing or changed');
         if (op.data.evidence)
             this.h.changes.assertCurrentEvidence(op.data.evidence);

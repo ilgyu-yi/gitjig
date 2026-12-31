@@ -194,7 +194,8 @@ test('actual admitted reader refuses aliases, binary, size, aggregate and forged
     await assert.rejects(c.queueConversationInputWithContext({ ...options('forged'), attachments: [{ path: source, sha256: '0'.repeat(64), mimeType: 'text/plain' }] }), /unsupported/);
     await fs.unlink(path.join(f.project, 'hard')); // Healthy source has a single link again.
     for (let i = 0; i < 5; i++) await fs.writeFile(path.join(f.project, 'part' + i), Buffer.alloc(256 * 1024, 65));
-    await assert.rejects(c.queueConversationInputWithContext(options('@part0 @part1 @part2 @part3 @part4')), /aggregate/);
+    await assert.rejects(c.queueConversationInputWithContext(options('@part0 @part1 @part2 @part3 @part4')),
+        { message: 'File context exceeds 16 files or 1 MiB in total' });
     const aborted = new AbortController(); aborted.abort(); await assert.rejects(c.queueConversationInputWithContext(options('@safe.txt'), aborted.signal), /cancelled/);
     assert.equal(c.store.one('SELECT COUNT(*) AS n FROM conversation_inputs').n, 0); assert.equal(c.store.one('SELECT COUNT(*) AS n FROM sources').n, 0);
     const receipt = await c.queueConversationInputWithContext(options('@safe.txt')); assert.match(await buildCapturedInput(c.store, path.join(f.home, 'state'), receipt.inputId), /SAFE/);
@@ -202,6 +203,46 @@ test('actual admitted reader refuses aliases, binary, size, aggregate and forged
     const plain = await c.queueConversationInput({ ...options('literal @../host'), conversationId: unbound.conversationId });
     assert.equal(await buildCapturedInput(c.store, path.join(f.home, 'state'), plain.inputId), 'literal @../host'); f.pass();
 });
+test('the conventional file and each distinct reference count once toward the input limits', async t => {
+    const f = await world(t);
+    const write = (name, size) => fs.writeFile(path.join(f.project, name), Buffer.alloc(size, 65));
+    const submit = text => f.c.queueConversationInputWithContext({
+        conversationId: f.view.conversationId, expectedGeneration: 0, text, mode: 'idle',
+    });
+    const files = Array.from({ length: 16 }, (_, i) => 'part' + i);
+    const references = files.map(name => '@' + name);
+    const limit = 256 * 1024;
+    await write('AGENTS.md', limit);
+    for (const [index, name] of files.entries()) await write(name, index < 3 ? limit : 1);
+
+    // Four full files use exactly 1 MiB. The fourth explicit path adds one byte.
+    const excessive = { message: 'File context exceeds 16 files or 1 MiB in total' };
+    await assert.rejects(submit(references.slice(0, 4).join(' ')), excessive);
+    await assert.rejects(submit([...references, '@extra'].join(' ')),
+        { message: 'File context accepts at most 16 distinct files' });
+    assert.equal(f.c.store.one('SELECT COUNT(*) AS n FROM conversation_inputs').n, 0);
+    assert.equal(f.c.store.one('SELECT COUNT(*) AS n FROM sources').n, 0);
+
+    const exact = await submit('@part0 @part1 @part2 @part0 @AGENTS.md');
+    const capture = async id => {
+        const text = await buildCapturedInput(f.c.store, path.join(f.home, 'state'), id);
+        return JSON.parse(text.slice(text.indexOf('\n') + 1)).files;
+    };
+    const snapshot = await capture(exact.inputId);
+    assert.deepEqual(snapshot.map(file => file.path), ['AGENTS.md', 'part0', 'part1', 'part2']);
+    assert.equal(snapshot.reduce((sum, file) => sum + Buffer.byteLength(file.text), 0), 1024 * 1024);
+
+    for (const name of files.slice(0, 3)) await write(name, 1);
+    await assert.rejects(submit(references.join(' ')), excessive);
+    assert.equal(f.c.store.one('SELECT COUNT(*) AS n FROM conversation_inputs').n, 1);
+    assert.equal(f.c.store.one('SELECT COUNT(*) AS n FROM sources').n, 1);
+    const count = await submit(references.slice(0, 15).join(' '));
+    await f.reopen();
+    assert.deepEqual(await capture(exact.inputId), snapshot);
+    assert.deepEqual((await capture(count.inputId)).map(file => file.path), ['AGENTS.md', ...files.slice(0, 15)]);
+    f.pass();
+});
+
 test('public editor provider resolves bounded registered paths, preserves quoting and refuses stale insertion', async t => {
     const f = await world(t), cid = f.view.conversationId; await fs.mkdir(path.join(f.project, 'src')); await fs.writeFile(path.join(f.project, 'src/한 글.txt'), 'TEXT');
     let revision = 1, current = true; const notices = [], slash = new HostCommands([{ name: 'help', descriptionId: 'command.description.help', run: async () => {} }]);

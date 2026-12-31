@@ -1,13 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { checkGitHubRead, hostedOperationSignal, nativeJsonTransport, type ReadLimits, type NativeJsonTransport } from '../platform/github-transport.js';
-import { createNativePublicBranchPolicyObserver, policyReadLimits } from '../platform/github-policy.js';
-import { openGitHubHttpsGit, createOwnedHttpsGitFixture } from '../effects/native-git.js';
+import {
+    createNativePublicBranchPolicyObserver, policyReadLimits, createOwnedPolicyFixture, type HostedPolicyObservation
+} from '../platform/github-policy.js';
+import {
+    openGitHubHttpsGit, createOwnedHttpsGitFixture, type NativeGitClient, type HttpsGitTarget
+} from '../effects/native-git.js';
 import { createdAcceptanceSession, type CreatedAcceptanceContext, type CreatedAcceptanceSession } from '../platform/hosted-context.js';
 import { createOwnedPublicationSession, type OwnedPublicationSession, type OwnedNativeHttpsProfile } from '../platform/github-publication-session.js';
-import { createOwnedPolicyFixture, type HostedPolicyObservation } from '../platform/github-policy.js';
 import type { CapabilityTarget } from '../platform/github-capability.js';
 import type { NativeGitProfile } from '../effects/types.js';
-import type { NativeGitClient, HttpsGitTarget } from '../effects/native-git.js';
+import { hasOnlyRepositoryFields, isReceiverLiteral, receiverInputMessage, receiverInventoryIssue } from './integration-registration-input.js';
 export type EffectGitClient = Pick<NativeGitClient, 'root' | 'gitBinary' | 'objectFormat' | 'project' | 'buildIntegration' | 'materializeVerifiedTree' | 'close' | 'registerLocalTarget' | 'fetchLocalBasis' | 'prepareForwardSend' | 'spawnPreparedForwardSend' | 'reconcileForward' | 'fetchHttpsPinnedBasis' | 'fetchHttpsBasis' | 'inspectFetchedHttpsCommit' | 'verifyHttpsSourceSynchronization' | 'observeHttpsRef' | 'prepareHttpsForwardSend' | 'spawnPreparedHttpsForwardSend' | 'reconcileHttpsForward'>;
 export interface NormalHostedIntegrationCredential {
     token: string;
@@ -242,22 +245,20 @@ export class HostedIntegrationSession {
 }
 export function hostedTarget(options: RegisterHostedIntegrationTarget): HostedTargetData {
     const captured = structuredClone(options), r = captured.repository;
-    if (!r || !Number.isSafeInteger(captured.expectedUserId) || captured.expectedUserId < 1 || !Number.isSafeInteger(r.repositoryId) ||
-        r.repositoryId < 1 || typeof r.repositoryNodeId !== 'string' || !r.repositoryNodeId || !['public', 'private'].includes(r.visibility))
+    if (!hasOnlyRepositoryFields(r) || !Number.isSafeInteger(captured.expectedUserId) || captured.expectedUserId < 1 || !Number.isSafeInteger(r.repositoryId) ||
+        r.repositoryId < 1 || !isReceiverLiteral(r.repositoryNodeId) || !['public', 'private'].includes(r.visibility))
         throw Error('Exact hosted User/repository identity required');
     for (const part of [r.owner, r.repository])
         if (typeof part !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,199}$/.test(part) || part === '.' || part === '..')
             throw Error('Literal hosted repository required');
-    if (typeof captured.ref !== 'string' || !/^refs\/heads\/[A-Za-z0-9][A-Za-z0-9_./-]*$/.test(captured.ref) || captured.ref.includes('..') ||
+    if (!isReceiverLiteral(captured.ref) || !/^refs\/heads\/[A-Za-z0-9][A-Za-z0-9_./-]*$/.test(captured.ref) || captured.ref.includes('..') ||
         captured.ref.includes('@{') || captured.ref.split('/').some(x => !x || x.startsWith('.') || x.endsWith('.') || x.endsWith('.lock')))
         throw Error('Enter the full existing branch ref, for example refs/heads/release');
     if (typeof captured.basisCommit !== 'string' || !/^[a-f0-9]{40}$/.test(captured.basisCommit))
         throw Error('Initial hosted SHA1 basis required');
-    for (const list of [captured.publicationInventory, captured.authorizedDeltaPaths])
-        if (!Array.isArray(list) || !list.length || list.length > 100000 || new Set(list).size !== list.length ||
-            list.some(p => typeof p !== 'string' || !p || p.includes('\\') || p.startsWith('/') || p.includes('\0') ||
-                p.split('/').some(x => !x || x === '.' || x === '..' || x.toLowerCase() === '.git')))
-            throw Error('Exact finite publication inventory/delta required');
+    const issue = receiverInventoryIssue(captured, 'registration');
+    if (issue)
+        throw Error(receiverInputMessage[issue]);
     return {
         kind: 'github-existing-ref',
         target: {

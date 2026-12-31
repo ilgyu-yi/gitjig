@@ -2,7 +2,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { isUtf8 } from 'node:buffer';
 import { parseUniqueJson } from '../workflow/json.js';
-import { defaultServiceRequestTimeoutMs, operationalDefaults } from '../app/operational-limits.js';
+import { defaultServiceRequestTimeoutMs, operationalDefaults, wholeNumber } from '../app/operational-limits.js';
 import { sha256 } from '../shared/digest.js';
 
 // AbortSignal.any preserves the winning reason by identity. Only a timer we
@@ -53,6 +53,26 @@ export const maximumRepositoryReadLimits: Readonly<ReadLimits> = Object.freeze({
     requestTimeoutMs: defaultServiceRequestTimeoutMs, responseBytes: 16 * 1024 ** 2,
     pages: 1000, collectionBytes: 64 * 1024 ** 2, collectionItems: 100_000
 });
+
+// Validate the merged snapshot before creating a transport. An explicit undefined
+// is an invalid override. Each client owns the diagnostics it exposes.
+export function resolveReadLimits(input: Partial<ReadLimits> | undefined, messages: {
+    invalid: string;
+    unsupported?: string;
+    error?: (message: string) => Error;
+}): ReadLimits {
+    const limits = { ...repositoryReadDefaults, ...input };
+    const { invalid, unsupported = invalid, error = Error } = messages;
+    const maximum = maximumRepositoryReadLimits;
+    if (Object.keys(limits).some(key => !Object.hasOwn(maximum, key)))
+        throw error(unsupported);
+    for (const key of Object.keys(maximum) as (keyof ReadLimits)[]) {
+        if (!wholeNumber(limits[key], 1, maximum[key]))
+            throw error(invalid);
+    }
+    return limits;
+}
+
 export interface ReadResponse {
     status: number;
     data: unknown;

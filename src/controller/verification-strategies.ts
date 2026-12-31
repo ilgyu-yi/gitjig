@@ -1,7 +1,6 @@
 import path from 'node:path';
-import { validateCaptureProfile } from './capture.js';
+import { validateCaptureProfile, type Manifest } from './capture.js';
 import type { CaptureProfile } from './types.js';
-import type { Manifest } from './capture.js';
 import { captureNormalization, dependencyLinkNormalization, validateDependencyLinks } from './capture-links.js';
 import { effective, hash } from './change-files.js';
 import { administrativeScopeBaseline, type ScopeBaseView } from './scope-projection.js';

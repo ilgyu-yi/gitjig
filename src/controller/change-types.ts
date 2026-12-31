@@ -231,6 +231,51 @@ export interface RecordedCheckFailures {
 
 export type RecordedCheckCaseValue = { kind: 'return' | 'rejection'; value: string | null };
 
+export interface RecordedCheck {
+    checkId: string;
+    receiptId: string | null;
+    runId: string | null;
+    status: 'pass' | 'fail' | 'unavailable' | 'stale' | 'missing' | 'baseline-observed';
+    passed: boolean;
+    target?: 'base' | 'candidate';
+    purpose?: 'baseline' | 'required';
+    observed?: boolean;
+    unavailableReason?: 'output-contract';
+    outputIssues?: Partial<Record<RecordedCheckOutputIssue, number>>;
+    outputIssueIds?: Partial<Record<RecordedCheckOutputIssue, string[]>>;
+    stderrExcerpt?: { text: string; shortened: boolean };
+    observedCounts?: { assertions: number; cases: number };
+    failures?: RecordedCheckFailures;
+    consumerControl?: 'pending' | 'matched' | 'prediction-mismatch' | 'held';
+    consumerControlExpectedPass?: true;
+    consumerControlReceiptId?: string;
+    production?: {
+        exitCode: number | null;
+        termination: 'timeout' | 'aborted' | 'output-limit' | null;
+        report: 'accepted' | 'rejected' | 'unknown';
+    };
+    cleanup: string | null;
+    durationMs: number | null;
+}
+
+export interface RecordedReview {
+    key: string;
+    launchId: string | null;
+    runId: string | null;
+    state: 'selected' | 'carried' | 'stale' | 'missing' | 'unavailable';
+    outcome: 'clear' | 'findings' | 'unavailable';
+    findingCount: number | null;
+    outputId: string | null;
+}
+
+interface RecordedOutcomes<T> {
+    availability: 'recorded' | 'not-planned' | 'unavailable';
+    entries: T[];
+    total: number | null;
+    omitted: number;
+    reason?: string;
+}
+
 export interface ChangeResultOptions {
     caseValues?: boolean;
     retainedChecks?: boolean;
@@ -277,25 +322,13 @@ export interface ChangeResultView {
         omitted: number;
         reason?: string;
     };
-    checks: {
-        availability: 'recorded' | 'not-planned' | 'unavailable';
-        entries: { checkId: string; receiptId: string | null; runId: string | null; status: 'pass' | 'fail' | 'unavailable' | 'stale' | 'missing' | 'baseline-observed'; passed: boolean; target?: 'base' | 'candidate'; purpose?: 'baseline' | 'required'; observed?: boolean; unavailableReason?: 'output-contract'; outputIssues?: Partial<Record<RecordedCheckOutputIssue, number>>; outputIssueIds?: Partial<Record<RecordedCheckOutputIssue, string[]>>; stderrExcerpt?: { text: string; shortened: boolean }; observedCounts?: { assertions: number; cases: number }; failures?: RecordedCheckFailures; consumerControl?: 'pending' | 'matched' | 'prediction-mismatch' | 'held'; consumerControlExpectedPass?: true; consumerControlReceiptId?: string; production?: { exitCode: number | null; termination: 'timeout' | 'aborted' | 'output-limit' | null; report: 'accepted' | 'rejected' | 'unknown' }; cleanup: string | null; durationMs: number | null }[];
-        total: number | null;
-        omitted: number;
-        reason?: string;
-    };
+    checks: RecordedOutcomes<RecordedCheck>;
     retainedCheckFailures?: {
         entries: { checkId: string; receiptId: string; failures: RecordedCheckFailures }[];
         omitted: number;
         unavailable: number;
     };
-    reviews: {
-        availability: 'recorded' | 'not-planned' | 'unavailable';
-        entries: { key: string; launchId: string | null; runId: string | null; state: 'selected' | 'carried' | 'stale' | 'missing' | 'unavailable'; outcome: 'clear' | 'findings' | 'unavailable'; findingCount: number | null; outputId: string | null }[];
-        total: number | null;
-        omitted: number;
-        reason?: string;
-    };
+    reviews: RecordedOutcomes<RecordedReview>;
     provenance: { baseVersion: string | null; candidateVersion: string | null; planVersion: string | null; verificationVersion: string | null };
     limitations: string[];
 }

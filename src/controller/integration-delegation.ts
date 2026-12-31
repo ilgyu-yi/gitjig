@@ -1,4 +1,6 @@
+import { isDelegationLimit } from '../shared/delegation.js';
 import { runCensus, settledMergeHttpRun, settledRun, standardRunCleanup } from './run-census.js';
+import { isPageSize } from '../shared/values.js';
 import type { Store } from './store.js';
 import { integrationGrantHistory } from './integration-grant-history.js';
 import { integrationTransmissionHolds } from './integration-transmission.js';
@@ -112,8 +114,8 @@ export function integrationDelegation(store: Store, workId: string, targetId: st
                 issuer = JSON.parse(grantSource?.origin),
                 request = JSON.parse(grantSource?.raw);
             if ((grant.kind ?? 'local-git') !== target.family || grant.mode !== 'ordinary' ||
-                !['work', 'delegation-lineage'].includes(grant.scope) || !Number.isSafeInteger(grant.operationLimit) || grant.operationLimit < 1 ||
-                grant.operationLimit > 100 || grant.projectId !== target.projectId || grantSource.conversation !== null ||
+                !['work', 'delegation-lineage'].includes(grant.scope) || !isDelegationLimit(grant.operationLimit) ||
+                grant.projectId !== target.projectId || grantSource.conversation !== null ||
                 issuer.kind !== 'owner-effect-grant' || issuer.uid !== process.getuid?.() || issuer.root !== workId || request.workId !== workId ||
                 request.targetId !== targetId || request.mode !== 'ordinary' || request.operationLimit !== grant.operationLimit ||
                 (request.scope ?? 'work') !== grant.scope)
@@ -154,8 +156,8 @@ export function integrationDelegationWorks(store: Store, targetId: string, optio
     if (target.state !== 'RETAINED')
         throw Error('Original target identity unavailable');
     const limit = options.limit ?? 25;
-    if (Object.keys(options).some(key => !['limit', 'before'].includes(key)) || !Number.isSafeInteger(limit) || limit < 1 || limit > 100)
-        throw Error('Bounded delegation work page requires limit1..100');
+    if (Object.keys(options).some(key => !['limit', 'before'].includes(key)) || !isPageSize(limit))
+        throw Error('Bounded delegation work page requires a limit between 1 and 100');
     const membership = '((w.project=? AND c.work IS NOT NULL) OR EXISTS(SELECT 1 FROM effect_delegations g WHERE g.root=w.id AND g.target=?))';
     let position: number | undefined;
     if (options.before !== undefined) {

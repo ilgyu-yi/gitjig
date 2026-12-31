@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import type { Store } from './store.js';
 import type { OwnerLease } from './ownership.js';
 import type { SourceSnapshotProposals } from './source-snapshot-proposals.js';
-import { SourcePreviewWriter } from './source-preview-writer.js';
+import { SourcePreviewWriter, samePreviewDatabaseScope } from './source-preview-writer.js';
 import { hash } from './change-files.js';
 import { receiverTransmissionHolds } from './integration-transmission.js';
 import {
@@ -13,13 +13,15 @@ import {
 } from './source-snapshot-records.js';
 import { ControllerError } from './types.js';
 import type { SourceSaveInputSnapshot } from './effect-types.js';
-import { samePreviewDatabaseScope } from './source-preview-writer.js';
-import { assertSourceBranchPrepared, assertSourceBranchNoLaunch, reconcileOwnedGitProcesses } from '../effects/native-git.js';
+import {
+    assertSourceBranchPrepared, assertSourceBranchNoLaunch, reconcileOwnedGitProcesses, type NativeGitClient, type OwnedGitProcessReconciliation
+} from '../effects/native-git.js';
 import type { PreparedSourceBranchCreate } from '../effects/types.js';
-import type { SourceSnapshotNativeClient, SourceNativeAdmission, SourceNativeIntent, SourceNativeSettlement, SourceNativeHold } from './source-snapshot-execution.js';
-import { sourceAttemptReason } from './source-snapshot-execution.js';
+import {
+    sourceAttemptReason, type SourceSnapshotNativeClient, type SourceNativeAdmission, type SourceNativeIntent,
+    type SourceNativeSettlement, type SourceNativeHold
+} from './source-snapshot-execution.js';
 import { sourceReadWork, sourceReadReceiptRoom, type SourceReadWork, type SourceReadAdmission, type SourceReadSettlement } from './source-snapshot-read-records.js';
-import type { NativeGitClient } from '../effects/native-git.js';
 import { isSha256 } from '../shared/digest.js';
 import { isUuidV4, jsonByteLength } from '../shared/values.js';
 import { boundedSqlString as bounded } from './sql-bounds.js';
@@ -35,6 +37,13 @@ interface Host {
 }
 type Request = { workId: string; proposalId: string };
 type Original = Extract<ReturnType<typeof inspectSourceSnapshotRecord>, { state: 'RETAINED' }>;
+type SourceRun = { id: string; work: string; data: string };
+
+function sourceCleanup(proof: OwnedGitProcessReconciliation, nativeGate: unknown) {
+    if (proof.cleanup !== 'confirmed') return 'quarantined' as const;
+    return nativeGate === 'unopened' ? 'not-allocated' as const : 'removed' as const;
+}
+
 export interface SourceSnapshotDispatch {
     purpose: 'create' | 'read';
     original: Original; proof: Awaited<ReturnType<SourceSnapshotProposals['captureActionProposal']>>;
@@ -615,9 +624,16 @@ export class SourceSnapshotActions {
         this.event(current.operationId, randomUUID(), event);
     }
     async cleanupDispatch(d: SourceSnapshotDispatch) {
-        const proof = await reconcileOwnedGitProcesses(d.proof.native.initialized.namespace.clientRoot, 2500, d.proof.native.initialized.namespace);
+        const { namespace } = d.proof.native.initialized;
+        const proof = await reconcileOwnedGitProcesses(namespace.clientRoot, 2500, namespace);
         const data = JSON.parse(this.h.store.one('SELECT data FROM runs WHERE id=?', d.runId!).data);
-        return proof.cleanup === 'confirmed' ? data.nativeGate === 'unopened' ? 'not-allocated' as const : 'removed' as const : 'quarantined' as const;
+        return sourceCleanup(proof, data.nativeGate);
+    }
+    private releaseReservation(run: { id: string; work: string; reservation: string }) {
+        if (run.reservation !== 'reserved') return;
+        const work = this.h.store.one('SELECT lineage FROM works WHERE id=?', run.work);
+        this.h.store.run('UPDATE budgets SET reserved=reserved-1 WHERE lineage=? AND kind=?', work.lineage, 'execution');
+        this.h.store.run('UPDATE runs SET reservation=? WHERE id=?', 'released', run.id);
     }
     releaseUnadmitted(d: SourceSnapshotDispatch) {
         this.writer.assertCurrent();
@@ -625,16 +641,26 @@ export class SourceSnapshotActions {
         if (!current.nativeAttempt || d.purpose === 'create' && current.nativeAttempt.attempt.intentId || data.nativeGate !== 'unopened' ||
             data.admission !== 'never-admitted' || this.h.store.one('SELECT id FROM capacity_leases WHERE run=?', run.id))
             return;
-        if (run.reservation === 'reserved') {
-            const work = this.h.store.one('SELECT lineage FROM works WHERE id=?', run.work);
-            this.h.store.run('UPDATE budgets SET reserved=reserved-1 WHERE lineage=? AND kind=?', work.lineage, 'execution');
-            this.h.store.run('UPDATE runs SET reservation=? WHERE id=?', 'released', run.id);
+        this.releaseReservation(run);
+    }
+    private recoveryTarget(run: SourceRun, original: Original, purpose: unknown) {
+        if (purpose === 'read') {
+            const read = original.nativeReads.find(r => r.pointer.runId === run.id);
+            if (!read || this.h.busy(run.work) || !samePreviewDatabaseScope(read.admission.writer, this.writer.assertCurrent()))
+                throw Error('Original inactive read recovery required');
+            return { purpose: 'read' as const, namespace: read.admission.namespace };
         }
+        const creation = original.nativeAttempt;
+        if (!creation || creation.attempt.runId !== run.id || this.h.busy(run.work) ||
+            !samePreviewDatabaseScope(creation.admission.writer, this.writer.assertCurrent()))
+            throw Error('Original inactive source run recovery required');
+        return { purpose: 'create' as const, namespace: creation.admission.namespace, creation };
     }
     /** Startup process settlement only. It never opens Native or sends. */
-    async recoverRun(run: any) {
+    async recoverRun(run: SourceRun) {
         this.writer.prepare();
-        const data = JSON.parse(run.data); let original: Original;
+        const data = JSON.parse(run.data);
+        let original: Original;
         try { original = this.retained(data.operationId); }
         catch (error) {
             this.writer.assertCurrent();
@@ -645,78 +671,41 @@ export class SourceSnapshotActions {
             });
             return 'quarantined' as const;
         }
-        if (data.sourcePurpose === 'read') return this.recoverReadRun(run, original);
-        if (!original.nativeAttempt || original.nativeAttempt.attempt.runId !== run.id || this.h.busy(run.work) ||
-            !samePreviewDatabaseScope(original.nativeAttempt.admission.writer, this.writer.assertCurrent()))
-            throw Error('Original inactive source run recovery required');
-        const recorded = hash({
+        const target = this.recoveryTarget(run, original, data.sourcePurpose);
+        const recorded = () => hash({
             operation: this.h.store.one('SELECT * FROM effect_operations WHERE id=?', original.operationId),
             run: this.h.store.one('SELECT * FROM runs WHERE id=?', run.id)
         });
-        const physical = await reconcileOwnedGitProcesses(original.nativeAttempt.admission.namespace.clientRoot, 2500,
-            original.nativeAttempt.admission.namespace);
+        const before = recorded();
+        const physical = await reconcileOwnedGitProcesses(target.namespace.clientRoot, 2500, target.namespace);
         this.writer.assertCurrent();
-        if (recorded !== hash({
-            operation: this.h.store.one('SELECT * FROM effect_operations WHERE id=?', original.operationId),
-            run: this.h.store.one('SELECT * FROM runs WHERE id=?', run.id)
-        }))
-            throw Error('Original source recovery changed across process join');
-        const cleanup = physical.cleanup === 'confirmed' ? data.nativeGate === 'unopened' ? 'not-allocated' : 'removed' : 'quarantined';
+        if (before !== recorded()) throw Error(target.purpose === 'read'
+            ? 'Original read recovery changed across process join' : 'Original source recovery changed across process join');
+
+        const cleanup = sourceCleanup(physical, data.nativeGate);
+        const unadmitted = cleanup === 'not-allocated' && data.admission === 'never-admitted';
         const lease = this.h.store.one('SELECT * FROM capacity_leases WHERE run=?', run.id);
-        if (cleanup !== 'quarantined' && data.nativeGate === 'unopened' && data.admission === 'never-admitted' && lease?.state === 'QUEUED' &&
-            JSON.parse(lease.data).admitted === false)
+        // A queued reservation belongs to capacity. Only a run without a lease can release it here.
+        if (unadmitted && lease?.state === 'QUEUED' && JSON.parse(lease.data).admitted === false)
             this.h.cancelUnadmittedRun(run.id);
         this.h.store.tx(() => {
             this.writer.assertCurrent();
             const current = this.h.store.one('SELECT * FROM runs WHERE id=?', run.id);
-            if (cleanup !== 'quarantined' && !lease && data.nativeGate === 'unopened' && data.admission === 'never-admitted' &&
-                current.reservation === 'reserved') {
-                const work = this.h.store.one('SELECT lineage FROM works WHERE id=?', run.work);
-                this.h.store.run('UPDATE budgets SET reserved=reserved-1 WHERE lineage=? AND kind=?', work.lineage, 'execution');
-                this.h.store.run('UPDATE runs SET reservation=? WHERE id=?', 'released', run.id);
-            }
+            if (unadmitted && !lease) this.releaseReservation(current);
             this.h.settleBudget(run.id);
-            this.h.patchRun(run.id, cleanup !== 'quarantined' ? 'INTERRUPTED' : 'UNKNOWN', { cleanup, sourceRecovery: 'original-process-join' });
-            if (!original.nativeAttempt!.settlement) this.h.store.run('UPDATE effect_operations SET phase=? WHERE id=?', 'UNKNOWN', original.operationId);
-            if (cleanup === 'quarantined' && !original.nativeAttempt!.hold) this.hold(original, original.nativeAttempt!.attempt.admissionId);
+            const phase = cleanup === 'quarantined' ? 'UNKNOWN' : 'INTERRUPTED';
+            if (target.purpose === 'read') {
+                this.h.patchRun(run.id, phase, { cleanup, sourceReadRecovery: 'original-process-join' });
+            } else {
+                this.h.patchRun(run.id, phase, { cleanup, sourceRecovery: 'original-process-join' });
+                const { creation } = target;
+                if (!creation.settlement)
+                    this.h.store.run('UPDATE effect_operations SET phase=? WHERE id=?', 'UNKNOWN', original.operationId);
+                if (cleanup === 'quarantined' && !creation.hold) this.hold(original, creation.attempt.admissionId);
+            }
             this.writer.assertCurrent();
         });
         return cleanup;
-    }
-    private async recoverReadRun(run: any, original: Original) {
-        const read = original.nativeReads.find(r => r.pointer.runId === run.id);
-        if (!read || this.h.busy(run.work) || !samePreviewDatabaseScope(read.admission.writer, this.writer.assertCurrent()))
-            throw Error('Original inactive read recovery required');
-        const before = hash({
-            op: this.h.store.one('SELECT * FROM effect_operations WHERE id=?', original.operationId),
-            run: this.h.store.one('SELECT * FROM runs WHERE id=?', run.id)
-        });
-        const proof = await reconcileOwnedGitProcesses(read.admission.namespace.clientRoot, 2500, read.admission.namespace);
-        this.writer.assertCurrent();
-        if (before !== hash({
-            op: this.h.store.one('SELECT * FROM effect_operations WHERE id=?', original.operationId),
-            run: this.h.store.one('SELECT * FROM runs WHERE id=?', run.id)
-        }))
-            throw Error('Original read recovery changed across process join');
-        const data = JSON.parse(run.data), cleanup = proof.cleanup === 'confirmed'
-            ? data.nativeGate === 'unopened' ? 'not-allocated' : 'removed'
-            : 'quarantined';
-        const lease = this.h.store.one('SELECT * FROM capacity_leases WHERE run=?', run.id);
-        if (cleanup !== 'quarantined' && data.nativeGate === 'unopened' && data.admission === 'never-admitted' && lease?.state === 'QUEUED' &&
-            JSON.parse(lease.data).admitted === false)
-            this.h.cancelUnadmittedRun(run.id);
-        this.h.store.tx(() => {
-            this.writer.assertCurrent(); const current = this.h.store.one('SELECT * FROM runs WHERE id=?', run.id);
-            if (cleanup !== 'quarantined' && !lease && data.nativeGate === 'unopened' && data.admission === 'never-admitted' &&
-                current.reservation === 'reserved') {
-                const work = this.h.store.one('SELECT lineage FROM works WHERE id=?', run.work);
-                this.h.store.run('UPDATE budgets SET reserved=reserved-1 WHERE lineage=? AND kind=?', work.lineage, 'execution');
-                this.h.store.run('UPDATE runs SET reservation=? WHERE id=?', 'released', run.id);
-            }
-            this.h.settleBudget(run.id);
-            this.h.patchRun(run.id, cleanup === 'quarantined' ? 'UNKNOWN' : 'INTERRUPTED', { cleanup, sourceReadRecovery: 'original-process-join' });
-            this.writer.assertCurrent();
-        }); return cleanup;
     }
     /** After the whole run/capacity batch, normal standing decides restoration. */
     async restorePhysicalHolds() {

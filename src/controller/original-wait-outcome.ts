@@ -9,6 +9,7 @@ import { inspectAssignedWorkObligations } from './assigned-work-provenance.js';
 import { isWorkSettlementUnconfirmed } from './work-recovery.js';
 import { currentAssignmentResultId } from './assignment-result-attempt.js';
 import { readMergeWaitDiagnostic } from './merge-wait.js';
+import { readPublicationWaitDiagnostic, type PublicationDiagnostic } from './publication-wait.js';
 import { readWaitAttempts } from './wait-input.js';
 import { acceptedWaitDirection } from './wait-direction.js';
 import { originalWaitRun, recoveredRoleRun, runSettlementRows } from './run-census.js';
@@ -26,6 +27,7 @@ const object = (value: unknown, maximum = 1048576): Record<string, any> => {
 };
 type OriginalFailedWaitOutcome = { state: 'held' | 'pending' } | {
     state: 'deliverable'; assignmentId: string; resultId: string; conversationId: string; workId: string; outcome: 'UNAVAILABLE';
+    publicationDiagnostic?: PublicationDiagnostic;
     historicalDiagnostic?: { observationEpoch: number; currentMetadataEpoch: number; criteriaRefreshSourceId: string; meaning: string };
 };
 
@@ -195,7 +197,8 @@ function recoveredHistoricalDiagnostic(s: Store, work: any, launch: any, launche
 /** Read only a diagnostic already published for the direct task of this exact accepted WAIT.
  * This neither resolves its dependency nor grants child recovery, retry or successful standing.
  */
-export function originalFailedWaitOutcome(s: Store, conversationId: string, assignmentId: string): OriginalFailedWaitOutcome {
+export function originalFailedWaitOutcome(s: Store, conversationId: string, assignmentId: string,
+    mode: 'automatic' | 'direct' = 'automatic'): OriginalFailedWaitOutcome {
     try {
         const parent = s.one('SELECT * FROM conversations WHERE id=?', conversationId),
             state = s.one('SELECT * FROM conversation_state WHERE conversation=?', conversationId);
@@ -226,6 +229,12 @@ export function originalFailedWaitOutcome(s: Store, conversationId: string, assi
         if (!assignment || assignment.state !== 'UNAVAILABLE' || assignment.source_conversation !== conversationId || !assignment.work)
             return { state: 'held' };
         const a = object(assignment.data), work = s.one('SELECT * FROM works WHERE id=?', assignment.work);
+        if (a.operation === 'effect-publication' && mode === 'direct' && data.waitHandles.length === 1 &&
+            actor.directionRevision === state.direction &&
+            waitRun.phase === 'SETTLED' && waitRun.reservation === 'consumed' && clean(waitData.cleanup) && waitData.outcome === 'waiting') {
+            const diagnostic = readPublicationWaitDiagnostic(s, actor, assignmentId, a.resultId);
+            return diagnostic ? { state: 'deliverable', ...diagnostic } : { state: 'held' };
+        }
         if (a.operation === 'effect-merge') {
             const diagnostic = readMergeWaitDiagnostic(s, actor, assignmentId, a.resultId);
             if (!diagnostic) return { state: 'held' };

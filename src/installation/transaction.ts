@@ -9,7 +9,20 @@ import { copyAssetTree, inventoryTree, assetIdentity, matchesAssetInventory } fr
 import { nodeProfile, requiredPayload, type BundleManifest } from './bundle.js';
 import { sha256 } from '../shared/digest.js';
 import { sameJson } from '../shared/values.js';
-async function syncDirectory(directory: string) {
+
+/** A dangling symlink is an existing entry. Only ENOENT proves absence. */
+export async function entryExists(file: string): Promise<boolean> {
+    try {
+        await fs.lstat(file);
+        return true;
+    }
+    catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+        throw error;
+    }
+}
+
+export async function syncDirectory(directory: string) {
     const h = await fs.open(directory, 'r');
     try {
         await h.sync();

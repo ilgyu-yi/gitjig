@@ -44,7 +44,8 @@ test('one failed leaf does not classify a coordinator with another native runnin
  assert.equal(middleWait.targets.length,2);assert.equal(middleWait.targets.filter(target=>target.state==='UNAVAILABLE').length,1);
  const running=middleWait.targets.find(target=>target.state==='RUNNING');assert.ok(running);assert.equal(f.c.inspectConversation(running.conversationId).state,'RUNNING');assert.ok(f.c.getNativeHandle(running.conversationId));
  const failure=currentOrdinaryWaitFailures(f.c.inspectRecordedDelegatedResults(f.parent),rootWait)[0];assert.ok(failure);
- const activeBranches=activeOrdinaryWaitBranches(rootWait,roster,id=>f.c.inspectConversationWait(id),id=>f.c.hasLiveChangeOperation(id));
+ const views = new Map(roster.map(view => [view.conversationId, view]));
+ const activeBranches = activeOrdinaryWaitBranches(rootWait, views, id => f.c.inspectConversationWait(id), id => f.c.hasLiveChangeOperation(id));
  assert.ok(activeBranches.has(f.middle.work));
  for(const locale of ['en','ko']){
   const outer=taskPresentation({view:rootView,roster,wait:rootWait,locale,activeChildWorks:activeBranches,ordinaryWaitFailureLabel:ordinaryDelegatedFailureText(failure,locale)});

@@ -31,7 +31,12 @@ import { contextBinding } from './context-origin.js';
 import { ControllerError, GoalReviewInputHeld } from './types.js';
 import { unsettledLineageRun } from './run-census.js';
 import { jsonByteLength } from '../shared/values.js';
+import { jsonSha256 } from '../shared/digest.js';
 import { coordinationBytes } from './coordination-limits.js';
+
+// Tool responses and task observations have separate wire limits from completion evidence.
+const goalStatusBytes = 8 * 1024;
+const taskObservationBytes = 4 * 1024;
 const terminal = (state: GoalState) => state === 'COMPLETED' || state === 'CANCELLED';
 const pendingGoalInputFrom = "FROM conversation_inputs i JOIN sources s ON s.id=i.source WHERE i.conversation=? AND i.state IN ('QUEUED','NATIVE_PENDING','INITIAL_RESERVED','RECONCILIATION_REQUIRED')";
 interface OwnerContinuation {
@@ -53,14 +58,15 @@ const definitionFields = (data: Pick<GoalData, 'objective' | 'criteria' | 'endpo
 });
 /** Keep tool text finite without shortening identities or claiming omitted evidence. */
 function boundedAuthorStatus(value: Record<string, unknown>, captured: Record<string, unknown>, attemptId: string) {
-    if (jsonByteLength(value) <= 8192) return value;
+    if (jsonByteLength(value) <= goalStatusBytes) return value;
     const omitted: Record<string, unknown> = {};
     const summary: Record<string, unknown> = { ...value, kind: 'goal-status-summary/v1', complete: false, omitted };
     for (const field of ['plan', 'reason', 'nextAction', 'objective', 'criteria', 'findings']) {
-        if (jsonByteLength(summary) <= 8192) break;
+        if (jsonByteLength(summary) <= goalStatusBytes) break;
         const original = summary[field];
         if (original === undefined) continue;
-        const sha256 = hash(JSON.stringify(original)), available = Object.hasOwn(captured, field) && hash(JSON.stringify(captured[field])) === sha256;
+        const sha256 = jsonSha256(original);
+        const available = Object.hasOwn(captured, field) && jsonSha256(captured[field]) === sha256;
         omitted[field] = {
             wholeField: true, encoding: 'json/utf8', bytes: jsonByteLength(original), sha256,
             ...(Array.isArray(original) ? { count: original.length } : {}),
@@ -69,7 +75,7 @@ function boundedAuthorStatus(value: Record<string, unknown>, captured: Record<st
         };
         delete summary[field];
     }
-    if (jsonByteLength(summary) > 8192) throw Error('Goal status identity exceeds8KiB; inspect the original goal');
+    if (jsonByteLength(summary) > goalStatusBytes) throw Error('Goal status identity exceeds8KiB; inspect the original goal');
     return summary;
 }
 
@@ -1307,11 +1313,11 @@ export class Goals {
             meaning: 'Current metadata and historical observations only; no execution eligibility or retry is granted',
             inspect: { tool: 'conversation_status' }
         };
-        while (jsonByteLength(result) > 4096 && facts.length) {
+        while (jsonByteLength(result) > taskObservationBytes && facts.length) {
             facts.pop();
             result.omittedTasks = total - facts.length;
         }
-        if (jsonByteLength(result) > 4096) throw Error('Current goal task observation envelope exceeds4KiB');
+        if (jsonByteLength(result) > taskObservationBytes) throw Error('Current goal task observation envelope exceeds4KiB');
         return result;
     }
     context(identity: NativeIdentity): {
@@ -1356,7 +1362,7 @@ export class Goals {
                 ...(!strict ? { ownerContinuation: continuation(), currentTasks: this.taskObservations(a.goal, identity) } : {})
             };
             if (!strict) return boundedAuthorStatus(value, promptFields, a.id);
-            if (jsonByteLength(value) > 8192) throw Error('Goal review status exceeds8KiB; inspect the original frozen completion capsule');
+            if (jsonByteLength(value) > goalStatusBytes) throw Error('Goal review status exceeds8KiB; inspect the original frozen completion capsule');
             return value;
         };
         const report = (value: GoalProgress | GoalVerdict) => {
