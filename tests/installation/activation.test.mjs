@@ -45,6 +45,13 @@ test('real clean-target owned activation loads installed SDK roles/criteria, cle
     assert.equal(observed.payloadId, activated.payloadId);
     assert.equal(observed.loaded.sdk, 'not-loaded-by-stable-health');
     await assert.rejects(fs.access(marker), { code: 'ENOENT' });
+    // The bundle contains the same pinned executable under a different installation root.
+    await assert.rejects(execute(path.join(bundleRoot, 'bootstrap/node'), [
+        path.join(home, 'bootstrap/bootstrap.js'), 'health',
+    ], {
+        cwd, timeout: bundleTimeoutMs.action,
+        env: { ...process.env, NODE_OPTIONS: '', NODE_PATH: '', PI_PACKAGE_DIR: '' }
+    }), error => error.code === 2 && /Actual loaded Node differs/.test(JSON.parse(error.stderr).message));
     const list = await execute(path.join(home, 'gitjig'), ['project', 'list', '--home', home], { cwd, timeout: bundleTimeoutMs.action, env: { ...process.env, NODE_OPTIONS: '--import=' + pathToFileURL(canary).href, PI_PACKAGE_DIR: cwd } });
     assert.deepEqual(JSON.parse(list.stdout), []);
     await assert.rejects(fs.access(marker), { code: 'ENOENT' });

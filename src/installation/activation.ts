@@ -1,23 +1,17 @@
-import { assertNoPendingReset } from './gate.js';
+import { assertInstallationBinding, assertNoPendingReset, installationState, type InstallationBinding as Binding } from './gate.js';
 import { runInstallationCommand, reconcileInstallationChildren } from './child.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { acquireOwner, privateDirectory, privateFile } from '../controller/ownership.js';
-import { stageBundleCandidate, entryExists, syncDirectory, writeOwnedJson, backupOwnedDatabase } from './transaction.js';
-import { assetIdentity, copyAssetTree, inventoryTree, type Asset } from './tree.js';
+import { stageBundleCandidate, readBoundManifest, entryExists, syncDirectory, writeOwnedJson, backupOwnedDatabase } from './transaction.js';
+import { databaseFile, measureDatabase, moveDatabase, requireClosedDatabase, requireDatabaseFile } from './database.js';
+import { assetIdentity, copyAssetTree, inventoryTree, matchesAssetInventory, type Asset } from './tree.js';
 import { installationSdkVersion } from './handshake.js';
 import { readPrivateBytes } from './private-files.js';
 import { sha256 } from '../shared/digest.js';
 import { sameJson } from '../shared/values.js';
-interface Binding {
-    format: 1;
-    payloadId: string;
-    manifestSha256: string;
-    generation: number;
-    previous: string | null;
-}
 type Phase = 'PREPARED' | 'SNAPSHOT' | 'VERIFIED' | 'PROMOTING_DB' | 'DB_PROMOTED' | 'BOUND' | 'COMMITTED' | 'ROLLBACK';
 interface Journal {
     oldControllerMarker?: Record<string, unknown>;
@@ -103,7 +97,17 @@ async function handshake(home: string, payloadId: string, id: string) {
 async function archive(home: string, j: Journal, suffix: string) {
     const directory = path.join(home, 'activation-history');
     await privateDirectory(directory);
+    const { live } = parts(home, j);
+    const promoted = j.phase === 'COMMITTED' && j.databasePromoted;
+    const checkpointed = promoted || j.phase === 'ROLLBACK' && j.originalSha256 !== undefined;
+    const expected = checkpointed
+        ? await verifiedDatabase(live, promoted ? j.cloneSha256 : j.originalSha256, promoted ? 'Promoted' : 'Original')
+        : databaseFile(live);
+    if (!!expected !== (promoted || j.hadDatabase))
+        throw Error('Live database presence differs from activation history. Retain the activation journal for inspection.');
     await writeOwnedJson(path.join(directory, j.id + '-' + suffix + '.json'), j);
+    if (checkpointed) requireClosedDatabase(live);
+    requireDatabaseFile(live, expected);
     await fs.unlink(journalFile(home));
 }
 async function settleChildren(home: string, j: Journal) {
@@ -114,46 +118,95 @@ async function settleChildren(home: string, j: Journal) {
     if (proof.cleanup !== 'confirmed')
         throw Error('Installation child cleanup UNKNOWN; retain activation gate: ' + JSON.stringify(proof));
 }
+function previouslyRemoved(marker: Record<string, unknown> | undefined, binding: Binding | null) {
+    if (marker !== undefined && marker?.format !== 'gitjig-controller-1')
+        throw Error('Actual Controller marker unavailable');
+    const state = installationState(marker?.installation);
+    if (binding !== null || state !== undefined)
+        assertInstallationBinding(binding);
+    return state === 'removed';
+}
+async function verifyRemovedPredecessor(home: string, j: Journal, previous: Binding) {
+    await readBoundManifest(home, previous);
+    const late = j.databasePromoted && ['DB_PROMOTED', 'BOUND', 'ROLLBACK'].includes(j.phase);
+    const current = await optionalJson(path.join(home, 'binding.json'));
+    const rebound = !sameJson(current, previous);
+    if (!rebound && j.phase === 'BOUND')
+        throw Error('Retained installation binding differs from activation history');
+    if (rebound) {
+        assertInstallationBinding(current);
+        if (!late || current.payloadId !== j.payloadId || current.previous !== previous.payloadId ||
+            current.generation !== previous.generation + 1)
+            throw Error('Retained installation binding differs from activation history');
+        await readBoundManifest(home, current);
+    }
+    const marker = await optionalJson(path.join(home, 'controller.json'));
+    const active = { ...j.oldControllerMarker, installation: { format: 1, state: 'active' } };
+    if (!sameJson(marker, j.oldControllerMarker) && !(rebound && j.phase !== 'DB_PROMOTED' && sameJson(marker, active)))
+        throw Error('Retained Controller marker differs from activation history');
+}
+async function verifiedDatabase(file: string, digest: string | undefined, label: 'Original' | 'Promoted') {
+    requireClosedDatabase(file);
+    const measured = digest && databaseFile(file) ? await measureDatabase(file) : undefined;
+    if (!measured || measured.sha256 !== digest)
+        throw Error(label + ' database missing or changed at ' + file + '. Retain the activation journal and database files for inspection.');
+    return measured.stat;
+}
+async function restoreDatabase(home: string, j: Journal, p: ReturnType<typeof parts>) {
+    const original = databaseFile(p.original), live = databaseFile(p.live);
+    // PROMOTING_DB is durable before either rename. On a rollback retry the
+    // original digest survives even if databasePromoted was never recorded.
+    const promoting = ['PROMOTING_DB', 'DB_PROMOTED', 'BOUND'].includes(j.phase) ||
+        j.phase === 'ROLLBACK' && (j.databasePromoted || j.originalSha256 !== undefined || !j.hadDatabase && !!j.cloneSha256);
+    if (!promoting) {
+        // An earlier failure can leave a normal live WAL containing committed work.
+        if (original || j.databasePromoted || !!live !== j.hadDatabase)
+            throw Error('Unexpected database before promotion. Retain the activation journal for inspection.');
+        await checkpoint(home, j, 'ROLLBACK');
+        return;
+    }
+    requireClosedDatabase(p.live);
+    requireClosedDatabase(p.original);
+    if (j.hadDatabase) await verifiedDatabase(original ? p.original : p.live, j.originalSha256, 'Original');
+    else if (original) throw Error('Unexpected original database on first activation. Retain the activation journal for inspection.');
+    const failed = path.join(p.directory, j.hadDatabase ? 'failed-promoted.sqlite' : 'failed-first.sqlite');
+    const setAside = live && (original || !j.hadDatabase);
+    if (setAside) {
+        requireClosedDatabase(failed);
+        if (await entryExists(failed))
+            throw Error('Previous database retained at ' + failed + '. Inspect it before recovering this activation.');
+        await verifiedDatabase(p.live, j.cloneSha256, 'Promoted');
+    }
+    await checkpoint(home, j, 'ROLLBACK');
+    if (setAside) await moveDatabase(p.live, failed, live);
+    if (original) await moveDatabase(p.original, p.live, original);
+}
 async function restoreBeforeAdmission(home: string, j: Journal) {
     await settleChildren(home, j);
-    const p = parts(home, j), originalPhase = j.phase;
+    const removed = previouslyRemoved(j.oldControllerMarker, j.oldBinding);
+    if (removed && j.oldBinding)
+        await verifyRemovedPredecessor(home, j, j.oldBinding);
+    const p = parts(home, j);
     await privateDirectory(p.directory);
-    await checkpoint(home, j, 'ROLLBACK');
-    if (await entryExists(p.original)) {
-        await privateFile(p.live);
-        if (await entryExists(p.live))
-            await fs.rename(p.live, path.join(p.directory, 'failed-promoted.sqlite'));
-        for (const suffix of ['-wal', '-shm']) {
-            await privateFile(p.live + suffix);
-            if (await entryExists(p.live + suffix))
-                await fs.rename(p.live + suffix, path.join(p.directory, 'failed-promoted.sqlite' + suffix));
-        }
-        await fs.rename(p.original, p.live);
-    }
-    else if (!j.hadDatabase && (j.databasePromoted || ['PROMOTING_DB', 'DB_PROMOTED', 'BOUND', 'ROLLBACK'].includes(originalPhase))) {
-        await privateFile(p.live);
-        if (await entryExists(p.live)) {
-            if (!j.cloneSha256 || sha256(await fs.readFile(p.live)) !== j.cloneSha256)
-                throw Error('First promoted database changed; retain instead of deleting unknown state');
-            await fs.rename(p.live, path.join(p.directory, 'failed-first.sqlite'));
-        }
-    }
-    else if (j.hadDatabase && j.databasePromoted && (!j.originalSha256 || !await entryExists(p.live) || sha256(await fs.readFile(p.live)) !== j.originalSha256))
-        throw Error('Original live database is missing; refuse stale snapshot restoration');
+    await restoreDatabase(home, j, p);
     await syncDirectory(path.dirname(p.live));
     await syncDirectory(p.directory);
     if (j.oldControllerMarker)
         await writeOwnedJson(path.join(home, 'controller.json'), j.oldControllerMarker);
     if (j.oldBinding) {
         await writeOwnedJson(path.join(home, 'binding.json'), j.oldBinding);
-        await handshake(home, j.oldBinding.payloadId, j.id + '-rollback');
+        if (!removed) {
+            await verifyRestoredVersion(home, j.oldBinding);
+            await handshake(home, j.oldBinding.payloadId, j.id + '-rollback');
+        }
     }
     else if (await entryExists(path.join(home, 'binding.json')))
         await fs.rename(path.join(home, 'binding.json'), path.join(p.directory, 'failed-binding.json'));
     await archive(home, j, 'rolled-back');
     return {
         recovered: 'pre-admission-rollback', previousPayload: j.oldBinding?.payloadId ?? null,
-        previousInstalledHandshake: j.oldBinding ? 'passed' : 'no-prior-installed-version', stateRetained: true
+        previousInstalledHandshake: removed ? 'previously-removed' : j.oldBinding ? 'passed' : 'no-prior-installed-version',
+        stateRetained: true
     };
 }
 /** Absent activation is a read-only observation. Recheck recovery under the existing owner lock. */
@@ -176,6 +229,16 @@ export async function recoverActivation(home: string) {
         if (j.phase === 'COMMITTED') {
             await settleChildren(home, j);
             await handshake(home, j.payloadId, j.id + '-committed-recovery');
+            const binding = await optionalJson(path.join(home, 'binding.json'));
+            assertInstallationBinding(binding);
+            if (binding.payloadId !== j.payloadId || (j.databasePromoted
+                ? binding.previous !== (j.oldBinding?.payloadId ?? null) || binding.generation !== (j.oldBinding?.generation ?? 0) + 1
+                : !sameJson(binding, j.oldBinding)))
+                throw Error('Committed installation binding differs from activation history');
+            await readBoundManifest(home, binding);
+            const marker = await optionalJson(path.join(home, 'controller.json'));
+            if (!sameJson(marker, { ...j.oldControllerMarker, installation: { format: 1, state: 'active' } }))
+                throw Error('Committed Controller marker differs from activation history');
             await archive(home, j, 'committed-recovered');
             return { recovered: 'committed-activation-finalized', payloadId: j.payloadId, stateRetained: true };
         }
@@ -185,6 +248,61 @@ export async function recoverActivation(home: string) {
         await release();
     }
 }
+async function installedInventory(root: string) {
+    await privateDirectory(root, { create: false });
+    return inventoryTree(root, { exclusive: true });
+}
+
+async function verifyRestoredVersion(home: string, binding: Binding) {
+    const prior = await readBoundManifest(home, binding);
+    if (!sameJson(await installedInventory(path.join(home, 'bootstrap')), prior.bootstrap))
+        throw Error('Retained bootstrap differs from the original installation. Restore the owned bootstrap before recovery.');
+    const assets = await installedInventory(path.join(home, 'versions', binding.payloadId));
+    if (!matchesAssetInventory(assets, prior.assets, binding.payloadId))
+        throw Error('Retained payload differs from the original installation. Restore the owned payload before recovery.');
+}
+
+export class PinnedBootstrapMismatch extends Error {
+    constructor(readonly home: string, readonly bundle: string) {
+        super('The current pinned bootstrap differs from this bundle. The previous installation is unchanged.');
+    }
+}
+
+async function publishBootstrap(home: string, bundle: string, expected: readonly Asset[], id: string) {
+    await copyAssetTree(path.join(bundle, 'bootstrap'), path.join(home, '.bootstrap-' + id),
+        { destination: path.join(home, 'bootstrap'), expectedIdentity: assetIdentity(expected) });
+    await syncDirectory(home);
+}
+
+/** A known mismatch must not enter rollback and use the suspect bootstrap to diagnose itself. */
+async function prepareBootstrap(home: string, bundle: string, expected: readonly Asset[], binding: Binding | null, removed: boolean) {
+    const root = path.join(home, 'bootstrap');
+    const prior = binding && await readBoundManifest(home, binding);
+    if (!await entryExists(root)) {
+        if (prior && !removed) {
+            if (!sameJson(prior.bootstrap, expected))
+                throw Error('Installed bootstrap is missing. Activate a bundle with the original pinned bootstrap to restore it.');
+            // Recovery needs the previous runtime. Restore its exact inventory before starting an activation.
+            await publishBootstrap(home, bundle, expected, randomUUID());
+        }
+        return;
+    }
+    const current = await installedInventory(root);
+    if (prior && !removed && !sameJson(current, prior.bootstrap))
+        throw Error('Installed bootstrap differs from its ownership manifest. Retain the original assets for inspection.');
+    if (sameJson(current, expected))
+        return;
+    if (prior && !removed) {
+        const launcher = prior.bootstrap.find(a => a.path === 'launcher');
+        const file = path.join(home, 'gitjig'), version = path.join(home, 'versions', prior.payloadId);
+        if (launcher?.kind === 'file' && ((await fs.lstat(file)).mode & 0o777) === launcher.mode &&
+            sha256(await readPrivateBytes(file, launcher.bytes)) === launcher.sha256 &&
+            matchesAssetInventory(await installedInventory(version), prior.assets, prior.payloadId))
+            throw new PinnedBootstrapMismatch(home, bundle);
+    }
+    throw Error('Incompatible bootstrap without a matching installed inventory. Retain this home and inspect the existing files.');
+}
+
 /** Activate one prebuilt owned version; no remote requests or system installation. */
 export async function activateBundle(input: {
     bundleRoot: string;
@@ -197,23 +315,40 @@ export async function activateBundle(input: {
         await assertNoPendingReset(home);
         if (await entryExists(journalFile(home)))
             throw Error('Recover undecided activation before activation');
-        const oldBinding = (await optionalJson(path.join(home, 'binding.json')) ?? null) as Binding | null;
+        const savedBinding = await optionalJson(path.join(home, 'binding.json'));
+        const oldBinding = (savedBinding === undefined ? null : savedBinding) as Binding | null;
         const oldControllerMarker = await optionalJson(path.join(home, 'controller.json')) as Record<string, unknown>;
-        if (!oldControllerMarker || oldControllerMarker.format !== 'gitjig-controller-1')
-            throw Error('Actual Controller marker unavailable');
-        if (oldBinding && (oldBinding.format !== 1 || !Number.isSafeInteger(oldBinding.generation) || oldBinding.generation < 1 ||
-            !/^[a-f0-9]{64}$/.test(oldBinding.payloadId) || !/^[a-f0-9]{64}$/.test(oldBinding.manifestSha256)))
-            throw Error('Existing binding is invalid; no activation attempted');
-        if (oldBinding?.payloadId === manifest.payloadId && (oldControllerMarker.installation as {
-            state?: string;
-        } | undefined)?.state !== 'removed') {
-            journal = {
-                oldControllerMarker, childProfile: 'installation-child/v1', format: 1, id: randomUUID(), phase: 'PREPARED',
-                payloadId: manifest.payloadId, oldBinding, hadDatabase: await entryExists(path.join(home, 'state/controller.sqlite')),
-                databasePromoted: false, snapshotSha256: null
-            };
-            await privateDirectory(parts(home, journal).directory);
-            await writeOwnedJson(journalFile(home), journal);
+        if (!oldControllerMarker || savedBinding === null)
+            throw Error('Controller marker or installation binding unavailable');
+        const removed = previouslyRemoved(oldControllerMarker, oldBinding);
+        await prepareBootstrap(home, input.bundleRoot, manifest.bootstrap, oldBinding, removed);
+        const initial = databaseFile(path.join(home, 'state/controller.sqlite'));
+        journal = {
+            oldControllerMarker, childProfile: 'installation-child/v1', format: 1, id: randomUUID(), phase: 'PREPARED',
+            payloadId: manifest.payloadId, oldBinding, hadDatabase: !!initial,
+            databasePromoted: false, snapshotSha256: null
+        };
+        const p = parts(home, journal);
+        await privateDirectory(p.directory);
+        await writeOwnedJson(journalFile(home), journal);
+        const bootstrap = path.join(home, 'bootstrap');
+        if (await entryExists(bootstrap)) {
+            if (!sameJson(await installedInventory(bootstrap), manifest.bootstrap))
+                throw Error('Installed bootstrap changed during activation. Inspect the retained installation before recovery.');
+        }
+        else
+            await publishBootstrap(home, input.bundleRoot, manifest.bootstrap, journal.id);
+        const launcher = path.join(home, 'gitjig');
+        if (await entryExists(launcher)) {
+            await privateFile(launcher);
+            if (sha256(await fs.readFile(launcher)) !== sha256(await fs.readFile(path.join(bootstrap, 'launcher'))))
+                throw Error('Owned launcher was changed; retain it for explicit repair');
+        }
+        else {
+            await fs.copyFile(path.join(bootstrap, 'launcher'), launcher, fs.constants.COPYFILE_EXCL);
+            await fs.chmod(launcher, 0o500);
+        }
+        if (oldBinding?.payloadId === manifest.payloadId && !removed) {
             const observed = await runInstallationCommand({ home, ownerId: journal.id, payloadId: manifest.payloadId, kind: 'stable-health' });
             const health = JSON.parse(observed.stdout);
             if (health.payloadId !== manifest.payloadId || health.installed !== 'matching-manifest' || health.activation?.id !== journal.id)
@@ -227,36 +362,10 @@ export async function activateBundle(input: {
                 liveEligibility: 'not-established-by-installation'
             };
         }
-        journal = {
-            oldControllerMarker, childProfile: 'installation-child/v1', format: 1, id: randomUUID(), phase: 'PREPARED',
-            payloadId: manifest.payloadId, oldBinding, hadDatabase: await entryExists(path.join(home, 'state/controller.sqlite')),
-            databasePromoted: false, snapshotSha256: null
-        };
-        const p = parts(home, journal);
-        await privateDirectory(p.directory);
-        await writeOwnedJson(journalFile(home), journal);
-        const bootstrap = path.join(home, 'bootstrap');
-        if (await entryExists(bootstrap)) {
-            if (!sameJson(await inventoryTree(bootstrap), manifest.bootstrap))
-                throw Error('Bootstrap update is a separately declared operation; current pinned bootstrap differs');
-        }
-        else {
-            const temporary = path.join(home, '.bootstrap-' + journal.id);
-            await copyAssetTree(path.join(input.bundleRoot, 'bootstrap'), temporary,
-                { destination: bootstrap, expectedIdentity: assetIdentity(manifest.bootstrap) });
-            await syncDirectory(home);
-        }
-        const launcher = path.join(home, 'gitjig');
-        if (await entryExists(launcher)) {
-            await privateFile(launcher);
-            if (sha256(await fs.readFile(launcher)) !== sha256(await fs.readFile(path.join(bootstrap, 'launcher'))))
-                throw Error('Owned launcher was changed; retain it for explicit repair');
-        }
-        else {
-            await fs.copyFile(path.join(bootstrap, 'launcher'), launcher, fs.constants.COPYFILE_EXCL);
-            await fs.chmod(launcher, 0o500);
-        }
+        requireDatabaseFile(p.live, initial);
         const snapshot = await backupOwnedDatabase(p.live, p.snapshot);
+        if (snapshot.exists !== journal.hadDatabase)
+            throw Error('Database changed during activation backup');
         journal.snapshotSha256 = snapshot.sha256;
         await checkpoint(home, journal, 'SNAPSHOT');
         if (snapshot.exists) {
@@ -271,10 +380,13 @@ export async function activateBundle(input: {
         const migration = await candidateCommand(home, manifest.payloadId, 'migrate.js', [p.clone]);
         await writeOwnedJson(path.join(p.directory, 'migration.json'), JSON.parse(migration.stdout));
         await handshake(home, manifest.payloadId, journal.id + '-candidate');
-        journal.cloneSha256 = sha256(await fs.readFile(p.clone));
+        requireClosedDatabase(p.clone);
+        const clone = await measureDatabase(p.clone);
+        journal.cloneSha256 = clone.sha256;
         await checkpoint(home, journal, 'VERIFIED');
         // Flush old WAL under the sole owner before renaming the main database. No new task can enter.
-        if (journal.hadDatabase) {
+        requireDatabaseFile(p.live, initial);
+        if (initial) {
             const db = new DatabaseSync(p.live);
             try {
                 const result = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
@@ -285,12 +397,12 @@ export async function activateBundle(input: {
                 db.close();
             }
         }
-        if (journal.hadDatabase)
-            journal.originalSha256 = sha256(await fs.readFile(p.live));
+        requireClosedDatabase(p.live);
+        const original = initial ? await measureDatabase(p.live) : undefined;
+        if (original) journal.originalSha256 = original.sha256;
         await checkpoint(home, journal, 'PROMOTING_DB');
-        if (journal.hadDatabase)
-            await fs.rename(p.live, p.original);
-        await fs.rename(p.clone, p.live);
+        if (original) await moveDatabase(p.live, p.original, original.stat);
+        await moveDatabase(p.clone, p.live, clone.stat);
         await syncDirectory(path.dirname(p.live));
         await syncDirectory(p.directory);
         journal.databasePromoted = true;

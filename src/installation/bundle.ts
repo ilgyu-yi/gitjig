@@ -1,4 +1,5 @@
 import { isCompatibleNode, requiredNodeRange } from '../app/runtime-requirements.js';
+import { guideAsset, guideTopics } from '../app/guide.js';
 import fs from 'node:fs/promises';
 import { assertProductAssets } from './product-assets.js';
 import path from 'node:path';
@@ -105,7 +106,8 @@ export async function buildBundle(input: {
             throw Error('Loaded production dependency pin differs');
     }
     const assets = await inventoryTree(payload);
-    for (const required of requiredPayload)
+    // Check all current chapters on build without changing the historical installer minimum.
+    for (const required of [...requiredPayload, ...guideTopics.map(guideAsset)])
         if (!assets.some(a => a.path === required && a.kind === 'file' && a.bytes > 0))
             throw Error('Required bundle asset missing: ' + required);
     await fs.writeFile(path.join(bootstrap, 'node'), node, { flag: 'wx', mode: 0o500 });

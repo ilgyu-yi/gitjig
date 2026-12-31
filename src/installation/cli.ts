@@ -1,9 +1,23 @@
 #!/usr/bin/env node
 import path from 'node:path';
 import { stageBundle, StageCopyStorageError } from './transaction.js';
-import { activateBundle, recoverActivation } from './activation.js';
+import { activateBundle, PinnedBootstrapMismatch, recoverActivation } from './activation.js';
+import { quoteShellOperand, unsafeShellOperand } from './bound-launcher.js';
 import { removeInstallation } from './removal.js';
 import { installationRecovery } from './child.js';
+
+function replacementGuidance({ home, bundle }: PinnedBootstrapMismatch): string {
+    if ([home, bundle].some(unsafeShellOperand))
+        return 'Use a compatible bundle or follow the offline replacement steps in the installation guide. Supply the original home and bundle paths manually.';
+    const install = quoteShellOperand(path.join(bundle, 'install')), target = quoteShellOperand(home);
+    return [
+        'Keep using the previous installation or choose a compatible bundle. To replace the bootstrap, close gitjig and keep the external bundle.',
+        'Remove owned versions, including the staged copy. Projects and settings stay in this home.',
+        `${install} remove --home ${target}`,
+        'Check the removal result and inspect any preserved files. After successful removal, run',
+        `${install} activate --bundle ${quoteShellOperand(bundle)} --home ${target}`
+    ].join('\n');
+}
 
 async function main(args: readonly string[]) {
     if (args.length === 1 && args[0] === '--help') {
@@ -43,7 +57,9 @@ try {
 catch (e) {
     const recovery = e instanceof StageCopyStorageError
         ? `Free space on the filesystem containing ${e.destinationParent} and retry the same ${args[0]} command. The payload contains ${e.payloadBytes} bytes of file data, plus filesystem overhead for the copy.`
-        : installationRecovery(e, 'Retain owned state and activation evidence; use explicit recovery or a compatible pinned bundle');
+        : e instanceof PinnedBootstrapMismatch
+            ? replacementGuidance(e)
+            : installationRecovery(e, 'Retain owned state and activation evidence; use explicit recovery or a compatible pinned bundle');
     console.error(JSON.stringify({ error: 'INSTALLATION_UNAVAILABLE', message: (e as Error).message, recovery }));
     process.exitCode = 2;
 }

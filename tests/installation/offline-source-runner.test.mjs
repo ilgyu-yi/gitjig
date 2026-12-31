@@ -6,7 +6,8 @@ import { ChildProcess } from 'node:child_process';
 import { setTimeout as wait } from 'node:timers/promises';
 import path from 'node:path';
 import {
-    assertInstalledAssets, assertInstalledDependencies, installationGroupAbsent, installationProcessRunner, offlineSourceInstallation,
+    assertInstalledAssets, assertInstalledDependencies, digest, installationGroupAbsent, installationProcessRunner, inventory, offlineSourceInstallation,
+    waitForReleasedGroup,
 } from './offline-source-fixture.mjs';
 import { installedTerminal } from './installed-terminal.mjs';
 
@@ -50,11 +51,34 @@ async function world(t, signal, stopSignal) {
         groups = new Set();
     t.after(async () => {
         await fs.writeFile(path.join(root, 'runner-evidence.json'), JSON.stringify({ invocations, remainingGroups: [...groups] }, null, 2), { mode: 0o600 });
-        if (!groups.size && process.env.GITJIG_RETAIN_INSTALLATION_FIXTURE !== '1') await fs.rm(root, { recursive: true, force: true }); else t.diagnostic('Retained owned runner evidence: ' + root);
+        if (t.passed === true && !t.signal.aborted && !groups.size && process.env.GITJIG_RETAIN_INSTALLATION_FIXTURE !== '1')
+            await fs.rm(root, { recursive: true, force: true });
+        else t.diagnostic('Retained owned runner evidence: ' + root);
     });
     const env = { PATH: path.dirname(process.execPath) + ':/usr/bin:/bin', HOME: root, TMPDIR: root };
     return { root, invocations, groups, run: installationProcessRunner({ root, env, invocations, groups, signal, stopSignal }) };
 }
+
+test('private inventory retains empty paths, literal links, modes and the last byte of a large file', async t => {
+    const { root } = await world(t);
+    const file = path.join(root, 'data'), bytes = Buffer.alloc(512 * 1024 + 1, 0x61);
+    await fs.writeFile(file, bytes);
+    await fs.chmod(file, 0o700);
+    await fs.symlink('missing', path.join(root, 'alias'));
+    await fs.mkdir(path.join(root, 'empty'));
+    await fs.writeFile(path.join(root, 'zero'), '');
+    const rows = await inventory(root);
+    assert.deepEqual(rows.map(r => [r.path, r.kind]), [
+        ['', 'directory'], ['alias', 'link'], ['data', 'file'], ['empty', 'directory'], ['zero', 'file'],
+    ]);
+    assert.equal(rows[1].target, 'missing');
+    assert.equal(rows[2].mode, (await fs.stat(file)).mode);
+    assert.equal(rows[2].sha256, digest(bytes));
+    assert.equal(rows[4].sha256, digest(''));
+    bytes[bytes.length - 1]++;
+    await fs.writeFile(file, bytes);
+    assert.notEqual((await inventory(root))[2].sha256, rows[2].sha256);
+});
 
 test('the installed dependency probe checks all four real paths, including symlink targets', async t => {
     const { root, run } = await world(t, t.signal);
@@ -348,6 +372,21 @@ test('cancellation during the final receipt write also invalidates a clean exit'
     assert.equal(receipt.code, 0);
 });
 
+test('a released group needs a confirmed absence after a denied exit probe', async t => {
+    const pid = process.pid + 1;
+    const probes = ['EPERM', 'present', 'ESRCH', 'EIO'];
+    t.mock.method(process, 'kill', (target, signal) => {
+        assert.equal(target, -pid);
+        assert.equal(signal, 0);
+        const state = probes.shift();
+        if (state === 'present') return true;
+        throw Object.assign(Error('probe'), { code: state });
+    });
+    await waitForReleasedGroup(pid);
+    await assert.rejects(waitForReleasedGroup(pid), { code: 'EIO' });
+    assert.deepEqual(probes, []);
+});
+
 test('an inherited pipe cannot keep a cancelled installation open or authorize stopping another group', async t => {
     const controller = new AbortController();
     const f = await world(t, controller.signal);
@@ -377,11 +416,10 @@ test('an inherited pipe cannot keep a cancelled installation open or authorize s
     } finally {
         controller.abort();
         await fs.writeFile(path.join(f.root, 'release'), 'release');
-        await failed;
-        const until = performance.now() + 5_000;
-        while (pid && !installationGroupAbsent(pid)) {
-            assert.ok(performance.now() < until, 'Independent output holder did not exit');
-            await wait(25);
+        try {
+            await failed;
+        } finally {
+            if (pid) await waitForReleasedGroup(pid);
         }
     }
 });

@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
-import { constants, type BigIntStats } from 'node:fs';
+import localFs, { constants, type BigIntStats } from 'node:fs';
+import { setImmediate } from 'node:timers/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 export type Asset = {
@@ -24,17 +25,70 @@ function name(value: string) {
     if (!value || value === '.' || value === '..' || value.normalize('NFC') !== value || /[\x00-\x1f\x7f\\]/u.test(value))
         throw Error('Unsupported installation asset name');
 }
+export function sameAsset(before: BigIntStats, after: BigIntStats) {
+    return sameEntry(before, after) && before.mode === after.mode && before.nlink === after.nlink && before.size === after.size &&
+        before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs;
+}
+const assetSliceMs = 16;
+// Keep local descriptor operations together, yielding during both large files and flat directories.
+export class AssetReader {
+    private readonly buffer = Buffer.alloc(128 * 1024);
+    private nextYield = performance.now() + assetSliceMs;
+
+    async yieldIfDue() {
+        if (performance.now() < this.nextYield) return;
+        await setImmediate();
+        this.nextYield = performance.now() + assetSliceMs;
+    }
+
+    async digest(file: string, stat: BigIntStats, output?: number) {
+        const fd = localFs.openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        try {
+            const opened = localFs.fstatSync(fd, { bigint: true });
+            if (!sameAsset(stat, opened))
+                throw Error('Installation asset changed during inventory');
+            const digest = createHash('sha256'), size = Number(stat.size);
+            let read = 0;
+            while (read <= size) {
+                const length = Math.min(this.buffer.length, size + 1 - read);
+                const bytesRead = localFs.readSync(fd, this.buffer, 0, length, read);
+                if (!bytesRead) break;
+                read += bytesRead;
+                if (read > size) break;
+                const chunk = this.buffer.subarray(0, bytesRead);
+                digest.update(chunk);
+                if (output !== undefined) {
+                    let offset = 0;
+                    while (offset < chunk.length) {
+                        const n = localFs.writeSync(output, chunk, offset, chunk.length - offset);
+                        if (!n) throw Error('Staged installation write made no progress');
+                        offset += n;
+                    }
+                }
+                await this.yieldIfDue();
+            }
+            if (read !== size || !sameAsset(opened, localFs.fstatSync(fd, { bigint: true })) ||
+                !sameAsset(opened, localFs.lstatSync(file, { bigint: true })))
+                throw Error('Installation asset changed during read');
+            return digest.digest('hex');
+        } finally {
+            localFs.closeSync(fd);
+        }
+    }
+}
 /** Bounded full-tree inventory, independent of git tracking. Symlinks must resolve within this tree. */
-export async function inventoryTree(root: string): Promise<Asset[]> {
+export async function inventoryTree(root: string, { exclusive = false } = {}): Promise<Asset[]> {
     if (!path.isAbsolute(root) || await fs.realpath(root) !== root)
         throw Error('Canonical asset root required');
+    const owner = exclusive ? BigInt(process.getuid?.() ?? -1) : undefined;
     const assets: Asset[] = [];
-    const buffer = Buffer.alloc(128 * 1024);
+    const reader = new AssetReader();
     let bytes = 0;
     async function walk(directory: string) {
         const names = (await fs.readdir(directory)).sort();
         const folded = new Set<string>();
         for (const leaf of names) {
+            await reader.yieldIfDue();
             name(leaf);
             const key = leaf.toLowerCase();
             if (folded.has(key))
@@ -44,8 +98,10 @@ export async function inventoryTree(root: string): Promise<Asset[]> {
                 throw Error('Installation asset count limit exceeded');
             const file = path.join(directory, leaf),
                 relative = path.relative(root, file).split(path.sep).join('/'),
-                stat = await fs.lstat(file),
-                mode = stat.mode & 0o777;
+                stat = localFs.lstatSync(file, { bigint: true }),
+                mode = Number(stat.mode & 0o777n);
+            if (owner !== undefined && (stat.uid !== owner || !stat.isDirectory() && stat.nlink !== 1n))
+                throw Error('Installed asset is not exclusively owned: ' + file);
             if (stat.isSymbolicLink()) {
                 const target = await fs.readlink(file);
                 if (path.isAbsolute(target) || !inside(root, path.resolve(directory, target)) || !inside(root, await fs.realpath(file)))
@@ -57,34 +113,13 @@ export async function inventoryTree(root: string): Promise<Asset[]> {
                 await walk(file);
             }
             else if (stat.isFile()) {
-                if (stat.size > 256 * 1024 * 1024)
+                const size = Number(stat.size);
+                if (size > 256 * 1024 * 1024)
                     throw Error('Installation single-asset byte limit exceeded');
-                bytes += stat.size;
+                bytes += size;
                 if (bytes > 1024 * 1024 * 1024)
                     throw Error('Installation asset byte limit exceeded');
-                const h = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-                try {
-                    const opened = await h.stat();
-                    if (!opened.isFile() || opened.ino !== stat.ino || opened.dev !== stat.dev)
-                        throw Error('Installation asset changed during inventory');
-                    const digest = createHash('sha256');
-                    let read = 0;
-                    while (read <= stat.size) {
-                        const length = Math.min(buffer.length, stat.size + 1 - read);
-                        const { bytesRead } = await h.read(buffer, 0, length, read);
-                        if (!bytesRead)
-                            break;
-                        digest.update(buffer.subarray(0, bytesRead));
-                        read += bytesRead;
-                    }
-                    const end = await h.stat();
-                    if (read !== stat.size || end.size !== opened.size || end.mtimeMs !== opened.mtimeMs || end.ctimeMs !== opened.ctimeMs)
-                        throw Error('Installation asset changed during read');
-                    assets.push({ path: relative, kind: 'file', mode, bytes: read, sha256: digest.digest('hex') });
-                }
-                finally {
-                    await h.close();
-                }
+                assets.push({ path: relative, kind: 'file', mode, bytes: size, sha256: await reader.digest(file, stat) });
             }
             else
                 throw Error('Unsupported installation asset type');
@@ -106,14 +141,16 @@ function recordCreated(created: CreatedAsset[], file: string, kind: Asset['kind'
     if (!expected || stat.uid !== BigInt(process.getuid?.() ?? -1) ||
         !stat.isSymbolicLink() && (stat.mode & 0o077n) !== 0n || stat.isFile() && stat.nlink !== 1n)
         throw Error('Unable to verify created installation entry: ' + file);
-    created.push({ file, stat });
+    const asset = { file, stat };
+    created.push(asset);
+    return asset;
 }
 
 function assertCreatedAsset(asset: CreatedAsset, actual: BigIntStats) {
     const { stat } = asset;
     if (!sameEntry(stat, actual) ||
         !actual.isSymbolicLink() && (actual.mode & 0o077n) !== 0n || actual.isFile() && actual.nlink !== 1n)
-        throw Error('Staged installation entry changed during cleanup: ' + asset.file);
+        throw Error('Staged installation entry changed: ' + asset.file);
 }
 function sameEntry(expected: BigIntStats, actual: BigIntStats) {
     return expected.dev === actual.dev && expected.ino === actual.ino && expected.uid === actual.uid &&
@@ -201,7 +238,9 @@ export async function copyAssetTree(source: string, destination: string, promoti
 }
 
 async function copyInventoriedAssets(source: string, destination: string, original: readonly Asset[], created: CreatedAsset[]): Promise<Asset[]> {
+    const reader = new AssetReader();
     for (const asset of original) {
+        await reader.yieldIfDue();
         const from = path.join(source, asset.path), to = path.join(destination, asset.path);
         if (asset.kind === 'directory') {
             await fs.mkdir(to, { mode: 0o700 });
@@ -219,32 +258,21 @@ async function copyInventoriedAssets(source: string, destination: string, origin
             }
         }
         else {
-            const handle = await fs.open(from, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+            const stat = localFs.lstatSync(from, { bigint: true });
+            if (!stat.isFile() || stat.size !== BigInt(asset.bytes) || Number(stat.mode & 0o777n) !== asset.mode)
+                throw Error('Installation source changed type, mode or size during copy');
+            // A partial file stays private and non-executable until its complete digest agrees.
+            const output = localFs.openSync(to, 'wx', 0o400);
             try {
-                const opened = await handle.stat();
-                if (!opened.isFile() || opened.size !== asset.bytes)
-                    throw Error('Installation source changed type or size during copy');
-                const buffer = Buffer.alloc(asset.bytes + 1);
-                let read = 0;
-                while (read < buffer.length) {
-                    const n = await handle.read(buffer, read, buffer.length - read, read);
-                    if (!n.bytesRead)
-                        break;
-                    read += n.bytesRead;
-                }
-                const data = buffer.subarray(0, read);
-                if (data.length !== asset.bytes || hash(data) !== asset.sha256)
+                const entry = recordCreated(created, to, asset.kind, localFs.fstatSync(output, { bigint: true }));
+                if (await reader.digest(from, stat, output) !== asset.sha256)
                     throw Error('Installation source changed during copy');
-                const output = await fs.open(to, 'wx', asset.mode & 0o111 ? 0o500 : 0o400);
-                try {
-                    recordCreated(created, to, asset.kind, await output.stat({ bigint: true }));
-                    await output.writeFile(data);
-                } finally {
-                    await output.close();
-                }
-            }
-            finally {
-                await handle.close();
+                assertCreatedAsset(entry, localFs.fstatSync(output, { bigint: true }));
+                assertCreatedAsset(entry, localFs.lstatSync(to, { bigint: true }));
+                if (asset.mode & 0o111)
+                    localFs.fchmodSync(output, 0o500);
+            } finally {
+                localFs.closeSync(output);
             }
         }
     }

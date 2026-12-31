@@ -5,13 +5,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { writeFixtureReceipts } from './fixture-receipts.mjs';
 import { runCaseCommand } from '../../tools/feedback-process.mjs';
-import { managedFixtureInputs, assertCurrentBuild } from './managed-installed-fixture.mjs';
+import { managedFixtureInputs, assertCurrentBuild, createManagedFixture } from './managed-installed-fixture.mjs';
 import { scopeRemovalJourney } from '../runtime/scope-removal-journey.mjs';
 
 test('fresh immutable installation recovers actual removed-ID crash with original work and consumed allowance', { timeout: managedCaseMs.scopeRemoval }, async t => {
     const { runtime, shared, built } = await managedFixtureInputs();
-    const root = await fs.realpath(await fs.mkdtemp(path.join(shared, 'scope-removal-installed-')));
-    t.diagnostic('Retained installed removal world: ' + root);
+    const { root, releaseOnPass } = await createManagedFixture(t, shared, 'scope-removal-installed-');
     const home = path.join(root, 'application'), user = path.join(root, 'user');
     await fs.mkdir(user, { mode: 0o700 });
     const env = {
@@ -32,4 +31,5 @@ test('fresh immutable installation recovers actual removed-ID crash with origina
         path.join(root, 'installed-receipt.json'),
         { ...receipt, buildReceipt: process.env.GITJIG_CLI_FINAL_BUILD_RECEIPT, payloadId: built.payloadId }
     ]]);
+    releaseOnPass();
 });

@@ -9,7 +9,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { assertCurrentBinding, assertRetainedRows, readInstalledBundle, readInstalledTarget, readPriorOperation, sha } from './normal-installed-session.mjs';
 import { temporaryDirectory } from '../helpers/temporary-directory.mjs';
 import { writeFixtureReceipts } from './fixture-receipts.mjs';
-import { prepareInstalledPreload, withInstalledManagedFixture } from './managed-installed-fixture.mjs';
+import { removeManagedFixture } from './fixture-directory.mjs';
+import { createManagedFixture, prepareInstalledPreload, withInstalledManagedFixture } from './managed-installed-fixture.mjs';
 import { runProviderCase } from './installed-provider-case.mjs';
 import { assertControllerTrace } from './installed-controller-fixture.mjs';
 import { installedQualification } from './qualification-sidecar.mjs';
@@ -43,6 +44,50 @@ test('a stopped bundle cannot replace an earlier receipt or publish a new handof
     await writeFixtureReceipts(t.signal, [[local, { ...record, files: 5 }], [handoff, record]]);
     assert.deepEqual(JSON.parse(await fs.readFile(local, 'utf8')), { ...record, files: 5 });
     assert.deepEqual(JSON.parse(await fs.readFile(handoff, 'utf8')), record);
+});
+
+test('managed cleanup opens sealed directories only in the original installation', async () => {
+    const parent = await temporaryDirectory('managed-cleanup');
+    const root = path.join(parent, 'installed'), saved = path.join(parent, 'saved'), outside = path.join(parent, 'other');
+    await fs.mkdir(root);
+    const owned = await fs.lstat(root, { bigint: true });
+    await fs.rename(root, saved);
+    await fs.mkdir(root);
+    await assert.rejects(removeManagedFixture(root, owned), /directory changed/);
+    await fs.rmdir(root);
+    await fs.rename(saved, root);
+    const payload = path.join(root, 'payload');
+    await fs.mkdir(payload);
+    await fs.mkdir(outside, { mode: 0o500 });
+    await fs.symlink(outside, path.join(payload, 'link'));
+    await fs.writeFile(path.join(payload, 'entry.js'), '', { mode: 0o400 });
+    await fs.chmod(payload, 0o500);
+    await removeManagedFixture(root, owned);
+    await assert.rejects(fs.lstat(root), { code: 'ENOENT' });
+    assert.equal((await fs.stat(outside)).mode & 0o777, 0o500);
+    await fs.rm(parent, { recursive: true });
+});
+
+test('installed scenarios release only their own directories after the enclosing test passes', async t => {
+    const shared = await temporaryDirectory('managed-release');
+    t.after(() => fs.rm(shared, { recursive: true }));
+    for (const outcome of ['failed', 'aborted', 'passed']) {
+        const controller = new AbortController(), hooks = [];
+        const context = { signal: controller.signal, after: fn => hooks.push(fn), diagnostic() {} };
+        const first = await createManagedFixture(context, shared, 'first-');
+        const second = await createManagedFixture(context, shared, 'second-');
+        first.releaseOnPass();
+        second.releaseOnPass();
+        assert.ok((await fs.stat(first.root)).isDirectory());
+        context.passed = outcome !== 'failed';
+        if (outcome === 'aborted') controller.abort();
+        for (const hook of hooks) await hook();
+        for (const { root } of [first, second]) {
+            if (outcome === 'passed' && process.env.GITJIG_RETAIN_INSTALLATION_FIXTURE !== '1')
+                await assert.rejects(fs.stat(root), { code: 'ENOENT' });
+            else assert.ok((await fs.stat(root)).isDirectory());
+        }
+    }
 });
 
 test('cancelling a managed activation joins the child and retains a failed receipt', async t => {

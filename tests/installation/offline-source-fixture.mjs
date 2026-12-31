@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { createReadStream, lstatSync, readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { setTimeout as wait } from 'node:timers/promises';
+import { setImmediate, setTimeout as wait } from 'node:timers/promises';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -22,18 +23,32 @@ function signalGroup(pid, signal) {
 }
 
 export const installationGroupAbsent = pid => !signalGroup(pid, 0);
+// Private installations contain thousands of small files. Keep their reads local to each
+// visit, yield between short batches and stream large assets so timers and child exits run.
+async function fileDigest(file, size) {
+    if (size <= 512 * 1024) return digest(readFileSync(file));
+    const hash = createHash('sha256');
+    for await (const chunk of createReadStream(file, { highWaterMark: 256 * 1024 })) hash.update(chunk);
+    return hash.digest('hex');
+}
+
 export async function inventory(root) {
     const rows = [];
+    let nextYield = performance.now() + 10;
     async function visit(relative) {
-        const file = path.join(root, relative), stat = await fs.lstat(file);
-        if (stat.isSymbolicLink()) rows.push({ path: relative, kind: 'link', mode: stat.mode, target: await fs.readlink(file) });
+        if (performance.now() >= nextYield) {
+            await setImmediate();
+            nextYield = performance.now() + 10;
+        }
+        const file = path.join(root, relative), stat = lstatSync(file);
+        if (stat.isSymbolicLink()) rows.push({ path: relative, kind: 'link', mode: stat.mode, target: readlinkSync(file) });
         else if (stat.isDirectory()) {
             rows.push({ path: relative, kind: 'directory', mode: stat.mode });
-            for (const name of (await fs.readdir(file)).sort()) await visit(path.join(relative, name));
+            for (const name of readdirSync(file).sort()) await visit(path.join(relative, name));
         }
         else {
             assert.ok(stat.isFile());
-            rows.push({ path: relative, kind: 'file', mode: stat.mode, sha256: digest(await fs.readFile(file)) });
+            rows.push({ path: relative, kind: 'file', mode: stat.mode, sha256: await fileDigest(file, stat.size) });
         }
     }
     await visit('');
@@ -62,6 +77,24 @@ export function assertInstalledAssets(name, source, installed, declaredBins, uma
 // streams, without promoting a failed run or escalating a soft interruption.
 const joinMs = 5_000;
 const outputLimit = 4 * 1024 * 1024;
+
+// The fixture has already released this worker by file. During exit macOS can
+// briefly deny the group probe. Only ESRCH establishes absence.
+export async function waitForReleasedGroup(pid) {
+    const deadline = performance.now() + joinMs;
+    for (;;) {
+        let denied;
+        try {
+            if (installationGroupAbsent(pid)) return;
+        } catch (error) {
+            if (error.code !== 'EPERM') throw error;
+            denied = error;
+        }
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) throw denied ?? Error('Released process group did not exit: ' + pid);
+        await wait(Math.min(25, remaining));
+    }
+}
 
 function watchInstallation(child, groups, signal, stopSignal, timeout, streamLimit) {
     const { pid } = child;
@@ -263,6 +296,8 @@ export async function offlineSourceInstallation(t, label = 'status', {
     if (fixtureRoot !== undefined) assert.equal(parent, fixtureRoot, 'Fixture root must be canonical');
     assert.ok(parent !== checkout && !parent.startsWith(checkout + path.sep), 'Installation fixture parent must be outside checkout ancestry');
     const root = await fs.realpath(await fs.mkdtemp(path.join(parent, 'gitjig-installed-' + label + '-')));
+    t.diagnostic('Installed source fixture: ' + root);
+    const owned = await fs.lstat(root, { bigint: true });
     await fs.chmod(root, 0o700);
     assert.ok(!root.startsWith(checkout + path.sep), 'Installed world must be outside checkout ancestry');
     const source = path.join(root, 'source snapshot'),
@@ -285,8 +320,12 @@ export async function offlineSourceInstallation(t, label = 'status', {
         await beforeCleanup?.();
         // The runner only leaves unresolved groups here. Never address these numeric IDs again.
         if (groups.size) t.diagnostic('Retaining evidence for unsettled original process groups ' + [...groups].join(','));
-        if (passed && !groups.size && !retain && process.env.GITJIG_RETAIN_INSTALLATION_FIXTURE !== '1') await fs.rm(root, { recursive: true, force: true });
-        else t.diagnostic('Retained installed fixture: ' + root);
+        if (!passed || t.passed !== true || t.signal.aborted || groups.size || retain ||
+            process.env.GITJIG_RETAIN_INSTALLATION_FIXTURE === '1') return;
+        const current = await fs.lstat(root, { bigint: true });
+        assert.ok(current.isDirectory() && current.dev === owned.dev && current.ino === owned.ino,
+            'Source fixture directory changed before cleanup');
+        await fs.rm(root, { recursive: true });
     });
     // The installer builds only this exact private source snapshot, never checkout dist/node_modules.
     const pkg = JSON.parse(await fs.readFile(path.join(checkout, 'package.json'), 'utf8'));
