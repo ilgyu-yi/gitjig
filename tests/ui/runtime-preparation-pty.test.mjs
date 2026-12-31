@@ -106,7 +106,7 @@ async function launch(f,label,steps,{standalone=false,standaloneEntry,expectedEx
     const file=path.join(f.root,label+'.json');
     const entry = standalone ? standaloneEntry ?? await fs.realpath('runtime/setup.mjs') : cliEntry;
     await fs.writeFile(file,JSON.stringify({command:[process.execPath,'--import',f.guard,entry,...standalone?['--home',f.home]:[]],
-        env:f.env,steps,timeoutSeconds:12,expectedInputs:0,database:path.join(f.home,'state/controller.sqlite'),output:file+'.terminal',gracefulShutdownSeconds:3}));
+        env:f.env,steps,expectedExit,timeoutSeconds:12,expectedInputs:0,database:path.join(f.home,'state/controller.sqlite'),output:file+'.terminal',gracefulShutdownSeconds:3}));
     const result=JSON.parse((await execute('python3',['tests/cli/fork-ui-pty.py',file],{timeout:17000,maxBuffer:2**20})).stdout);
     assert.equal(result.stages,steps.length);assert.equal(result.exitCode,expectedExit);assert.equal(result.terminalRestored,true);
     return fs.readFile(file+'.terminal','utf8');

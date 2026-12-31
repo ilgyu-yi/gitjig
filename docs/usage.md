@@ -1,63 +1,159 @@
 # Usage
 
-Run `gitjig` in an interactive terminal to open the conversation. Use `/ready` for setup and next steps, and `/project` to select or register a project. If your request starts running while `/ready` is open, selecting the old recommendation refreshes the menu and asks you to choose again. Changes to its task or prerequisites can also refresh the recommendation. Escape returns to the conversation. Run `gitjig --help` for the complete command reference. See [Installation](installation.md) for source and prepared-bundle setup. Source invocations use `node dist/cli/entry.js` in place of `gitjig`; an owned installation supplies its own launcher.
+Run `gitjig` in a terminal. Press Ctrl+G for the command menu or type `/ready` to see the next step
+for this conversation. You can ask a question without a project or Docker once you have a model and
+account. Open `/project` when you want to work with files.
 
-See [execution limits](limits.md) to inspect and customize operational allowances and runtime resources.
+| I want to… | Open |
+| --- | --- |
+| Create or select a project and set up execution | [Project and runtime](#project-and-runtime) |
+| Sign in or choose the model for a conversation or role | [Models and credentials](#models-and-credentials) |
+| Start a conversation, find commands or change the interface language | [Conversations and managed changes](#conversations-and-managed-changes) |
+| Request a reviewed change, inspect files or deliver a result | [Managed changes](managed-changes.md) |
+| Check what happened to a request | [Conversation commands](session-commands.md) · `/inputs` |
+| Continue after interruption or repair failed verification | [Work recovery](work-recovery.md) · `/work` |
+| Check a limit or change a startup default | [Execution limits](limits.md) · `/settings limits` |
+| Use Git or inspect hosting rules directly | [Local checks and repository rules](#local-checks-and-repository-rules) |
+| Keep working toward an objective | [Goals](goals.md) · `/goal` |
+| Diagnose a startup or submission failure | [Entry errors and recovery](#entry-errors-and-recovery) |
+
+Run `gitjig --help` for the command reference. For a source build use `node dist/cli/entry.js` in
+place of `gitjig`. A prepared installation supplies its launcher. See
+[installation](installation.md).
 
 ## Project and runtime
 
-To start a new product folder, open `/project` and choose **Create an empty project folder**. Enter a folder name and review its destination. The suggested destination is in the folder where you launched gitjig; when that folder is inside a Git repository, it is beside the outermost repository instead of inside it. An empty or invalid name asks again. The parent directory must already exist; the new folder must not. The project ID is suggested automatically, including for Korean names; choose **Edit project ID** in the review to replace it with letters, digits, hyphens or underscores. Confirm creation and registration, then let the normal project-selection checks attach it to this conversation. Your original prompt stays in the editor. Cancelling before creation makes no folder. If registration, attachment or screen refresh fails after creation, inspect the named retained folder and registration instead of creating it again; nothing is deleted or started automatically. A successful existing-folder registration also remains available after later attachment or screen refresh failure. **Register a project** remains the route for an existing folder. `/new project` creates a new conversation in the selected project; it does not create a folder or Git repository.
+### Choose the project folder
 
-Enter your request directly when the conversation is configured. Escape can stop the current response while its interrupt hint is visible. Once the response enters cleanup, the status shows that it is finishing. Normal exit waits for cleanup and keeps the outcome the response already reached. A conversation without a project can answer questions using its selected model before Docker is set up. Missing model/account configuration or active project-runtime settings appear with a repair command on the conversation screen. Use `/ready` or Ctrl+G then T when setup is needed or to inspect configuration and choose the next action. It distinguishes the current conversation model from future defaults, and the active runtime from saved-next-launch settings. `/setup runtime` edits common execution fields without JSON; advanced bridge/resource configuration remains in [Startup setup](startup.md).
+Use `/project` or Ctrl+G then J. Selection applies to this conversation and preserves history and
+the draft. Keep the canonical application home outside registered projects. Selecting a project
+grants no execution or repository permissions.
 
-`/project` selects or registers the project for the current conversation. If you abandon registration, the project list reopens so you can choose an existing project or close it. Registration starts with the directory from which you launched gitjig, including when Claude bridge startup uses a separate private working directory. Correct an invalid directory or project identifier in the same registration flow. The entered values remain available until you cancel. Closing before folder validation finishes cancels the pending registration. Registering a project and changing the current conversation's project are separate outcomes: if retained work holds selection, the new project stays registered and its work-recovery guidance remains available. The activity row shows the held destination and error shortcut. Once the blocker is resolved, reopen that menu and choose **Retry switching this conversation to …**. If a retained request is holding the switch, choose **Review retained requests** to see its delivery state and available actions before retrying the switch. If those records are unavailable, **Refresh recovery choices** checks them again and keeps the selected destination. If an unfinished goal holds the switch, choose **Open goal recovery** to inspect the goal or open the selected project in an independent conversation while the goal stays in its original project. When the same delegated task starts while recovery is open, the menu refreshes on your next choice. It shows the current state and lets you inspect the linked work. If that work becomes unreadable, the same recovery menu keeps the original details and destination and offers **Refresh recovery choices**. You can also open the destination in an independent conversation.
+- **Existing folder.** Choose a registered project or **Register a project**. Registration starts in
+  the directory where you launched gitjig, even if the Claude bridge has a private working
+  directory. Correct invalid paths or project IDs in place. Closing before validation finishes
+  cancels the pending registration and returns to the list.
+- **New folder.** Choose **Create an empty project folder**. Enter a valid name and review the
+  destination. The default is under the launch directory or, inside a Git repository, beside the
+  outermost repository. The parent must exist and the new folder must be absent. Gitjig suggests an
+  ID for the name, including Korean names. **Edit project ID** accepts letters, digits, hyphens and
+  underscores. Confirm creation and registration, then let the normal selection checks attach the
+  folder.
+- **New conversation in this project.** Use `/new project`. This keeps the project and creates no
+  folder or Git repository.
 
-When your conversation needs setup, the editor shows **Setup needed**. Write your request and press the displayed submit key. When the project execution runtime is the only missing prerequisite, its settings open directly. Other setup blockers open **Set up this request** with the recommended action. Optional configuration is under **More settings and details**. The draft returns to the editor when setup is ready. Escape or **Return to request** also brings you back to the draft. This also works when you return to the same project conversation after an earlier response. **Save and apply runtime** returns directly to your draft in the same terminal. The runtime save review shows whether a metadata check found the Docker connection and image for the selected route. Choose **Check connection and image first** to run the optional check before saving. This check observes metadata. The first project request still checks its actual execution environment. The request stays in the editor exactly as written. When setup clears the displayed blockers, the editor shows which key sends the preserved request. Existing work, goals and retained sent requests continue to use their original recovery controls. If this conversation needs its original external model profile, open setup and select the first recommendation for a command that reopens the same app home and conversation. Replace the example profile path with your original private file.
+Cancelling before creation makes no folder. If a later step fails, inspect the named folder and
+registration before trying again. Gitjig leaves both in place and starts no work. A successful
+registration survives a failed selection or screen refresh.
 
-Once setup is complete, `/ready` offers **Choose how to give your request** in a project conversation. If you already wrote a draft, choose **Return to draft**. The same choice shows the current key for sending it separately from the editor. If the editor is empty, choose **Return to conversation · write a prompt**. Choose **Managed task · review a request before starting** to open the explicit task form. In a conversation without a project, **Return to your draft** goes straight to the editor. **How prompts and managed tasks work** explains both routes. Choosing a method sends no request; a prompt is sent from the conversation, and a managed task starts only after its separate review and confirmation. Existing work, goals and retained requests keep their own next-step recovery paths.
+### When the selected project cannot change
 
-If you use `/change start` before selecting a project, choose **Choose a project** to open the normal project selector. After selection, your original request remains in the editor. Start it again to review its current project, model and runtime before confirmation. Back starts no work.
+If a selected folder is unavailable, follow `/ready` to restore it or select another project. Active
+work, pending input or an unfinished goal can hold a switch. The activity row identifies the
+destination and error shortcut.
 
-If execution status is unknown and `/error` has no matching work or request record, it opens a read-only explanation. Closing it keeps your draft and the unresolved status. A referenced record that cannot be read instead keeps its refresh and inspection choices.
+- Choose **Review retained requests** to inspect delivery. **Refresh recovery choices** reads
+  unavailable records again while keeping the intended destination.
+- Choose **Open goal recovery** for an unfinished goal. You can also open the new project in an
+  independent conversation and leave the goal in its original project.
+- If a delegated task starts while recovery is open, your next choice refreshes the menu. Inspect
+  its linked work. If the work becomes unreadable, refresh or open the destination in another
+  conversation.
 
-`/ready` shows the next action, current project and relevant runtime. During account or model setup it explains the current blocker. Open **More settings and details** to compare account routes and see model settings. When a goal owns the next step, open it to see what you can do, including configuring the execution environment when the goal can run. For an ordinary owner conversation, the next action follows a request that is preparing, waiting to start, responding or cleaning up. Choose that row to return to its conversation. If a single queued request has a recorded failure, the next step opens that exact request and its diagnostic. Other retained requests can be reviewed through the request list. Your current draft stays in the editor during either review. If you select the conversation’s first model during request review, gitjig returns to the original request when it is still current. Choose Retry separately to send it. A held managed task remains available through its original work and recovery options. If the current assessment is unavailable, open the original work and choose **View result** to read the recorded diagnostic. Cancellation remains a separate review of that same work. Use **Active runtime** for separate environment setup. A saved bridge change can require a restart to take effect. With a configured direct model, you can apply the runtime and proceed in the current session while that bridge change is pending. Open **More settings and details** for future model defaults, saved runtime and startup settings, bridge details, language and local/repository tools. If **Active runtime** is not configured, the row can open runtime preparation or review of the pending saved runtime directly. Select a configured **Active runtime** to open the runtime editor. **Inspect current runtime** shows the active profile. Checks and edits in the editor use the staged settings, which can differ from the current route until you choose **Save and apply runtime**. **Back to current setup** returns to the overview; **Return to request** closes it. These navigation choices keep the request and do not start work. Repairs and restart instructions remain visible in the current overview when needed. If your current model and any required active runtime are available, a saved startup warning appears separately from your next action.
+A child can finish before cleanup is confirmed. **Recorded completion needs reconciliation** means
+the result wait is unresolved. Inspect it through `/error` or `/work`. Selecting a project neither
+clears the wait nor retries cleanup. Older accepted results can release their original wait once
+resources settle, without repeating the task. After resolving the hold, choose **Retry switching
+this conversation to …**. See [project switch recovery](work-recovery.md#finish-a-project-switch).
 
-The row above the editor shows request preparation, queued input, response activity and cleanup, with elapsed time during work. For a project request, the time carries through checking the project folder, model, and request or file references. If setup is needed, the draft returns to the editor for you to send separately. When space is tight, the heading and activity row may use shorter wording for the same stage, such as **Request queued** or **In execution queue**. The stage and available Esc shortcut take priority over the optional time since the last output. After an interruption or cancellation finishes, the activity row points to /inputs if requests remain for review. Reopening the conversation still shows the interruption when gitjig can verify the current settled run and its original retained request. On terminals that report held-key repeats, press the confirmation key separately for each review step. Held direction keys still move through choices. During a live response, an additional input shows its own preparation stage. After the request is received, Escape requests a stop while gitjig finishes checking what happened to the send. The terminal confirms retention for a still-queued request or points to the conversation and /inputs to check delivery. If the shortcut says **Esc cancels this send**, Escape cancels the additional input’s preparation and the original response can continue. Before admission, look for **Checking selected model** or **Checking request and file references**. Escape cancels the current preparation. After a pre-receipt cancellation settles, the conversation shows a short preview under **Not received**, including after restart. The editor shows the current draft separately. The next accepted request removes the preview. If a suggestion list is open, the footer shows its configured close key first. Escape also cancels a suggestion lookup that is still loading. If you edit before a suggestion can be confirmed, the previous list cannot replace your new text. Press the submit key again to use the retained draft. When a legacy terminal combines a rapid Escape and Enter into Alt+Enter, use the displayed close key and press the submit key separately.
+### Send your first request
 
-**Request received** confirms the input was saved. You may see this before gitjig starts the request. A delivery check appears for additional input when the live session can receive it. Once gitjig accepts the request, **Request received · waiting to start** means gitjig has accepted the input and has yet to put the run in the execution queue. **Waiting for execution capacity** means the run is in that queue. **Starting request** means capacity has been granted and local startup is underway. **Preparing execution environment** includes checks after the snapshot is read and before the environment is created. Open `/ready` to see the current preparation stage and return to the conversation. This also applies when you retry a specific request from /inputs. While the Esc hint is visible, you can stop that attempt and keep the queued request. You can draft the next message while the request is waiting for execution to start. Once execution starts, Enter queues additional input and Alt+Enter queues a follow-up. The shortcut changes when the queue is available. The live-input shortcut appears when the running session has received the original input. During cleanup and **Finalizing response**, either submit key keeps your next request for review through `/inputs`. It stays there until you review it, even if the previous response finishes while gitjig is checking the new input.
+1. Type your request and use the displayed submit key. **Setup needed** leads to **Set up this
+   request** or directly to runtime settings if only execution setup is missing.
+2. Follow the recommended step. **More settings and details** includes optional configuration.
+   Escape or **Return to request** brings you back to the original draft, including when you return
+   after a previous response.
+3. For a project runtime, choose **Check connection and image first** if you want a Docker metadata
+   check. **Save and apply runtime** returns you to the draft in the same terminal. Your first
+   project request still checks the actual environment.
+4. Use the send key shown after setup to send the draft. If setup calls for the original external
+   model profile, use the recommended command to reopen this app home and conversation, replacing
+   the example path with your private file.
 
-**Preparing request for model** covers local preparation after a session is allocated. **Waiting for model response** starts at the local dispatch commitment. Native output distinguishes thinking, response text, tool execution and retries. The conversation heading shows the same current response stage as the activity row. The conversation picker updates that stage while you browse, so you can see what another conversation is doing before switching. It can show a response in progress alongside a recovery warning about related conversations. In the conversation pane, you can still see your response result near the editor while the related conversation’s recovery warning remains visible. When you reopen a conversation, **Last response completed** identifies its recorded response. Your saved draft stays in the editor and the current send or recovery guidance stays available. Its search and relationship guidance use the current conversation’s interface language. Search by the stored name, project or conversation ID. Model stages have no default overall time limit. The response status changes when the provider starts a reasoning, text or tool-call block, even before a fragment arrives. A “No new output” duration starts when model dispatch or native output is observed. The overall elapsed time still includes local preparation. Silence does not prove that the provider is healthy or has failed. Hosted Claude Code sessions also show provider-reported retries and usage limits while they occur. A reported reset time is information from the provider, not confirmation that a request can resume. These notices clear on a new response or when the original execution settles; they do not change its retry policy or task standing.
+In a ready project conversation, **Choose how to give your request** offers **Return to draft**,
+**Return to conversation · write a prompt** for an empty editor, or **Managed task · review a
+request before starting**. Outside a project, **Return to your draft** opens the editor. **How
+prompts and managed tasks work** explains the difference. Choosing a route sends nothing. Existing
+work, goals and submitted requests keep their original recovery controls.
 
-Additional input uses the current response's session. If that response finishes before the input can be delivered, gitjig keeps the input for review through `/inputs`. It does not start a separate response automatically. If another response has already started while the input is being checked, the refused input stays in your draft. A fresh request still uses the conversation's selected model and required runtime.
+### Read the next action
 
-Escape interrupts the current response. If you interrupt during startup after admission, the heading shows **Stopping request** while the original startup settles. Pending sent requests remain available through `/inputs`.
+Open `/ready` or press Ctrl+G then T. The first row follows the current project, account,
+conversation model and runtime. If the request starts or a prerequisite changes, selecting an old
+recommendation refreshes the menu. Choose again for the current state. Escape returns to the
+conversation.
 
-If an earlier retained request blocks a new draft, the editor shows the submit key that opens its review. If gitjig cannot read the retained requests, choose **Refresh retained requests** to check again or **Back** to return to your draft. The current draft and the earlier requests stay in place. The new draft stays in the editor while you review the earlier request. After withdrawing the last retained request, the terminal confirms the withdrawal and that the new draft remains unsent. Select a request to see its recorded delivery details and exact text. **Queued request · delivery needs attention** identifies the request with a recorded routing error. The pane points to /inputs for a recorded delivery issue after reopening. The review shows the recorded reason first and keeps a distinct earlier run diagnostic below the request. Escape returns to the list. Use **Next page of the original request** for a longer review, then **Open recovery actions** when an action is available. If local preparation failed before the session received the prompt, review the original and use the offered retry after correcting the reported cause. The retry uses the original request and spent attempts stay recorded. If the original work has used its execution allowance, open **Review original execution allowance** from that request. Leaving the allowance review returns to the same request and draft. Choose Retry separately after extending the allowance. For an affected older request, the review can identify an unused session reference. The offered retry or withdrawal clears that reference and keeps the original execution records.
+- **Ordinary request.** Select the active request to return while it prepares, waits, responds or
+  cleans up. A single failed queued request opens with its diagnostic. For several requests, use the
+  list. Selecting the first model returns to the original request if still current. Choose Retry
+  separately.
+- **Goal or managed work.** Open the goal for its next action, including runtime setup. For a held
+  change, open the original work and choose **View result** for recorded diagnostics if its current
+  assessment is unavailable. Cancellation has a separate review.
+- **Active runtime.** Choose runtime preparation, review a pending saved runtime or edit the
+  configured runtime. **Inspect current runtime** shows the active profile. The editor checks staged
+  settings until you choose **Save and apply runtime**. Use `/setup runtime` for common fields or
+  [startup setup](startup.md) for bridge and resource settings.
+- **More settings and details.** Compare account routes, current and future model settings,
+  language, saved startup settings, bridge details, local tools and repository tools. A saved bridge
+  change may need a restart. A configured direct model can use the active runtime meanwhile. A
+  pending startup warning appears separately when the active route is usable.
 
-A completed response is separate from task completion. After an unexpected process exit, **Delivery needs reconciliation** in `/inputs` means the original request has a native attempt or may have reached the session. Open the original work for its retained details. Closing the work menu returns to the same request or its list of blocking work while the request is current. Press Back from the blocking-work choices to read the request again. Back or Escape in the ordinary request action menu also returns to the same request details. The input stays held while delivery needs reconciliation. When the first request was recorded before model dispatch and gitjig can verify its original session entry, the conversation can show that request with a read-only preview label. Opening the preview leaves the delivery hold in place. When that first request also qualifies to continue, open `/inputs`, review the original request, and choose **Continue original request**. Continuing uses one attempt from the original work’s remaining allowance and keeps its previous session on record. It requires the original model and runtime and unchanged captured project contents. If the new attempt fails before model dispatch or its delivery becomes uncertain, the request stays held for inspection.
+**Back to current setup** opens the overview. **Return to request** closes it. Both preserve the
+draft and start no work. During a response, Escape interrupts while the hint is visible. During
+cleanup, normal exit waits and preserves the response outcome. See
+[request progress and interruption](session-commands.md#follow-a-request).
 
-A newly delivered request with captured files shows your original text and a captured-file count in the conversation. Use `/session` for file reference and capture details. If you retried an original request, this view shows the file comparison for each retained attempt that it lists. Older entries can display the full saved model input.
-
-To leave and keep an unsent request, press Ctrl+G then Q. Use your configured command key in place of Ctrl+G. Gitjig saves the draft and waits for owned work to settle before closing. Ctrl+D leaves only when the editor is empty. Ctrl+C keeps its copy role and, in an empty editor, shows these leave keys. `/quit` is also available as a command.
-
-Keep the canonical application home outside registered projects. In the UI, use `/project` or Ctrl+G then J to select a registered project or register a directory and ID. Selection applies to the current conversation and retains its history and draft. If the selected folder is unavailable, `/ready` guides you to restore it or select a project before starting request setup. Active work, pending input or an unfinished goal can prevent a scope change; registration remains saved if attachment is refused. Project selection does not grant execution or repository permissions. A child result can be complete while its resource cleanup is still uncertain. In that case, inspect the blocking work through `/error` or `/work`; project selection does not discard the wait or retry cleanup. Older accepted results can release their original wait once their recorded resources are settled, without rerunning the task. “Recorded completion needs reconciliation” means the original result wait is still unresolved; it does not mean a model is still producing the result.
-
-The command-line alternative is:
+### Register from the command line
 
 ```sh
 gitjig project register --home /absolute/gitjig-home --id example --root /absolute/project
 gitjig local inspect --home /absolute/gitjig-home --project example
 ```
 
-Read-only local inspection does not require a model or engine. Rules and project protection remain readable when saved agent setup needs repair. Rule inspection reports the optional runtime as configured, unconfigured or unavailable, including whether it came from saved settings or a complete explicit override. Unavailable settings include repair guidance; a configured runtime still needs execution preflight. Invalid explicit runtime options are refused. Save execution setup once with `gitjig setup save --file /absolute/private/setup.json`; see [Application startup setup](startup.md). A complete invocation override requires an absolute trusted `--docker-binary`, an explicit `--docker-context`, and an immutable `--image sha256:…`. Optional `--docker-config-directory` selects its Docker configuration directory. The override replaces the whole saved runtime. The selected backend must enforce the required work/scratch mounts, protected paths, execution restrictions and cleanup. The separate Interactive runtime installer can prepare Colima and build the image; metadata editing and Save alone do not create an engine. See [execution images](runtime-image.md).
+Read-only local inspection does not require a model or engine. Rules and project protection remain
+readable when saved agent setup needs repair. Rule inspection reports the optional runtime as
+configured, unconfigured or unavailable, including whether it came from saved settings or a complete
+explicit override. Unavailable settings include repair guidance; a configured runtime still needs
+execution preflight.
 
-`doctor` reports missing prerequisites. It does not provision a daemon or certify restriction enforcement. Without an engine context, `doctor` checks application prerequisites. With `--docker-context NAME`, it also requires a reachable engine. Colima is one tested backend; Docker-compatible backends must satisfy the same execution restrictions. See [Capabilities and limits](capabilities.md).
+Invalid explicit runtime options are refused. Save execution setup once with
+`gitjig setup save --file /absolute/private/setup.json`; see
+[Application startup setup](startup.md). A complete invocation override requires an absolute trusted
+`--docker-binary`, an explicit `--docker-context`, and an immutable `--image sha256:…`. Optional
+`--docker-config-directory` selects its Docker configuration directory.
 
-When a command names a retained checkpoint, use its original operation and project. A local check continues through `local check` or `work resume`. A project investigation continues through `conversation start` with its original project and retained model route. The error identifies which checkpoint rule failed.
+The override replaces the whole saved runtime. The selected backend must enforce the required
+work/scratch mounts, protected paths, execution restrictions and cleanup. The separate Interactive
+runtime installer can prepare Colima and build the image; metadata editing and Save alone do not
+create an engine. See [execution images](runtime-image.md).
+
+`doctor` reports missing prerequisites. It does not provision a daemon or certify restriction
+enforcement. Without an engine context, `doctor` checks application prerequisites. With
+`--docker-context NAME`, it also requires a reachable engine. Colima is one tested backend;
+Docker-compatible backends must satisfy the same execution restrictions. See
+[Capabilities and limits](capabilities.md).
+
+When a command names a retained checkpoint, use its original operation and project. A local check
+continues through `local check` or `work resume`. A project investigation continues through
+`conversation start` with its original project and retained model route. The error identifies which
+checkpoint rule failed.
 
 ## Models and credentials
 
-Gitjig stores application preferences, accounts and models in its own home. Stock Pi settings and credentials do not configure this application implicitly. Account and catalogue commands work without an execution engine or a model turn:
+Gitjig stores preferences, accounts and models in its own home. Stock Pi settings and credentials do
+not configure gitjig. You can manage accounts and the model catalogue without a model turn or
+execution engine.
 
 ```sh
 gitjig auth status
@@ -71,31 +167,103 @@ gitjig models role-set --role reviewer --provider PROVIDER --model MODEL --think
 gitjig models role-reset --role reviewer
 ```
 
-The current and future-default model menus start with models for configured accounts, plus listed current and saved choices. Choose **Browse all providers** before searching for a model from another provider. Back or Escape from that catalogue returns to the shorter list. Without a configured route, the full catalogue and account guidance remain available. For configured accounts, a saved default comes first, then each provider's recommended model, marked **recommended**. Other providers keep catalogue order in **Browse all providers**, where their recommendations are also marked. A provider you customized in model configuration shows no recommendation. These views do not check access or limit explicit `/model provider/model` choices.
+### Sign in and choose a model
 
-Account menus show each provider’s sign-in method names, including the distinction between an API key and a subscription sign-in. `/accounts` shows local saved sign-in and model-configuration credentials in a read-only view. It does not check provider access. On a first sign-in, `/login` also chooses a model: when the current conversation has no model, no default model is saved and you have not customized that provider in model configuration, gitjig selects the provider's recommended model if the catalogue lists it and saves it as the application default. The notice names the model; change it with `/model` or `/model-default`. Otherwise sign-in leaves model choices unchanged; with a saved default, `/ready` offers to review it. `gitjig auth login` saves only the credential. If the provider refuses saved sign-in credentials on a request, `/ready` names the refusal and recommends signing in to that provider again until you save new credentials or choose another model.
+The current and future-default model menus start with models for configured accounts, plus listed
+current and saved choices. Choose **Browse all providers** before searching for a model from another
+provider. Back or Escape from that catalogue returns to the shorter list. Without a configured
+route, the full catalogue and account guidance remain available.
 
-If activity or a retained request prevents account changes, `/login` and `/logout` explain the hold before asking for account details. Open the named blocking conversation or its offered recovery controls to review it. Your command and the other conversation's draft stay intact. Return to the original conversation and choose login or logout again when ready. Reviewing a hold never starts authentication, even if the hold clears while the review is open. `/ready` marks held direct-account setup and keeps an independent Claude Code account route available. Within goal setup, retained requests can be inspected without opening another copy of the goal menu.
+For configured accounts, a saved default comes first, then each provider's recommended model, marked
+**recommended**. Other providers keep catalogue order in **Browse all providers**, where their
+recommendations are also marked. A provider you customized in model configuration shows no
+recommendation. These views do not check access or limit explicit `/model provider/model` choices.
 
-Login also accepts `--method oauth` where Pi offers it. Logout removes the application's stored credential; it does not claim upstream token revocation. Model discovery describes the catalogue, not provider entitlement. Use `models configure --file ABSOLUTE_PRIVATE_JSON_FILE` for admitted compatible endpoints and `settings inspect` to inspect effective preferences. UI equivalents include `/login`, `/logout`, `/accounts`, `/model`, `/model-default`, `/scoped-models`, `/thinking` and `/role-model`. Cancelled dialogs preserve the command draft. `/scoped-models` offers staged catalogue/pattern additions and indexed removals. Save applies the application cycling pool; Cancel keeps the old file. Pi patterns, wildcards and `:thinking` suffixes remain supported, and a direct JSON array is available for advanced use. An empty pool makes `/model-next` unavailable. Scope does not change current choices or model defaults.
+Account menus show each provider’s sign-in method names, including the distinction between an API
+key and a subscription sign-in. `/accounts` shows local saved sign-in and model-configuration
+credentials in a read-only view. It does not check provider access.
 
-`models configure` replaces the complete custom model configuration. Its input must be an existing canonical absolute owner-private JSON file outside registered projects. A missing file, invalid UTF-8 or duplicate keys leaves current settings unchanged. An explicit `{"providers":{}}` file clears custom model configuration; it does not remove separately stored sign-in credentials.
+On a first sign-in, `/login` also chooses a model: when the current conversation has no model, no
+default model is saved and you have not customized that provider in model configuration, gitjig
+selects the provider's recommended model if the catalogue lists it and saves it as the application
+default. The notice names the model; change it with `/model` or `/model-default`.
 
-`/settings limits` shows the [execution limits](limits.md) captured when this process started. It includes the source of each value and the supported range. Viewing limits leaves work, usage and permissions unchanged.
+Otherwise sign-in leaves model choices unchanged; with a saved default, `/ready` offers to review
+it. `gitjig auth login` saves only the credential. If the provider refuses saved sign-in credentials
+on a request, `/ready` names the refusal and recommends signing in to that provider again until you
+save new credentials or choose another model.
 
-`/settings` offers plain boolean, enumeration and numeric values. Model defaults open the paired model picker; `/settings modelThinkingLevels` stages per-model requested levels and reset operations. Entries for models no longer in the catalogue can still be removed. Reset removes the application entry. Project overrides are shown separately and can remain effective after an application save. A changed preference file or conversation during editing requires reopening the form. Explicit `/settings KEY JSON_VALUE` remains available for advanced values.
+If activity or a retained request prevents account changes, `/login` and `/logout` explain the hold
+before asking for account details. Open the named blocking conversation or its offered recovery
+controls to review it. Your command and the other conversation's draft stay intact. Return to the
+original conversation and choose login or logout again when ready.
 
-Role overrides apply to future role launches. An unset role inherits that work's captured model baseline. They do not change a dialogue's selected model, an existing work baseline or a running binding. A new `change start` without `--model-profile` captures the application default; a paired `--provider` and `--model` selects an explicit application baseline, with optional `--thinking`. Existing application work resumes using its retained baseline even if the global default changes. It rejects a conflicting `--model-profile`.
+Reviewing a hold never starts authentication, even if the hold clears while the review is open.
+`/ready` marks held direct-account setup and keeps an independent Claude Code account route
+available. Within goal setup, retained requests can be inspected without opening another copy of the
+goal menu.
 
-After a model context limit on application-managed work, the result can point directly to the role required for the next stage, such as `/role-model adjudicator`. Model choices show the catalogue's context window and maximum output in tokens. If the role has an override, choose **Use each work’s captured model** to remove it, including when the model catalogue is unavailable. The change affects future launches of that role across the application. Provider access and successful execution are verified at their own boundaries. Review the original work and its remaining allowance before resuming.
+Login also accepts `--method oauth` where Pi offers it. Logout removes the application's stored
+credential; it does not claim upstream token revocation. Model discovery describes the catalogue,
+not provider entitlement. Use `models configure --file ABSOLUTE_PRIVATE_JSON_FILE` for admitted
+compatible endpoints and `settings inspect` to inspect effective preferences.
 
-For a managed task with mixed verification duties, the accepted plan can distinguish behavioral cases, an original pre-edit baseline observation and complete file-scope evidence. The application runs the required base check before admitting an editing producer. A successful baseline harness demonstrates its declared subject defect; it does not mean the application was already correct. Scope comparison and required independent review remain separate. When a candidate violates its accepted file scope, open `/result` or `/change inspect WORK_ID` to see the original allowed paths, unchanged paths and evidence ID. Resume spends remaining allowance on a repair within that scope. If the accepted scope conflicts with the original request, review the evidence before resuming. When available, choose **Review file scope and replan** from the result or work recovery menu, or enter `/change replan WORK_ID`. Review the original request and the failed scopes before confirming. **Back without changes** is the default. The shell command `gitjig change replan --work WORK_ID` uses the original app home, runtime and model setup. Pass `--home` if the work uses a custom app home. The original failed scope is reconsidered independently on the same work. Replan uses the remaining allowance and preserves the request, checks and original evidence. After the plan is accepted, open `/result` and choose **Review how to resume this work**. Confirm the original task to run the remaining stages through current checks and independent review. Inspect the original check/evidence IDs and blockers when verification is unavailable. The result shows recorded unresolved findings alongside a later interruption when both are available. Open `/work` for the individual dispositions and recovery actions. Resume preserves the work, old failures and spent allowance; it cannot manufacture a missing historical baseline or replace required evidence with reviewer prose. A new typed plan keeps typed accounting on later replans. Mechanical nits currently use ordinary repair and fresh verification/review, so the original finite allowance may stop the work before the extra review; no silent extension or usage reset follows. The available original scope or failed-check replan also opens from the original `/work` recovery menu.
+UI equivalents include `/login`, `/logout`, `/accounts`, `/model`, `/model-default`,
+`/scoped-models`, `/thinking` and `/role-model`. Cancelled dialogs preserve the command draft.
+`/scoped-models` offers staged catalogue/pattern additions and indexed removals. Save applies the
+application cycling pool; Cancel keeps the old file.
 
-If required consumer checks passed but independent review found missing evidence, **Review missing verification and replan** can appear in `/result` and `/work`. Review the original finding and confirm to plan additional cases for the existing checker. If the plan is adopted, choose Resume to run the new checks and independent review on the retained candidate. The finding stays open until that new evidence is verified.
+Pi patterns, wildcards and `:thinking` suffixes remain supported, and a direct JSON array is
+available for advanced use. An empty pool makes `/model-next` unavailable. Scope does not change
+current choices or model defaults.
 
-Plain `change prepare` remains model-free and requires an explicit profile when later driven. Add `--model-source application` to capture an application baseline during preparation. Existing work without an application baseline cannot silently acquire current defaults: supply its explicit profile. Project execution still needs saved setup or complete runtime operands.
+`models configure` replaces the complete custom model configuration. Its input must be an existing
+canonical absolute owner-private JSON file outside registered projects. A missing file, invalid
+UTF-8 or duplicate keys leaves current settings unchanged. An explicit `{"providers":{}}` file
+clears custom model configuration; it does not remove separately stored sign-in credentials.
 
-Explicit external model profiles are owner-only JSON files outside registered projects. Preserve the existing credential store; do not put credentials in a project repository. The selected OpenAI OAuth form is:
+### Settings and role overrides
+
+`/settings limits` shows the [execution limits](limits.md) captured when this process started. It
+includes the source of each value and the supported range. Viewing limits leaves work, usage and
+permissions unchanged.
+
+`/settings` offers plain boolean, enumeration and numeric values. Model defaults open the paired
+model picker; `/settings modelThinkingLevels` stages per-model requested levels and reset
+operations. Entries for models no longer in the catalogue can still be removed. Reset removes the
+application entry. Project overrides are shown separately and can remain effective after an
+application save.
+
+A changed preference file or conversation during editing requires reopening the form. Explicit
+`/settings KEY JSON_VALUE` remains available for advanced values.
+
+Role overrides apply to future role launches. An unset role inherits that work's captured model
+baseline. They do not change a dialogue's selected model, an existing work baseline or a running
+binding. A new `change start` without `--model-profile` captures the application default; a paired
+`--provider` and `--model` selects an explicit application baseline, with optional `--thinking`.
+
+Existing application work resumes using its retained baseline even if the global default changes. It
+rejects a conflicting `--model-profile`.
+
+After a model context limit on application-managed work, the result can point directly to the role
+required for the next stage, such as `/role-model adjudicator`. Model choices show the catalogue's
+context window and maximum output in tokens. If the role has an override, choose **Use each work’s
+captured model** to remove it, including when the model catalogue is unavailable.
+
+The change affects future launches of that role across the application. Provider access and
+successful execution are verified at their own boundaries. Review the original work and its
+remaining allowance before resuming.
+
+### Explicit model profiles
+
+Plain `change prepare` remains model-free and requires an explicit profile when later driven. Add
+`--model-source application` to capture an application baseline during preparation. Existing work
+without an application baseline cannot silently acquire current defaults: supply its explicit
+profile. Project execution still needs saved setup or complete runtime operands.
+
+Explicit external model profiles are owner-only JSON files outside registered projects. Preserve the
+existing credential store; do not put credentials in a project repository. The selected OpenAI OAuth
+form is:
 
 ```json
 {
@@ -108,245 +276,461 @@ Explicit external model profiles are owner-only JSON files outside registered pr
 }
 ```
 
-The profile reuses the specified existing Pi OAuth login. The profile and referenced credential file must be canonical owner-only regular files. Missing credentials refuse with a recovery message; there is no automatic model or account fallback.
+The profile reuses the specified existing Pi OAuth login. The profile and referenced credential file
+must be canonical owner-only regular files. Missing credentials refuse with a recovery message;
+there is no automatic model or account fallback.
 
-Claude uses the explicit `claude-bridge/claude-opus-5-5` selection and `installed-claude-bridge` native profile. That profile also declares private startup directories and a pinned executable. Use [Startup setup](startup.md) for its directories, executable identity and fixed configuration. Merely installing a bridge does not grant project or repository authority.
+Claude uses the explicit `claude-bridge/claude-opus-5-5` selection and `installed-claude-bridge`
+native profile. That profile also declares private startup directories and a pinned executable. Use
+[Startup setup](startup.md) for its directories, executable identity and fixed configuration. Merely
+installing a bridge does not grant project or repository authority.
 
 See [provider integration](providers.md) for account modes and provider-specific limits.
 
 ## Conversations and managed changes
 
-The UI entry is `conversation ui --home PATH`, optionally with an explicitly selected external `--model-profile FILE`, with optional `--conversation ID` or `--project ID`. Opening the UI requires no model or engine; executing project work requires the runtime setup described above. The source/npm launcher selects its owned temporary directory automatically. Source commands are:
+Use the conversation for questions, investigation and coordination. For a change with a separate
+candidate, checks and independent review, see [managed changes](managed-changes.md). Start with
+`/change start`, inspect with `/result`, and keep the same work ID for [recovery](work-recovery.md).
+
+For a response in progress, [conversation commands](session-commands.md) explain the status row,
+interruption and retained requests. Press Shift+Up for the immediate parent. Shift+Down opens the
+only accessible child or a tree when there are several. Each pane in split view keeps its own draft
+and history. Moving through conversation history leaves the Git checkout unchanged.
+
+### Open a conversation
+
+Use `conversation ui --home PATH` with an optional `--model-profile FILE` and optional
+`--conversation ID` or `--project ID`. Opening the interface needs no model or engine. Project
+execution needs [runtime setup](#project-and-runtime). The source/npm launcher selects its own
+temporary directory. To run directly from the build, use the following commands.
 
 ```sh
 node dist/cli/entry.js setup inspect --home /absolute/gitjig-home
 node dist/cli/entry.js conversation ui --home /absolute/gitjig-home
 ```
 
-The installed launcher supplies its bound home and artifacts directory automatically. The source home is selected by `--home`, then `GITJIG_HOME`, then `~/.gitjig`.
-
-Without routing options, gitjig opens the last conversation you selected. If it was archived or deleted, gitjig opens the most recently used accessible conversation; if none exists, it creates one. Opening preserves its draft and model choice and does not resume work. Its history and recorded status remain visible. Use `/resume` or Ctrl+G C to choose another conversation, and `/new` to create one. `--conversation ID` selects an exact existing conversation; `--project ID` or an external `--model-profile FILE` without a conversation creates a new context. An existing external-model conversation can be inspected without its profile; execution requires the matching profile or deliberate model selection.
-
-Use `/new` or Ctrl+G N to open an independent conversation. From a project conversation, choose Current project or Unbound control conversation; `/new project` and `/new root` select these directly. Without a current project, `/new` opens an unbound context and `/new project` asks you to select a project first. New conversations use the selected scope's saved model defaults. Their header shows the actual project/model before execution. Existing histories, drafts, work, goals and obligations remain with their original conversations. If existing work or a result wait holds a project change, open `/error` and choose the action that names your selected project, such as **Open my-app in an independent conversation**. To choose a different project, open `/new root` and then use `/project`. Opening an independent conversation does not acknowledge results, clear cleanup obligations, retry work or cancel it.
-
-Use `/help` or Ctrl+G then `/` to search by command name or description in the current interface language. Command names and literal arguments stay the same in both languages. Enter runs the selected action through its normal dialogs; Close or Escape runs nothing. Existing Ctrl+G letter navigation remains available. Menu-based discovery preserves your editor draft, including text that looks like a slash command. Close command search and press Ctrl+Shift+F in the conversation to search its displayed messages.
-
-If a slash command is unknown or has invalid syntax, your input stays in the editor. Use the suggested name or command syntax when shown, or open command search with Ctrl+G then `/`, using your configured command key. This leaves any earlier operation error available through `/error`. To send a request that starts with a literal slash, type `//` at the start.
-
-In command search, use ordinary words to find an action or a slash-prefixed name such as `/login` to find a command. Enter opens the selected command's normal controls. The declared `/result --delegated` action opens delegated results even when your conversation also has a managed result. Other arguments, such as `/login openai`, must be typed in the conversation editor. Closing search preserves your existing draft.
-
-The conversation editor also suggests commands by their localized descriptions when no command name matches your single-word slash query. Selecting such a suggestion inserts its canonical name without running it; submit again to act. Name completion keeps its existing behavior. `/session` opens scrollable read-only details with localized session captions and usage labels. Original captured-file context rows keep their existing wording. Usage can include copied context and other branches of the same native history; it is separate from current context estimates and billing. Opening session details from command search preserves your draft.
-
-If you cancel a slash command before it accepts the editor submission, the exact command remains in the draft. Press your submit key again to reopen it, or edit the draft to continue with something else. A cancellation can show a more specific outcome, such as discarding staged settings.
-
-Use `conversation list` and `conversation inspect` to identify the intended conversation. The conversation picker selects a different conversation; the history picker selects a branch within the current conversation. An unrelated project conversation can require a different runtime profile.
-
-The parent pane shows **Related work in progress** near the editor while an assigned child works in the background. When the parent is waiting for the child, its activity line distinguishes a decision on the plan, a proposal for an isolated fault control, and the substantive review. You can keep typing in the parent or open the child to see its current step. An explicit result wait shows what the parent is waiting for.
-
-You can give requests in your preferred language. Agent progress, clarification questions and final replies use your conversation language; you can explicitly request another reply language. Agent working records, internal task reports and review results use English and retain the original request alongside its interpretation. English automatic continuations do not change your reply language. Use `/language ko`, `/language en` or another language tag to save this conversation’s reply-language default; `/language` opens its field and explains scope. The saved choice applies from the next model request and survives compaction and restart. `/language auto` returns to interpretation of retained human input. A new explicit request for one response can override the default without changing the saved setting. Context clone/fork copies the preference; unrelated conversations keep their own. Code, paths, quoted source and requested localized product content keep their intended text.
-
-Supported interface copy follows a fixed Korean or English reply-language choice, including regional tags such as `ko-KR` and `en-GB`. In `auto`, the model interprets your human conversation while the interface uses the system locale captured at launch (`LC_ALL`, then `LC_MESSAGES`, then `LANG`, then the host locale). `C` and `POSIX` use English. Other reply/system languages fall back to English interface copy while keeping your reply-language preference. `/ready` and `/language` show the interface source. If your conversation is Korean but the system locale is English, use `/language ko` for Korean labels. No model call or character-based language guess selects UI copy. See [Capabilities](capabilities.md) for the current translation scope.
-
-An assigned agent submits its English result with `conversation_report` and answers you separately in your conversation language. The coordinator reads the report, not your final reply. Missing or stale reports leave the assignment unavailable; they do not turn your reply into a successful internal result. History navigation, compaction and native Bash do not replace a completed task's report.
-
-The conversation picker leads with related work activity when the main conversation is idle but its children are running. A wait on several assignments summarizes active work, returned results, stopped work and waits whose activity is not yet verified. Returned results do not imply successful completion. Open `/result --delegated` to inspect a retained investigation failure, its cause when verified, the original evidence and available next steps. Opening details preserves your draft and starts no work. A cleanly settled host deadline can return a failure to the original waiting parent once; it does not retry the investigation. Historical interruptions without a recorded stopping cause remain uncertain. This failure view offers no same-task replay: direct investigation or an explicitly requested new task are alternatives, and a new task is separate from recovery of the old result.
-
-When several investigations finish, successful results do not hide a stopped investigation's diagnostic. A failure below another delegated conversation can appear in the main conversation with its assigning conversation and an inspection route. A named stopped investigation is separate from any sibling still working. Opening these details sends no prompt and does not retry the task. If its original automatic continuation is unavailable, inspect the retained blocker and original conversation; a new task remains a separate owner decision.
-
-When a delegated effect publishes a result, the open parent pane updates its result notification count. This also applies when gitjig recovers a retained effect result. Open `/notifications` to inspect the exact result notice.
-
-When a delegated change publishes a result, the open parent pane updates automatically. It shows the recorded outcome, including a blocked result, separately from the assistant's explanation. “Isolated candidate retained” means a change snapshot is saved; it does not mean your original project files were updated. The formal check count covers checks recorded by gitjig and does not describe manual experiments. Use the command picker (Ctrl+G then /) to run `/result --delegated` while keeping your draft. This opens the recorded delegated results for the current conversation, including after acknowledging a notice or reopening the app. `/result` and Ctrl+G then R give priority to the current linked managed result. The picker shows a short excerpt of each task’s original assigned instructions beside its assignment and outcome. In a blocked result, the exact assignment ID and continuation hint identify where to send a follow-up. **Inspect original** opens the child task’s work menu while the parent remains selected. Press Esc to return to the same result at the previous scroll position, again to return to the result list with that publication selected if it is still the same, and once more to return to your draft. If the publication changed, Back is selected. If the explicit delegated result list is empty, choose Back to return to your draft. If a recorded provider usage limit stopped the work, the result shows the reset time the provider reported, when available, and links to the original work. **Browse retained changes** opens the broader registry. If the delegated result list cannot be read, the pane still shows your draft, and the result picker offers Back and **Browse retained changes**. You can also use the displayed `/work WORK_ID` command to inspect the child task. Short views keep the recorded outcome and inspection command visible. If the exact command is too wide, `/work` opens the existing work registry instead. These are historical observations; current continuation and publication eligibility are checked separately. If records cannot be verified, the pane says so rather than treating them as absent work.
-
-Use `/change`, or select Managed changes in `/ready`, to find retained work across all projects. You can filter to the current project, page to older/newer work, refresh, and open a scrollable detail view. List rows show the recorded phase; detail shows the current assessed state, next action, original request/model and consumed/reserved execution and resolution allowances. Selecting a work item does not run it or change the draft. `/change inspect WORK_ID` opens a known item directly. Escape from a catalogue item returns to its current project filter and page. Back out of a Resume or Cancel review to keep browsing that same page. Choose Start a new managed change, Resume a retained change or Cancel a retained change for an explicit action. `/change start REQUEST`, `/change resume WORK_ID` and `/change cancel WORK_ID` are direct forms. Resume and cancel can also find the work through the registry without an ID. If the conversation already holds managed work, open /result for that work. To start another change, open /new project and submit /change start there. The start review shows the exact registered project folder. After confirmation, the new start captures its current files. If the registered folder is unavailable or changed during review, restore the original folder or register and select the intended folder with /project, then review the start again. The active diagnostic also offers **Select or register a project** in /error. Synchronize that folder with the intended Git basis before starting if the prior change was delivered elsewhere.
-
-When extending a shared work allowance in `/work`, an active work or unconfirmed cleanup in the shared lineage is shown before the amount and reason form opens. Once the work has settled, reopen the allowance action and check the available count. Available units exclude spent and reserved units. The resume menu shows both available counts in its request inspection option. Review the original and proposed counters and shared scope before confirming. The listed family members can be a partial preview; the displayed total and omitted count explain its limit. Cancel is the default for the final allowance-extension choice. Explicit confirmation changes only the selected allowance; it does not resume work or extend goal turns.
-
-If a new managed request is blocked by an active ordinary conversation's shared execution allowance, `/work` offers that allowance review directly. Extending it keeps the original request for a separate start.
-
-When you choose **Write a request** in Managed changes, closing the review or backing out of confirmation returns to your entered task intent. Press Esc in the task intent field to leave the form. Your conversation draft stays in the composer. If the project folder changes during review, the form keeps your request. Submit it again to review the current folder after restoring it if needed.
-
-A conversation started with `/change start` can be found by the first line-sized preview of its original request. An earlier conversation request or a name you set remains the title.
-
-After you confirm a managed start, the composer shows **Reading workflow rules**, followed by **Capturing project snapshot**, with one elapsed clock. The snapshot step uses the work’s execution allowance. When capture settles, follow the current task status or open `/work` for details.
-
-When you review resume from a different conversation, the first prompt names the original conversation. Enter on Back keeps you where you are. Choose **Open original conversation and review resume** to move there and inspect its captured model, original request and remaining allowances. A separate confirmation starts the work. Both conversations keep their unsent drafts.
-
-If the original conversation is archived, open its original work and choose **Review restore of original conversation**. Confirm **Restore and open original conversation**, then review Resume or Replan separately. Work from a permanently deleted conversation remains available for evidence inspection.
-
-Use `/result` or Ctrl+G then R to read the current managed task's result. You can also choose **View result** in the original work menu. Closing that result returns to the original work menu. The retained-result catalogue shows the current project filter and offers project switching, page navigation and refresh in the conversation’s interface language. Back or Esc from the result actions, or cancelling a chosen action, takes you back to where you were reading in the result. Closing a catalogue result returns to the same page and project filter with that result selected while its row is still present. If the original work link cannot be read, the list asks you to choose a retained result. If a result cannot be read, the diagnostic identifies its work. Close it to return to the same view and continue browsing. The overview starts with the project, recorded check/review outcomes and any incomplete verification assessment. When a change is blocked or needs repair, the owner conversation points to its result. The recorded recovery step appears with the blockers before the detailed evidence. The detailed sections show the saved candidate location, changed paths, checks for the selected candidate and verification plan, and attributed review evidence.
-
-Without a linked task it opens a result picker, initially scoped to the current project. `/result WORK_ID` opens an exact task; `/work` also offers **View result**. Opening a result runs no work and applies no files. Press **Esc** to close the result, or choose **Open result actions** with Enter to review the available next steps. Locations and changes are retained records, not a fresh comparison with the original folder. Publication, integration and PR merge records remain separately available through `/repo`. A review-ready candidate does not imply a completed delivery. A delegated result retains candidate and recorded check/review facts with its `/work WORK_ID` inspection route; receiving that result applies no files. Large result sections disclose omitted entries; CLI `change inspect` retains the full procedure records.
-
-When a pane shows unread notices, press **F5** or use `/notifications`. Terminals that report F-key presses and releases separately open notifications on the initial press. Select a notice to open its original conversation and inspect the recorded result. The first screen shows the recorded outcome and where to inspect the original work or repository operation. Scroll down for details. Press **Enter** to inspect the exact original work or operation when that choice is shown. Press **Esc** to close the result view. Inspection and any later recovery confirmation are separate. If the conversation is no longer accessible or its result changes while its history loads, the notice stays unread. An unreadable notice is identified in the list so other notices remain available.
-
-Start uses the selected project and current conversation model. The review shows the exact request, runtime settings and review-ready endpoint. Choose **Open start confirmation**, then explicitly choose Start. The confirmation defaults to **Back without changes**. Enter a request in the form or explicitly select a non-command editor draft, including a multiline draft. If the start form needs a runtime, choose **Configure execution runtime**. Live application returns to the original start form. Review the project, model, Docker context, image and request before separately confirming the start. Acceptance starts background work; it does not report completion. Its source view shows recorded progress and the settled result. You can navigate while it runs; errors remain with that source and are available in `/error`. A submitted command clears after admission if it is unchanged. Menu actions preserve the editor draft.
-
-Resume keeps the original work, project, model and spent allowances. If the next step, including a retained required check, needs a shared allowance that is already exhausted, readiness and resume tell you which counter to review in the original `/work`. Planning needs at least one available resolution unit before it starts because the plan needs independent judgment. Each later judgment still checks the balance before it runs. An explicit extension there lets you return to review resume. If the original resume only needs an active execution environment, **Configure execution runtime** opens the setup in the same terminal. Applying it returns to the original resume review with its active Docker context and image. Read the original request, runtime settings and allowances, then choose **Open resume confirmation**. The confirmation defaults to **Back without changes**. Escape from the review preserves the recorded work and draft. Confirm the resume separately. If the original source is another conversation, the UI offers to open it and continue to its resume review. Navigation starts no work: confirm the fresh review in the original conversation to resume, or cancel there. Both conversations retain their drafts. Recovery of cancelled/interrupted work requires explicit confirmation. Cancel names the work and delegated executions it covers. It retains history and cleanup obligations and does not undo prior external effects. Closing gitjig stops and joins its managed operations before releasing account resources. Runtime/model execution still requires the configured prerequisites; a successful confirmation alone does not prove their availability.
-
-A coordinator can accept explicit corrective feedback on its reviewed result and continue the same assigned task. Its status guidance supplies the original assignment identity so the correction is distinct from starting a new task in that conversation. Earlier results, checks and used allowance remain recorded. The new instructions require independent assessment before current completion can be reported; they do not extend the budget. If allowance is insufficient, inspect `/work WORK_ID` and review a separate owner extension.
-
-`/change inspect WORK_ID` shows the current hold and recorded technical details for that work. When the assessment cannot be read, it opens the retained result for inspection. Direct Resume or Replan can open the same original work recovery before you choose what to do next. Use its `/work` route to review the actions available now.
-
-The command-line registry is `gitjig change list --home PATH`, with optional `--project ID`, `--limit 1..100` and `--before WORK_ID`. Use the returned `nextCursor` with the same project filter to read the next older page. To change projects, start at the first page with the new filter. Listing works without a model or engine and bypasses saved startup configuration, including invalid setup. It does not reconcile interrupted work or reset allowance. Use `change inspect` for a selected work's current detail.
-
-Managed change mutations (`prepare`, `start`, `run`, `resume`, `replan`, `activate`, `refresh-criteria` and `extend-resolution`) return `format: "change-status-v1"` by default: current state, next action, blocking reasons, selected versions, allowances and record counts. Detailed history is omitted from this reply, not deleted. Add the bare flag `--details` to return the complete mutation-time snapshot in the previous JSON shape, including `versions`, `launches`, `checks`, `occurrences` and `dispositions`. Automation reading those collections must now request `--details`. `change inspect` remains a complete current snapshot; it may reflect changes made after the original command. Presentation does not change execution or exit status. `work` and other command families keep their existing output.
-
-If owner-delegation activation fails after a change is created, keep its reported work ID. Restore the original `--delegate-integrations` and `--delegate-publications` selections, then run `gitjig change activate --home PATH --work WORK_ID --epoch CURRENT_EPOCH` with those selections. Integration selections also require the explicit `--git-binary` profile. The command installs both grant families together and reports the same work; it does not run a model, load saved runtime/bridge setup, dispatch an external action or reset allowances. A different profile is refused. If capture or cleanup is unfinished, first reopen normally to reconcile its retained run, then inspect the current epoch. Unknown cleanup must be resolved before activation. For cancelled/interrupted pending work, add `--resume-cancelled true` only when you intend to make that original work active again. Execution remains a separate explicit action. Repeating completed activation preserves the original grants and usage. Work created before captured activation profiles uses its existing explicit recovery route. In the terminal, choose **How to activate the original work** in `/work WORK_ID` for the command and original profile requirements. If you try `/change resume WORK_ID` while owner activation is pending and there is no active runtime, it opens the same instructions. Close the current session before running the shell command. After activation, reopen gitjig and review resume separately.
-
-A managed implementation starts with `change start` or resumes through `change run`/`change resume`. In the terminal, `/change start` offers model selection before runtime setup when the conversation has no applicable model. After choosing one, start again to review the preserved request. It requires registered project, owner request, model and runtime inputs. Planning, independent challenge, implementation, meaningful checks and independent review retain one work identity and finite allowances. `change inspect` reports the actual endpoint. A failed planning producer points to its original role diagnostics and remaining allowance. Inspect that failure before a separate same-work continuation; a timeout does not by itself mean your request or verification cases need changing. If original execution cleanup is unconfirmed, it shows a blocked state alongside the recorded stage and directs you to `/work WORK_ID`. Inspect that original execution before continuing; a missing-container message alone cannot settle an uncertain creation or native process. A review-ready result does not imply publication or merge permission.
-
-After viewing `/result`, choose **Review branch-save options** to review and save that exact managed result in its original repository. If it belongs to another project, use **Open branch saves for this result** to continue or Esc to return to the result. Cancelling preview preparation returns to the branch and Git settings for an explicit retry. If pasted control characters or line separators prevent a branch or Git path from being shown on one line, the input keeps its previous editable value for correction. `/save WORK_ID` also opens the work’s save menu. Choose **Review original branch saves for this work** there, or use `/save list` to find requests across work. If a selected result cannot open, Escape returns to the same list page. If a prepared preview cannot open, its diagnostic identifies the preview and work. When that preview already has a verified save record, opening it shows the recorded branch and commit even if the preview files are unavailable. Continuing a save or checking its outcome requires a separate action and the original preview material. Escape returns to the same preview list page. The diagnostic offers original branch saves when it can verify the work and source and find recorded saves. Use `/save history WORK_ID` to inspect the original saves directly, including when the current result cannot open and the original scope is still verifiable. If the work or its registered source changes while the history is open, reopen the history to review the current scope. If a selected save record cannot open, close its diagnostic to return to the same history page. When the work has a previous save, choose **Review original branch saves for this work** directly in the result actions to inspect prior outcomes and eligible result checks. When you close the save result, the editor shows whether the original save was confirmed or still needs attention. The save result shows the branch and full recorded commit after confirmation. For an uncertain or stopped save it shows the intended branch and commit. The save leaves current working files and the selected branch in place; whole-file additions require complete disclosure and explicit consent. Choose **Open save options** with Enter. Escape closes the review. During whole-file review, Enter advances or completes the file on the content screen. Escape returns to the save review with that disclosure incomplete. See [Source result saving](integrations.md#save-a-result-to-a-new-branch) for scope, original-result checks and allowance costs.
-
-In `/result`, **Inspect changed files** opens a file picker and the retained base/candidate comparison. It also works for held candidates. Your current worktree can differ; this view reads the saved result only. Binary and large files show their limits, and links and directory changes show metadata. Escape returns to the same file list, then the result. The list names omitted entries when its bounded roster cannot show every change.
-
-For a current review-ready capture without Git administration or dependency links, **Copy reviewed files to a new folder…** opens an owner-reviewed file copy. See [Reviewed folder copy](integrations.md#copy-reviewed-files-to-a-new-folder) for destination requirements, complete disclosure, confirmation and partial-output history. Folder copying does not start or verify the application.
-
-In a review-ready `/result`, choose **Open result actions**. When a matching prepared delivery is available, the overview points to **Review prepared branch delivery**; sending still requires a separate confirmation. **Review branch-save options** reviews a branch in the result project. **Choose a delivery receiver** opens delivery to a registered receiver for that exact work and project. The scope menu shows the result project and the current conversation project. Choose **Review receivers for this original result** to continue, or inspect the exact result and source details. The receiver list shows the result project’s registrations and identifies each receiver by local path or GitHub repository alongside its branch. Local bare receiver registration and its path editor follow the conversation language. Enter paths, full branch refs and pinned commit IDs as they appear in Git. Back leaves the work and draft in place. On the selected receiver, **Review first branch delivery preparation** opens preparation. The review starts with any current blockers. Press Enter on the final page to open preparation confirmation or recovery options. Escape returns to the receiver list. Once the work has an original integration there, **Review existing branch delivery** lets you continue or inspect its outcome. If there are multiple originals, choose the exact one. Branch delivery, issue/PR publication and PR merge have separate authority checks and confirmations. When this work has a previous delivery record, choose **Browse delivery records** from the result actions to open its list directly. You can also use `/repo deliver WORK_ID history`. This direct route can read preserved deliveries if the current result cannot open, provided the original work, source and project record can still be verified. Open a recorded operation to see its phase and outcome. If its outcome is uncertain, an available reconciliation review checks the original receiver after separate confirmation. Back returns to the same result. If this work has a retained PR handoff, **Review PR handoff history for this work** opens those PR records separately from branch delivery, including when the current candidate needs attention.
-
-Use `/work`, Work recovery in `/ready`, or **Inspect linked work** in `/goal` to find original ordinary, child or managed work. Closing the linked-work list returns to the goal menu. If you opened a specific work from goal details, closing it returns to those details. Back or Escape closes the work menu. When you opened it from a result, error recovery, or the work list, you return to that screen. Choose **Browse work registry** to open the list from a direct work entry. When managed work needs attention, its menu shows a short reason. Choose **View result** to read the full recorded diagnostics and recovery steps. If the original work is still running or settling, the result shows that status and keeps earlier blockers available as recorded evidence. Resume and replan become available only through their usual reviews after the original operation settles. When the original work needs an exhausted shared allowance, the result names it and points to the work menu. The work menu puts the matching **Extend shared allowance** action next to **Back**. Review and confirm the extension, then reopen the same work to review resumption. In a project conversation, the list starts with that project. Choose **All projects · first page** to look across projects, or **Current project only** to return to that project’s first page. Unbound conversations start with all projects. Current and goal-linked work stay available as labeled shortcuts in either view. `/work WORK_ID` opens a known work directly. Inspect its original request, state, next action and shared-lineage counters. For cancellation, recovery or an allowance change, **Enter** advances the review or opens confirmation on the last page. **Escape** returns to the same work menu. The confirmation defaults to Back or Cancel. Finding occurrences and diagnostic obligations have separate paged lists with attributable details. A newer review does not erase an earlier occurrence. Large detail is explicitly shortened; CLI `work inspect` or `change inspect` retains the original record.
-
-If managed work reports incomplete or unsupported producer material, open `/work WORK_ID` and inspect the retained producer history and extraction issues. This does not necessarily mean that the number of findings exceeded a limit. Ordinary task continuation requires complete source accounting. In supported cases, resume can first run an independent assessment to establish that accounting; it may use model credits. A new response cannot replace missing original material or erase earlier findings. When original data was never retained, retry cannot reconstruct it. Keep the reported failure and available history when investigating recovery.
-
-When an independent planning judgment declines a proposal, `/result` shows a short excerpt of the recorded adjudicator summary and identifies its output. Any host validation issue is listed separately. If the current judgment asks for an owner decision, the result identifies the adjudicator output and shows the recorded questions. In `/result` or from **View result** in `/work`, choose **Open reply pane for planning questions** when available. Send your answer as task feedback. Review the answer that opens and choose **Keep feedback and inspect original task**. If you go back, you can reopen it from `/inputs`. The coordinator pauses its retry while a current ordinary planning question is unanswered, including when the reply pane is unavailable. Restore an archived reply conversation from **Conversation lifecycle**, or explicitly review whether to resume the original work. Resume the same work separately so independent planning can assess the answer. For a file-scope question, choose **Review file scope and replan** from the work menu after keeping the answer. If asked, open the original conversation. There you can review the answer alongside the failed scope before confirming. Independent planning can account for an explanation of the original request. A reply that changes requirements leaves the original scope and the reply pending. Open `/work` for retained findings and recovery options.
-
-If the recorded failed checks need a revised verification plan, choose **Review failed checks and replan** in the original result actions when available. The review shows the original work, failed report IDs, shared allowances and active runtime. Choose **Open replan confirmation** on the final page and explicitly confirm to start independent planning. Once a plan is accepted, choose **Review how to resume this work** when available. If the required shared allowance is exhausted, the result shows both balances and points to the matching allowance review in the original work. Return to that work to review the extension, then review resumption separately.
-
-A scope or failed-check replan shows its retained evidence and active runtime before confirmation. If no runtime is active, review the setup options and apply a runtime. Open the same replan again after setup for a fresh review.
-
-If a check command returns a rejected report, `/result` shows what the runner observed and counts of missing, extra or incorrectly bound entries. It also shows a short list of exact case or assertion names when available. If repair leaves the candidate unchanged and the check produces the same unusable output again, the coordinator asks for owner action before another delegated attempt. This also covers some repeated nonzero exits that do not produce a report. Inspect the original work with `/work WORK_ID`, then use `/change resume WORK_ID` after reviewing the check if you want to continue that work.
-
-The same pause applies when an unchanged repair reproduces a complete required-check failure. From the original `/result`, open the result actions and choose **Compare expected and observed case values** when available. The result points to that action near the top when it has a comparable failure. The comparison shows a bounded sample from the selected check report or a retained earlier failure, with the earlier receipt identified. Escape or **Back to task result** returns to the same result. Explicit resume keeps the original repair plan. For an eligible error in the expected case values, the CLI `gitjig change replan --work WORK_ID` can seek an independent check amendment with the original work’s configured runtime and model.
-
-After reviewing updated workflow rules, the saved checkpoint can return to baseline captured while an earlier producer failure or exhausted allowance still needs attention. Follow the current next action in `/change inspect` or `/work`: review the retained failure, extend any exhausted shared execution or resolution allowance after cleanup settles, then explicitly use `/change resume WORK_ID`. Rule review and inspection preserve earlier findings and consumed usage; they do not retry or resolve them.
-
-An explicit same-work planning continuation can reuse a completed proposal and its matching independent challenge when their original evidence and current inputs still match. An unchanged retained candidate can remain selected. The final adjudicator runs freshly and receives pending findings; reuse does not accept the plan or reset usage. Changed inputs require fresh affected planning, while missing or inconsistent original evidence can keep the work blocked.
-
-If plan adoption reports that a retained finding lacks a valid baseline binding, inspect the named finding and original role evidence. An earlier finding can concern the original baseline even when a corrected candidate already exists. Current independent planning must establish that connection from the original source evidence and map the duty to current requirements before the retained candidate can proceed to current checks and fresh review. Describing the same defect is insufficient. Unavailable evidence or a candidate-specific objection keeps its own hold; keep the same work and history when investigating recovery.
-
-Some unusable responses can be assessed from their retained original content. In that case, Resume runs one read-only assessment and returns. The original failed response stays in history. A successful assessment can leave the work blocked because code findings, checks or planning still need their normal workflow. Inspect the updated next action and remaining allowance, then resume the same work to continue. Newly reported findings remain available for a later explicit assessment; unavailable or damaged original history requires restoring that evidence first.
-
-If a managed change stops because gitjig's installed workflow rules have changed, open `/work WORK_ID` and choose **Review updated gitjig workflow rules**. Inspect the affected files, then choose **Open rule update options** to inspect the selected clauses or review adoption. Adoption requires an owner reason and separate confirmation. Press **Esc** on the overview to return to the same work. After adoption, the same work menu shows the saved result and the actions now available. The review distinguishes changed rule text from changed source-file identity and can show the complete retained and current selected clauses. Project requirements and goal criteria stay the same. The candidate, findings, history and spent allowance remain; accepted planning, verification and review selections are cleared. Independent planning must adopt the new rules, and resuming remains a separate action. For a direct blocked delegation with a verified original result and rule update, ask its original coordinator to continue after the review. It can offer an unchanged-instruction resume for that same assignment when the original proof still matches.
-
-The `/work WORK_ID` overview shows the current recovery step, recorded result and cancellation where available. **More work options** keeps detailed evidence, other allowance controls and browsing available. Escape from those options returns to the same work. If related work prevents an allowance change, **Inspect related work** opens the exact identified blocking work; closing it returns to the original work. If this work is the cause, or no blocking work can be identified, the next step opens the allowance hold details. Those details are also available in the optional controls. Opening any review or inspection starts no execution.
-
-New managed work has a development allowance separate from its internal run counters. One development episode covers planning, implementation, checks and independent review. A public planning prefix, parent reentry or qualified technical recovery stays in that episode. A new policy permits one development episode, the configured base repair allowance and one additional repair only when retained, comparable check evidence proves improvement. See [execution limits](limits.md) for the startup defaults. A candidate version, new plan, repeated check or prose claim alone cannot unlock that additional repair. Technical recovery uses the configured reentry ceiling and permits at most one qualified reentry per original failed checkpoint. Failed attempts retain their usage. Remaining repair slots do not override source, cleanup, review, provider or other resource holds.
-
-Use `/change allowance WORK_ID` or CLI `change allowance --home PATH --work WORK_ID` to inspect the policy, current episode, retained diagnosis and exact policy fingerprint without running a model. The terminal offers **Review policy change** only when the original work is settled and its current rules and evidence permit configuration. Review the base repair count, conditional repair count, technical recovery count and owner reason, then separately choose **Apply policy**. Empty numeric fields use the displayed current value. Escape or Back keeps the original policy. Changing the draft, selected conversation or policy invalidates an open review. The equivalent CLI is `change configure-allowance --home PATH --work WORK_ID --fingerprint HASH --reason TEXT --base-repairs N --conditional-repairs 0|1 --technical-reentries N`, using the fingerprint from inspection. Configuration preserves spent usage and starts no work. Cumulative time and provider-request ceilings are not configured by this policy; existing execution and per-role request bounds still apply. Cost coverage is unavailable, and additional model-assisted diagnosis is disabled. On a stop, inspect the retained host diagnosis and original `/work WORK_ID` recovery before a separate resumption.
-
-The original `/work WORK_ID` overview shows these episode counts, current host activity, candidate and retained diagnosis. When a development allowance holds execution, **Review development and repair allowance** replaces an ineligible Resume action. Stronger settlement, origin, activation, workflow-rule and shared technical allowance holds keep priority. Closing the policy review returns to the same work menu. Saving a policy refreshes that menu and keeps resumption a separate action. A development count of 1/1 means that the one episode has been admitted: its remaining implementation, checks and review can finish within the other applicable limits.
-
-Execution and resolution remain technical shared-family counters. Execution counts admitted operations; resolution counts review-role reservations, not development cycles. New families start with 8,192 execution units by default. The initial resolution ceiling follows the execution limit unless explicitly set. A managed drive call allows 4,096 stage transitions by default. See [execution limits](limits.md). Retained limits and explicit lower limits remain exact, including across ordinary-to-managed transitions. Historical work is not retroactively converted into episodes. If a technical allowance is exhausted, open `/work WORK_ID`. Choose Extend shared execution allowance or, for governed work, Extend shared resolution allowance. Enter positive safe whole units or leave the amount empty for the default of 1,000. Enter an owner reason, then confirm the original work, current and new limit, used and reserved counts, and shared scope. Other work in that lineage and later continuations use the same allowance. Goal coordination turns stay separate. A changed or busy lineage requires fresh inspection; unsettled cleanup requires reconciliation first. Extending retains consumed usage and findings and does not resume execution. Use the original `/change` or `/goal` controls, or CLI `work resume`, for a subsequent explicit execution action.
-
-Ordinary owner and delegated investigation work have a **Review cancellation of this original work** action in `/work`. Read the exact work, source and cancellation scope; **Back without cancellation** is the default. Cancellation uses the original work and epoch, preserves history and spent allowance, and does not undo external effects. A new direction or changed source during review requires a fresh review.
-
-Old structured-result callbacks could leave a result wait pending after an accepted completion. An explicit resource reclaim (including a reviewed project change) can reconcile an original outcome only when its retained publication and source/recipient records prove the correspondence. It runs no model and creates no result or procedure standing. Changed-source historical reentries and incomplete evidence remain held for original inspection or explicit cancellation. A false COMPLETE label with no accepted publication is never treated as success; explicit cancellation retains the previous label and history while withdrawing its pending wait. Completed, resolved historical assignments remain unchanged.
-
-When a project switch is held, `/project` opens recovery for the selected destination. You can open the destination in an independent conversation, inspect the reason, or retry after the hold resolves. Closing recovery returns to the same draft. Use `/error` to reopen it. If a response is still running, it continues in the original project. If the response finishes while recovery is open, making a choice from the old menu brings up the current recovery and asks you to choose again. Successful completion moves the old hold to previous errors. A failed response shows its own diagnostic.
-
-When recovery says an original external operation needs review, inspect that operation from the recovery menu. Choose **Open the repository operation blocking this switch** when offered to inspect the original directly. **Inspect retained repository operations** opens the full `/repo` browser and is also available when there is no single readable original. If the original work status or repository operation cannot be checked, the recovery menu says so and still offers general work or repository inspection. You can open the selected project in an independent conversation, or retry the switch to check the current hold again.
-
-When a dependency holds a project switch, the notice identifies the related conversation. Recovery shows the project you tried to switch to and why the conversation stayed in its current project. Open **Error details** for the technical code and original records. **Delegated task waiting to start** means that the assignment is queued and has no work record yet. When one unstarted assignment can be reviewed, `/ready` offers **Review the unstarted delegated task** in the coordinator or task conversation. Open it to read the original request. Back returns to readiness. Cancellation requires a separate confirmation. In recovery, the actions to open the destination independently or retry the switch appear above the related conversations. Choose **Open related conversation** for the task or coordinator you want to inspect. If that choice changes while recovery is open, the menu asks you to choose again and keeps the project you selected. If the switch reported several related conversations, the menu offers each one that still has a current hold, up to the same eight recorded waits shown in the details. Navigation keeps both drafts. If a dependency or related conversation cannot be read, use **Refresh recovery choices** to read the same hold again. The requested project stays in recovery even when the first lookup fails. You can still open the related conversations that are readable. In the related conversation, copy the ID shown in the hint. Use the displayed shortcut to open the conversation navigator, paste the ID in its search field, and select the original conversation. Once the hold is resolved, you can retry the switch there. If the delegated task has not started and has no work ID, open `/error` in its coordinator or task conversation. **Review cancellation of unstarted delegated task** shows the exact task, queued request and result wait. Back leaves it unchanged; explicit confirmation cancels only that task and its queued request. Parent and sibling work, existing parent continuation intent and any cleanup obligations remain. Then choose your next action separately. Already admitted or ambiguous tasks show a hold and keep their original work recovery; do not reset the application merely to clear a queue.
-
-Coordinator status distinguishes an idle conversation from its cancelled work or assigned task. A new request to wait for a cancelled or unavailable original task returns its outcome and recovery guidance without ending the current turn. A completed label with no readable original result also requires inspection instead of waiting. Recovery remains a separate explicit action on that original task. Restoring admission does not start the task; it still needs explicit reentry before waiting for its result. An idle conversation alone does not establish readiness to resume it.
-
-For a blocked delegated change, give follow-up instructions in its original coordinator conversation. If the original instructions still apply, ask the coordinator to resume the exact assignment using the resume entry from `conversation_status`. If you have new evidence or a correction, include it in the follow-up and ask the coordinator to reenter the same assignment using its reentry entry. The new direction goes to independent assessment. For example, if a passing check also passes with a faulty implementation, describe both observations and the missing assertion. The original pass stays in history. **Review failed checks and replan** requires a recorded failed check; a counterexample found separately belongs in the new direction. Complete any owner action reported for the original work, then return to the same coordinator to continue. If workflow rules need review or restoration, your follow-up stays in the coordinator conversation. After the owner action, ask that coordinator to continue with the retained feedback.
-
-Run `gitjig change inspect --work WORK_ID` to check a previously reviewed change. When new directions are pending on that delivered work, `phase` shows `BLOCKED` and `reviewReady` is `false`. The earlier `REVIEW_READY` checkpoint remains in `recordedPhase`. In the terminal, use `/result WORK_ID` to see which directions are pending and `/work WORK_ID` to check whether the same task can resume. If the requirement itself changed, state the change as the owner on the original work. An agent’s description of your intent cannot authorize a new requirement.
-
-For a cancelled or interrupted ordinary owner conversation, select its original work and choose **Review original conversation admission recovery**. Enter an owner reason, read the full review and confirm **Recover this original conversation admission**. The default is **Back without recovery**. This restores the same independent owner's work without running a model or renewing a grant. A settled cancelled wait is archived and its automatic continuation is disabled. A previously consumed continuation left in older state can also be archived when its original wait, successor and result records prove that it was consumed; arbitrary inactive flags cannot clear it. In either case, its cancelled children, dependencies and unresolved obligations remain. Open the original conversation and submit a separate ordinary input to continue. Physical history verification is pending until that input is dispatched; missing or changed history still refuses. Pending inputs, goals, unsettled cleanup, changed history/session pointers and delegated/context work remain held. This entry is distinct from CLI `work resume`, which handles investigation and command work. Existing ordinary lineage ceilings have a separate reviewed [grant-renewal route](integrations.md#renew-authority-after-original-work-recovery). Restoring admission does not renew them. Owner-route reauthorization of native-origin integrations remains unsupported; renewing a ceiling does not restore old native, assignment or context authority.
-
-After restoring an independent original ordinary root, use `/work` on an already admitted direct clone/fork and choose Review retained context admission recovery. Enter a reason, review its original source, ceiling, shared allowances and history checkpoints, then explicitly confirm; Back is the default. Gitjig verifies both retained native histories before restoring that same context admission. Missing or changed history, unfinished cleanup, pending input/goal or unrelated assignments keep it held. This action runs no model and creates no task, grant or send. Continue with a separate input afterward; renew any stale original grant separately in `/repo`. Old descendants stay held, and another root cancellation invalidates the restored context. Nested contexts, cancelled inherited assignments and changed source-root identity require their own recovery.
-
-A direct clone/fork coordinator that was explicitly cancelled while waiting for one original inherited task can use the same `/work` recovery action. The review identifies the cancelled task and wait. Recovery archives and withdraws only that wait; the original task and dependency stay cancelled. In the restored coordinator conversation, ask it to inspect and recover that exact original task with `conversation_status` and `conversation_recover_assignment`, then inspect the target again before explicitly reentering it with `conversation_assign`. A new owner input may advance the target direction. No replacement task is created. Nested contexts, multiple waits, previously recovered/reentered tasks and tasks with native operations remain held.
-
-If that original inherited task lost its process during initial implementation, restore its selected runtime and reconcile its owned execution before recovering the coordinator. Preserve its interrupted run, native history, partial staging and findings. Missing producer history blocks replacement; restore the exact file before explicitly retrying the same assignment. Replanning and endpoint review consume additional allowance. Use a separate reasoned `/work` allowance extension when needed; recovery does not reset prior use. This route covers the initial implementer before an accepted candidate, not arbitrary later cuts or uncertain external sends.
-
-A cancelled governed task that the root coordinator assigned is not restored with its root. After you recover the root, ask its coordinator in that conversation to recover the original task. The coordinator first uses `conversation_status` on the original assigned conversation to observe `workEpoch` and `directionRevision`, then supplies those values, the original assignment and a reason to `conversation_recover_assignment`. A conversation without bound work reports a null work epoch; inconsistent bound-work metadata is refused. Recovery rechecks the observed values against current authority before mutation. Only a direct, non-context task of the same root, with settled producers and cleanup and no pending input or goal, qualifies. Recovery keeps the original task, model and allowance use, and it does not run the task. Your messages to the root since the coordinator turn that made the original assignment are attached to the task exactly as you wrote them, and they stay held until an independent source-fit decision accounts for them. Later root messages are attached in the same way until the task publishes a completed result. The coordinator must then explicitly reenter the same assignment with the returned direction revision. Recovery does not restore cancelled dependencies or descendants and does not reauthorize an old integration operation. If the task had an unsent integration that your cancellation withdrew, first renew the original grant in `/repo`. After the recovered task completes again with current procedures, the coordinator can request integration of the same task and receiver again. Gitjig then reuses the same operation and allowance, records the change and queues that original integration again. It then follows the normal agent integration path, which prepares it and can send it under the renewed grant, exactly as a new agent integration would. Messages you send to the root after the task completed are part of the coordinator's current request, not held on the task. An operation with any possible send must be reconciled instead.
-
-Stopping during environment startup can wait for the bounded allocation result so gitjig can identify and clean up its own environment safely. Cleanup continues independently; inspect the original work if it remains unconfirmed.
-
-After process loss during an initial managed implementation, reopen the original application home with its selected runtime setup. If that runtime is unavailable, retained cleanup stays UNKNOWN; reopening a record does not certify that the execution scope stopped. Restore the exact Docker configuration/context route before reopening to reconcile its owned journal. Keep the original work and its partial staging/history. Missing or changed checkpointed native history still holds execution; restore the exact retained session rather than substituting another producer. Then explicitly resume that same managed work through `/change resume` or `gitjig change resume --work WORK_ID`. Once the interrupted first author is accounted for, a work with no accepted candidate runs normal planning again before implementation, effective checks and independent review. These are new charged attempts under the remaining original execution/resolution allowances. Earlier work, raw diagnostics and spent attempts are preserved. Other interrupted stages, context-derived tasks and uncertain external sends keep their own recovery requirements.
-
-If `/ready` cannot read retained requests or delegated tasks, it shows the warning and keeps **More settings and details** available. When it can still verify the original work, it offers to open that work. If the work’s current assessment is unavailable, it offers inspection of the original record and holds setup recommendations that depend on that assessment. If it cannot identify the original work, it opens the retained work list and holds fresh request methods. A paused goal whose pending request cannot be read still offers goal details and retained-request inspection. Resolve or refresh the missing records before choosing how to start a new request.
-
-When the editor shows **Status unknown**, open `/ready` to find the original recovery action. An ordinary request with unresolved delivery leads to **Retained requests**. When execution needs reconciliation and the request is still reserved, readiness leads to the original work.
-
-If `/ready` reports an original startup cleanup hold, open the named `/work` and choose **Review failed startup cleanup**. When the retained original Docker response proves that its exact bind source was rejected before container creation, review and confirm recovery of that same startup. This releases its quarantined capacity while retaining the work, requests and spent allowance. If the cleanup evidence changes before the action starts, the work menu asks you to review it again before confirming. Changes to healthy journal records for unrelated runs leave your review valid. A conflicting journal for the original run or an incomplete journal check keeps recovery on hold. Then open `/inputs` in the original conversation to choose safe retry or withdrawal. The action does not retry a request, renew a grant or clear an uncertain native execution. Other unknown creates still require their original runtime evidence; a missing container on today's selected daemon is insufficient.
-
-If a process stops after deleting its container but before saving that cleanup, normal reopening can recover a known full container ID when its original daemon binding was already saved and a complete current native inventory proves it absent. Restore the original Docker setup first. Missing daemon access, a different daemon, legacy records without that binding and uncertain name-only creation remain held; an inspection error alone does not prove deletion. Recovery retains the spent attempt and does not turn its check into a pass. Explicitly retry the original work for a new result.
-
-Owner scope changes and allowance extensions use explicit commands with recorded reasons. Closing an allowance form or leaving a workflow-rule review without adopting returns you to the same work in `/work`. Retrying or reopening does not reset consumed allowance or erase unresolved findings. Unknown external effects require reconciliation before another send.
+The installed launcher supplies its bound home and artifacts directory automatically. The source
+home is selected by `--home`, then `GITJIG_HOME`, then `~/.gitjig`.
+
+Without routing options, gitjig opens the last conversation you selected. If it was archived or
+deleted, gitjig opens the most recently used accessible conversation; if none exists, it creates
+one. Opening preserves its draft and model choice and does not resume work. Its history and recorded
+status remain visible. Use `/resume` or Ctrl+G C to choose another conversation, and `/new` to
+create one.
+
+`--conversation ID` selects an exact existing conversation; `--project ID` or an external
+`--model-profile FILE` without a conversation creates a new context. An existing external-model
+conversation can be inspected without its profile; execution requires the matching profile or
+deliberate model selection.
+
+Use `/new` or Ctrl+G N to open an independent conversation. From a project conversation, choose
+Current project or Unbound control conversation; `/new project` and `/new root` select these
+directly. Without a current project, `/new` opens an unbound context and `/new project` asks you to
+select a project first. New conversations use the selected scope's saved model defaults.
+
+Their header shows the actual project/model before execution. Existing histories, drafts, work,
+goals and obligations remain with their original conversations. If existing work or a result wait
+holds a project change, open `/error` and choose the action that names your selected project, such
+as **Open my-app in an independent conversation**. To choose a different project, open `/new root`
+and then use `/project`.
+
+Opening an independent conversation does not acknowledge results, clear cleanup obligations, retry
+work or cancel it.
+
+### Find or correct a command
+
+Use `/help` or Ctrl+G then `/` to search by command name or description in the current interface
+language. Command names and literal arguments stay the same in both languages. Enter runs the
+selected action through its normal dialogs; Close or Escape runs nothing. Existing Ctrl+G letter
+navigation remains available. Menu-based discovery preserves your editor draft, including text that
+looks like a slash command.
+
+Close command search and press Ctrl+Shift+F in the conversation to search its displayed messages.
+
+If a slash command is unknown or has invalid syntax, your input stays in the editor. Use the
+suggested name or command syntax when shown, or open command search with Ctrl+G then `/`, using your
+configured command key. This leaves any earlier operation error available through `/error`. To send
+a request that starts with a literal slash, type `//` at the start.
+
+In command search, use ordinary words to find an action or a slash-prefixed name such as `/login` to
+find a command. Enter opens the selected command's normal controls. The declared
+`/result --delegated` action opens delegated results even when your conversation also has a managed
+result. Other arguments, such as `/login openai`, must be typed in the conversation editor. Closing
+search preserves your existing draft.
+
+The conversation editor also suggests commands by their localized descriptions when no command name
+matches your single-word slash query. Selecting such a suggestion inserts its canonical name without
+running it; submit again to act. Name completion keeps its existing behavior. `/session` opens
+scrollable read-only details with localized session captions and usage labels.
+
+Original captured-file context rows keep their existing wording. Usage can include copied context
+and other branches of the same native history; it is separate from current context estimates and
+billing. Opening session details from command search preserves your draft.
+
+If you cancel a slash command before it accepts the editor submission, the exact command remains in
+the draft. Press your submit key again to reopen it, or edit the draft to continue with something
+else. A cancellation can show a more specific outcome, such as discarding staged settings.
+
+Use `conversation list` and `conversation inspect` to identify the intended conversation. The
+conversation picker selects a different conversation; the history picker selects a branch within the
+current conversation. An unrelated project conversation can require a different runtime profile.
+
+### Language and reporting
+
+You can give requests in your preferred language. Agent progress, clarification questions and final
+replies use your conversation language; you can explicitly request another reply language. Agent
+working records, internal task reports and review results use English and retain the original
+request alongside its interpretation. English automatic continuations do not change your reply
+language.
+
+Use `/language ko`, `/language en` or another language tag to save this conversation’s
+reply-language default; `/language` opens its field and explains scope. The saved choice applies
+from the next model request and survives compaction and restart. `/language auto` returns to
+interpretation of retained human input. A new explicit request for one response can override the
+default without changing the saved setting.
+
+Context clone/fork copies the preference; unrelated conversations keep their own. Code, paths,
+quoted source and requested localized product content keep their intended text.
+
+Supported interface copy follows a fixed Korean or English reply-language choice, including regional
+tags such as `ko-KR` and `en-GB`. In `auto`, the model interprets your human conversation while the
+interface uses the system locale captured at launch (`LC_ALL`, then `LC_MESSAGES`, then `LANG`, then
+the host locale). `C` and `POSIX` use English.
+
+Other reply/system languages fall back to English interface copy while keeping your reply-language
+preference. `/ready` and `/language` show the interface source. If your conversation is Korean but
+the system locale is English, use `/language ko` for Korean labels. No model call or character-based
+language guess selects UI copy. See [Capabilities](capabilities.md) for the current translation
+scope.
+
+An assigned agent submits its English result with `conversation_report` and answers you separately
+in your conversation language. The coordinator reads the report, not your final reply. Missing or
+stale reports leave the assignment unavailable; they do not turn your reply into a successful
+internal result. History navigation, compaction and native Bash do not replace a completed task's
+report.
 
 ## Local checks and repository rules
 
-Use `/local` for selected-project Git status/history, plain convention fields, staged preparation, isolated checks, retained original-check continuation, candidate recording and historical commit audit, or the CLI entries in [Local development](local-development.md) to configure branch/commit-message conventions and prepare staged changes without an agent task. `local recommend` prints optional rules; `local configure` applies an explicit profile at the inspected revision. `local prepare` checks those rules and reports each outcome. It does not commit or substitute for tests and review.
+### Local Git and check results
 
-Use `gitjig local git --home /absolute/gitjig-home --project example --git-binary /absolute/trusted/git` to inspect a registered Git worktree. The JSON result separates index and worktree status, retains rename origins and untracked/conflicting paths, and lists up to ten recent commits. Unborn and detached branches have explicit states. Register the exact canonical worktree root; linked worktrees are supported. This command works without a model, execution engine or valid saved startup setup.
+Use `/local` for selected-project Git status/history, plain convention fields, staged preparation,
+isolated checks, retained original-check continuation, candidate recording and historical commit
+audit, or the CLI entries in [Local development](local-development.md) to configure
+branch/commit-message conventions and prepare staged changes without an agent task.
 
-Keep repository configuration stable and stop configuration-changing tools during inspection. This native Git entry is not an execution sandbox. Preflight refuses configured clean/process filters and partial-clone/promisor routes, but a concurrent configuration replacement can introduce a helper before a later drift refusal. That refusal does not prove that no helper ran or external action occurred. Use trusted Git directly for unsupported repositories. With stable configuration, inspection leaves the index, branch and work files unchanged. It issues no fetch, stage or commit command and does not approve a change. Submodule contents and ignored files are excluded; upstream names are local observations. Non-UTF-8 output, incomplete output, more than 16 MiB of combined output per command, commands exceeding five seconds, and observed drift refuse with recovery guidance. The observation is not an atomic snapshot; inspect again after further edits. A general commit/push gate remains unavailable.
+`local recommend` prints optional rules; `local configure` applies an explicit profile at the
+inspected revision. `local prepare` checks those rules and reports each outcome. It does not commit
+or substitute for tests and review.
 
-`local check` runs a supported actor-neutral check with its explicit project/runtime inputs. It does not require an agent plan or review transcript.
+Use
+`gitjig local git --home /absolute/gitjig-home --project example --git-binary /absolute/trusted/git`
+to inspect a registered Git worktree. The JSON result separates index and worktree status, retains
+rename origins and untracked/conflicting paths, and lists up to ten recent commits. Unborn and
+detached branches have explicit states. Register the exact canonical worktree root; linked worktrees
+are supported. This command works without a model, execution engine or valid saved startup setup.
 
-Use `local evidence --project ID --work W --git-binary /absolute/trusted/git` to compare original successful /work command evidence with a fresh full source capture and staged raw blobs/modes. CURRENT is source/index correspondence, not test adequacy or commit authorization. STALE preserves the old result as history. Missing/uncertain/scratch-dependent evidence refuses. See [Local development](local-development.md#inspect-check-correspondence) for input scope, recovery and the remaining commit boundary.
+Keep repository configuration stable and stop configuration-changing tools during inspection. This
+native Git entry is not an execution sandbox. Preflight refuses configured clean/process filters and
+partial-clone/promisor routes, but a concurrent configuration replacement can introduce a helper
+before a later drift refusal. That refusal does not prove that no helper ran or external action
+occurred.
 
-Use [Repository inspection](repository-inspection.md) for model-free GitHub.com, Gitea and GitLab native observations. For native existing-setting updates and explicit protection creation, use [Gitea/GitLab configuration](repository-configuration.md). Those native profiles remain separate from the GitHub configuration paths below.
+Use trusted Git directly for unsupported repositories. With stable configuration, inspection leaves
+the index, branch and work files unchanged. It issues no fetch, stage or commit command and does not
+approve a change. Submodule contents and ignored files are excluded; upstream names are local
+observations.
 
-Use `/repo` (also linked from `/ready`) for target registration, explicit current branch-policy observations, staged common settings, retained-plan inspection and explicit preview/apply/audit/reconciliation through the existing journal. Credential prompts ask for a private file path, not token text. See [repository configuration](repository-configuration.md#use-the-terminal-interface).
+Non-UTF-8 output, incomplete output, more than 16 MiB of combined output per command, commands
+exceeding five seconds, and observed drift refuse with recovery guidance. The observation is not an
+atomic snapshot; inspect again after further edits. A general commit/push gate remains unavailable.
 
-Use `/repo register` to open repository registration, `/repo targets` for registered identities and resource tracking, `/repo integration-targets` for source branch targets and registration, and `/repo merge-targets` for PR targets. `/repo merge OPERATION_ID` opens one retained PR merge's original recovery controls. After preparing a PR handoff, choose **Review retained PR handoff** to open that exact record. Closing keeps the preparation and returns to the PR target list. From `/result WORK_ID`, **Review PR handoff history for this work** opens only that work's PR records, separately from branch delivery. `/repo merge WORK_ID history` opens the same history directly when the original work and source can still be verified. Reading a handoff sends nothing; native observation and any further preparation keep their separate reviews and confirmations. These entries preserve each operation's existing reviews, credentials, authority and confirmation requirements.
+`local check` runs a supported actor-neutral check with its explicit project/runtime inputs. It does
+not require an agent plan or review transcript.
 
-Use `repo register-target --home HOME --provider github --owner OWNER --repo NAME --credential-profile FILE` to observe the current GitHub User/repository IDs and visibility without writing target JSON. GitHub remains fixed to GitHub.com; a custom API base refuses. For Gitea/GitLab, supply their explicit canonical HTTPS `--api-base`. Alternatively retain the private `--target-profile FILE` entry, without mixing provider flags. Registration stores an identity and does not activate configuration writes or establish authority. `repo targets --home HOME` and `repo plans --home HOME [--target TARGET_ID]` discover retained records without dispatch or recovery. See [configuration discovery and recovery](repository-configuration.md#find-retained-targets-and-plans).
+Use `local evidence --project ID --work W --git-binary /absolute/trusted/git` to compare original
+successful /work command evidence with a fresh full source capture and staged raw blobs/modes.
+CURRENT is source/index correspondence, not test adequacy or commit authorization. STALE preserves
+the old result as history. Missing/uncertain/scratch-dependent evidence refuses.
 
-GitHub `repo recommend --branch NAME` prints an editable recommendation without credentials or mutation. Customize its supported settings, then use the owner-only `repo preview`, `repo apply`, `repo audit`, `repo reconcile` and `repo guide` commands. Preview, observed state and effective guidance remain distinct. Private configuration and credential profiles stay outside registered projects.
+See [Local development](local-development.md#inspect-check-correspondence) for input scope, recovery
+and the remaining commit boundary.
 
-The GitHub native mutation adapter is limited to the declared public, personal-user-owned, nonfork GitHub.com profile. Private, organization and app profiles retain their explicit read/preview or unavailable limitations. In the ordinary credential route, private GitHub plans with proposed changes remain inspectable and link through Registered targets to **Inspect current branch policy**. Plans with no proposed changes can still confirm the current values through a read-only Apply. Internal same-account review is not a separate-account GitHub approval. Ordinary landing and discretionary override require their actual corresponding account authority and explicit delegation.
+### Repository management
+
+Use [Repository inspection](repository-inspection.md) for model-free GitHub.com, Gitea and GitLab
+native observations. For native existing-setting updates and explicit protection creation, use
+[Gitea/GitLab configuration](repository-configuration.md). Those native profiles remain separate
+from the GitHub configuration paths below.
+
+Use `/repo` (also linked from `/ready`) for target registration, explicit current branch-policy
+observations, staged common settings, retained-plan inspection and explicit
+preview/apply/audit/reconciliation through the existing journal. Credential prompts ask for a
+private file path, not token text. See
+[repository configuration](repository-configuration.md#use-the-terminal-interface).
+
+Use `/repo register` to open repository registration, `/repo targets` for registered identities and
+resource tracking, `/repo integration-targets` for source branch targets and registration, and
+`/repo merge-targets` for PR targets. `/repo merge OPERATION_ID` opens one retained PR merge's
+original recovery controls. After preparing a PR handoff, choose **Review retained PR handoff** to
+open that exact record.
+
+Closing keeps the preparation and returns to the PR target list. From `/result WORK_ID`, **Review PR
+handoff history for this work** opens only that work's PR records, separately from branch delivery.
+`/repo merge WORK_ID history` opens the same history directly when the original work and source can
+still be verified.
+
+Reading a handoff sends nothing; native observation and any further preparation keep their separate
+reviews and confirmations. These entries preserve each operation's existing reviews, credentials,
+authority and confirmation requirements.
+
+### GitHub targets and policy
+
+Use
+`repo register-target --home HOME --provider github --owner OWNER --repo NAME --credential-profile FILE`
+to observe the current GitHub User/repository IDs and visibility without writing target JSON. GitHub
+remains fixed to GitHub.com; a custom API base refuses. For Gitea/GitLab, supply their explicit
+canonical HTTPS `--api-base`.
+
+Alternatively retain the private `--target-profile FILE` entry, without mixing provider flags.
+Registration stores an identity and does not activate configuration writes or establish authority.
+`repo targets --home HOME` and `repo plans --home HOME [--target TARGET_ID]` discover retained
+records without dispatch or recovery.
+
+See
+[configuration discovery and recovery](repository-configuration.md#find-retained-targets-and-plans).
+
+GitHub `repo recommend --branch NAME` prints an editable recommendation without credentials or
+mutation. Customize its supported settings, then use the owner-only `repo preview`, `repo apply`,
+`repo audit`, `repo reconcile` and `repo guide` commands. Preview, observed state and effective
+guidance remain distinct. Private configuration and credential profiles stay outside registered
+projects.
+
+The GitHub native mutation adapter is limited to the declared public, personal-user-owned, nonfork
+GitHub.com profile. Private, organization and app profiles retain their explicit read/preview or
+unavailable limitations. In the ordinary credential route, private GitHub plans with proposed
+changes remain inspectable and link through Registered targets to **Inspect current branch policy**.
+
+Plans with no proposed changes can still confirm the current values through a read-only Apply.
+Internal same-account review is not a separate-account GitHub approval. Ordinary landing and
+discretionary override require their actual corresponding account authority and explicit delegation.
 
 ## Installation lifecycle
 
-Use [Installation](installation.md) for prepared-bundle staging, activation, recovery and removal. The installed bundle launcher's `gitjig health` checks assets; `gitjig health --loaded` checks the loaded SDK. Source and npm installations do not provide `health`. Health does not grant task or repository authority.
+Use [Installation](installation.md) for prepared-bundle staging, activation, recovery and removal.
+The installed bundle launcher's `gitjig health` checks assets; `gitjig health --loaded` checks the
+loaded SDK. Source and npm installations do not provide `health`. Health does not grant task or
+repository authority.
 
 ## Noninteractive input limits
 
-Use the existing structured `conversation start --project ID --message TEXT` and `work resume --work W --message TEXT` commands for selected-project investigation and retained work. Their execution prerequisites and workflow gates still apply. The parser accepts named option/value pairs; it does not read stdin, accept positional prompts, `--message=...`, or an option terminator (`--`). An option value beginning with `--` is refused. Projectless dialogue is available in `conversation ui`. A projectless goal can also run through the explicit `goal run`/`goal resume` workflow. Generic positional-prompt print/one-shot aliases and Pi JSONL/RPC compatibility are not supported.
+Use the existing structured `conversation start --project ID --message TEXT` and
+`work resume --work W --message TEXT` commands for selected-project investigation and retained work.
+Their execution prerequisites and workflow gates still apply. The parser accepts named option/value
+pairs; it does not read stdin, accept positional prompts, `--message=...`, or an option terminator
+(`--`).
+
+An option value beginning with `--` is refused. Projectless dialogue is available in
+`conversation ui`. A projectless goal can also run through the explicit `goal run`/`goal resume`
+workflow. Generic positional-prompt print/one-shot aliases and Pi JSONL/RPC compatibility are not
+supported.
 
 ## Persistent objectives
 
-Use `/goal create` in a conversation to define an objective and completion criteria, then `/goal start` to begin. If you open a form or confirmation from the goal menu and close it without making a change, you return to that menu. Goal state, progress and consumed allowance survive restart; execution resumes only by an explicit owner action. See [Goals](goals.md) for the UI and command line.
+Use `/goal create` in a conversation to define an objective and completion criteria, then
+`/goal start` to begin. If you open a form or confirmation from the goal menu and close it without
+making a change, you return to that menu. Goal state, progress and consumed allowance survive
+restart; execution resumes only by an explicit owner action. See [Goals](goals.md) for the UI and
+command line.
 
 ## Entry errors and recovery
 
-A home error identifies the affected path. `FOREIGN_HOME` means the nonempty directory has no recognized ownership marker, or its marker cannot be verified. Inspect its contents before changing anything. Do not invent a marker or delete existing files to bypass the check. To use a separate home, select a new dedicated directory:
+### Application home
+
+A home error identifies the affected path. `FOREIGN_HOME` means the nonempty directory has no
+recognized ownership marker, or its marker cannot be verified. Inspect its contents before changing
+anything. Do not invent a marker or delete existing files to bypass the check. To use a separate
+home, select a new dedicated directory:
 
 ```sh
 gitjig conversation ui --home /absolute/empty-gitjig-home
 ```
 
-`UNOWNED_STATE` identifies an unsafe type, owner, permissions or noncanonical directory. If a parent path is an alias, inspect the reported resolved path and use the canonical application home. A state or artifacts subdirectory is not a replacement application home. Leaf symlinks remain unsupported. `OWNER_BUSY` means a controller or unresolved ownership record still holds the home. Close the live controller; verify its producer has stopped before explicit maintenance. Do not delete a live owner's records.
+`UNOWNED_STATE` identifies an unsafe type, owner, permissions or noncanonical directory. If a parent
+path is an alias, inspect the reported resolved path and use the canonical application home. A state
+or artifacts subdirectory is not a replacement application home. Leaf symlinks remain unsupported.
+`OWNER_BUSY` means a controller or unresolved ownership record still holds the home.
 
-For an ordinary send, the original text leaves the editor when the request is recorded. If the storage write fails during submission, the request stays in the editor and can be sent after storage is available. If delivery needs review after the request was recorded, use the error shortcut to open **Review original request**, or find the recorded request in `/inputs`. If the editor says **Draft unsaved**, keep the terminal open. Free space on the application’s storage if prompted. Use the displayed error shortcut and choose **Retry saving this draft**. A successful save keeps the text in the editor for a later explicit send.
+Close the live controller; verify its producer has stopped before explicit maintenance. Do not
+delete a live owner's records.
 
-In the UI, `/error` or Ctrl+G then E opens recovery choices for the last captured failure in the selected conversation. A short diagnostic appears above the choices. Choose **Error details** for a scrollable inspection that includes supplied recovery guidance and work/run IDs. Up/Down scroll and PageUp/PageDown page. Press Escape or choose **Return to recovery options** to go back to the choices. Press Escape again to return to the conversation. Inspection does not retry work, extend an allowance or change the draft. Ctrl+G E also works when a draft cannot be saved; a failed command alone does not mean the draft is unsaved. Reopening a conversation restores its current recorded response failure when the original request and attempt are still current. Other retained work remains available through its normal inspection commands after restart. Very large display fields are shortened explicitly.
+### Draft storage
+
+For an ordinary send, the original text leaves the editor when the request is recorded. If the
+storage write fails during submission, the request stays in the editor and can be sent after storage
+is available. If delivery needs review after the request was recorded, use the error shortcut to
+open **Review original request**, or find the recorded request in `/inputs`.
+
+If the editor says **Draft unsaved**, keep the terminal open. Free space on the application’s
+storage if prompted. Use the displayed error shortcut and choose **Retry saving this draft**. A
+successful save keeps the text in the editor for a later explicit send.
 
 ## Choose recovery after an error
 
-Recovery screens offer entry points to existing controls. When you open a record from the `/inputs` or `/work` list, returning to that list keeps the same record selected while it is still listed. **Review original request** opens the exact retained input when error recovery can identify it, including after reopening a conversation with one identifiable interrupted request for its current work. If gitjig verifies that the original stopped before model dispatch and has remaining allowance, the request review offers **Continue original request**. The same action is available from `/inputs`. When the only pending request is available to review after an interruption, `/ready` offers **Review the original interrupted request** directly. It also offers that review for one identifiable request awaiting reconciliation on the current work. When the only pending request has a recorded startup failure before model dispatch and is available to review, `/ready` opens **Review the original request and its failure** directly. If the record cannot be identified this way, the readiness action opens the retained-request list. Read the original request and explicitly choose the continuation to use it. Closing a retained-request, goal, work or repository review opened from `/error` returns to the same recovery choices while its record and the original error are current. If retained requests or delegated tasks cannot be read, you can still inspect the original error and use the other recovery actions. Choose **Refresh recovery choices** to check the unavailable records again. The same applies when you leave a queued-task cancellation review without cancelling the task. A held project switch opens recovery for the requested project, including when you choose a project from `/ready`. If readiness cannot identify a single original work, it offers the retained work list and keeps setup and project choices available. If the original dependency changes, its recorded reason is available in the previous error details. Retry to check the current switch, which may still be held for a different reason. The menu then shows the latest reason and available actions. `/ready` opens `/work WORK_ID` for retained managed work. `/error` can open the original work, pending inputs or the conversation goal even when a stopped operation produced no exception text. Local-check, publication, integration and PR-merge screens link their original work to allowance and cleanup inspection. If the selected work or its shared allowance cannot be read, `/work` shows the original ID. Close that diagnostic to return to the same list page or the screen that opened the work. Missing projects, repository identities and source branches offer their existing registration screens. An empty `/goal` inspection offers goal definition without starting execution.
+Open `/error` or Ctrl+G then E. **Error details** includes the diagnostic, recovery guidance and
+available work and run IDs. Scroll with the arrows or PageUp and PageDown. Large fields show when
+content is shortened. Enter, Escape or **Return to recovery options** returns to the choices. Escape
+again returns to the conversation.
 
-If a direct delegated change stops and its existing instructions still apply, ask the coordinator to resume the same task under those instructions. It can use the resume option from the original assignment status once per eligible failed result. The resumed task uses its remaining allowance and may reuse completed planning stages if their inputs still match. A recorded hold or an exhausted allowance may still require owner action.
+Inspection changes no draft, sends nothing and extends no allowance. A failed command alone does not
+imply an unsaved draft. The shortcut works even if saving fails. A submitted request's failure
+remains visible while you write a separate draft. Reopening restores that response failure when the
+original request and attempt are still current. Use normal inspection commands for other retained
+work.
 
-Cancelling a prerequisite registration returns to the staged form while its conversation and project remain unchanged. Cancelling a nested action in `/ready` returns to the overview; earlier saved changes remain applied. Work lists show status and request text before long identifiers.
+### Locate the request or operation
 
-External storage repair, original private profiles, native authentication and remote CI still need their stated external actions; an entry point does not certify that a blocker has been resolved.
+- **Review original request** opens the exact input associated with the error, including a single
+  identifiable interrupted request on the current work after reopening. **Review retained requests**
+  opens the list. Closing a record returns to the original choices while the record and error are
+  current. Lists in `/work` and `/inputs` retain the selected record while listed.
+- **Open setup and readiness** leads to `/ready`. For a single interrupted request choose **Review
+  the original interrupted request**. An identifiable request needing reconciliation also opens
+  directly. A single recorded startup failure before dispatch can offer **Review the original
+  request and its failure**. Otherwise use the list.
+- `/ready` opens `/work WORK_ID` for retained managed work. If it cannot identify one item, use the
+  list or the available setup and project choices. `/error` can open the original work, pending
+  inputs or goal even when no exception text was recorded. An empty goal inspection offers creation
+  without execution.
+- Local check, publication, branch integration and PR merge screens link to original work for
+  cleanup and allowance inspection. For an unreadable work or shared allowance, `/work` gives the
+  original ID. Close that diagnostic to return to the previous list page or screen.
+- **Refresh recovery choices** rechecks unreadable requests or assignments. The original error and
+  other actions remain available. You can also refresh after leaving queued-task cancellation
+  without cancelling.
+- For a [held project switch](work-recovery.md#finish-a-project-switch), recovery keeps the intended
+  project. A changed dependency leaves its old reason in error details. Retrying shows the current
+  reason and options. Missing projects, repository identities and source branches offer their
+  registration screens.
 
-Open `/error` (or the command key then E) to choose **Error details**, **Open setup and readiness**, or **Review retained requests** when a request is retained. Opening this menu sends nothing and does not retry work. Choose **Review original request** when offered to see the request tied to that error directly. Back returns you to the error choices so you can inspect details or open the full list. A submitted request’s failure stays visible while you write a separate draft. **Previous error** means the diagnostic is retained after its message stopped showing in the conversation. You can still inspect it and open general recovery. While a retry is running, the original error remains available for inspection. Before execution starts, the conversation shows when it is checking the selected model. Escape during that check cancels preparation and keeps the original request. Its setup shortcut returns only when the original failure is still current and the retry has ended. When retrying the original request succeeds and its cleanup is complete, the earlier error moves to this history. Withdrawing the original request also moves its active error to history. Enter or Escape closes the read-only details and returns to the recovery choices. Escape from the choices returns to the conversation. Readiness enters the applicable setup choices. When Docker reports a missing context, choose **Correct the Docker context**. Cancelling a settings action returns to the same error menu. Applying the corrected settings opens the original request review if that exact request is still eligible for retry. If the saved settings take effect but the request record has changed or cannot be read, the terminal confirms the settings save and leaves the request for a new review. Retry and withdrawal are separate choices in the request review. Newer errors or changed conversation/model scope invalidate an open recovery choice; reopen it for current information.
+### Decide whether to continue
 
-An idle role input without a live response labels plain input as **task feedback** and shows its original `/work WORK_ID` route. This describes the input, not task readiness: existing task status and holds remain visible. Pending input, errors and active preparation keep their own guidance. Slash commands and `!` shell drafts keep their command behavior; the feedback label applies to ordinary text, including a `//` literal leading slash.
+When gitjig can verify that the original stopped before model dispatch with allowance remaining, its
+review can offer **Continue original request**. This is also available from `/inputs`. Read the
+original request and choose the continuation explicitly. See
+[delivery status and reconciliation](session-commands.md#review-a-retained-request).
 
-When you send feedback from a finished managed role, gitjig keeps the original input instead of starting an ordinary response from that role. If you remain in that view without a newer draft or cancellation, `/inputs` opens for review. Otherwise, inspect the retained input later through `/inputs`. Review the retained text, then choose **Keep feedback and inspect original task**. This cancels only delivery to the finished role; the feedback remains attached to the task for independent assessment. The original work menu opens without resuming execution. When a finished task has new feedback awaiting independent assessment, the work menu offers **Review resume**. For a previously review-ready result, **Open result actions** also offers **Review how to resume this work** when the same recovery conditions are met. Its review explains that assessment can use allowance and may stop before implementation. If that screen cannot be opened, the notice identifies the task where your feedback was kept and gives its exact /work command. Back keeps the input queued. Other recovery holds still apply; retry is not offered for a finished role. Recording feedback for a role without a live response does not require a model selection, login or execution runtime. The original task still requires its normal model, runtime, evidence and authority checks before it can resume. If the role, task, or role execution binding changes during file-context capture, the input is not registered and its draft is kept.
+The retry first checks the model. Escape during that check cancels preparation and keeps the
+original request. You can inspect the error while the retry runs. Its setup shortcut returns only
+once the retry ends and the original failure is still current. **Previous error** identifies a
+retained diagnostic whose message is no longer active. Successful retry and cleanup, or withdrawal
+of the original, moves its error into this history.
 
-If an earlier request received by gitjig is still pending when you press Enter on a new draft in an idle conversation, gitjig opens the earlier requests for review. Your new draft stays in the editor. Escape returns to it. If you open **Configure execution runtime** from an earlier request, applying or closing setup returns to that request’s review. Retry still needs a separate decision after a runtime is active. Retry and withdrawal apply only to the earlier request you explicitly review and select. When that request stopped because Docker could not find its context or gitjig could not use the image’s file helper, its recovery actions let you correct the context or choose an image. Closing setup returns to the same request. If you saved the runtime, leaving the review keeps the new settings and the original request pending. If you fixed the cause elsewhere, you can retry directly. Open its recovery actions and choose **Retry original request** or **Continue original request** when ready.
+For a missing Docker context choose **Correct the Docker context**. Cancelling a settings action
+returns to the same error menu. Applying settings opens the original request review if it remains
+eligible. If the record changed or cannot be read, the terminal confirms the settings save and
+leaves the request for a new review. Retry and withdrawal are separate actions. Reopen a recovery
+choice after a newer error or a change in conversation or model scope.
 
-A request can be **Not sent to model · recovery held** when its failed startup is settled but earlier managed work still needs attention. If a request needs delivery reconciliation or its stored session reference cannot be verified, choose **Inspect original work** when the retained request names that work. This opens its recorded work and does not retry or withdraw the request. `/inputs` shows the retained failure and current holds, and offers **Inspect blocking work** for that original work. Inspection does not retry, withdraw or resume anything. In the work menu, choose **Review managed change** to read its retained failure; closing the details returns to the same menu. **Review resume** and **Review cancellation** show the proposed action for that exact work. On the last page, choose **Open resume confirmation** or **Open cancellation confirmation**. The confirmation defaults to **Back without changes**. The rows also show runnable chat commands, such as `/change resume WORK_ID`; `/work WORK_ID` opens the recovery menu directly. Fix the retained cause before confirming resume, which can use model credits and remaining allowance. Cancellation retains history and cleanup obligations. Review the held request again through `/inputs` after the original blocker is resolved.
+If execution status is unknown and `/error` has no matching work or request record, it opens a
+read-only explanation. Closing it keeps your draft and the unresolved status. A referenced record
+that cannot be read instead keeps its refresh and inspection choices.
 
-Project capture includes Git-ignored files. When an ordinary request stops at an unsupported symbolic link, the terminal shows the original project-relative path and `/error` explains why capture stopped. Move temporary evidence outside the project while preserving it. Functional source links require a supported project layout. After fixing the reported path, use `/inputs` to review and explicitly retry the retained request. For managed work, resume the original work after correcting its reported prerequisite.
+Cancelling a prerequisite registration returns to the staged form while its conversation and project
+remain unchanged. Cancelling a nested action in `/ready` returns to the overview; earlier saved
+changes remain applied. Work lists show status and request text before long identifiers.
 
-For retained managed work, `/ready` offers recovery actions for the original stage provider or bridge. If settings are held, inspect the same original work or review cancellation and its effects on delegated executions. The detail shows the action available now. For providers with whitespace in their names, use the login picker and choose the original provider. Cancellation does not guarantee settings become writable and does not undo previous effects. Resume remains a separate reviewed action; recovery does not select a replacement work/model. For an ordinary conversation with a missing Claude bridge, choose bridge setup or explicitly select another current model.
+External storage repair, original private profiles, native authentication and remote CI still need
+their stated external actions; an entry point does not certify that a blocker has been resolved.
+
+### Earlier requests and delivery holds
+
+If an earlier request received by gitjig is still pending when you press Enter on a new draft in an
+idle conversation, gitjig opens the earlier requests for review. Your new draft stays in the editor.
+Escape returns to it. If you open **Configure execution runtime** from an earlier request, applying
+or closing setup returns to that request’s review. Retry still needs a separate decision after a
+runtime is active.
+
+Retry and withdrawal apply only to the earlier request you explicitly review and select. When that
+request stopped because Docker could not find its context or gitjig could not use the image’s file
+helper, its recovery actions let you correct the context or choose an image. Closing setup returns
+to the same request. If you saved the runtime, leaving the review keeps the new settings and the
+original request pending.
+
+If you fixed the cause elsewhere, you can retry directly. Open its recovery actions and choose
+**Retry original request** or **Continue original request** when ready.
+
+A request can be **Not sent to model · recovery held** when its failed startup is settled but
+earlier managed work still needs attention. If a request needs delivery reconciliation or its stored
+session reference cannot be verified, choose **Inspect original work** when the retained request
+names that work. This opens its recorded work and does not retry or withdraw the request.
+
+`/inputs` shows the retained failure and current holds, and offers **Inspect blocking work** for
+that original work. Inspection does not retry, withdraw or resume anything. In the work menu, choose
+**Review managed change** to read its retained failure; closing the details returns to the same
+menu. **Review resume** and **Review cancellation** show the proposed action for that exact work.
+
+On the last page, choose **Open resume confirmation** or **Open cancellation confirmation**. The
+confirmation defaults to **Back without changes**. The rows also show runnable chat commands, such
+as `/change resume WORK_ID`; `/work WORK_ID` opens the recovery menu directly. Fix the retained
+cause before confirming resume, which can use model credits and remaining allowance.
+
+Cancellation retains history and cleanup obligations. Review the held request again through
+`/inputs` after the original blocker is resolved.
+
+### Feedback for an assigned task
+
+An idle role input without a live response labels plain input as **task feedback** and shows its
+original `/work WORK_ID` route. This describes the input, not task readiness: existing task status
+and holds remain visible. Pending input, errors and active preparation keep their own guidance.
+Slash commands and `!` shell drafts keep their command behavior; the feedback label applies to
+ordinary text, including a `//` literal leading slash.
+
+When you send feedback from a finished managed role, gitjig keeps the original input instead of
+starting an ordinary response from that role. If you remain in that view without a newer draft or
+cancellation, `/inputs` opens for review. Otherwise, inspect the retained input later through
+`/inputs`. Review the retained text, then choose **Keep feedback and inspect original task**.
+
+This cancels only delivery to the finished role; the feedback remains attached to the task for
+independent assessment. The original work menu opens without resuming execution. When a finished
+task has new feedback awaiting independent assessment, the work menu offers **Review resume**.
+
+For a previously review-ready result, **Open result actions** also offers **Review how to resume
+this work** when the same recovery conditions are met. Its review explains that assessment can use
+allowance and may stop before implementation. If that screen cannot be opened, the notice identifies
+the task where your feedback was kept and gives its exact /work command. Back keeps the input
+queued.
+
+Other recovery holds still apply; retry is not offered for a finished role. Recording feedback for a
+role without a live response does not require a model selection, login or execution runtime. The
+original task still requires its normal model, runtime, evidence and authority checks before it can
+resume.
+
+If the role, task, or role execution binding changes during file-context capture, the input is not
+registered and its draft is kept.
+
+If a direct delegated change stops and its existing instructions still apply, ask the coordinator to
+resume the same task under those instructions. It can use the resume option from the original
+assignment status once per eligible failed result. The resumed task uses its remaining allowance and
+may reuse completed planning stages if their inputs still match. A recorded hold or an exhausted
+allowance may still require owner action.
+
+### Project capture and original setup
+
+Project capture includes Git-ignored files. When an ordinary request stops at an unsupported
+symbolic link, the terminal shows the original project-relative path and `/error` explains why
+capture stopped. Move temporary evidence outside the project while preserving it. Functional source
+links require a supported project layout.
+
+After fixing the reported path, use `/inputs` to review and explicitly retry the retained request.
+For managed work, resume the original work after correcting its reported prerequisite.
+
+For retained managed work, `/ready` offers recovery actions for the original stage provider or
+bridge. If settings are held, inspect the same original work or review cancellation and its effects
+on delegated executions. The detail shows the action available now. For providers with whitespace in
+their names, use the login picker and choose the original provider.
+
+Cancellation does not guarantee settings become writable and does not undo previous effects. Resume
+remains a separate reviewed action; recovery does not select a replacement work/model. For an
+ordinary conversation with a missing Claude bridge, choose bridge setup or explicitly select another
+current model.

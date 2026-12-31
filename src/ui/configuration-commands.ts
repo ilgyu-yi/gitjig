@@ -236,7 +236,7 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
                     else {
                         const view = await startup.inspect();
                         guard();
-                        const value = match?.[2] ?? await host.input('Future startup · version1 JSON · runtime and bridge are optional',
+                        const value = match?.[2] ?? await host.input('Future startup · version 1 JSON · runtime and bridge are optional',
                             JSON.stringify(view.saved ?? { version: 1 }));
                         guard();
                         if (value === undefined)

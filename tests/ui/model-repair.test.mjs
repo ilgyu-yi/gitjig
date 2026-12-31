@@ -149,7 +149,7 @@ test('fresh CLI with an unavailable saved default opens model-free recovery inst
             ...process.env, HOME: f.root, TMPDIR: f.root, PATH: path.dirname(process.execPath), TERM: 'xterm-256color', NODE_OPTIONS: '', NODE_PATH: ''
         }, steps, timeoutSeconds: 6, expectedInputs: 0, database: path.join(home, 'state/controller.sqlite'), output: config + '.terminal', gracefulShutdownSeconds: 2
     }));
-    const actual = JSON.parse((await promisify(execFile)('/usr/bin/python3', ['tests/cli/fork-ui-pty.py', config], { timeout: 9000, maxBuffer: 2 ** 20 })).stdout);
+    const actual = JSON.parse((await promisify(execFile)('python3', ['-I', 'tests/cli/fork-ui-pty.py', config], { timeout: 9000, maxBuffer: 2 ** 20 })).stdout);
     assert.equal(actual.exitCode, 0);
     assert.equal(actual.stages, steps.length);
     assert.equal(actual.terminalRestored, true);

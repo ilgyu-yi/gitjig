@@ -11,6 +11,26 @@ import { DatabaseSync } from 'node:sqlite';
 const exec=promisify(execFile);
 const cli=fileURLToPath(new URL('../../dist/cli/main.js',import.meta.url));
 const driver=fileURLToPath(new URL('./conversation-pty.py',import.meta.url));
+test('a response marker printed before the request belongs to the previous screen', async t => {
+    const root = await temporaryDirectory('previous-response');
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const config = path.join(root, 'driver.json');
+    const command = [process.execPath, '-e', [
+        "process.stdout.write('Ctrl+G commands PREVIOUS_RESPONSE\\n')",
+        "process.stdin.once('data', () => process.exit(0))",
+    ].join(';')];
+    await fs.writeFile(config, JSON.stringify({
+        command, artifacts: root, output: path.join(root, 'screen'),
+        marker: 'PREVIOUS_RESPONSE', input: 'fresh request', timeoutSeconds: 5,
+    }));
+    const { stdout } = await exec('python3', ['-I', driver, config], { timeout: 10_000 });
+    const actual = JSON.parse(stdout);
+    assert.equal(actual.sent, true);
+    assert.equal(actual.exitCode, 0);
+    assert.equal(actual.left, false);
+    assert.deepEqual(actual.turnResponseMs, []);
+});
+
 for(const stalled of [false,true])test(`public native CLI PTY ${stalled?'leave interrupts active SSE without cancelling work':'submits exact Unicode whitespace and restores terminal'}`,{timeout:30000},async t=>{
   const root=await temporaryDirectory('ui-pty'),home=path.join(root,'home');
   let accepted=false,closed=0;const requests=[],sockets=new Set();

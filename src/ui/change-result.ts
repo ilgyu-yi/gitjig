@@ -1,7 +1,7 @@
 import { modelContextPresentation } from './model-context-presentation.js';
 import { producerFailurePresentation } from './planning-failure-presentation.js';
-import type { ChangeResultView, RecordedCheckCaseValue, RecordedCheckFailures } from '../controller/change-types.js';
-import { recordedCheckStatus } from '../controller/change-result.js';
+import type { ChangeResultView, RecordedCheck, RecordedCheckCaseValue, RecordedCheckFailures } from '../controller/change-types.js';
+import { isBaselineCheck, recordedCheckStatus } from '../controller/change-result.js';
 import { uiText, type UiLocale } from './i18n.js';
 import { quoteText } from './inspection-text.js';
 import { plainTerminalText } from './chrome.js';
@@ -85,6 +85,85 @@ export function showsPendingResultFollowup(result: ChangeResultView): boolean {
     return result.state === 'DELIVERED' && result.recordedPhase === 'REVIEW_READY' && !result.reviewReady && !!result.heldDirections;
 }
 
+function checkIssues(check: RecordedCheck, locale: UiLocale) {
+    const issues: string[] = [];
+    const kinds = ['case-missing', 'assertion-missing', 'case-unexpected', 'assertion-unexpected', 'case-input-digest'] as const;
+    for (const kind of kinds) {
+        const count = check.outputIssues?.[kind];
+        if (!count) continue;
+        const label = uiText(locale, `result.check.outputIssue.${kind}`, { count });
+        const ids = check.outputIssueIds?.[kind] ?? [];
+        const examples = ids.map(quoteText).join(', ') + (ids.length < count ? ', …' : '');
+        issues.push(ids.length ? `${label} · ${examples}` : label);
+    }
+    return issues.length ? issues : [uiText(locale, 'result.check.outputContract')];
+}
+
+function checkDetail(check: RecordedCheck, status: RecordedCheck['status'], label: string, locale: UiLocale) {
+    const facts = [`${label} · ${quoteText(check.checkId)}`];
+    const production = check.production;
+    if (production) {
+        if (production.termination) facts.push(uiText(locale, `result.check.${production.termination}`));
+        if (production.exitCode !== null) facts.push(uiText(locale, 'result.check.exited', { code: production.exitCode }));
+        else if (!production.termination) facts.push(uiText(locale, 'result.check.processUnknown'));
+        facts.push(uiText(locale, `result.check.report.${production.report}`));
+    }
+    if (status === 'pass' && check.observedCounts) facts.push(uiText(locale, 'result.check.observedCounts', check.observedCounts));
+    if (status === 'unavailable' && check.unavailableReason === 'output-contract') facts.push(...checkIssues(check, locale));
+
+    const lines = [facts.join(' · ')];
+    if (check.consumerControl) {
+        const control = check.consumerControlExpectedPass ? 'conformingControl' : 'consumerControl';
+        lines.push(uiText(locale, `result.check.${control}.${check.consumerControl}`, { id: quoteText(check.checkId) }));
+    }
+    if (status === 'fail' && check.failures) lines.push(...failureLines(check.failures, locale));
+    const stderr = check.stderrExcerpt && plainTerminalText(check.stderrExcerpt.text)
+        .replace(/[\p{Bidi_Control}\u2028\u2029]/gu, ' ').trim();
+    if (stderr) {
+        lines.push(uiText(locale, 'result.check.stderr'), ...stderr.split('\n').map(line => '  ' + line));
+        if (check.stderrExcerpt?.shortened) lines.push(uiText(locale, 'result.check.stderrShortened'));
+    }
+    return lines.join('\n');
+}
+
+/** Preserve recorded order in the summary, even when the details put failed checks first. */
+function presentChecks(result: ChangeResultView, locale: UiLocale) {
+    const labels: string[] = [], attention: string[] = [], other: string[] = [];
+    if (result.checks.availability === 'recorded') {
+        for (const check of result.checks.entries) {
+            const baseline = isBaselineCheck(check);
+            const status = recordedCheckStatus(check);
+            const prefix = baseline ? uiText(locale, 'result.baseline') + ' · ' : '';
+            const label = prefix + uiText(locale, `result.check.${status}`);
+            labels.push(label);
+            const needsAttention = !result.reviewReady && !baseline &&
+                (status === 'fail' || status === 'unavailable' && check.unavailableReason === 'output-contract');
+            const group = needsAttention ? attention : other;
+            group.push(checkDetail(check, status, label, locale));
+        }
+    }
+    return { labels, attention, other };
+}
+
+function unrecordedLabel(locale: UiLocale, availability: 'not-planned' | 'unavailable') {
+    return uiText(locale, availability === 'not-planned' ? 'result.notPlanned' : 'result.unavailable');
+}
+
+function outcomeSummary(
+    locale: UiLocale,
+    evidence: ChangeResultView['checks'] | ChangeResultView['reviews'],
+    labels: readonly string[],
+    empty: 'result.noChecks' | 'result.noReview',
+) {
+    if (evidence.availability !== 'recorded') return unrecordedLabel(locale, evidence.availability);
+    const counts = new Map<string, number>();
+    for (const label of labels) counts.set(label, (counts.get(label) ?? 0) + 1);
+    const parts = [...counts].map(([label, count]) => `${label}: ${count}`);
+    const omitted = Math.max(evidence.omitted, evidence.total === null ? 0 : evidence.total - labels.length);
+    if (omitted) parts.push(uiText(locale, 'result.summaryOmitted', { count: omitted }));
+    return parts.join(' · ') || uiText(locale, evidence.total === 0 ? empty : 'result.unavailable');
+}
+
 /** Readable recorded output. This view neither probes files nor delivers a candidate. */
 export function changeResultText(result: ChangeResultView, locale: UiLocale, fromWork = false, comparisonAvailable = false,
     { live, allowanceHold, developmentHold, directRecovery, deliveryAvailable, folderCopyAvailable, preparedDeliveryAvailable,
@@ -99,66 +178,13 @@ export function changeResultText(result: ChangeResultView, locale: UiLocale, fro
         const text = quoteText(path);
         return text.length <= 8192 ? text : uiText(locale, 'result.longLocation');
     };
-    // Project the same recorded outcomes once for both the overview and full rows.
-    const checks = result.checks.entries.map(check => {
-        const baseline = check.target === 'base' && check.purpose === 'baseline';
-        const status = recordedCheckStatus(check);
-        return { check, status, label: `${baseline ? uiText(locale, 'result.baseline') + ' · ' : ''}${uiText(locale, `result.check.${status}`)}` };
-    });
-    const checkDetail = ({ check, status, label }: (typeof checks)[number]) => {
-        const production = check.production;
-        const failures = status === 'fail' ? check.failures : undefined;
-        const facts = production ? [
-            ...(production.termination ? [uiText(locale, `result.check.${production.termination}`)] : []),
-            ...(production.exitCode !== null
-                ? [uiText(locale, 'result.check.exited', { code: production.exitCode })]
-                : production.termination ? [] : [uiText(locale, 'result.check.processUnknown')]),
-            uiText(locale, `result.check.report.${production.report}`),
-        ] : [];
-        if (status === 'pass' && check.observedCounts) facts.push(uiText(locale, 'result.check.observedCounts', check.observedCounts));
-        if (status === 'unavailable' && check.unavailableReason === 'output-contract') {
-            const issues = (['case-missing', 'assertion-missing', 'case-unexpected', 'assertion-unexpected', 'case-input-digest'] as const)
-                .flatMap(kind => {
-                    const count = check.outputIssues?.[kind];
-                    if (!count) return [];
-                    const label = uiText(locale, `result.check.outputIssue.${kind}`, { count });
-                    const ids = check.outputIssueIds?.[kind] ?? [];
-                    return [ids.length ? `${label} · ${ids.map(quoteText).join(', ')}${ids.length < count ? ', …' : ''}` : label];
-                });
-            facts.push(...(issues.length ? issues : [uiText(locale, 'result.check.outputContract')]));
-        }
-        const stderr = check.stderrExcerpt && plainTerminalText(check.stderrExcerpt.text)
-            .replace(/[\p{Bidi_Control}\u2028\u2029]/gu, ' ').trim();
-        const control = check.consumerControl ?
-            [uiText(locale, `result.check.${check.consumerControlExpectedPass ? 'conformingControl' : 'consumerControl'}.${check.consumerControl}`,
-                { id: quoteText(check.checkId) })] : [];
-        return [[`${label} · ${quoteText(check.checkId)}`, ...facts].join(' · '), ...control,
-        ...(failures ? failureLines(failures, locale) : []),
-        ...(stderr ? [uiText(locale, 'result.check.stderr'), ...stderr.split('\n').map(line => '  ' + line),
-        ...(check.stderrExcerpt?.shortened ? [uiText(locale, 'result.check.stderrShortened')] : [])] : [])].join('\n');
-    };
+    const checks = presentChecks(result, locale);
     const reviews = result.reviews.entries.map(review => ({
         review,
         label: uiText(locale, review.state === 'selected' || review.state === 'carried' ? `result.review.${review.outcome}` : 'result.unavailable'),
         carried: review.state === 'carried',
     }));
-    const unrecorded = {
-        'not-planned': uiText(locale, 'result.notPlanned'),
-        unavailable: uiText(locale, 'result.unavailable'),
-    };
-    const summary = (
-        evidence: Pick<ChangeResultView['checks'], 'availability' | 'total' | 'omitted'>,
-        labels: readonly string[],
-        empty: 'result.noChecks' | 'result.noReview',
-    ) => {
-        if (evidence.availability !== 'recorded') return unrecorded[evidence.availability];
-        const counts = new Map<string, number>();
-        for (const label of labels) counts.set(label, (counts.get(label) ?? 0) + 1);
-        const parts = [...counts].map(([label, count]) => `${label}: ${count}`);
-        const omitted = Math.max(evidence.omitted, evidence.total === null ? 0 : evidence.total - labels.length);
-        if (omitted) parts.push(uiText(locale, 'result.summaryOmitted', { count: omitted }));
-        return parts.join(' · ') || (evidence.total === 0 ? uiText(locale, empty) : unrecorded.unavailable);
-    };
+
     const acceptedPlan = showsAcceptedPlan(result);
     const cancelled = result.state === 'CANCELLED';
     const pendingFollowup = showsPendingResultFollowup(result);
@@ -238,15 +264,11 @@ export function changeResultText(result: ChangeResultView, locale: UiLocale, fro
     const allowance = (showRecovery || allowanceHold) && result.sharedAllowance ? limitedSharedAllowanceText(locale, result.sharedAllowance) : [];
     if (allowance.length)
         lines.push('', uiText(locale, fromWork ? 'result.sharedAllowance' : 'result.sharedAllowanceInWork', { id: result.workId }), ...allowance, '');
-    const attentionChecks = !result.reviewReady && result.checks.availability === 'recorded'
-        ? checks.filter(({ check, status }) => !(check.target === 'base' && check.purpose === 'baseline') &&
-            (status === 'fail' || status === 'unavailable' && check.unavailableReason === 'output-contract'))
-        : [];
-    const otherChecks = checks.filter(check => !attentionChecks.includes(check));
+    const { attention, other } = checks;
     let attentionLength = 0;
-    if (attentionChecks.length) {
+    if (attention.length) {
         lines.push('', uiText(locale, 'result.checkAttention'));
-        attentionLength = entries(attentionChecks.map(checkDetail));
+        attentionLength = entries(attention);
     }
     entries(otherBlockers, result.blockedOmitted, 6000 - (firstBlocker === undefined ? 0 : firstBlocker.length + 1));
 
@@ -286,9 +308,9 @@ export function changeResultText(result: ChangeResultView, locale: UiLocale, fro
         }), result.heldDirections.omitted);
     }
     lines.push('', uiText(locale, 'result.checkSummary') + ' · ' +
-        summary(result.checks, checks.map(row => row.label), 'result.noChecks'),
+        outcomeSummary(locale, result.checks, checks.labels, 'result.noChecks'),
         uiText(locale, 'result.reviewSummary') + ' · ' +
-        summary(result.reviews, reviews.map(row => row.carried
+        outcomeSummary(locale, result.reviews, reviews.map(row => row.carried
             ? row.label + ' · ' + uiText(locale, 'result.carried') : row.label),
             'result.noReview'));
     if (result.verificationEvidence?.availability === 'unavailable') lines.push(uiText(locale, 'result.verificationPending'));
@@ -303,12 +325,12 @@ export function changeResultText(result: ChangeResultView, locale: UiLocale, fro
         entries(result.changes.entries.map(entry => `${uiText(locale, `result.path.${entry.kind}`)} · ${quoteText(entry.path)}`), result.changes.omitted);
         if (result.changes.total === 0) lines.push(uiText(locale, 'result.noChanges'));
     } else lines.push(plainTerminalText(result.changes.reason ?? uiText(locale, 'result.unavailable')));
-    if (otherChecks.length || !attentionChecks.length || result.checks.omitted) {
+    if (other.length || !attention.length || result.checks.omitted) {
         lines.push('', uiText(locale, result.checks.entries.some(check => check.target === 'base') ? 'result.checksWithBaseline' : 'result.checks'));
         if (result.checks.availability === 'recorded') {
-            entries(otherChecks.map(checkDetail), result.checks.omitted, 6000 - attentionLength);
+            entries(other, result.checks.omitted, 6000 - attentionLength);
             if (result.checks.total === 0) lines.push(uiText(locale, 'result.noChecks'));
-        } else lines.push(plainTerminalText(result.checks.reason ?? unrecorded[result.checks.availability]));
+        } else lines.push(plainTerminalText(result.checks.reason ?? unrecordedLabel(locale, result.checks.availability)));
     }
     if (result.verificationEvidence) {
         const evidence = result.verificationEvidence;
@@ -351,7 +373,7 @@ export function changeResultText(result: ChangeResultView, locale: UiLocale, fro
                 : ''}${carried ? ' · ' + uiText(locale, 'result.carried') : ''}`
         ), result.reviews.omitted);
         if (result.reviews.total === 0) lines.push(uiText(locale, 'result.noReview'));
-    } else lines.push(plainTerminalText(result.reviews.reason ?? unrecorded[result.reviews.availability]));
+    } else lines.push(plainTerminalText(result.reviews.reason ?? unrecordedLabel(locale, result.reviews.availability)));
     lines.push('', uiText(locale, 'result.request'), plainTerminalText(result.request.slice(0, 4000)),
         ...(result.requestTruncated || result.request.length > 4000 ? [uiText(locale, 'result.shortened')] : []),
         '', uiText(locale, 'result.limits'), uiText(locale, 'result.delivery'));

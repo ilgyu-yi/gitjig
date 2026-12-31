@@ -33,7 +33,7 @@ test('actual empty repository list reaches registration and returns on cancel wi
  ];
  const env={...process.env,HOME:root,GITJIG_HOME:home,TMPDIR:root,PATH:path.dirname(process.execPath),TERM:'xterm-256color',LANG:'C.UTF-8',LC_ALL:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:'',GITJIG_REPOSITORY_PORT:'0'};
  await fs.writeFile(file,JSON.stringify({command:repositoryTerminal,env,steps,timeoutSeconds:12,expectedInputs:0,database:path.join(home,'state/controller.sqlite'),output:file+'.terminal'}));
- const result=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:15000,maxBuffer:2**20})).stdout);
+ const result=JSON.parse((await execute('python3',['-I', 'tests/cli/fork-ui-pty.py',file],{timeout:15000,maxBuffer:2**20})).stdout);
  assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);passed=true;
 });
 test('actual model-free repository terminal registers, previews, applies, audits and reads branch policy for the original target',{timeout:25000},async t=>{
@@ -143,7 +143,7 @@ test('actual model-free repository terminal registers, previews, applies, audits
  const env={...process.env,HOME:tls.root,GITJIG_HOME:home,TMPDIR:tls.root,PATH:path.dirname(process.execPath),TERM:'xterm-256color',LANG:'C.UTF-8',LC_ALL:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:'',NODE_EXTRA_CA_CERTS:tls.cert,GITJIG_REPOSITORY_PORT:new URL(server.origin).port};
  await fs.writeFile(file,JSON.stringify({command:repositoryTerminal,env,steps,timeoutSeconds:18,expectedInputs:0,database:path.join(home,'state/controller.sqlite'),output:file+'.terminal'}));
  try{
-  const result=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:22000,maxBuffer:2**20})).stdout);
+  const result=JSON.parse((await execute('python3',['-I', 'tests/cli/fork-ui-pty.py',file],{timeout:22000,maxBuffer:2**20})).stdout);
   assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);
   const output=await fs.readFile(file+'.terminal','utf8');
   assert.doesNotMatch(output,/fixture-native-token|fixture-branch-reader/);
@@ -189,7 +189,7 @@ test('actual terminal recovers a lost settings response and reviews only unstart
   {wait:'Working · Applying the selected repository settings',waitFiles:[{path:marker,value:'native-write-observed'}],send:'\x04'},
  ];
  await fs.writeFile(file,JSON.stringify({command:repositoryTerminal,env,steps,timeoutSeconds:10,expectedInputs:0,database:path.join(home,'state/controller.sqlite'),output:file+'.terminal'}));
- const result=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:13000,maxBuffer:2**20})).stdout);assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);
+ const result=JSON.parse((await execute('python3',['-I', 'tests/cli/fork-ui-pty.py',file],{timeout:13000,maxBuffer:2**20})).stdout);assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);
  const retained=await cli('plan',['--plan',plan.planId]);assert.equal(retained.phase,'UNKNOWN');assert.equal(retained.workId,plan.workId);assert.equal(server.requests.filter(r=>r.method!=='GET').length,1);
  const recoveryFile=path.join(tls.root,'reconcile-pty.json');
  holdRead=true;
@@ -224,7 +224,7 @@ test('actual terminal recovers a lost settings response and reviews only unstart
   {wait:'INPUT',send:'\x15/quit\x1b[27u\r'},
  ];
  await fs.writeFile(recoveryFile,JSON.stringify({command:repositoryTerminal,env,steps:recoverySteps,timeoutSeconds:12,expectedInputs:0,database:path.join(home,'state/controller.sqlite'),output:recoveryFile+'.terminal'}));
- const recovered=await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',recoveryFile],{timeout:16000,maxBuffer:2**20})
+ const recovered=await execute('python3',['-I', 'tests/cli/fork-ui-pty.py',recoveryFile],{timeout:16000,maxBuffer:2**20})
   .then(({stdout})=>JSON.parse(stdout)).catch(async error=>{
    const progress=JSON.parse(await fs.readFile(recoveryFile+'.terminal.progress.json','utf8').catch(()=> '{}'));
    t.diagnostic('Reconciliation terminal stage '+progress.stage+' of '+recoverySteps.length);
@@ -283,7 +283,7 @@ for(const changedAt of ['catalogue selection','audit outcome close'])test('actua
   ];
   await fs.writeFile(file,JSON.stringify({command:repositoryTerminal,env,steps,timeoutSeconds:10,expectedInputs:0,database,output,gracefulShutdownSeconds:3}));
   try{
-   const result=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:14000,maxBuffer:2**20})).stdout);
+   const result=JSON.parse((await execute('python3',['-I', 'tests/cli/fork-ui-pty.py',file],{timeout:14000,maxBuffer:2**20})).stdout);
    assert.deepEqual([result.exitCode,result.stages,result.terminalRestored],[0,steps.length,true]);
    const after=db.prepare('SELECT * FROM effect_operations').all();
    assert.equal(after.length,1);
@@ -342,7 +342,7 @@ test('actual model-free terminal creates a missing GitLab rule with explicit typ
  ];
  const env={...process.env,HOME:tls.root,GITJIG_HOME:home,TMPDIR:tls.root,PATH:path.dirname(process.execPath),TERM:'xterm-256color',LANG:'C.UTF-8',LC_ALL:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:'',NODE_EXTRA_CA_CERTS:tls.cert,GITJIG_REPOSITORY_PORT:new URL(server.origin).port};
  await fs.writeFile(file,JSON.stringify({command:repositoryTerminal,env,steps,timeoutSeconds:18,expectedInputs:0,database:path.join(home,'state/controller.sqlite'),output:file+'.terminal'}));
- try{const result=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:22000,maxBuffer:2**20})).stdout);assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);const output=await fs.readFile(file+'.terminal','utf8');assert.doesNotMatch(output,/fixture-native-token/);assert.equal(server.requests.filter(r=>r.method==='POST').length,1);assert.equal(server.requests.filter(r=>r.method==='PUT').length,1);assert.equal(server.state.protection.merge_access_levels[0].access_level,30);assert.equal(server.state.protection.push_access_levels[0].access_level,0);assert.equal(server.state.protection.unprotect_access_levels[0].access_level,40);passed=true;}finally{if(!passed){const output=await fs.readFile(file+'.terminal','utf8').catch(()=> '');t.diagnostic(output.slice(-18000));}}
+ try{const result=JSON.parse((await execute('python3',['-I', 'tests/cli/fork-ui-pty.py',file],{timeout:22000,maxBuffer:2**20})).stdout);assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);const output=await fs.readFile(file+'.terminal','utf8');assert.doesNotMatch(output,/fixture-native-token/);assert.equal(server.requests.filter(r=>r.method==='POST').length,1);assert.equal(server.requests.filter(r=>r.method==='PUT').length,1);assert.equal(server.state.protection.merge_access_levels[0].access_level,30);assert.equal(server.state.protection.push_access_levels[0].access_level,0);assert.equal(server.state.protection.unprotect_access_levels[0].access_level,40);passed=true;}finally{if(!passed){const output=await fs.readFile(file+'.terminal','utf8').catch(()=> '');t.diagnostic(output.slice(-18000));}}
 });
 
 test('actual model-free terminal registers a read-only repository and inspects selected current policy without work or write authority',{timeout:20000},async t=>{
@@ -413,7 +413,7 @@ test('actual model-free terminal registers a read-only repository and inspects s
   {wait:'Repository identity unavailable (HTTP 404)',queries:[{sql:'SELECT COUNT(*) FROM effect_targets',rows:[[1]]}],assertDraft:'/repo register',send:'\x15/quit\x1b[27u\r'},
  ];
  const env={...process.env,HOME:tls.root,GITJIG_HOME:home,TMPDIR:tls.root,PATH:path.dirname(process.execPath),TERM:'xterm-256color',LC_ALL:'ko_KR.UTF-8',LANG:'ko_KR.UTF-8',NODE_OPTIONS:'',NODE_PATH:'',NODE_EXTRA_CA_CERTS:tls.cert,GITJIG_REPOSITORY_PORT:new URL(server.apiBase).port};await fs.writeFile(file,JSON.stringify({command:repositoryTerminal,env,steps,timeoutSeconds:12,expectedInputs:0,database:path.join(home,'state/controller.sqlite'),output:file+'.terminal'}));
- let passed=false;try{const result=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:15000,maxBuffer:2**20})).stdout);assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);assert.ok(server.requests.some(r=>r.path.includes('/branches/feature%2Fpath')));assert.ok(server.requests.every(r=>r.method==='GET'));const output=await fs.readFile(file+'.terminal','utf8');assert.doesNotMatch(output,/fixture-only-token|server-secret/);assert.match(output,/not complete policy or permission/);
+ let passed=false;try{const result=JSON.parse((await execute('python3',['-I', 'tests/cli/fork-ui-pty.py',file],{timeout:15000,maxBuffer:2**20})).stdout);assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);assert.ok(server.requests.some(r=>r.path.includes('/branches/feature%2Fpath')));assert.ok(server.requests.every(r=>r.method==='GET'));const output=await fs.readFile(file+'.terminal','utf8');assert.doesNotMatch(output,/fixture-only-token|server-secret/);assert.match(output,/not complete policy or permission/);
  const refusal=output.indexOf('Repository identity unavailable (HTTP 404)');
  assert.ok(refusal>=0);
  assert.match(output.slice(0,refusal),/처리 중 · 저장소와 계정 확인/);

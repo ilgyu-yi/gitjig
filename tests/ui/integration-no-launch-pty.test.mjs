@@ -8,6 +8,8 @@ import {createForwardNoLaunchFault} from '../helpers/forward-no-launch-fault.mjs
 import {candidateWorld, capturedSubject} from './integration-prepare-fixture.mjs';
 import {execute} from './integration-read-fixture.mjs';
 import {translator} from '../../dist/ui/i18n.js';
+import { runIntegrationTerminal } from './integration-preparation-terminal.mjs';
+import { sendCaseMs } from './integration-preparation-timeouts.mjs';
 
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 const branch = 'refs/heads/main', draft = 'Unrelated draft · 원래 초안';
@@ -48,17 +50,15 @@ async function preparedWorld(t, locale, columns, mode) {
     const lang = locale === 'ko' ? 'ko_KR.UTF-8' : 'C.UTF-8';
     async function terminal(label, steps) {
         const file = path.join(f.root, label + '.json'), output = file + '.terminal', observation = file + '.frame';
-        await fs.writeFile(file, JSON.stringify({
+        await runIntegrationTerminal(t, file, {
             command: [process.execPath, '--import', fault.parentPreload, ...guard, '--import', './tests/ui/integration-prepare-checkpoint.mjs',
                 '--import', './tests/ui/inspection-pty-observer.mjs', entry],
             env: {HOME: f.root, GITJIG_HOME: f.home, TMPDIR: f.root, PATH: path.dirname(process.execPath) + ':/usr/bin:/bin',
                 TERM: 'xterm-256color', LANG: lang, LC_ALL: lang, NODE_OPTIONS: '', NODE_PATH: '',
                 GITJIG_TEST_PREPARATION_CHECKPOINT: checkpoint, GITJIG_RESULT_OBSERVATION: observation,
                 ...(process.env.GITJIG_TEST_CLI_ENTRY ? {GITJIG_TEST_CLI_ENTRY: entry} : {})},
-            columns, rows: 24, steps, database, output, observation, timeoutSeconds: 18, gracefulShutdownSeconds: 3, noForceKill: true,
-        }), {mode: 0o600});
-        const result = JSON.parse((await execute('/usr/bin/python3', ['tests/cli/fork-ui-pty.py', file], {timeout: 23000, maxBuffer: 2**20})).stdout);
-        assert.deepEqual([result.exitCode, result.stages, result.terminalRestored], [0, steps.length, true]);
+            columns, rows: 24, steps, database, output, observation, noForceKill: true,
+        });
     }
     const read = inspect => {
         const db = new DatabaseSync(database, {readOnly: true});
@@ -73,7 +73,7 @@ for (const [mode, locale, columns] of [
     ['no-launch', 'en', 40], ['no-launch', 'ko', 80],
     ['missing-terminal', 'en', 80], ['conflicting-terminal', 'ko', 40],
 ]) test(`real late Git refusal can recover only with complete original evidence · ${mode} · ${locale} · ${columns}`,
-    {timeout: 42000}, async t => {
+    { timeout: sendCaseMs(mode === 'no-launch' ? 2 : 1) }, async t => {
         const f = await preparedWorld(t, locale, columns, mode), known = mode === 'no-launch', tr = translator(locale);
         const leading = id => tr(id).split(' · ')[0];
         const view = tr('integration.menu', {id: f.operationId.slice(0, 6)}), repo = tr('repository.menu.title').slice(0, 28);

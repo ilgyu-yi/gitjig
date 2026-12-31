@@ -5,6 +5,22 @@ never establishes completion or retry authority. Longer work can incur more
 provider charges. The execution and request limits count separate events and
 do not cap spending in currency.
 
+## Find the limit that stopped work
+
+The first applicable deadline or exhausted allowance can stop an operation. Identify the operation
+and its unit before changing settings.
+
+| Symptom | Check first |
+| --- | --- |
+| A goal, repair or review cannot continue | [Goal turns](goals.md#count-turns), [work and repair allowances](work-recovery.md#identify-the-exhausted-allowance) |
+| A repository request times out | [Per-request and whole-operation deadlines](#repository-requests), including time already spent |
+| A Git command or local inspection stops | [Git commands, delivery phases and capture](#git-and-local-files) |
+| Docker setup or cleanup needs attention | [Execution environment](#execution-environment) and [recovery](work-recovery.md#reconcile-execution-and-cleanup) |
+| A project command times out | [Explicit timeout and runtime default](#project-commands-and-runtime-resources) |
+| A prompt, file or result is too large | [Model, evidence and archive limits](#model-evidence-and-archive-limits) |
+
+## Inspect startup defaults
+
 Use `/settings limits` in a conversation to see the current process's startup
 values, sources and supported ranges. Environment selections appear first.
 An invalid selection shows the variable name and range without echoing its input.
@@ -130,7 +146,10 @@ original container ID, within the creation deadline. A missing ID can
 require explicit recovery. Optional daemon identity checks and cleanup keep
 short, independent deadlines so that long work can still be interrupted.
 
-Execution samples free space every two seconds. For writable scopes it also counts staging bytes and entries against the project's capture limits, at most every 30 seconds and more often near either limit. Crossing a sampled limit stops the scope. A burst can temporarily exceed these limits between samples. Read-only project mounts use the existing bounded scratch filesystem.
+Execution samples free space every two seconds. For writable scopes it also counts staging bytes and
+entries against the project's capture limits, at most every 30 seconds and more often near either
+limit. Crossing a sampled limit stops the scope. A burst can temporarily exceed these limits between
+samples. Read-only project mounts use the existing bounded scratch filesystem.
 
 ## Choosing and changing limits
 
@@ -175,18 +194,22 @@ Runtime resource values use the runtime profile saved in
 selected backend supports. Actual memory and CPU availability depend on that
 backend at execution time. The scratch limit applies separately to `/scratch`
 and `/tmp`. Both use memory from the container's memory allowance.
+
 On native Linux, a non-root controller defaults to its
 own UID so the container can open private staging. It uses its primary GID when
 positive and GID 1000 otherwise. Explicit IDs must allow access to the staging
 roots.
+
+### Command timeouts
+
 The default timeout for project commands is 2,147,483,647 milliseconds (about 24.8 days),
 the largest delay supported by the Node timer. Set `defaultTimeoutMs` in the
 runtime profile to use a shorter default. An explicit timeout on a Bash or direct execution request
 takes precedence over the profile. Bash uses seconds and direct execution uses
 milliseconds. With the bundled Claude bridge, omitting the Bash timeout uses the
 same project default. An explicit `timeout: 120` still selects two minutes.
-Supply a number from 0.001 through 2,147,483.647 seconds. A string or `null`
-is refused before the command runs. Omit the field to use the profile.
+Supply a number from 0.001 through 2,147,483.647 seconds. A string or `null` is refused before the
+command runs. Omit the field to use the profile.
 
 When a reviewer reproduces a failure with Bash, the resulting required check
 uses that command's timeout in milliseconds. If the reviewer omitted the
@@ -196,24 +219,26 @@ reviews without this capture retain their original 30-second rerun policy.
 
 ## Model, evidence and archive limits
 
-Pi's native text renderer can truncate a
-large read even when the input byte limit permits it. Request valid partial line
-ranges; truncated text is not complete source exposure. The maintained Claude
-structured-query bridge supports at most 100 turns per query. Model context and
-output capacity, captured evidence-codec and role-result grammar bounds, result
-page sizes, credentials, external action grants, and required independent review
-retain their own contracts. Raising a resource setting does not bypass them.
-Result version1 remains limited to 16 MiB. Version2 uses authenticated 1 MiB chunks,
-a bounded index and scoped pages, so inspecting one page does not read the entire
-archive. Lowering today's publication limit does not invalidate retained results.
+Pi's native text renderer can truncate a large read even when the byte limit permits it. Request
+valid partial line ranges. Truncated text cannot establish complete source exposure.
 
-The current governed source-delivery format still bounds each selected source or
-indexed evidence artifact at 1 MiB and total source custody at 512 MiB. The generic
-read setting does not widen those formats. Other retained format bounds include
-the 128 KiB structured final and 32 MiB native history. Large required inputs can therefore still need a format
-change or supported partial delivery. These are explicit remaining support limits;
-this operational-default change does not claim to remove them or certify a live
-provider. Full source hashes, physical ranges and rendered coverage remain required.
+The maintained Claude structured-query bridge supports at most 100 turns per query. Model context,
+output capacity, evidence formats, role-result grammar, page sizes, credentials, grants and
+independent review each have their own constraints.
+
+### Results and source material
+
+Result version 1 has a 16 MiB limit. Version 2 uses authenticated 1 MiB chunks, a bounded index and
+scoped pages. Inspecting one page leaves the rest of the archive unread. Lowering the current
+publication limit does not invalidate retained results.
+
+Governed source delivery limits each selected source or indexed evidence artifact to 1 MiB and total
+source custody to 512 MiB. The general read setting does not widen those formats. The structured
+final is limited to 128 KiB and native history to 32 MiB. Large inputs may need supported partial
+delivery or a format change. Full source hashes, physical ranges and rendered coverage remain
+required. These bounds alone do not establish live provider support.
+
+### Role prompts and goal review evidence
 
 New managed roles capture `GITJIG_ROLE_PROMPT_MAX_BYTES` before preparing their
 input. The same limit applies at dispatch and when authenticating that original
@@ -233,6 +258,8 @@ resource selection drops no evidence and grants no retry or completion authority
 Native framing and the selected model context can still refuse independently.
 The 8 MiB supported profile maximum is not a promise that every encoded input
 fits those other boundaries.
+
+### Runtime file operations
 
 File writes through the execution helper are limited to 16 MiB each.
 Project reads above the former 16 MiB helper ceiling require an execution image

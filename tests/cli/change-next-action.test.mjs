@@ -2,11 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import {execFile} from 'node:child_process';
-import {promisify} from 'node:util';
-import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
-import {parseInvocation} from '../../dist/cli/arguments.js';
-import {changeNextAction, isRecordedChangeStageSelector} from '../../dist/controller/change-next-action.js';
+import { managementCaseMs, managementCli } from './management-cli.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { temporaryDirectory } from '../helpers/temporary-directory.mjs';
+
+// Exercise the selector, argument parser and subprocesses from one build.
+const entry = process.env.GITJIG_TEST_CLI_ENTRY ?? fileURLToPath(new URL('../../dist/cli/entry.js', import.meta.url));
+const cli = pathToFileURL(await fs.realpath(entry));
+const { parseInvocation } = await import(new URL('./arguments.js', cli));
+const { changeNextAction, isRecordedChangeStageSelector } = await import(new URL('../controller/change-next-action.js', cli));
 
 test('only the exact source-fit selector becomes guidance for the original task', () => {
     const next = recorded => changeNextAction('original', 'ACTIVE', 'BLOCKED', recorded);
@@ -18,15 +22,16 @@ test('only the exact source-fit selector becomes guidance for the original task'
     assert.match(changeNextAction('original', 'CANCELLED', 'BLOCKED', 'source-fit'), /^Work is cancelled/);
 });
 
-test('public prepared and cancelled work advertise supported original-work recovery', {timeout: 10000}, async t => {
-    const root = await temporaryDirectory('cli-change-next-action'), home = path.join(root, 'home'), project = path.join(root, 'project');
+test('public prepared and cancelled work advertise supported original-work recovery', { timeout: managementCaseMs.nextAction }, async t => {
+    const root = await temporaryDirectory('cli-change-next-action'),
+        project = path.join(root, 'project');
     let passed = false;
-    t.after(async () => {if (passed) await fs.rm(root, {recursive: true, force: true}); else t.diagnostic('Retained next-action journey: ' + root);});
-    await fs.mkdir(project); await fs.writeFile(path.join(project, 'source.txt'), 'Original requested source\n');
-    const execute = promisify(execFile), entry = process.env.GITJIG_TEST_CLI_ENTRY ?? path.resolve('dist/cli/entry.js');
-    const run = async (...args) => JSON.parse((await execute(process.execPath, [entry, ...args, '--home', home], {
-        env: {...process.env, HOME: root, TMPDIR: root, NODE_OPTIONS: '', NODE_PATH: ''}, timeout: 5000,
-    })).stdout);
+    t.after(async () => {
+        if (passed) await fs.rm(root, { recursive: true, force: true }); else t.diagnostic('Retained next-action journey: ' + root);
+    });
+    await fs.mkdir(project);
+    await fs.writeFile(path.join(project, 'source.txt'), 'Original requested source\n');
+    const run = managementCli(t, root, { entry });
     await run('project', 'register', '--id', 'P', '--root', project);
     const prepared = await run('change', 'prepare', '--project', 'P', '--message', 'Preserve this original request through cancellation');
     const id = prepared.workId;
@@ -34,8 +39,7 @@ test('public prepared and cancelled work advertise supported original-work recov
     assert.match(prepared.nextAction, new RegExp('change resume --work ' + id));
     assert.match(prepared.nextAction, /model configuration and execution runtime/);
     assert.equal(parseInvocation(['change', 'resume', '--work', id]).command, 'change resume');
-    // The old advertised operation really is unsupported; do not add an alias
-    // that bypasses normal resume admission to make the allegation disappear.
+    // Internal plan selectors must not bypass normal resume admission.
     await assert.rejects(run('planChange'), error => error.code === 2 && /Unknown command/.test(error.stderr));
     const before = await run('work', 'inspect', '--work', id);
     await run('work', 'cancel', '--work', id);
@@ -54,13 +58,13 @@ test('public prepared and cancelled work advertise supported original-work recov
     // A cold CLI read reports the same stop and never dispatches a role.
     assert.deepEqual(await run('change', 'inspect', '--work', id), cancelled);
     assert.deepEqual(cancelled.launches, []);
-    await fs.symlink(path.join(root,'outside-capture'),path.join(project,'external-link'));
-    await assert.rejects(run('change','prepare','--project','P','--message','Retain the refused capture'), error => {
-        assert.equal(error.code,2);
-        const refused=JSON.parse(error.stdout);
-        assert.equal(refused.recordedNextAction,'capture');
-        assert.equal(refused.candidateVersion,null);
-        assert.match(refused.nextAction,new RegExp('change resume --work '+refused.workId));
+    await fs.symlink(path.join(root, 'outside-capture'), path.join(project, 'external-link'));
+    await assert.rejects(run('change', 'prepare', '--project', 'P', '--message', 'Retain the refused capture'), error => {
+        assert.equal(error.code, 2);
+        const refused = JSON.parse(error.stdout);
+        assert.equal(refused.recordedNextAction, 'capture');
+        assert.equal(refused.candidateVersion, null);
+        assert.match(refused.nextAction, new RegExp('change resume --work ' + refused.workId));
         assert.ok(refused.blocked.length);
         return true;
     });

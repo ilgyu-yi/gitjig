@@ -1,4 +1,5 @@
 import { readOwnerJson } from '../app/owner-json.js';
+import { isDelegationLimit } from '../shared/delegation.js';
 import type { RegisterPublicationTarget, PublicationActionClass, PublicationDelegationConfig } from '../controller/publication-types.js';
 import type { PublicationAction } from '../platform/github-publication.js';
 function fields(value: unknown, allowed: readonly string[], required: readonly string[], label: string): Record<string, unknown> {
@@ -54,16 +55,16 @@ function grantData(value: unknown): {
 export async function readPublicationDelegations(file: string, projects: readonly string[]): Promise<PublicationDelegationConfig[]> {
     const value = await readOwnerJson(file, projects, 'Publication delegation configuration', 64 * 1024);
     if (!Array.isArray(value) || value.length > 100)
-        throw Error('Publication configuration requires at most100 target grants');
+        throw Error('Publication configuration accepts at most 100 target grants');
     const result = value.map(item => {
         const row = fields(item, ['targetId', 'actions', 'projectIds', 'operationLimit'], ['targetId', 'actions', 'operationLimit'],
             'Publication delegation configuration');
-        if (typeof row.targetId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(row.targetId) || !Number.isSafeInteger(row.operationLimit) ||
-            Number(row.operationLimit) < 1 || Number(row.operationLimit) > 100) {
-            throw Error('Publication configuration requires a target ID and operation limit1..100');
-        }
+        if (typeof row.targetId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(row.targetId))
+            throw Error('Publication configuration requires a valid target ID');
+        if (!isDelegationLimit(row.operationLimit))
+            throw Error('Publication operation limit must be an integer between 1 and 100');
         return {
-            targetId: row.targetId, operationLimit: Number(row.operationLimit),
+            targetId: row.targetId, operationLimit: row.operationLimit,
             ...grantData({ actions: row.actions, ...(row.projectIds !== undefined ? { projectIds: row.projectIds } : {}) })
         };
     });

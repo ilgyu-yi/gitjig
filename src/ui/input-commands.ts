@@ -5,7 +5,8 @@ import { showInspectionText, showReviewText, type ReviewPageHost } from './exact
 import { quoteText } from './inspection-text.js';
 import { conversationStartupFailure, runtimeRepairAction } from './failure-details.js';
 import type { Controller } from '../controller/controller.js';
-import { inputDeliveryCheckStopped, type ConversationView } from '../controller/interaction-types.js';
+import type { ConversationView } from '../controller/interaction-types.js';
+import { inputDeliveryDiagnostic } from './input-presentation.js';
 import type { HostCommand, HostCommandContext, HostCommandOutcome } from './host-commands.js';
 import { observeRecovery } from './recovery-navigation.js';
 import { chooseUiItem, type UiChoiceHost } from './choices.js';
@@ -31,10 +32,6 @@ export function interruptedOriginalInput(view: Pick<ConversationView, 'state' | 
     const [input, another] = inputs.filter(row => row.state === 'RECONCILIATION_REQUIRED');
     if (!another && input?.workId === view.workId && input.runId && input.interruptedBoundary)
         return input;
-}
-
-export function inputDeliveryDiagnostic(reason: string, locale: UiLocale): string {
-    return reason === inputDeliveryCheckStopped ? translator(locale)('input.deliveryCheckStopped') : reason;
 }
 
 /** Presentation of the Controller's current closed-role withdrawal proof, not admission. */

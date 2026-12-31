@@ -23,7 +23,7 @@ test('actual terminal cancels JSON editing, rejects duplicate keys, saves next-l
     const runtime={dockerBinary:'/usr/bin/false',dockerContext:'NO_ENGINE',image:'sha256:'+'0'.repeat(64)};
     await run('save',[
         {wait:'Model: not selected',send:'/setup save\x1b\r'},
-        {wait:'Future startup · version1 JSON',send:'\x1b'},
+        {wait:'Future startup · version 1 JSON',send:'\x1b'},
         {wait:'INPUT',assertDraft:'/setup save',send:'\x15/setup save {"version":1,"version":1}\x1b\r'},
         {wait:'Enter valid unambiguous startup JSON',queries:empty,send:'\x15/setup save '+JSON.stringify({version:1,runtime})+'\x1b\r'},
         {wait:'Apply the saved runtime now with /setup runtime',queries:empty,send:'/quit\x1b[27u\r'},

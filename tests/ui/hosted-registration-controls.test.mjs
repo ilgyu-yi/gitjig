@@ -19,7 +19,7 @@ test('pre-aborted, stale-source and oversized hosted registration allocate no na
  const f=await registrationWorld(t),before=domain(f.c),client=f.c.effects.client.bind(f.c.effects),abort=new AbortController();let opened=0;f.c.effects.client=(...args)=>{opened++;return client(...args);};abort.abort(Error('Caller cancelled'));
  await assert.rejects(f.c.registerHostedIntegrationTarget(f.request,{signal:abort.signal}),/Caller cancelled/);
  await assert.rejects(f.c.registerHostedIntegrationTarget(f.request,{validate:()=>{throw Error('Original source changed');}}),/Original source changed/);
- await assert.rejects(f.c.registerHostedIntegrationTarget({...f.request,publicationInventory:['x'.repeat(131072)]}),/bounded128KiB/);assert.equal(opened,0);assert.deepEqual(domain(f.c),before);f.pass();
+ await assert.rejects(f.c.registerHostedIntegrationTarget({...f.request,publicationInventory:['x'.repeat(131072)]}),/exceeds the 128 KiB registry limit/);assert.equal(opened,0);assert.deepEqual(domain(f.c),before);f.pass();
 });
 
 for(const stage of ['--version','fetch'])test('caller cancellation joins hosted '+stage+' descendants and remains explicitly retryable',{timeout:12000},async t=>{

@@ -3,8 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { runManagedTerminal } from './managed-ui-pty.mjs';
 import { openController } from '../../dist/controller/index.js';
 
 test('actual TUI original API-key login/status/logout and Esc/Ctrl+D protect secrets and app ownership', { timeout: 15000 }, async t => {
@@ -44,7 +43,7 @@ test('actual TUI original API-key login/status/logout and Esc/Ctrl+D protect sec
             TERM: 'xterm-256color', LANG: 'C.UTF-8', NODE_OPTIONS: '', NODE_PATH: '', PI_PACKAGE_DIR: '', OPENAI_API_KEY: 'DUMMY_AMBIENT_UNSELECTED' };
         await fs.writeFile(file, JSON.stringify({ command: [process.execPath, '--import', './tests/cli/account-ui-no-network.mjs', 'dist/cli/main.js', 'conversation', 'ui', '--home', home],
             env, steps, secret, timeoutSeconds: 5, authFile: path.join(home, 'config/auth.json'), database: path.join(home, 'state/controller.sqlite'), output: file + '.terminal' }), { mode: 0o600 });
-        const result = JSON.parse((await promisify(execFile)('/usr/bin/python3', ['tests/cli/managed-ui-pty.py', file], { timeout: 7000, maxBuffer: 1024 * 1024 })).stdout);
+        const result = await runManagedTerminal(file, 7_000);
         assert.equal(result.exitCode, 0); assert.equal(result.stages, steps.length); assert.equal(result.terminalRestored, true);
         assert.equal(result.alternateEntered, true); assert.equal(result.alternateExited, true);
         const output = await fs.readFile(file + '.terminal', 'utf8');

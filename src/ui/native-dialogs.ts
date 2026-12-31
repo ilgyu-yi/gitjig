@@ -25,7 +25,7 @@ export class NativeDialogs {
         if (this.disposed)
             return Promise.reject(new Error('Native dialog target released'));
         if (this.queue.length >= 16)
-            return Promise.reject(new Error('Native dialog queue exceeds16 requests'));
+            return Promise.reject(new Error('The native dialog queue accepts at most 16 requests'));
         if (opts?.signal?.aborted)
             return Promise.resolve(undefined);
         return new Promise<T | undefined>((resolve, reject) => {

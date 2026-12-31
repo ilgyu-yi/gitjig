@@ -1,3 +1,4 @@
+import { isOwnerRecoveryReason } from '../shared/delegation.js';
 import { isDeepStrictEqual } from 'node:util';
 import type { Controller } from '../controller/controller.js';
 import { ControllerError } from '../controller/types.js';
@@ -431,7 +432,7 @@ export function workCommands(host: WorkHost): HostCommand[] {
                         fresh();
                         if (reason === undefined)
                             continue;
-                        if (!reason.trim() || Buffer.byteLength(reason) > 4096)
+                        if (!isOwnerRecoveryReason(reason))
                             throw Error(t('workRecovery.reasonInvalid'));
                         if (!await reviewForConfirmation(t('workRecovery.reviewContext'),
                             { scope: t('workRecovery.contextScope'), context: context.review, reason },
@@ -463,7 +464,7 @@ export function workCommands(host: WorkHost): HostCommand[] {
                         fresh();
                         if (reason === undefined)
                             continue;
-                        if (!reason.trim() || Buffer.byteLength(reason) > 4096)
+                        if (!isOwnerRecoveryReason(reason))
                             throw Error(t('workRecovery.reasonInvalid'));
                         if (!await reviewForConfirmation(t('workRecovery.reviewOrdinary'), { scope: t('workRecovery.ordinaryScope'), context, reason },
                             fresh, t('workRecovery.noExecution'))) continue;

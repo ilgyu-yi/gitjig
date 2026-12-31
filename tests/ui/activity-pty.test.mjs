@@ -1366,46 +1366,138 @@ Interactions.prototype.route = async function(id) {
     f.pass();
 });
 
-test('overlapping input preparation keeps its own clock across an earlier response settlement',{timeout:25000},async t=>{
- const f=await fixture(t),hold=path.join(f.root,'hold'),entered=path.join(f.root,'entered'),elapsed=path.join(f.root,'elapsed'),release=path.join(f.root,'release'),finishFirst=path.join(f.root,'finish-first'),trace=path.join(f.root,'clock.jsonl'),requests=[],sockets=new Set();
- const server=http.createServer(async(req,res)=>{try{
-  let body='';for await(const bytes of req)body+=bytes;requests.push(JSON.parse(body));assert.equal(requests.length,1);res.writeHead(200,{'content-type':'text/event-stream'});
-  const chunk=(delta,finish_reason=null)=>({id:'owned-clock',object:'chat.completion.chunk',created:1,model:'fixture',choices:[{index:0,delta,finish_reason}]});
-  res.write('data: '+JSON.stringify(chunk({role:'assistant',content:'FIRST_CLOCK_TOKEN'}))+'\n\n');
-  while(!res.destroyed&&!await fs.access(finishFirst).then(()=>true,()=>false))await new Promise(r=>setTimeout(r,10));
-  if(res.destroyed)return;
-  res.write('data: '+JSON.stringify(chunk({},'stop'))+'\n\n');res.end('data: [DONE]\n\n');
- }catch(error){res.destroy(error);}});
- server.on('connection',socket=>{sockets.add(socket);socket.on('close',()=>sockets.delete(socket));});await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(async()=>{for(const s of sockets)s.destroy();await new Promise(r=>server.close(r));});
- const c=await openController({installationHome:f.home}),accounts=ApplicationAccounts.open(c);await accounts.configure({providers:{'clock-owned':{api:'openai-completions',apiKey:'DUMMY_ACTIVITY_CLOCK',baseUrl:`http://127.0.0.1:${server.address().port}/v1`,models:[{id:'fixture'}]}}});await accounts.setDefault('clock-owned','fixture');const view=await new ApplicationModels(c).newConversation();c.setConversationView({selectedId:view.conversationId});await c.close();
- const guard=path.join(f.root,'clock-guard.mjs');await fs.writeFile(guard,`import fs from 'node:fs';
-import {Controller} from ${JSON.stringify(cliModule('controller/controller.js'))};
-import {ConversationActivity} from ${JSON.stringify(cliModule('ui/conversation-activity.js'))};
-const write=row=>fs.appendFileSync(${JSON.stringify(trace)},JSON.stringify(row)+'\\n',{mode:0o600});let progress;
-const inspect=Controller.prototype.inspectConversationProgress;Controller.prototype.inspectConversationProgress=function(...args){progress=Reflect.apply(inspect,this,args);return progress;};
-const begin=ConversationActivity.prototype.beginPreparation;ConversationActivity.prototype.beginPreparation=function(owner){const value=Reflect.apply(begin,this,[owner]);write({kind:'prepare',started:this.preparation.started});return value;};
-const update=ConversationActivity.prototype.update;ConversationActivity.prototype.update=function(...args){const value=Reflect.apply(update,this,args);write({kind:'update',runId:progress?.runId??null,active:this.active,started:this.started});return value;};
-const render=ConversationActivity.prototype.render;ConversationActivity.prototype.render=function(width){
- const lines=Reflect.apply(render,this,[width]);
- if(this.preparation&&lines.some(line=>/Checking request and file references · (?:[3-9]|[1-9]\\d+)s/u.test(line)))fs.writeFileSync(${JSON.stringify(elapsed)},'1');
- return lines;
+test('overlapping input preparation keeps its own clock across an earlier response settlement', { timeout: 25_000 }, async t => {
+    const f = await fixture(t);
+    const marker = name => path.join(f.root, name);
+    const responseElapsed = marker('response-elapsed'), preparationElapsed = marker('preparation-elapsed');
+    const hold = marker('hold'), entered = marker('entered'), release = marker('release');
+    const finishFirst = marker('finish-first'), trace = marker('clock.jsonl');
+    const requests = [], sockets = new Set();
+    const server = http.createServer(async (req, res) => {
+        try {
+            let body = '';
+            for await (const bytes of req) body += bytes;
+            requests.push(JSON.parse(body));
+            assert.equal(requests.length, 1);
+            res.writeHead(200, { 'content-type': 'text/event-stream' });
+            const chunk = (delta, finish_reason = null) => ({
+                id: 'owned-clock', object: 'chat.completion.chunk', created: 1, model: 'fixture',
+                choices: [{ index: 0, delta, finish_reason }],
+            });
+            res.write('data: ' + JSON.stringify(chunk({ role: 'assistant', content: 'FIRST_CLOCK_TOKEN' })) + '\n\n');
+            while (!res.destroyed && !await fs.access(finishFirst).then(() => true, () => false))
+                await new Promise(resolve => setTimeout(resolve, 10));
+            if (res.destroyed) return;
+            res.write('data: ' + JSON.stringify(chunk({}, 'stop')) + '\n\n');
+            res.end('data: [DONE]\n\n');
+        } catch (error) {
+            res.destroy(error);
+        }
+    });
+    server.on('connection', socket => {
+        sockets.add(socket);
+        socket.on('close', () => sockets.delete(socket));
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(async () => {
+        for (const socket of sockets) socket.destroy();
+        await new Promise(resolve => server.close(resolve));
+    });
+    const c = await openController({ installationHome: f.home });
+    try {
+        const accounts = ApplicationAccounts.open(c);
+        await accounts.configure({ providers: {
+            'clock-owned': {
+                api: 'openai-completions', apiKey: 'DUMMY_ACTIVITY_CLOCK',
+                baseUrl: 'http://127.0.0.1:' + server.address().port + '/v1', models: [{ id: 'fixture' }],
+            },
+        } });
+        await accounts.setDefault('clock-owned', 'fixture');
+        const view = await new ApplicationModels(c).newConversation();
+        c.setConversationView({ selectedId: view.conversationId });
+    } finally {
+        await c.close();
+    }
+
+    const guard = marker('clock-guard.mjs');
+    await fs.writeFile(guard, `import fs from 'node:fs';
+import { Controller } from ${JSON.stringify(cliModule('controller/controller.js'))};
+import { ConversationActivity } from ${JSON.stringify(cliModule('ui/conversation-activity.js'))};
+const write = row => fs.appendFileSync(${JSON.stringify(trace)}, JSON.stringify(row) + '\\n', { mode: 0o600 });
+let progress;
+const entered = ${JSON.stringify(entered)};
+const inspect = Controller.prototype.inspectConversationProgress;
+Controller.prototype.inspectConversationProgress = function (...args) {
+    progress = Reflect.apply(inspect, this, args);
+    return progress;
 };
-const enqueue=Controller.prototype.queueConversationInputWithContext;Controller.prototype.queueConversationInputWithContext=async function(...args){if(fs.existsSync(${JSON.stringify(hold)})&&!fs.existsSync(${JSON.stringify(release)})){fs.writeFileSync(${JSON.stringify(entered)},'1');while(!fs.existsSync(${JSON.stringify(release)}))await new Promise(r=>setTimeout(r,10));}return Reflect.apply(enqueue,this,args);};
- `);
- const output=await launch(f,'clock',[
-  {wait:'/ready setup',send:'First owned request\x1b\r'},
-  {wait:'FIRST_CLOCK_TOKEN',send:''},
-  {wait:'· 2s',releaseFile:hold,send:'Second owned request\x1b\r'},
-  {wait:'Additional input · Checking request and file references',waitFiles:[{path:entered,value:'1'}],releaseFile:finishFirst,send:''},
-  {wait:'Checking request and file references',queries:[{sql:"SELECT COUNT(*) FROM runs WHERE phase='SETTLED'",rows:[[1]]}],send:''},
-  {wait:'',waitFiles:[{path:elapsed,value:'1'}],releaseFile:release,send:''},
-  {wait:translator('en')('input.receivedReview'),queries:[
-   {sql:'SELECT COUNT(*) FROM runs',rows:[[1]]},
-   {sql:'SELECT text,state,mode FROM conversation_inputs ORDER BY rowid',rows:[['First owned request','CONSUMED','idle'],['Second owned request','QUEUED','follow-up']]},
-   {sql:"SELECT consumed,reserved FROM budgets WHERE kind='execution'",rows:[[1,0]]},
-  ],expectedInputs:2,send:'\x07q'},
- ],['--import',guard]);
- assert.doesNotMatch(output,/SECOND_CLOCK_TOKEN/);
- const rows=(await fs.readFile(trace,'utf8')).trim().split('\n').map(JSON.parse),preparations=rows.filter(r=>r.kind==='prepare'),ids=[...new Set(rows.filter(r=>r.runId).map(r=>r.runId))];assert.equal(requests.length,1);assert.equal(preparations.length,2);assert.equal(ids.length,1);
- const first=rows.find(r=>r.runId===ids[0]&&r.active),second=rows.find((r,index)=>index>rows.indexOf(first)&&r.kind==='update'&&r.active&&r.started===preparations[1].started);assert.equal(rows.slice(rows.indexOf(first),rows.indexOf(second)).some(r=>r.kind==='update'&&!r.active),false,'Actual updates overlap without an inactive reset');assert.equal(first.started,preparations[0].started);assert.equal(second.started,preparations[1].started);assert.notEqual(second.started,first.started);f.pass();
+const begin = ConversationActivity.prototype.beginPreparation;
+ConversationActivity.prototype.beginPreparation = function (owner) {
+    const value = Reflect.apply(begin, this, [owner]);
+    write({ kind: 'prepare', started: this.preparation.started });
+    return value;
+};
+const update = ConversationActivity.prototype.update;
+ConversationActivity.prototype.update = function (...args) {
+    const value = Reflect.apply(update, this, args);
+    write({ kind: 'update', runId: progress?.runId ?? null, active: this.active, started: this.started });
+    return value;
+};
+const render = ConversationActivity.prototype.render;
+ConversationActivity.prototype.render = function (width) {
+    const lines = Reflect.apply(render, this, [width]);
+    if (this.active && progress?.runId && lines.some(line => /Writing response · (?:[2-9]|[1-9]\\d+)s/u.test(line)))
+        fs.writeFileSync(${JSON.stringify(responseElapsed)}, '1');
+    // A slow first preparation can also reach three seconds. Only the held input counts.
+    if (this.preparation && this.started === this.preparation.started && fs.existsSync(entered) &&
+        lines.some(line => /Checking request and file references · (?:[3-9]|[1-9]\\d+)s/u.test(line)))
+        fs.writeFileSync(${JSON.stringify(preparationElapsed)}, '1');
+    return lines;
+};
+const enqueue = Controller.prototype.queueConversationInputWithContext;
+Controller.prototype.queueConversationInputWithContext = async function (...args) {
+    const released = () => fs.existsSync(${JSON.stringify(release)});
+    if (fs.existsSync(${JSON.stringify(hold)}) && !released()) {
+        fs.writeFileSync(entered, '1');
+        while (!released()) await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    return Reflect.apply(enqueue, this, args);
+};
+`);
+
+    const output = await launch(f, 'clock', [
+        { wait: '/ready setup', send: 'First owned request\x1b\r' },
+        // A late first token can share a frame with the two-second tick or arrive after it.
+        { wait: 'FIRST_CLOCK_TOKEN', waitFiles: [{ path: responseElapsed, value: '1' }],
+            releaseFile: hold, send: 'Second owned request\x1b\r' },
+        { wait: 'Additional input · Checking request and file references',
+            waitFiles: [{ path: entered, value: '1' }], releaseFile: finishFirst, send: '' },
+        { wait: 'Checking request and file references',
+            queries: [{ sql: "SELECT COUNT(*) FROM runs WHERE phase='SETTLED'", rows: [[1]] }], send: '' },
+        { wait: '', waitFiles: [{ path: preparationElapsed, value: '1' }], releaseFile: release, send: '' },
+        { wait: translator('en')('input.receivedReview'), expectedInputs: 2, send: '\x07q', queries: [
+            { sql: 'SELECT COUNT(*) FROM runs', rows: [[1]] },
+            { sql: 'SELECT text,state,mode FROM conversation_inputs ORDER BY rowid', rows: [
+                ['First owned request', 'CONSUMED', 'idle'], ['Second owned request', 'QUEUED', 'follow-up'],
+            ] },
+            { sql: "SELECT consumed,reserved FROM budgets WHERE kind='execution'", rows: [[1, 0]] },
+        ] },
+    ], ['--import', guard]);
+    assert.doesNotMatch(output, /SECOND_CLOCK_TOKEN/);
+    assert.equal(requests.length, 1);
+    const rows = (await fs.readFile(trace, 'utf8')).trim().split('\n').map(JSON.parse);
+    const preparations = rows.filter(row => row.kind === 'prepare');
+    const ids = new Set(rows.filter(row => row.runId).map(row => row.runId));
+    assert.equal(preparations.length, 2);
+    assert.equal(ids.size, 1);
+    const first = rows.findIndex(row => row.runId && row.active);
+    const second = rows.findIndex((row, index) => index > first && row.kind === 'update' &&
+        row.active && row.started === preparations[1].started);
+    assert.ok(first >= 0 && second > first);
+    assert.equal(rows.slice(first, second).some(row => row.kind === 'update' && !row.active), false,
+        'Actual updates overlap without an inactive reset');
+    assert.equal(rows[first].started, preparations[0].started);
+    assert.equal(rows[second].started, preparations[1].started);
+    assert.ok(rows[second].started - rows[first].started >= 2_000);
+    f.pass();
 });

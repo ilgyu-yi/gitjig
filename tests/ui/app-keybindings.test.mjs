@@ -3,8 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { runManagedTerminal } from '../cli/managed-ui-pty.mjs';
 import { initTheme } from '@earendil-works/pi-coding-agent';
 import { Input, TuiAltScreen } from '@earendil-works/pi-tui';
 import { openController } from '../../dist/controller/index.js';
@@ -77,7 +76,7 @@ test('terminal owns keybindings across reload/restart and keeps fixed hierarchy 
         const env = { HOME: path.join(root, 'user'), TMPDIR: path.join(root, 'tmp'), PATH: path.dirname(process.execPath), PI_CODING_AGENT_DIR: path.join(root, 'stock'), TERM: 'xterm-256color', LANG: 'C.UTF-8', NODE_OPTIONS: '', NODE_PATH: '' };
         await fs.writeFile(file, JSON.stringify({ command: [process.execPath, ...moduleGuard, '--import', './tests/cli/account-ui-no-network.mjs', cli, 'conversation', 'ui', '--home', home, '--conversation', child.conversationId], env,
             database: path.join(home, 'state/controller.sqlite'), keybindingsFile: app.file, expectedInputs: 0, timeoutSeconds: 4, steps, output: file + '.terminal' }), { mode: 0o600 });
-        return JSON.parse((await promisify(execFile)('/usr/bin/python3', ['tests/cli/managed-ui-pty.py', file], { timeout: 6000 })).stdout);
+        return runManagedTerminal(file, 6000);
     };
     const steps = [
         { wait: 'Model: not selected', send: 'discarded\u0014/hotkeys\u001b[27u\u001b[13u' },

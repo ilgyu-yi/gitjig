@@ -1,7 +1,7 @@
 import { noticeResultPresentation } from './notice-result.js';
 import { isDeepStrictEqual } from 'node:util';
 import {
-    currentOrdinaryWaitFailures, ordinaryDelegatedFailureText, delegatedStopText, delegatedWaitStatus, hasRecordedDelegatedStop,
+    delegatedStopText, delegatedWaitStatus, hasRecordedDelegatedStop,
     matchingDirectStoppedWait, recommendedDelegatedRecovery, recordedDelegatedResultText, stoppedDelegatedWaitTargets
 } from './recorded-delegated-result.js';
 import { sourceSaveCommands } from './source-save-commands.js';
@@ -13,7 +13,7 @@ import { managedModelGuidance } from './managed-model-guidance.js';
 import { matchesExternalModel } from '../controller/model-choice.js';
 import { entryIssues, entrySetupSummary, isCommandDraft, isPlainRequest } from './entry-guidance.js';
 import {
-    inputCommands, inputDeliveryDiagnostic, isClosedRoleFeedback, reviewConversationInputs, type RetainedInput, type RetainedInputHost,
+    inputCommands, isClosedRoleFeedback, reviewConversationInputs, type RetainedInput, type RetainedInputHost,
     type ReviewRetainedInput
 } from './input-commands.js';
 import { modelCommands } from './model-commands.js';
@@ -53,7 +53,9 @@ import { NativePane } from './native-pane.js';
 import { hasCleanCleanup, responseOutcome, shellOutcome, preparationLabel, providerActivityLabel, type RequestPreparationStatus } from './conversation-activity.js';
 import type { ConversationProgress } from '../controller/conversation-progress.js';
 import { conversationRequestFailurePresentation } from './conversation-failure.js';
-import { activeOrdinaryWaitBranches, taskPresentation, isActiveTaskConversation, managedChangeCompletionNotice } from './task-presentation.js';
+import { managedChangeCompletionNotice } from './task-presentation.js';
+import { observeConversationTasks, readConversationGoal } from './task-observation.js';
+import { presentInputs } from './input-presentation.js';
 import { PreparationProgress } from './preparation-progress.js';
 import { createNativeScreen, NativeTerminal } from './native-screen.js';
 import { NativeDialogs } from './native-dialogs.js';
@@ -366,13 +368,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
         return issues;
     };
     const isFeedbackDraft = (text: string): boolean => !text.trim() || isPlainRequest(text);
-    const observeGoal = (id: string): { goal: ReturnType<Controller['conversationGoal']>; unavailable: boolean } => {
-        try { return { goal: controller.conversationGoal(id), unavailable: false }; }
-        catch (error) {
-            if (!(error instanceof ControllerError) || error.code !== 'GOAL_RECORD_UNAVAILABLE') throw error;
-            return { goal: null, unavailable: true };
-        }
-    };
+    const observeGoal = (id: string) => readConversationGoal(controller, id);
     const canOfferRequestSetup = (view: ConversationView, sampled?: ReturnType<typeof observeGoal>): boolean => {
         if (view.role || view.state !== 'IDLE' || view.inputNeeded || view.archived || view.deleted ||
             managedTasks.has(view.conversationId) || controller.getNativeHandle(view.conversationId)) return false;
@@ -395,136 +391,25 @@ export async function startConversationUI(options: StartConversationUIOptions): 
             view.workId === null && view.state === 'IDLE' && !view.role && !view.inputNeeded && !view.archived && !view.deleted
             ? entry.standalone.workId : undefined;
     };
-    const observeTasks = (settledConversation?: string) => {
-        const roster = controller.listConversations();
-        const byId = new Map(roster.map(view => [view.conversationId, view]));
-        const changes = new Map<string, ReturnType<Controller['inspectChangeActivity']>>();
-        const recordedResults = new Map<string, ReturnType<Controller['inspectRecordedDelegatedResults']> | undefined>();
-        const goals = new Map<string, ReturnType<typeof observeGoal>>();
-        const summaries = new Map<string, ReturnType<typeof taskPresentation>>();
-        const waits = new Map<string, ReturnType<Controller['inspectConversationWait']>>();
-        const stages = new Map<string, ConversationProgress | undefined>();
-        const managedPreparations = new Map<string, ReturnType<Controller['inspectConversationChangePreparation']>>();
-        const pendingInputs = new Map<string, ReturnType<Controller['inspectConversationInputStatus']>>();
-        const children = new Map<string, ConversationView[]>(), roles = new Map<string, ConversationView[]>();
-        const activeRoleWorks = new Set<string>();
-        const managedActivity = new Map<string, boolean>();
-        for (const view of roster) {
-            if (view.archived || view.deleted) continue;
-            if (view.parentId) { const group = children.get(view.parentId) ?? []; group.push(view); children.set(view.parentId, group); }
-            if (view.workId && view.role) {
-                const group = roles.get(view.workId) ?? [];
-                group.push(view);
-                roles.set(view.workId, group);
-                if (isActiveTaskConversation(view)) activeRoleWorks.add(view.workId);
+    const observeTasks = (settledConversation?: string) => observeConversationTasks(controller, {
+        localeFor, standaloneManagedWork,
+        managed: id => managedTasks.has(id),
+        isSelected: id => id === selected,
+        inputState: id => views.get(id),
+        navigatorRequestLabel(view, locale, progress) {
+            if (!(hostDialog instanceof ConversationNavigator) || view.inputNeeded) return;
+            const id = view.conversationId, cache = views.get(id), stage = progress();
+            if (stage) {
+                const native = controller.getNativeHandle(id);
+                const report = native?.identity.runId === stage.runId ? native.providerActivity : undefined;
+                return responseStopping(cache, stage) ? uiText(locale, 'activity.cancelling') :
+                    providerActivityLabel(locale, report) ?? cache?.pane.activity.observedPhaseLabel(stage.runId, locale) ??
+                    preparationLabel(locale, stage.stage);
             }
-        }
-        const change = (workId: string | null) => {
-            if (!workId) return undefined;
-            if (!changes.has(workId)) changes.set(workId, controller.inspectChangeActivity(workId));
-            return changes.get(workId);
-        };
-        const goalStatus = (view: ConversationView) => {
-            const id = view.conversationId;
-            const status = goals.get(id) ?? observeGoal(id);
-            goals.set(id, status);
-            return status;
-        };
-        const goal = (view: ConversationView) => goalStatus(view).goal;
-        const activeChildWorks = (view: ConversationView) => {
-            const live = new Set<string>();
-            for (const child of children.get(view.conversationId) ?? []) {
-                if (child.state !== 'IDLE' || child.role || !child.workId || child.workId === view.workId) continue;
-                if (!managedActivity.has(child.workId)) managedActivity.set(child.workId, controller.hasLiveChangeOperation(child.workId));
-                if (activeRoleWorks.has(child.workId) || managedActivity.get(child.workId)) live.add(child.workId);
-            }
-            return live;
-        };
-        const progress = (view: ConversationView) => {
-            if (view.state !== 'QUEUED' && view.state !== 'RUNNING' || views.get(view.conversationId)?.manualPending) return;
-            if (!stages.has(view.conversationId)) stages.set(view.conversationId, controller.inspectConversationProgress(view.conversationId));
-            return stages.get(view.conversationId);
-        };
-        const inputs = (view: ConversationView) => {
-            const id = view.conversationId;
-            if (!pendingInputs.has(id)) {
-                const cache = views.get(id), active = progress(view)?.initialInputId ?? cache?.startingInputId;
-                pendingInputs.set(id, controller.inspectConversationInputStatus(id, active, cache?.recentAcceptedInputId ?? active));
-            }
-            return pendingInputs.get(id);
-        };
-        const summary = (view: ConversationView, locale: UiLocale = localeFor(view.conversationId)) => {
-            const key = view.conversationId + ':' + locale;
-            let result = summaries.get(key);
-            if (!result) {
-                const standaloneWork = view.conversationId !== settledConversation ? standaloneManagedWork(view) : undefined;
-                const workId = view.workId ?? standaloneWork ?? null;
-                const related = new Map([...(children.get(view.conversationId) ?? []), ...(roles.get(workId ?? '') ?? [])].map(other => [other.conversationId, other]));
-                if (view.state === 'WAITING' && !waits.has(view.conversationId))
-                    waits.set(view.conversationId, controller.inspectConversationWait(view.conversationId));
-                const wait = waits.get(view.conversationId);
-                const ordinaryWaitFailures = wait ? currentOrdinaryWaitFailures(recorded(view), wait) : [];
-                const ordinaryWaitFailure = ordinaryWaitFailures[0];
-                const activeRelated = activeChildWorks(view);
-                for (const active of activeOrdinaryWaitBranches(wait, roster, id => {
-                    if (!waits.has(id)) waits.set(id, controller.inspectConversationWait(id));
-                    return waits.get(id);
-                }, work => {
-                    if (!managedActivity.has(work)) managedActivity.set(work, controller.hasLiveChangeOperation(work));
-                    return !!managedActivity.get(work);
-                })) activeRelated.add(active);
-                const waitActivities: NonNullable<ReturnType<Controller['inspectChangeActivity']>>[] = [];
-                for (const target of wait?.targets ?? []) {
-                    const other = byId.get(target.conversationId);
-                    if (other) related.set(other.conversationId, other);
-                    for (const role of roles.get(target.workId ?? '') ?? []) related.set(role.conversationId, role);
-                    const activity = change(target.workId);
-                    if (activity) waitActivities.push(activity);
-                }
-                const cache = views.get(view.conversationId);
-                let navigatorRequestLabel: string | undefined;
-                if (hostDialog instanceof ConversationNavigator && !view.inputNeeded) {
-                    const stage = progress(view);
-                    if (stage) {
-                        const native = controller.getNativeHandle(view.conversationId);
-                        const report = native?.identity.runId === stage.runId ? native.providerActivity : undefined;
-                        navigatorRequestLabel = responseStopping(cache, stage) ? uiText(locale, 'activity.cancelling') :
-                            providerActivityLabel(locale, report) ?? cache?.pane.activity.observedPhaseLabel(stage.runId, locale) ??
-                            preparationLabel(locale, stage.stage);
-                    } else if (view.state === 'IDLE' && cache && (cache.preparingSend || cache.dispatching)) {
-                        navigatorRequestLabel = requestEntry(cache, view, locale,
-                            !!cache.dispatching || !!controller.getNativeHandle(view.conversationId)).label;
-                    }
-                }
-                const cid = view.conversationId;
-                if (!managedPreparations.has(cid))
-                    managedPreparations.set(cid, controller.inspectConversationChangePreparation(cid));
-                const ownGoal = goal(view);
-                result = taskPresentation({
-                    view, roster: [...related.values()], changeActivity: change(workId), goal: ownGoal,
-                    pendingGoalInput: ownGoal?.state === 'WAITING_INPUT' && view.state === 'IDLE' ? inputs(view) : undefined,
-                    wait, standaloneManagedWork: standaloneWork,
-                    waitActivities, activeChildWorks: activeRelated,
-                    managedPending: view.conversationId !== settledConversation && managedTasks.has(view.conversationId),
-                    managedPreparation: managedPreparations.get(cid), showResultShortcut: view.conversationId === selected, navigatorRequestLabel,
-                    ordinaryWaitFailureLabel: ordinaryWaitFailure ? ordinaryDelegatedFailureText(ordinaryWaitFailure, locale) : undefined,
-                    recordedDelegatedResults: wait ? recorded(view) : undefined,
-                    roleNative: id => controller.getNativeHandle(id), locale
-                });
-                summaries.set(key, result);
-            }
-            return result;
-        };
-        const recorded = (view: ConversationView) => {
-            if (!recordedResults.has(view.conversationId))
-                recordedResults.set(view.conversationId, observeRecovery(() => controller.inspectRecordedDelegatedResults(view.conversationId)));
-            return recordedResults.get(view.conversationId);
-        };
-        return {
-            roster, change, goalStatus, progress, inputs, summary, activeChildWorks,
-            wait: (view: ConversationView) => waits.get(view.conversationId), recorded
-        };
-    };
+            if (view.state === 'IDLE' && cache && (cache.preparingSend || cache.dispatching))
+                return requestEntry(cache, view, locale, !!cache.dispatching || !!controller.getNativeHandle(id)).label;
+        },
+    }, settledConversation);
     const delegatedRecoveryFor = (view: ConversationView, recorded: ReturnType<Controller['inspectRecordedDelegatedResults']> | undefined,
         wait: ReturnType<Controller['inspectConversationWait']>) => {
         if (view.inputNeeded || view.archived || view.deleted) return;
@@ -1088,9 +973,8 @@ export async function startConversationUI(options: StartConversationUIOptions): 
         const simpleEntry = !related && !view.workId && !goal && !view.historyRef && !view.role &&
             !roster.some(other => other.conversationId !== view.conversationId && !other.archived && !other.deleted);
         const progress = observations.progress(view);
-        const activeInputId = progress?.initialInputId ?? cache.startingInputId;
-        const previewInputId = cache.recentAcceptedInputId ?? activeInputId;
-        const pendingInputs = observations.inputs(view);
+        const inputObservation = observations.inputs(view);
+        const { pending: pendingInputs } = inputObservation;
         const responseActive = !!cache.dispatching || !!registration || ['QUEUED', 'RUNNING', 'SETTLING'].includes(view.state);
         if (failureIsActive(cache) && (cache.failure?.originalHoldIsActive?.() === false ||
             !responseActive && cache.failure?.code === 'PROJECT_RESPONSE_ACTIVE' && !controller.hasActiveConversationProducer(view.conversationId))) {
@@ -1108,20 +992,20 @@ export async function startConversationUI(options: StartConversationUIOptions): 
             if (other?.role) return uiText(paneLocale, `state.${other.state}`);
             const context = other ? observations.summary(other, paneLocale) : undefined;
             return context?.idleStatus ?? context?.resourceLabel ?? '';
-        }, localeFor(view.conversationId)).map(text => chrome('context', text)) : [];
+        }, paneLocale).map(text => chrome('context', text)) : [];
         if (!notices) {
             relations.push(chrome('context', truncateToWidth(uiText(paneLocale, 'notice.listUnavailable'), paneWidth(), '…')));
         } else if (notices.length) {
             const key = view.conversationId === selected ? 'pane.noticeShortcut' : 'pane.notifications';
-            relations.push(chrome('context', truncateToWidth(uiText(localeFor(view.conversationId), key, { count: notices.length }), paneWidth(), '…')));
+            relations.push(chrome('context', truncateToWidth(uiText(paneLocale, key, { count: notices.length }), paneWidth(), '…')));
         }
         cache.plainDraft = isPlainRequest(cache.pane.editor.getExpandedText());
         cache.commandDraft = isCommandDraft(cache.pane.editor.getExpandedText());
         cache.roleFeedbackDraft = isFeedbackDraft(cache.pane.editor.getExpandedText());
-        // A request the current response is processing is progress, not attention; only retained or unreconciled inputs ask for /inputs.
         const processing = !!cache.submitting || !!cache.dispatching || ['QUEUED', 'RUNNING', 'SETTLING'].includes(view.state);
-        const retainedInputs = !!pendingInputs && (pendingInputs.deliveryIssue !== undefined || pendingInputs.reconciliationCount > 0 ||
-            view.state === 'SETTLING' && pendingInputs.waiting > 0 || !processing);
+        const { retained: retainedInputs, outgoing, notice: inputNotice } = presentInputs(inputObservation, {
+            view, processing, savedGoalRequest: task.savedGoalRequest === true, locale: paneLocale, width: paneWidth(),
+        });
         const reviewBeforeSend = retainedInputs && view.state === 'IDLE' && !view.archived && !view.deleted &&
             !view.inputNeeded && canReviewRetainedInputOnSend(cache, () => registration);
         cache.retainedReviewEntry = reviewBeforeSend && composerAcceptsInput() && view.conversationId === selected &&
@@ -1150,14 +1034,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
             relations.push(chrome('attention', truncateToWidth(uiText(paneLocale, 'goal.recordUnavailable'), paneWidth(), '…')));
         const cancellingHistory = !!cache.manualAbort?.signal.aborted;
         const safePreview = (text: string) => stripTerminalSequences(text).replace(/[\x00-\x1f\x7f-\x9f]/gu, ' ');
-        const outgoing = pendingInputs?.activeOwnerPreview;
-        let outgoingLine = '';
-        if (outgoing && !retainedInputs && !view.archived && !view.deleted) {
-            const chars = Array.from(outgoing);
-            const preview = safePreview(chars.slice(0, 160).join('')) + (chars.length > 160 ? '…' : '');
-            outgoingLine = chrome('context', truncateToWidth(preview, paneWidth(), '…'));
-        }
-        cache.pane.outgoing.setText(outgoingLine);
+        cache.pane.outgoing.setText(outgoing);
         cache.roleFeedbackEntry = cache.roleFeedbackDraft && !!view.role && !!view.workId && view.state === 'IDLE' && !view.archived && !view.deleted &&
             !registration && !pendingInputs && !cache.submitting && !cache.dispatching && !cache.preparingSend && !cache.startingResponse &&
             !cache.cancellingResponse && !cache.manualPending && !cache.manualAbort && !preparingTask && !view.inputNeeded &&
@@ -1177,7 +1054,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
         } : undefined;
         if (cache.roleFeedbackEntry && view.workId)
             relations.push(chrome('context',
-                truncateToWidth(uiText(localeFor(view.conversationId), 'input.roleFeedbackHint', { work: safePreview(view.workId) }), paneWidth(), '…')));
+                truncateToWidth(uiText(paneLocale, 'input.roleFeedbackHint', { work: safePreview(view.workId) }), paneWidth(), '…')));
         const failure = failureIsActive(cache) ? cache.failure : null;
         const heldProject = isProjectChangeHold(failure?.code) ? failure?.projectTarget : undefined;
         const errorStatus = !cache.error && !cache.draftError ? undefined : view.conversationId !== selected ? uiText(paneLocale, 'activity.error') :
@@ -1207,7 +1084,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
             requestOwner: requestOwnerFor(cache, progress?.initialInputId ?? registration?.identity.initialInputId),
             preparationOwner: primarySend?.abort, preparing, preparingStatus, stage: progress?.stage,
             cancelling: cancellingResponse || cancellingHistory, cancellationLabel: cancellingHistory && !cancellingResponse
-                ? uiText(cache.manualLocale ?? localeFor(view.conversationId), 'history.cancelling')
+                ? uiText(cache.manualLocale ?? paneLocale, 'history.cancelling')
                 : undefined,
             cancellingSend, editorKeyOwner: () => editorKeyOwner(cache!),
             showResponseInterrupt: view.conversationId === selected && escapeOwner(cache, view.state, () => awaitingRun)?.kind === 'response',
@@ -1237,41 +1114,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
             relations.push(chrome('context', uiText(paneLocale, 'input.concurrentStage', {
                 stage: additionalSend.abort.signal.aborted ? sendCancellationLabel(additionalSend, paneLocale) : sendStageLabel,
             })));
-        if (pendingInputs?.reconciliationCount)
-            relations.push(chrome('attention',
-                truncateToWidth(uiText(paneLocale, 'pane.deliveryUncertain', { count: pendingInputs.reconciliationCount }), paneWidth(), '…')));
-        else if (pendingInputs?.deliveryIssue)
-            relations.push(chrome('attention',
-                truncateToWidth(uiText(localeFor(view.conversationId), 'pane.deliveryIssue',
-                    {
-                        count: pendingInputs.deliveryIssue.count,
-                        reason: inputDeliveryDiagnostic(safePreview(pendingInputs.deliveryIssue.reason).trim(), localeFor(view.conversationId)) || uiText(localeFor(view.conversationId), 'pane.deliveryIssueReason')
-                    }),
-                    paneWidth(), '…')));
-        else if (retainedInputs) {
-            if (!task.savedGoalRequest)
-                relations.push(chrome('attention', truncateToWidth(uiText(paneLocale, pendingInputs!.preview ? 'pane.pending' : 'pane.pendingStatus',
-                    { count: pendingInputs!.count, preview: safePreview(pendingInputs!.preview) }),
-                    paneWidth(), '…')));
-        }
-        else if (pendingInputs) {
-            // Exclude the exact active request, never an unrelated failed reservation.
-            const primary = progress?.initialInputId ?? cache.startingInputId;
-            const primaryIndex = primary ? pendingInputs.waitingInputIds.indexOf(primary) : -1;
-            const queued = pendingInputs.waiting - (pendingInputs.activeInputWaiting ? 1 : 0);
-            const nextIndex = primaryIndex === 0 ? 1 : 0;
-            const next = pendingInputs.waitingPreviews[nextIndex];
-            const nextMode = pendingInputs.waitingModes[nextIndex];
-            const modeLabel = uiText(localeFor(view.conversationId), nextMode === 'steer'
-                ? 'input.mode.steer'
-                : nextMode === 'follow-up' ? 'input.mode.follow-up' : 'input.mode.idle');
-            if (queued > 0 && next !== undefined) {
-                const notice = !next || outgoingLine && pendingInputs.waitingInputIds[nextIndex] === previewInputId
-                    ? uiText(paneLocale, 'pane.queuedNextStatus', { count: queued, mode: modeLabel })
-                    : uiText(paneLocale, 'pane.queuedNext', { count: queued, mode: modeLabel, preview: safePreview(next) });
-                relations.push(chrome('context', truncateToWidth(notice, paneWidth(), '…')));
-            }
-        }
+        if (inputNotice) relations.push(inputNotice);
         const activityLabel = cache.pane.activity.statusLabel();
         const headingStatus = (progress || preparingTask === activityLabel || retainedEntry || task.stoppedWaitStatus) && !view.inputNeeded &&
             !cache.dialogs.requestIds.length

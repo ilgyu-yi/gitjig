@@ -16,6 +16,7 @@ import { browseContributions } from './contribution-browser.js';
 import { browsePublications } from './publication-browser.js';
 import type { Controller } from '../controller/controller.js';
 import type { HostCommand, HostCommandExecutor, HostCommandOutcome } from './host-commands.js';
+import { commandTasks } from './command-tasks.js';
 import { readOwnerJson } from '../app/owner-json.js';
 import { readRepositoryCredential } from '../app/repository-credential.js';
 import { observeNativeConfigurationTarget, observeGitHubConfigurationTarget, validateGitHubConfigurationPath, validateRepositoryIdentityPath } from '../platform/repository-identity.js';
@@ -98,18 +99,12 @@ export function retainedOperationCommand(c: Controller, operationId: string, wor
 }
 /** Owner UI only. No conversation/model authority, credential store or second journal. */
 export function repositoryCommands(host: Host) {
-    const c = host.controller, abort = new AbortController(), owned = new Set<Promise<unknown>>();
+    const c = host.controller, abort = new AbortController();
     let closing = false;
-    const cleanupFailures = new Set<unknown>();
-    const track = <T>(task: Promise<T>) => {
-        owned.add(task);
-        void task.then(() => owned.delete(task), error => {
-            owned.delete(task);
-            if (error?.code === 'INTEGRATION_REGISTRATION_CLEANUP_UNKNOWN')
-                cleanupFailures.add(error);
-        });
-        return task;
-    };
+    const { track, trackCommands, drain } = commandTasks({
+        codes: ['INTEGRATION_REGISTRATION_CLEANUP_UNKNOWN'],
+        message: 'Integration registration cleanup UNKNOWN: ',
+    });
     const commands: HostCommand[] = [{
         name: 'repo', descriptionId: 'command.description.repo',
         argumentHint: '[register|targets|integration-targets|deliver WORK_ID [history]|merge-targets|merge OPERATION_ID|merge WORK_ID history|operation OPERATION_ID WORK_ID]',
@@ -1256,19 +1251,11 @@ export function repositoryCommands(host: Host) {
         }
     }];
     return {
-        commands: commands.map(command => ({ ...command, run: (...args: Parameters<HostCommand['run']>) => track(Promise.resolve(command.run(...args))) })),
+        commands: trackCommands(commands),
         async close() {
             closing = true;
             abort.abort(Error('Repository UI closing; retain original outcomes'));
-            while (owned.size)
-                await Promise.allSettled([...owned]);
-            if (cleanupFailures.size === 1)
-                throw [...cleanupFailures][0];
-            if (cleanupFailures.size > 1)
-                throw new AggregateError([...cleanupFailures], 'Integration registration cleanup UNKNOWN: ' + [...cleanupFailures].map(error => error &&
-                    typeof error === 'object' && 'recovery' in error
-                    ? String(error.recovery)
-                    : String(error)).join(' | '));
+            await drain();
         }
     };
 }

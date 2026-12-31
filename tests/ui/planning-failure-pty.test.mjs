@@ -52,7 +52,7 @@ for(const locale of ['en','ko'])for(const [mode,seedFailure] of Object.entries(f
    {wait:draft,assertDraft:draft,send:'\x07q'},
   ];
   await fs.writeFile(file,JSON.stringify({command:[process.execPath,'--import',process.env.GITJIG_UI_NO_EXECUTION_GUARD??fileURLToPath(new URL('./planning-failure-no-execution.mjs',import.meta.url)),process.env.GITJIG_TEST_CLI_ENTRY??path.join(packageRoot,'dist/cli/entry.js'),'conversation','ui','--home',f.home,'--conversation',f.cid],cwd:f.root,env:{HOME:f.root,PATH:path.dirname(process.execPath)+':/usr/bin:/bin',GITJIG_HOME:f.home,TMPDIR:path.join(f.home,'artifacts'),TERM:'xterm-256color',LANG:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:''},...(['local-request-limit','tool-mismatch'].includes(mode)?{columns:80}:{}),steps,timeoutSeconds:10,gracefulShutdownSeconds:3,noForceKill:true,expectedInputs:0,database:path.join(f.home,'state/controller.sqlite'),output}));
-  const pending=execute('/usr/bin/python3',[process.env.GITJIG_UI_PTY_DRIVER??fileURLToPath(new URL('../cli/fork-ui-pty.py',import.meta.url)),file],{timeout:15000,maxBuffer:2**20});
+  const pending=execute('python3',['-I', process.env.GITJIG_UI_PTY_DRIVER??fileURLToPath(new URL('../cli/fork-ui-pty.py',import.meta.url)),file],{timeout:15000,maxBuffer:2**20});
   const pid=pending.child.pid,result=JSON.parse((await pending).stdout),progress=JSON.parse(await fs.readFile(output+'.progress.json'));
   assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);assert.equal(progress.forceKilled,false);
   const bytes=await fs.readFile(output),offsets=progress.actionOutputOffsets;
