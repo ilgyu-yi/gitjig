@@ -29,6 +29,19 @@ export function finiteRuntimeNumber(value: number, min: number, max: number, lab
     return value;
 }
 
+/** The Bash tool declares seconds. Retained checks use the same whole
+ * milliseconds as the actual Node timer, including fractional seconds. */
+export function explicitBashTimeoutMs(seconds: unknown): number {
+    if (typeof seconds !== 'number')
+        throw new Error('invalid bash timeout (seconds)');
+    return Math.trunc(finiteRuntimeNumber(seconds * 1000, 1, maximumTimerMs, 'bash timeout (seconds)'));
+}
+
+export function bashCommandTimeoutMs(seconds: unknown, fallbackMs: number): number {
+    const selected = finiteRuntimeNumber(fallbackMs, 1, maximumTimerMs, 'timeout (milliseconds)');
+    return seconds === undefined ? Math.trunc(selected) : explicitBashTimeoutMs(seconds);
+}
+
 export async function trustedDockerBinary(binary: string): Promise<string> {
     if (!binary || !path.isAbsolute(binary))
         throw new Error('absolute trusted Docker client required');

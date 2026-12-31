@@ -1,6 +1,6 @@
 {
   "name": "@gitjig/pi-claude-bridge-host",
-  "version": "0.9.0-gitjig.35",
+  "version": "0.9.0-gitjig.36",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",

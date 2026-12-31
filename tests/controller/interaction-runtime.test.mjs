@@ -21,7 +21,7 @@ const shellLiteral=code=>"'"+code.replaceAll("'","'\\''")+"'";
 
 const runtimeProfile = { dockerBinary: process.env.GITJIG_DOCKER_BINARY ?? '/opt/homebrew/bin/docker', dockerContext: process.env.GITJIG_DOCKER_CONTEXT, dockerConfigDirectory: process.env.GITJIG_DOCKER_CONFIG_DIRECTORY, image: process.env.GITJIG_RUNTIME_IMAGE };
 const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
-test('ordinary native assign-change → WAIT releases cap → existing governed actual candidate/check/review → authorized result continuation', { timeout: 60000 }, async t => {
+test('ordinary native assign-change → WAIT releases cap → existing governed actual candidate/check/review → authorized result continuation', { timeout: 120_000 }, async t => {
     assert.ok(runtimeProfile.dockerContext && runtimeProfile.image && runtimeProfile.dockerConfigDirectory && path.isAbsolute(runtimeProfile.dockerConfigDirectory), 'Actual explicit runtime with private Docker configuration required');
     await validateRuntimeProfile(runtimeProfile);
     const parent = await runtimeFixtureRoot();
@@ -93,7 +93,7 @@ test('ordinary native assign-change → WAIT releases cap → existing governed 
                             tool = { name: 'write', args: { path: 'consumer.cjs', content: role === 'implementer' ? 'module.exports=n=>n === 2 ? 2 : 3;\n' : 'module.exports=n=>3;\n' } };
                         if (role === 'reviewer' && defective) {
                             if (turn === 0)
-                                tool = { name: 'bash', id: 'integer2-proof', args: { command: reproductionCommand } };
+                                tool = { name: 'bash', id: 'integer2-proof', args: { command: reproductionCommand, timeout: 61.25 } };
                             else
                                 result.findings = [{ requirementId: 'R1', severity: 'blocking', repair: 'substantive', description: 'Existing R1 fails for integer2; actual frozen candidate returns2', evidence: ['candidate:consumer.cjs', 'integer2-proof'], reproduction: { toolCallId: 'integer2-proof', command: reproductionCommand, assertions: ['integer2'], expectationPaths: [] } }];
                         }
@@ -329,7 +329,9 @@ test('ordinary native assign-change → WAIT releases cap → existing governed 
         assert.equal(actualInput.state, 'CONSUMED');
         assert.ok(c.interactionCore.impacts(intervention.workId).some(i => i.input_id === reviewerInput.inputId && i.data.effectHold));
         assert.ok(interruptedReview.occurrences.some(o => o.data.finding?.description.startsWith('Existing R1 fails')));
-        assert.ok(c.changeCore.pending(intervention.workId).some(o => o.kind === 'check' && o.check.assertions.includes('integer2')));
+        const proof = c.changeCore.pending(intervention.workId).find(o => o.kind === 'check' && o.check.assertions.includes('integer2'));
+        assert.ok(proof);
+        assert.equal(proof.check.timeoutMs, 61250);
         const converged = await c.driveChange({ workId: intervention.workId, model });
         assert.equal(converged.reviewReady, true, JSON.stringify(converged));
         assert.notEqual(converged.candidateVersion, bad.candidateVersion);
@@ -340,7 +342,10 @@ test('ordinary native assign-change → WAIT releases cap → existing governed 
         assert.ok(reviews.length >= 3);
         assert.notEqual(reviews.at(-1).run, liveReview.runId);
         assert.equal(reviews.at(-1).data.inputVersions.candidate, converged.candidateVersion);
-        assert.ok(converged.checks.some(check => check.candidate === converged.candidateVersion && check.status === 'pass' && check.data.check.assertions.includes('integer2')));
+        const rerun = converged.checks.find(check => check.candidate === converged.candidateVersion && check.status === 'pass' &&
+            check.check_id === proof.checkId);
+        assert.ok(rerun);
+        assert.deepEqual(rerun.data.check, proof.check);
         assert.ok(converged.dispositions.some(d => d.data.disposition === 'upheld' && d.data.resolution === 'repaired'));
         assert.equal(converged.occurrences.filter(o => o.data.finding?.description.startsWith('Existing R1 fails')).length, interruptedReview.occurrences.filter(o => o.data.finding?.description.startsWith('Existing R1 fails')).length + 1);
         assert.ok(converged.execution.consumed > bad.execution.consumed);
