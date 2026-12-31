@@ -4,16 +4,14 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import {pathToFileURL} from 'node:url';
+import {copyCriteriaPayload} from './criteria-refresh-fixture.mjs';
 
 async function world(t) {
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'gitjig-refresh-wait-'))), payload = path.join(root, 'payload');
-    await fs.mkdir(payload);
-    for (const name of ['dist', 'tests/controller']) await fs.cp(name, path.join(payload, name), {recursive: true});
+    await copyCriteriaPayload(payload);
+    await fs.cp('tests/controller', path.join(payload, 'tests/controller'), {recursive: true});
     await fs.mkdir(path.join(payload, 'tests/workflow'), {recursive: true});
     await fs.copyFile('tests/workflow/current-verification-fixture.mjs', path.join(payload, 'tests/workflow/current-verification-fixture.mjs'));
-    for (const name of ['package.json', 'MISSION.md', 'PRINCIPLES.md', 'DESIGN.md', 'CONTRACTS.md']) await fs.copyFile(name, path.join(payload, name));
-    await fs.symlink(path.resolve('node_modules'), path.join(payload, 'node_modules'));
-    await fs.symlink(path.resolve('runtime'), path.join(payload, 'runtime'));
     const {failedWaitWorld} = await import(pathToFileURL(path.join(payload, 'tests/controller/original-failed-wait-fixture.mjs')));
     const {originalFailedWaitOutcome} = await import(pathToFileURL(path.join(payload, 'dist/controller/original-wait-outcome.js')));
     const f = await failedWaitWorld(t, {goal: true, retainRoot: true});

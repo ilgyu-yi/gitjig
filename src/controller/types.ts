@@ -112,6 +112,14 @@ export class ControllerError extends Error {
         this.name = 'ControllerError';
     }
 }
+export class GoalReviewInputHeld extends ControllerError {
+    constructor(goalId: string, held: NonNullable<import('./goal-types.js').GoalView['reviewInputHold']>) {
+        super('NATIVE_INPUT_RECOVERY_REQUIRED',
+            `Delivery of review input ${held.inputId} is unresolved in conversation ${held.conversationId}`,
+            `Use gitjig goal inspect --goal ${goalId} to inspect the original review. The input cannot be replayed.`,
+            held.workId, held.runId);
+    }
+}
 export class ManagedReviewChanged extends ControllerError {
     constructor(workId: string, readonly reason: 'runtime' | 'draft' | 'allowance') {
         const subject = { runtime: 'Active runtime', draft: 'Original draft', allowance: 'Shared allowances' }[reason];

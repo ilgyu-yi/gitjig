@@ -49,6 +49,7 @@ test('ordinary native assign-change → WAIT releases cap → existing governed 
     let retryMode = false;
     const parentTurns = new Map();
     let harvestMode = null;
+    let ownerReviewReplies = 0;
     let interventionMode = false;
     let criteriaMode = false;
     const reproductionCommand = `node -e "console.log(JSON.stringify({version:1,assertions:[{id:'integer2',passed:require('./consumer.cjs')(2)===3}]}))"`;
@@ -84,6 +85,12 @@ test('ordinary native assign-change → WAIT releases cap → existing governed 
                         tool = { name: 'write', args: { path: 'consumer.cjs', content: retryMode && role === 'implementer' ? 'module.exports=2;\n' : 'module.exports=3;\n' } };
                     if (role === 'reviewer') {
                         result.outcome = 'clear';
+                        if (harvestMode === 'invalidated' && turn > 0) {
+                            const last = context.messages.filter(message => message.role === 'user').at(-1);
+                            const text = typeof last.content === 'string' ? last.content : last.content.map(part => part.text).join('');
+                            assert.equal(text, 'Look again; preserve actual F1');
+                            ownerReviewReplies++;
+                        }
                         if (harvestMode && turn < (harvestMode === 'normal' ? 2 : 1))
                             result.findings = [{ requirementId: 'R1', severity: 'blocking', repair: 'unknown', description: 'F1 must remain from earlier actual assistant entry', evidence: ['candidate:consumer.cjs'] }];
                     }
@@ -167,13 +174,8 @@ test('ordinary native assign-change → WAIT releases cap → existing governed 
         await c.queueConversationInput({ conversationId: parent.conversationId, expectedGeneration: 0, text: 'ROOT create governed child', mode: 'idle' });
         const first = await c.runConversation({ conversationId: parent.conversationId, model });
         assert.equal(first.status, 'waiting', JSON.stringify(c.store.all('SELECT data FROM observations')));
-        for (let i = 0; i < 500; i++) {
-            const assignments = c.store.all('SELECT * FROM conversation_assignments');
-            if (assignments.length === 1 && assignments[0].state === 'COMPLETE' && c.inspectWork(first.workId).allowance.consumed === 2)
-                break;
-            await new Promise(r => setTimeout(r, 20));
-        }
         await c.ordinaryCore.drain();
+        assert.equal(c.store.one('SELECT COUNT(*) AS n FROM conversation_assignments').n, 1);
         const assignment = c.store.one('SELECT * FROM conversation_assignments');
         assert.equal(assignment.state, 'COMPLETE', assignment.data);
         deliveredContinuation(parent.conversationId, first.workId, assignment.id);
@@ -223,6 +225,7 @@ test('ordinary native assign-change → WAIT releases cap → existing governed 
             assert.equal(reviewed.reviewReady, false);
             const review = reviewed.launches.filter(l => l.role === 'reviewer').at(-1);
             assert.equal(review.status, world === 'normal' ? 'COMPLETE' : 'UNUSABLE');
+            assert.equal(ownerReviewReplies, world === 'normal' ? 0 : 1);
             const count = reviewed.occurrences.length, entries = await c.changeCore.nativeEntries(review.run);
             c.changeCore.harvestEntries(begun.workId, review.id, 'reviewer', entries, { role: 'reviewer', providerRequests: 1, historyRef: review.data.historyRef, events: [] }, null);
             assert.equal(c.inspectChange(begun.workId).occurrences.length, count);
@@ -263,24 +266,18 @@ test('ordinary native assign-change → WAIT releases cap → existing governed 
         const retryParent = c.createConversation();
         await c.queueConversationInput({ conversationId: retryParent.conversationId, expectedGeneration: 0, text: 'ROOT governed retry consumer', mode: 'idle' });
         const waiting = await c.runConversation({ conversationId: retryParent.conversationId, model });
-        for (let i = 0; i < 300 && !c.store.one("SELECT id FROM conversation_assignments WHERE source_conversation=? AND state='UNAVAILABLE'", retryParent.conversationId); i++)
-            await new Promise(r => setTimeout(r, 10));
+        assert.equal(waiting.status, 'waiting');
+        await c.ordinaryCore.drain();
         const failed = c.store.one('SELECT * FROM conversation_assignments WHERE source_conversation=?', retryParent.conversationId), failedView = c.inspectChange(failed.work), oldOrigin = c.inspectWork(failed.work).source;
         assert.equal(failed.state, 'UNAVAILABLE');
         assert.equal(failedView.phase, 'BLOCKED');
         assert.ok(c.changeCore.pending(failed.work).some(o => o.kind === 'check'));
-        await c.ordinaryCore.drain();
         const failedInspectionRun = deliveredContinuation(retryParent.conversationId, waiting.workId, failed.id);
         assert.equal(c.inspectWork(waiting.workId).allowance.consumed, 2, 'Original failed-result inspection is charged once before the explicit owner retry');
         assert.equal(c.store.one('SELECT state FROM conversation_assignments WHERE id=?', failed.id).state, 'UNAVAILABLE');
         retryAuthorized = true;
         await c.queueConversationInput({ conversationId: retryParent.conversationId, expectedGeneration: c.inspectConversation(retryParent.conversationId).generation, text: 'Retry the retained governed assignment', mode: 'idle' });
         assert.equal((await c.runConversation({ conversationId: retryParent.conversationId, model })).status, 'waiting');
-        for (let i = 0; i < 500; i++) {
-            if (c.store.one('SELECT state FROM conversation_assignments WHERE id=?', failed.id).state === 'COMPLETE' && c.inspectWork(waiting.workId).allowance.consumed === 4)
-                break;
-            await new Promise(r => setTimeout(r, 10));
-        }
         await c.ordinaryCore.drain();
         const repaired = c.store.one('SELECT * FROM conversation_assignments WHERE id=?', failed.id);
         assert.notEqual(deliveredContinuation(retryParent.conversationId, waiting.workId, failed.id), failedInspectionRun);

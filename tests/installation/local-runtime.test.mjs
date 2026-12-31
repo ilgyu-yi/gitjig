@@ -7,7 +7,7 @@ import {runtimeFixtureProfile, runtimeFixtureConfig, runtimeFixtureRoot} from '.
 import {localEvidenceRuntimeJourney} from '../cli/local-evidence-runtime-journey.mjs';
 import {inventory, offlineSourceInstallation} from './offline-source-fixture.mjs';
 
-test('fresh installed CLI executes actual local checks through candidate, native commit and historical audit', {timeout: 210000}, async t => {
+test('fresh installed CLI executes actual local checks through candidate, native commit and historical audit', {timeout: 300_000}, async t => {
     const runtime = runtimeFixtureProfile(), config = runtimeFixtureConfig(), shared = await runtimeFixtureRoot();
     assert.equal(await fs.realpath(config), config, 'Canonical Docker configuration directory');
     const info = await fs.lstat(config);

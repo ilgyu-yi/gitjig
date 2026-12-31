@@ -11,12 +11,12 @@ import {installedInterruption} from './managed-interruption.mjs';
 import {installedAgentEndpoint} from './managed-agent-endpoint.mjs';
 import {recoverOwnerOriginal} from './managed-owner-recovery.mjs';
 import {inspectInstalledManagedResult} from './managed-result-inspection.mjs';
-import {failAndRecoverInstalledSend} from './managed-no-launch.mjs';
+import {failAndRecoverInstalledSend, sendReviewLayout} from './managed-no-launch.mjs';
 
 // Only model HTTP answers are scripted; application state is produced by installed commands and SDK tools.
 for (const badCandidate of [false,true]) test(badCandidate
     ? 'installed managed work with failed checks remains blocked and opens its retained result'
-    : 'installed setup and real managed procedures reach an authorized local branch', {timeout:240000}, async t=>{
+    : 'installed setup and real managed procedures reach an authorized local branch', {timeout: badCandidate ? 240_000 : 360_000}, async t=>{
     const fixture = await managedFixtureInputs();
     await withInstalledManagedFixture(t, {...fixture, badCandidate}, journey);
     await assertCurrentBuild(fixture.built);
@@ -232,7 +232,7 @@ test('installed operator cancels an active original work and reopens its retaine
 
 test('returning installed project conversation repairs runtime before explicitly sending its next draft', {timeout: 120000}, async t => {
     const fixture = await managedFixtureInputs();
-    await withInstalledManagedFixture(t, fixture, async ({home, terminal, cli, requests, setOrdinaryResponder}) => {
+    await withInstalledManagedFixture(t, fixture, async ({root, home, terminal, cli, requests, setOrdinaryResponder}) => {
         const first = 'Describe the current project without editing it.';
         const next = '  Continue the same project conversation 한국어.  ';
         const prompts = [];
@@ -273,9 +273,14 @@ test('returning installed project conversation repairs runtime before explicitly
             {wait: 'Runtime setup · staged values · More runtime options', ...kept, send: 'Review and save runtime\r'},
             {wait: 'Open settings confirmation', ...kept, send: '\r'},
             {wait: 'Explicit runtime setup action', ...kept, send: 'Save and apply runtime\r'},
-            {wait: 'Request still in the editor · press Enter to send', ...kept, send: '\r'},
+            {wait: 'Request kept in the editor', ...kept, send: '\r'},
             {wait: 'SECOND_PROJECT_ANSWER', waitIdle: true, assertDraft:'', expectedSelected:selected, expectedInputs:2, send: '/quit\x1b[27u\r'},
         ], 24);
+        const terminalFile = path.join(root, 'returning-runtime-repair.json.terminal');
+        const {actionOutputOffsets} = JSON.parse(await fs.readFile(terminalFile + '.progress.json', 'utf8'));
+        const beforeSend = (await fs.readFile(terminalFile)).subarray(actionOutputOffsets[9], actionOutputOffsets[10]).toString();
+        assert.match(beforeSend, /Runtime saved and applied for subsequent operations/);
+        assert.match(beforeSend, /Ready · Enter send/);
         const after = ledgers();
         assert.deepEqual(after, [{...before, consumed: before.consumed + 1}]);
         assert.equal(requests.length, 2);
@@ -390,7 +395,7 @@ async function journey({root, home, project, launcher, run, cli, terminal, badCa
             {wait:'Next step for this result',queries:unchanged,send:'\x1b'},
             {wait:'Selected review evidence',queries:unchanged,send:'\r'},
             {wait:'Next step for this result',queries:unchanged,send:'Inspect original work and recovery\r'},
-            {wait:'Choose View result for details and recovery steps.',queries:unchanged,send:'\x1b'},
+            {wait:'View result',queries:unchanged,send:'\x1b'},
             {wait:'Selected review evidence',queries:unchanged,send:'\x1b'},
             {wait:blocked,queries:[...unchanged, {
                 sql:'SELECT draft FROM conversation_views JOIN interaction_view ON conversation=selected',rows:[['']],
@@ -411,6 +416,10 @@ async function journey({root, home, project, launcher, run, cli, terminal, badCa
         assert.doesNotMatch(actions,/Save changes to a new branch|Choose a delivery receiver/);
         assert.ok(comparison.includes('Expected · returned "3"'));
         assert.ok(comparison.includes('Observed · rejected with "2"'));
+        const recovery = visible(8,9);
+        for (const marker of ['Work recovery · ACTIVE · #' + workId, 'Current candidate: ' + view.candidateVersion,
+            'Retained diagnosis: Failed assertion: three', 'Review failed checks and replan', 'View result'])
+            assert.ok(recovery.includes(marker), 'Original work recovery must show ' + marker);
         assert.ok(!inspection.toString('utf8').includes('Working · /result'), 'Immediate navigation must not paint a generic wait');
         assert.equal(requests.length, requestsBeforeInspection);
     }
@@ -582,7 +591,7 @@ async function sendInstalledManagedBranch({workId, operationId, targetId, read, 
     const menu = 'Original integration · #' + operationId;
     const action = 'Review and send original prepared integration';
     const confirm = 'Confirm exact original integration write';
-    const reviewedGit = 'Git recorded for this delivery · ' + JSON.stringify(git);
+    const {recorded: reviewedGit, executable, columns} = sendReviewLayout(git);
     const open = (enterDraft = false) => [
         {wait: 'Model: original', ...(enterDraft ? {queries} : pure),
             send: enterDraft ? '\x15\x1b[200~' + draft + '\x1b[201~\x07' : '\x07'},
@@ -601,7 +610,7 @@ async function sendInstalledManagedBranch({workId, operationId, targetId, read, 
         {wait: 'Open result actions', ...pure, send: '\x1b'},
         {wait: 'INPUT · Project P · Conversation idle', ...pure, send: '\x07'},
         {wait: 'Commands · Ctrl+G', ...pure, send: 'q'},
-    ], 25);
+    ], 25, [], {columns});
     assert.deepEqual(snapshot(), before);
     assert.equal(await head('receiver-after-send-cancellations'), basis);
     assert.equal(requests.length, modelCalls); assert.equal(reviews.length, reviewCalls);
@@ -615,12 +624,12 @@ async function sendInstalledManagedBranch({workId, operationId, targetId, read, 
         ...open(),
         {wait: menu, ...pure, send: action + '\r'},
         {wait: reviewedGit, ...pure, send: '\r'},
-        {wait: 'Git executable · ' + JSON.stringify(git), ...pure, send: 'Send this original prepared integration\r'},
+        {wait: executable, ...pure, send: 'Send this original prepared integration\r'},
         {wait: 'Original integration send outcome retained', ...preserved, queries: confirmed, send: '\x1b'},
         {wait: menu, ...preserved, queries: confirmed, send: 'Back without action\r'},
         {wait: 'Receiver confirmed · refs/heads/main', ...preserved, queries: confirmed, send: '\x07'},
         {wait: 'Commands · Ctrl+G', ...preserved, queries: confirmed, send: 'q'},
-    ], 30);
+    ], 30, [], {columns});
     const after = snapshot();
     for (const table of [...procedureTables, 'effect_delegations', 'conversation_inputs']) assert.deepEqual(after[table], before[table], table);
     assert.equal(after.effect_operations.length, before.effect_operations.length);

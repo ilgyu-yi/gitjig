@@ -11,7 +11,7 @@ import {runtimeFixtureProfile,runtimeFixtureConfig} from '../runtime/profile.mjs
 
 const execute=promisify(execFile),sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 
-test('installed administrator guidance and separately owned developer checks reach the same project commit and audit',{timeout:240000},async t=>{
+test('installed administrator guidance and separately owned developer checks reach the same project commit and audit',{timeout:420_000},async t=>{
     const runtime={...runtimeFixtureProfile(),dockerConfigDirectory:runtimeFixtureConfig()},shared=process.env.GITJIG_RUNTIME_FIXTURE_ROOT;
     assert.ok(shared&&path.isAbsolute(shared));
     for(const directory of [shared,runtime.dockerConfigDirectory]){

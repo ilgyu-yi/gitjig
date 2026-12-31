@@ -6,7 +6,7 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 
-test('fresh npm installation shows EN/KO retained integration status without executing or changing original work', {timeout: 240000}, async t => {
+test('fresh npm installation shows EN/KO retained integration status without executing or changing original work', {timeout: 300_000}, async t => {
     const fixture = await offlineSourceInstallation(t, 'status');
     const {root,source,prefix,cwd,home,env,run,assertCurrent,command,payload,payloadBefore,cache,invocations} = fixture;
     const guard = path.join(root, 'installed-only.mjs'), driver = path.join(root, 'seed.mjs'), trace = path.join(root, 'loaded.jsonl');
@@ -38,9 +38,11 @@ test('fresh npm installation shows EN/KO retained integration status without exe
             {wait: ko ? '저장소 관리 · 소유자 동작' : 'Repository management · owner actions', send: ko ? '보존된 통합 요청\r' : 'Retained integrations\r'},
         ];
         for (const op of seed.operations) {
+            const title = (ko ? '원래 통합 요청 · ' : 'Original integration · ') + op.operationId;
             steps.push({wait: ko ? '저장된 통합 요청 · 기록 조회' : 'Retained integrations · recorded facts', queries: originalDomain, send: op.operationId + '\r'},
-                {wait: ko ? '원래 통합 요청 · ' : 'Original integration · ', send: ko ? '원래 통합 요청의 상태와 기록 확인\r' : 'Inspect original integration facts\r'},
-                {wait: ko ? '원래 통합 요청 · 단계, 전송, 내용 포함 여부' : 'Original integration · phase, transport and containment', queries: originalDomain, send: '\x1b'});
+                {wait: title, send: ko ? '원래 통합 요청의 상태와 기록 확인\r' : 'Inspect original integration facts\r'},
+                {wait: ko ? '원래 통합 요청 · 단계, 전송, 내용 포함 여부' : 'Original integration · phase, transport and containment', queries: originalDomain, send: '\x1b'},
+                {wait: title, queries: originalDomain, send: ko ? '동작 없이 돌아가기\r' : 'Back without action\r'});
         }
         steps.push({wait: ko ? '저장된 통합 요청 · 기록 조회' : 'Retained integrations · recorded facts', send: ko ? '돌아가기\r' : 'Back\r'},
             {wait: ko ? '저장소 관리 · 소유자 동작' : 'Repository management · owner actions', send: ko ? '닫기\r' : 'Close\r'},

@@ -9,6 +9,7 @@ import {randomUUID,createHash} from 'node:crypto';
 import {registerHooks} from 'node:module';
 import {pathToFileURL,fileURLToPath} from 'node:url';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
+import {copyCriteriaPayload} from './criteria-refresh-fixture.mjs';
 import {scripted} from './effect-fixture.mjs';
 import {fixtureAssertValidProposal,fixtureAcceptedPlanReentryInstructions,fixtureKnownOriginalReentries,fixtureOriginalTaskInputDecisions} from '../workflow/current-verification-fixture.mjs';
 import {changeResultText} from '../../dist/ui/change-result.js';
@@ -838,9 +839,7 @@ test('planning recovery feedback bounds serialized UTF8 and preserves current du
 test('coordinator continues the exact failed publication after one owner-reviewed rules update', {timeout:30000}, async t=>{
  t.after(()=>{if(t.passed===false)failures++});
  const payload=path.join(root,'assignment-rule-refresh-'+randomUUID()),shipped=path.dirname(await fs.realpath(fileURLToPath(new URL('../../dist/',import.meta.url))));
- await fs.mkdir(payload);await fs.cp(path.join(shipped,'dist'),path.join(payload,'dist'),{recursive:true});
- for(const name of ['package.json','MISSION.md','PRINCIPLES.md','DESIGN.md','CONTRACTS.md'])await fs.copyFile(path.join(shipped,name),path.join(payload,name));
- for(const name of ['node_modules','runtime'])await fs.symlink(path.join(shipped,name),path.join(payload,name));
+ await copyCriteriaPayload(payload, shipped);
  const {openController:open}=await import(pathToFileURL(path.join(payload,'dist/controller/index.js')));
  const {assignmentResumeFingerprint}=await import(pathToFileURL(path.join(payload,'dist/controller/assignment-authority.js')));
  const selected=await open({installationHome:path.join(payload,'home'),runtimeProfile:{dockerBinary:process.execPath,dockerContext:'controlled',image:'sha256:'+'a'.repeat(64)}});
@@ -963,11 +962,9 @@ test('coordinator continues the exact failed publication after one owner-reviewe
 for(const failure of ['adoption','producer','planner'])test('explicit criteria refresh retains previous '+failure+' failure through public recovery',{timeout:30000},async t=>{
  const producer=failure!=='adoption';
  t.after(()=>{if(t.passed===false)failures++});
- const isolated=path.join(root,'refresh-feedback-'+randomUUID()),payload=path.join(isolated,'payload');await fs.mkdir(payload,{recursive:true});
+ const isolated=path.join(root,'refresh-feedback-'+randomUUID()),payload=path.join(isolated,'payload');await fs.mkdir(isolated);
  const shipped=path.dirname(await fs.realpath(fileURLToPath(new URL('../../dist/', import.meta.url))));
- await fs.cp(path.join(shipped,'dist'),path.join(payload,'dist'),{recursive:true});
- for(const name of ['package.json','MISSION.md','PRINCIPLES.md','DESIGN.md','CONTRACTS.md'])await fs.copyFile(path.join(shipped,name),path.join(payload,name));
- for(const name of ['node_modules','runtime'])await fs.symlink(path.join(shipped,name),path.join(payload,name));
+ await copyCriteriaPayload(payload, shipped);
  const {openController:open}=await import(pathToFileURL(path.join(payload,'dist/controller/index.js')));
  const options={installationHome:path.join(isolated,'home'),runtimeProfile:{dockerBinary:process.execPath,dockerContext:'controlled',image:'sha256:'+'a'.repeat(64)}};
  let selected=await open(options);t.after(()=>selected.close());await selected.registerProject({id:'P',sourceRoot:source});

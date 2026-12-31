@@ -7,10 +7,12 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {offlineSourceInstallation,inventory,checkout,digest} from './offline-source-fixture.mjs';
 import {withValueCases} from '../controller/effect-fixture.mjs';
+import {runtimeFixtureRoot} from '../runtime/profile.mjs';
 
-test('current public offline install completes representative EN and ordinary KO normal procedures and owner terminal saves',{timeout:360000},async t=>{
+test('current public offline install completes representative EN and ordinary KO normal procedures and owner terminal saves',{timeout:540_000},async t=>{
  assert.ok(process.env.GITJIG_DOCKER_BINARY&&process.env.GITJIG_DOCKER_CONTEXT&&process.env.GITJIG_DOCKER_CONFIG_DIRECTORY&&process.env.GITJIG_RUNTIME_IMAGE,'Explicit prepared Docker profile required before installation');
- const fixture=await offlineSourceInstallation(t,'source-save');
+ // The installed controller mounts its retained inputs in the actual engine.
+ const fixture=await offlineSourceInstallation(t,'source-save',{fixtureRoot:await runtimeFixtureRoot()});
  const {root,payload,command,env,run,assertCurrent,payloadBefore}=fixture,control=path.join(root,'control');
  await fs.mkdir(control,{mode:0o700});
  const names=['tests/controller/effect-fixture.mjs','tests/workflow/current-verification-fixture.mjs',

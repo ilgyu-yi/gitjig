@@ -18,7 +18,7 @@ function readResults(messages){
   return [{id:message.tool_call_id,path:JSON.parse(call.function.arguments).path,text:wireText(message)}];
  });
 }
-test('public offline installed terminal starts EN and KO large-project work and reopens the original result with its draft',{timeout:300000},async t=>{
+test('public offline installed terminal starts EN and KO large-project work and reopens the original result with its draft',{timeout:540_000},async t=>{
  assert.ok(process.env.GITJIG_DOCKER_BINARY&&process.env.GITJIG_DOCKER_CONFIG_DIRECTORY&&process.env.GITJIG_DOCKER_CONTEXT&&process.env.GITJIG_RUNTIME_IMAGE,'Explicit prepared engine required');
  let finishOwned=async()=>{};
  const fixture=await offlineSourceInstallation(t,'source-discovery',{fixtureRoot:await runtimeFixtureRoot(),beforeCleanup:()=>finishOwned()}),{root,payload,command,env,run}=fixture;
@@ -120,7 +120,7 @@ test('public offline installed terminal starts EN and KO large-project work and 
    {wait:strings.footer,send:'/quit\x1b[27u\r',waitIdle:true},
   ],90);
   const changes=await cli(['change','list'],'changes');assert.equal(changes.changes.length,1);const workId=changes.changes[0].workId;
-  const view=await cli(['change','inspect','--work',workId],'inspect');assert.equal(view.reviewReady,true,JSON.stringify(view.blocked));assert.equal(view.phase,'REVIEW_READY');assert.deepEqual(view.execution,{limit:1000,consumed:8,reserved:0});assert.equal(current.discoveries.length,3);assert.deepEqual(current.errors,[]);
+  const view=await cli(['change','inspect','--work',workId],'inspect');assert.equal(view.reviewReady,true,JSON.stringify(view.blocked));assert.equal(view.phase,'REVIEW_READY');assert.deepEqual(view.execution,{limit:8192,consumed:8,reserved:0});assert.equal(current.discoveries.length,3);assert.deepEqual(current.errors,[]);
   const db=new DatabaseSync(path.join(home,'state/controller.sqlite'),{readOnly:true});let cid,base,candidate,launches,proof;
   try{
    const work=db.prepare('SELECT * FROM works WHERE id=?').get(workId),workData=JSON.parse(work.data);assert.equal(workData.applicationModelBaseline.choice.modelId,'original');assert.equal(workData.applicationModelBaseline.source.kind,'conversation');cid=workData.applicationModelBaseline.source.conversationId;

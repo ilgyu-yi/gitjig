@@ -10,7 +10,7 @@ import {managedFixtureInputs,assertCurrentBuild} from './managed-installed-fixtu
 import {installedQualification} from './qualification-sidecar.mjs';
 const execute=promisify(execFile),sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 
-test('fresh bound installation runs actual original procedures, hosted publication and separately granted native merge',{timeout:180000},async t=>{
+test('fresh bound installation runs actual original procedures, hosted publication and separately authorized maintainer handoff',{timeout:180000},async t=>{
  const inputs=await managedFixtureInputs(),root=await fs.realpath(await fs.mkdtemp(path.join(inputs.shared,'installed-pr-merge-'))),home=path.join(root,'application'),harness=path.join(root,'harness');await fs.mkdir(harness,{mode:0o700});await fs.mkdir(path.join(harness,'.runtime-fixtures'),{mode:0o700});t.diagnostic('Retained installed PR merge world: '+root);
  const env={...process.env,HOME:path.join(root,'user'),TMPDIR:root,NODE_OPTIONS:'',NODE_PATH:'',PI_PACKAGE_DIR:'',GITJIG_RETAIN_MERGE_FIXTURE:'1',GITJIG_MERGE_OUTCOME_FILE:path.join(root,'outcome.json')};delete env.NODE_TEST_CONTEXT;await fs.mkdir(env.HOME,{mode:0o700});
  const evidence={status:'PREPARED',root,home,bundleReceipt:process.env.GITJIG_CLI_FINAL_BUILD_RECEIPT,payloadId:inputs.built.payloadId,scope:'Owned service, synthetic model decisions, actual installed SDK/procedures/checks/HTTPS Git/native merge. No live host or general owner setup qualification.',adaptations:[],sources:{},generated:{},runs:[]};
@@ -26,7 +26,9 @@ test('fresh bound installation runs actual original procedures, hosted publicati
    text=text.replace(/(['"])\.\.\/\.\.\/dist\/([^'"\n]+)\1/g,(_,quote,relative)=>{const target=pathToFileURL(path.join(payload,'dist',relative)).href;edits.push({from:'../../dist/'+relative,to:target});return quote+target+quote;});
    text=text.replace(/(['"])\.\.\/\.\.\/\.qualification\/([^'"\n]+)\1/g,(_,quote,name)=>{const target=sidecar.url(name);edits.push({from:'../../.qualification/'+name,to:target});return quote+target+quote;});
    if(text.includes("'@earendil-works/pi-ai/compat'"))replace("'@earendil-works/pi-ai/compat'",JSON.stringify(pathToFileURL(path.join(payload,'node_modules/@earendil-works/pi-ai/dist/compat.js')).href));
-   if(source.endsWith('/merge-controller-fixture.mjs'))replace("'../platform/merge-fixture.mjs'","'./merge-fixture.mjs'");
+   if(source.endsWith('/merge-controller-fixture.mjs')||source.endsWith('/merge-owner-preparation.test.mjs'))
+    replace("'../platform/merge-fixture.mjs'","'./merge-fixture.mjs'");
+   if(source.endsWith('/merge-native.test.mjs'))replace("'../ui/integration-command-fixture.mjs'","'./integration-command-fixture.mjs'");
    if(source.endsWith('/merge-delegation.test.mjs')||source.endsWith('/merge-start.test.mjs')||source.endsWith('/merge-reconcile.test.mjs')||source.endsWith('/merge-send.test.mjs'))replace("'../controller/merge-controller-fixture.mjs'","'./merge-controller-fixture.mjs'");
    if(source.endsWith('/merge-send.test.mjs'))replace("'../platform/merge-fixture.mjs'","'./merge-fixture.mjs'");
    if(source.endsWith('/merge-read-crash-worker.mjs'))replace("'../normal-hosted/no-external.mjs'","'./no-external.mjs'");
@@ -48,7 +50,14 @@ test('fresh bound installation runs actual original procedures, hosted publicati
   evidence.outcome=JSON.parse(await fs.readFile(env.GITJIG_MERGE_OUTCOME_FILE,'utf8'));assert.equal(evidence.outcome.targetRegistration.entry,'/repo PR merge target fields');for(const decision of ['Back without registering','Register this existing PR identity'])assert.ok(evidence.outcome.targetRegistration.events.some(event=>event.choice===decision));evidence.targetRegistrationTransport={implementation:'Installed repositoryCommands, profile reader, snapshot guards and registration transaction',externalAdaptation:evidence.outcome.targetRegistration.credentialTransport,scope:'Owned native service, not unmodified production credential factory or live GitHub qualification'};assert.equal(evidence.outcome.branch.phase,'CONFIRMED');assert.equal(evidence.outcome.merge.phase,'CONFIRMED');assert.equal(evidence.outcome.ordinaryCalls,8);assert.ok(evidence.outcome.checks.every(row=>row.status==='pass'));assert.ok(evidence.outcome.roles.length>=5);assert.ok(evidence.outcome.reservations.every(row=>row.reserved===0));
   const snapshot=path.join(harness,'snapshot.mjs');await fs.writeFile(snapshot,`import{DatabaseSync}from'node:sqlite';import{createHash}from'node:crypto';const db=new DatabaseSync(${JSON.stringify(path.join(home,'state/controller.sqlite'))},{readOnly:true});try{const tables=['works','runs','budgets','sources','effect_operations','effect_delegations','effect_receipts','authority_observations','conversation_assignments','conversation_inputs'],rows=Object.fromEntries(tables.map(table=>[table,db.prepare('SELECT * FROM '+table+' ORDER BY rowid').all()]));console.log(createHash('sha256').update(JSON.stringify(rows)).digest('hex'));}finally{db.close();}`);
   const beforeReads=(await run(node,[snapshot],'before-read-ledger')).stdout.trim(),launcher=path.join(home,'gitjig');const cli=async(args,label)=>JSON.parse((await run(launcher,args,label)).stdout);
-  const listed=await cli(['merge','list'],'installed-merge-list');assert.equal(listed.operations.length,1);assert.equal(listed.operations[0].operationId,evidence.outcome.merge.id);assert.equal(listed.operations[0].view.phase,'CONFIRMED');assert.equal((await cli(['merge','inspect','--operation',evidence.outcome.merge.id],'installed-merge-inspect')).mergedCommit,evidence.outcome.actual);assert.equal((await cli(['merge','targets'],'installed-merge-targets')).targets.length,1);assert.equal((await cli(['merge','target-inspect','--target',evidence.outcome.merge.target],'installed-merge-target-inspect')).configuration.identity.pullId,120);
+  const listed=await cli(['merge','list'],'installed-merge-list');assert.equal(listed.operations.length,1);assert.equal(listed.operations[0].operationId,evidence.outcome.merge.id);assert.equal(listed.operations[0].view.phase,'CONFIRMED');
+  const observed=await cli(['merge','inspect','--operation',evidence.outcome.merge.id],'installed-merge-inspect');
+  assert.equal(observed.transportOutcome,null);
+  assert.equal(observed.observedOutcome,'merged-candidate-matches');
+  assert.equal(observed.headCommit,evidence.outcome.head);
+  assert.equal(observed.ownerHandoff.tree,evidence.outcome.tree);
+  assert.equal(observed.mergedCommit,evidence.outcome.actual);
+  assert.equal((await cli(['merge','targets'],'installed-merge-targets')).targets.length,1);assert.equal((await cli(['merge','target-inspect','--target',evidence.outcome.merge.target],'installed-merge-target-inspect')).configuration.identity.pullId,120);
   const afterReads=(await run(node,[snapshot],'after-read-ledger')).stdout.trim();assert.equal(afterReads,beforeReads);evidence.reads={beforeLedgerSha256:beforeReads,afterLedgerSha256:afterReads,operations:1,phase:'CONFIRMED',mergedCommit:evidence.outcome.actual};
   const procedureTrace=await collectTrace();
   env.TEST_MERGE_READ_TRACE=trace;

@@ -669,10 +669,10 @@ test('original terminal keeps elapsed preparation visible before a managed captu
 for (const {locale, model, review, confirmation, rules, capture, seconds, captured, allowance} of [
     {locale:'en',model:'Model: original',review:'Open start confirmation',confirmation:'Start managed work',
         rules:'Reading workflow rules',capture:'Capturing project snapshot',seconds:'s',captured:'Recorded task stage: source captured',
-        allowance:['New work allowance','Execution: 0 consumed + 0 reserved / 1000','Resolution: 0 consumed + 0 reserved / 1000']},
+        allowance:['New work allowance','Execution: 0 consumed + 0 reserved / 8192','Resolution: 0 consumed + 0 reserved / 8192']},
     {locale:'ko',model:'모델: original',review:'시작 확인 열기',confirmation:'관리형 작업 시작',
         rules:'작업 규칙 읽는 중',capture:'프로젝트 스냅샷 만드는 중',seconds:'초',captured:'기록된 작업 단계: 소스 캡처됨',
-        allowance:['새 작업 한도','실행: 0회 사용 + 0회 예약 / 1000회','해결: 0회 사용 + 0회 예약 / 1000회']},
+        allowance:['새 작업 한도','실행: 0회 사용 + 0회 예약 / 8192회','해결: 0회 사용 + 0회 예약 / 8192회']},
 ]) test(`original terminal in ${locale} shows one clock across actual rules and snapshot reads`,{timeout:12000},async t=>{
     const f=await managedWorld(t);
     f.c.setConversationLanguage({conversationId:f.cid,expectedGeneration:0,expectedRevision:0,replyLanguage:locale});

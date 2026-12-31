@@ -518,7 +518,7 @@ async function main(args: readonly string[]): Promise<number> {
         throw new UsageError('--limit must be between1 and100');
     const invocationRuntime = profile, launchMode = startupMode(command), managementOnly = launchMode !== 'full';
     let preparedStartup: import('../app/startup.js').PreparedStartup | undefined, startupDiagnostic: string | undefined, runtimeRouteVanished = false;
-    const { openController, ControllerError } = await import('../controller/index.js');
+    const { openController, ControllerError, GoalReviewInputHeld } = await import('../controller/index.js');
     const controller = await openController({
         installationHome, sourceGitRoute,
         completedResources: { mode: resourceMode as 'immediate' | 'finite', idleMs: resourceIdleMs, maxRetained: resourceLimit },
@@ -701,13 +701,15 @@ async function main(args: readonly string[]): Promise<number> {
             case 'goal run':
             case 'goal resume': {
                 const goal = controller.inspectGoal(required(options, 'goal'));
+                const revision = nonnegativeInteger(required(options, 'revision'), 'revision');
+                if (goal.reviewInputHold && goal.revision === revision && goal.state !== 'CANCELLED' && goal.state !== 'COMPLETED')
+                    throw new GoalReviewInputHeld(goal.goalId, goal.reviewInputHold);
                 const models = await appModels();
                 const request = options.has('model-profile')
                     ? { model: await (await import('./selected-model.js')).selectControllerModel(required(options, 'model-profile'), controller, runtimeEnvironment) }
                     : models.conversationOperation(goal.conversationId);
                 const started = controller.startGoal({
-                    goalId: goal.goalId,
-                    expectedRevision: nonnegativeInteger(required(options, 'revision'), 'revision'), ...request,
+                    goalId: goal.goalId, expectedRevision: revision, ...request,
                     ...(options.has('input') ? { reconcileInputId: required(options, 'input') } : {})
                 });
                 // A failed interrupt ends the wait through the ordinary error path so close() still quiesces; never an unhandled rejection.

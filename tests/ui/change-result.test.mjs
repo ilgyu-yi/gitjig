@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {changeCaseValuesText,changeResultText} from '../../dist/ui/change-result.js';
+import {pendingDirectionAction,pendingDirectionReview} from '../../dist/controller/change-next-action.js';
 import {changeCommands, reviewChangeResult} from '../../dist/ui/change-commands.js';
 import {workCommands} from '../../dist/ui/work-commands.js';
 import {HostCommands} from '../../dist/ui/host-commands.js';
 import {uiText} from '../../dist/ui/i18n.js';
 import {workAllowanceText} from '../../dist/ui/work-allowance-presentation.js';
+import {workRecoveryGuidance} from '../../dist/ui/work-recovery-guidance.js';
 import {registryWorld, workLedger} from '../controller/change-registry-fixture.mjs';
 import {managedWorld} from './managed-change-fixture.mjs';
 
@@ -196,6 +198,39 @@ test('a read-only result host can compare earlier checks without offering execut
     canCompare=false;
     await reviewChangeResult(host,original.workId,'owner',()=>{});
     assert.equal(count,4);
+});
+
+for (const locale of ['en', 'ko']) test('the result presents a pending follow-up once and keeps separate evidence · ' + locale, () => {
+    const reason = pendingDirectionReview;
+    const advice = pendingDirectionAction('original-work');
+    const separate = 'A retained check needs additional review.';
+    const held = result({
+        state:'DELIVERED', recordedPhase:'REVIEW_READY', heldDirections:{entries:[],omitted:1},
+        blocked:[reason, separate], nextAction:advice,
+    });
+    const text = changeResultText(held, locale);
+    assert.equal(text.split(uiText(locale, 'result.followupPending')).length, 2);
+    assert.ok(text.includes(uiText(locale, 'result.nextAttention', {id:held.workId})));
+    assert.ok(!text.includes(reason));
+    assert.ok(!text.includes(advice));
+    assert.ok(text.includes(separate));
+    const specific = 'Restore the original evidence before retrying.';
+    assert.ok(changeResultText({...held, nextAction:specific}, locale).includes(specific));
+    const onlyReason = changeResultText({...held, blocked:[reason], nextAction:specific}, locale);
+    assert.equal(onlyReason.split(specific).length, 2);
+    assert.ok(onlyReason.indexOf(specific) < onlyReason.indexOf(uiText(locale, 'result.output')));
+    assert.ok(!onlyReason.includes(uiText(locale, 'result.blockers')));
+    assert.ok(!onlyReason.includes(uiText(locale, 'result.recordedNextAction', {action:specific})));
+    const budget = {limit:8,consumed:1,reserved:0};
+    const work = {state:'DELIVERED',governed:true,execution:budget,resolution:budget,heldDirectionCount:1,
+        recoveryHold:{kind:'blocked',blocker:reason}};
+    assert.deepEqual(workRecoveryGuidance(work,locale,undefined,false),
+        [uiText(locale,'workRecovery.heldDirections',{count:1})]);
+    const active=workRecoveryGuidance(work,locale,'execution',true);
+    assert.ok(active.includes(uiText(locale,'workRecovery.live')));
+    assert.ok(active.some(line=>line.includes(uiText(locale,'workRecovery.execution'))));
+    assert.ok(workRecoveryGuidance({...work,recoveryHold:{kind:'blocked',blocker:separate}},locale,undefined,false)
+        .some(line=>line.includes(separate)));
 });
 
 for(const [locale,scenario] of [['en','resume'],['ko','resume'],['en','live'],['en','allowance'],['en','archived'],['en','drift'],['en','development-unavailable']])

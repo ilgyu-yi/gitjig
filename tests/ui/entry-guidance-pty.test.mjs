@@ -28,6 +28,48 @@ for (const locale of ['en','ko']) for (const columns of [40,80]) test(`first con
     passed=true;
 });
 
+for (const locale of ['en', 'ko']) test('first conversation shows selected and invalid process limits before setup · ' + locale, {timeout: 14000}, async t => {
+    const root = await temporaryDirectory('startup-limits-screen'), home = path.join(root, 'home');
+    const file = path.join(root, 'driver.json'), output = file + '.terminal', observation = file + '.current';
+    let passed = false;
+    t.after(async () => {
+        if (passed) await fs.rm(root, {recursive: true, force: true});
+        else t.diagnostic('Retained process limits screen ' + root);
+    });
+    const ko = locale === 'ko', model = ko ? '모델: 선택되지 않음' : 'Model: not selected';
+    const title = ko ? '실행 한도' : 'Execution limits', secret = 'DO_NOT_ECHO_INVALID_LIMIT';
+    const steps = [
+        {wait: model, frame: {editorFocused: true}, send: '/settings limits\x1b\r'},
+        {wait: title, frame: {contains: [
+            title, 'hostedOperationMs = 120000 · GITJIG_HOSTED_OPERATION_MS',
+            'nativeCacheBytes = 0 · GITJIG_NATIVE_CACHE_BYTES',
+            ko ? 'nativeCacheEntries = 설정 오류' : 'nativeCacheEntries = invalid',
+            'GITJIG_NATIVE_CACHE_ENTRIES', '3600000', ko ? '다시 시작' : 'Restart',
+        ], excludes: [secret]}, send: '\x1b[6~'},
+        {wait: '', frame: {contains: [title, 'captureTimeoutMs = 3600000'], excludes: [secret]}, send: '\x1b'},
+        {wait: '', frame: {editorFocused: true, draft: '', contains: [model], excludes: [title]},
+            assertDraft: '', queries: [{sql: 'SELECT COUNT(*) FROM runs', rows: [[0]]}], send: '\x07q'},
+    ];
+    await fs.writeFile(file, JSON.stringify({
+        command: [process.execPath, '--import', path.resolve('tests/ui/inspection-pty-observer.mjs'),
+            process.env.GITJIG_TEST_CLI_ENTRY ?? path.resolve('dist/cli/entry.js')],
+        env: {HOME: root, GITJIG_HOME: home, PATH: path.dirname(process.execPath), TERM: 'xterm-256color',
+            LANG: ko ? 'ko_KR.UTF-8' : 'en_US.UTF-8', NODE_OPTIONS: '', NODE_PATH: '', GITJIG_RESULT_OBSERVATION: observation,
+            GITJIG_HOSTED_OPERATION_MS: '120000', GITJIG_NATIVE_CACHE_BYTES: '0', GITJIG_NATIVE_CACHE_ENTRIES: secret},
+        columns: 80, rows: 24, output, observation, timeoutSeconds: 8, database: path.join(home, 'state/controller.sqlite'), steps,
+    }));
+    const receipt = JSON.parse((await execute('/usr/bin/python3', ['tests/cli/fork-ui-pty.py', file], {timeout: 11000})).stdout);
+    assert.equal(receipt.exitCode, 0);
+    assert.equal(receipt.stages, steps.length);
+    assert.equal(receipt.terminalRestored, true);
+    const opened = JSON.parse(await fs.readFile(output + '.frame-0.json', 'utf8'));
+    const closed = JSON.parse(await fs.readFile(output + '.frame-3.json', 'utf8'));
+    assert.equal(closed.ledger, opened.ledger);
+    assert.equal(closed.selected, opened.selected);
+    assert.ok(!(await fs.readFile(output, 'utf8')).includes(secret));
+    passed = true;
+});
+
 function entryMessage(mode) {
     switch (mode) {
         case 'model': return 'Model: not selected';

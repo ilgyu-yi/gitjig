@@ -64,7 +64,46 @@ try {
         c.store.run(`UPDATE conversation_inputs SET ${field}=? WHERE id=?`, originalInput[field], identity.initialInputId);
     }
     assert.throws(() => assertCapturedInputRun(c.store, queued.inputId, identity, 'initial'), /identity or generation/);
-    c.store.run('UPDATE conversation_inputs SET state=? WHERE id=?', 'CONFLICTED', queued.inputId);
+    // Reproduce Pi's message_end event followed by the append of that same
+    // user message. The full terminal test exercises actual model dispatch.
+    const manager = pi.sessionManager;
+    c.store.run("UPDATE runs SET data=json_set(data,'$.nativeSessionId',?,'$.historyRef',?) WHERE id='R'",
+        manager.getSessionId(), manager.getSessionFile());
+    const consumed = () => c.interactionCore.roleContinuationInputs(identity, manager);
+    const deliver = text => {
+        assert.ok(text);
+        const message = { role: 'user', content: [{ type: 'text', text }], timestamp: Date.now() };
+        pi.session.clearQueue();
+        c.interactionCore.nativeBoundary(identity, message);
+        assert.throws(consumed, /original branch/);
+        manager.appendMessage(message);
+        return message;
+    };
+    c.store.run("UPDATE sources SET raw='wrong source' WHERE id=?", queued.sourceId);
+    await c.interactionCore.route(identity.conversationId);
+    const refused = c.store.one('SELECT state,data FROM conversation_inputs WHERE id=?', queued.inputId);
+    assert.equal(refused.state, 'QUEUED');
+    assert.match(JSON.parse(refused.data).routeError, /source changed/);
+    assert.deepEqual(pi.session.getSteeringMessages(), []);
+    c.store.run("UPDATE sources SET raw='inspect context' WHERE id=?", queued.sourceId);
+    c.store.run('UPDATE conversation_directions SET revision=99 WHERE source=?', queued.sourceId);
+    await c.interactionCore.route(identity.conversationId);
+    assert.equal(c.store.one('SELECT state FROM conversation_inputs WHERE id=?', queued.inputId).state, 'QUEUED');
+    assert.deepEqual(pi.session.getSteeringMessages(), []);
+    c.store.run('UPDATE conversation_directions SET revision=1 WHERE source=?', queued.sourceId);
+    await c.interactionCore.route(identity.conversationId);
+    assert.deepEqual(consumed(), []);
+    const first = deliver(pi.session.getSteeringMessages()[0]);
+    assert.deepEqual(consumed(), [queued.inputId]);
+    assert.throws(() => c.interactionCore.roleContinuationInputs({ ...identity, runId: 'R2' }, manager), /session changed/);
+    assert.throws(() => c.interactionCore.roleContinuationInputs(identity, {}), /session changed/);
+    const originalText = first.content[0].text;
+    first.content[0].text = 'changed';
+    assert.throws(consumed, /input changed/);
+    first.content[0].text = originalText;
+    first.role = 'assistant';
+    assert.throws(consumed, /input changed/);
+    first.role = 'user';
 
     const live = await c.queueConversationInputWithContext({ conversationId: identity.conversationId, expectedGeneration: 1, text: 'steer @file.txt', mode: 'steer' });
     assert.equal(c.store.one('SELECT state FROM conversation_inputs WHERE id=?', live.inputId).state, 'NATIVE_PENDING');
@@ -72,7 +111,38 @@ try {
     const routed = JSON.parse(c.store.one('SELECT data FROM runs WHERE id=?', 'R').data).routedInputs.at(-1);
     assert.equal(routed.comparison.captureDigest, manifest.digest);
     assert.deepEqual(routed.comparison.files, [{ path: 'file.txt', status: 'same' }]);
-    pi.session.clearQueue(); c.interactionCore.nativeBoundary(identity);
+    assert.throws(consumed, /history changed/);
+    deliver(pi.session.getSteeringMessages()[0]);
+    const both = [queued.inputId, live.inputId];
+    assert.deepEqual(consumed(), both);
+    const follow = await c.queueConversationInput({
+        conversationId: identity.conversationId, expectedGeneration: 1, text: 'inspect context', mode: 'follow-up'
+    });
+    deliver(pi.session.getFollowUpMessages()[0]);
+    const all = [...both, follow.inputId];
+    assert.deepEqual(consumed(), all);
+    for (const sql of [
+        "UPDATE role_launches SET status='COMPLETE' WHERE id='L'",
+        "UPDATE conversation_inputs SET state='NATIVE_PENDING' WHERE id=?",
+        "UPDATE conversation_inputs SET mode='follow-up' WHERE id=?",
+        "UPDATE sources SET raw='substituted' WHERE id=(SELECT source FROM conversation_inputs WHERE id=?)",
+        "UPDATE sources SET origin=json_set(origin,'$.kind','agent-conversation-input') WHERE id=(SELECT source FROM conversation_inputs WHERE id=?)",
+        "UPDATE conversation_directions SET data=json_set(data,'$.effectHold',json('false')) WHERE json_extract(data,'$.inputId')=?",
+        "UPDATE conversation_directions SET data=json_set(data,'$.affectedRunId','R2') WHERE json_extract(data,'$.inputId')=?",
+        "UPDATE runs SET data=json_remove(data,'$.routedInputs[1]') WHERE id='R'",
+        "UPDATE runs SET data=json_set(data,'$.routedInputs[1].sourceId','replaced') WHERE id='R'",
+        "UPDATE runs SET data=json_set(data,'$.routedInputs[1].comparison.captureDigest','replaced') WHERE id='R'",
+    ]) {
+        c.store.run('SAVEPOINT corrupt');
+        try {
+            assert.equal(c.store.run(sql, ...(sql.includes('?') ? [live.inputId] : [])).changes, 1);
+            assert.throws(consumed, /changed|Invalid captured input provenance/, sql);
+        } finally {
+            c.store.run('ROLLBACK TO corrupt');
+            c.store.run('RELEASE corrupt');
+        }
+        assert.deepEqual(consumed(), all);
+    }
 
     const originalOpen = fs.open;
     let drifted = false;

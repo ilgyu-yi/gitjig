@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {createAssistantMessageEventStream} from '@earendil-works/pi-ai/compat';
-import {runtimeFixtureProfile,runtimeFixtureConfig} from '../runtime/profile.mjs';
+import {runtimeFixtureProfile,runtimeFixtureConfig,runtimeFixtureRoot} from '../runtime/profile.mjs';
 import {amendmentModel,correct} from './check-amendment-fixture.mjs';
+import {readFixtureMetadataContext,writeFixtureSubjectActions} from '../workflow/current-verification-fixture.mjs';
 import {validateRuntimeProfile} from '../../dist/execution/runtime-profile.js';
 export function typedNitModel(){
  const base=amendmentModel(),original=base.definition.streamSimple;
@@ -27,8 +28,15 @@ export function typedNitModel(){
     if(role==='reviewer'){
      assert.equal(typeof notes,'string','Actual supplied current notes required for review');result.outcome=fixed?'clear':'findings';result.findings=fixed?[]:[{requirementId:'R1',severity:'blocking',repair:'mechanical',description:'Correct exact note typo preserving executable fenced code',evidence:['candidate:notes.md'],mechanicalPatch:{path:'notes.md',oldText:'helo',newText:'hello $& $$'}}];
     }
-    if(role==='adjudicator'&&body.context.stage==='review-adjudication')result.decisions=body.context.occurrences.map(occurrence=>({occurrenceId:occurrence.id,disposition:'upheld',...(fixed?{resolution:'repaired'}:{}),reason:fixed?'Actual current notes contain the exact literal repair; current paired extractor cases and a distinct fresh review establish closure':'Actual current notes still contain the exact typo; retain its raw finding pending ordinary repair',witnesses:fixed?body.context.checks.filter(check=>check.status==='pass'&&check.candidate===body.context.candidateVersion).map(check=>check.id):['candidate:notes.md']}));
-    message.content[0].text=JSON.stringify(result);
+    if(role==='adjudicator'&&body.context.stage==='review-adjudication'){
+     const supplied = readFixtureMetadataContext(body.context);
+     const {decisionActions,subjectActionsHash,...review} = result;
+     assert.deepEqual(decisionActions, {});
+     assert.equal(subjectActionsHash, supplied.subjectActionsView.responseHash);
+     review.decisions=supplied.occurrences.map(occurrence=>({occurrenceId:occurrence.id,disposition:'upheld',resolution:fixed?'repaired':'pending',reason:fixed?'Actual current notes contain the exact literal repair; current paired extractor cases and a distinct fresh review establish closure':'Actual current notes still contain the exact typo; retain its raw finding pending ordinary repair',witnesses:fixed?supplied.checks.filter(check=>check.status==='pass'&&check.candidate===supplied.candidateVersion).map(check=>check.id):['candidate:notes.md']}));
+     message.content[0].text=JSON.stringify(writeFixtureSubjectActions(review,supplied));
+    } else
+     message.content[0].text=JSON.stringify(result);
    }
    stream.push({type:'done',reason:message.stopReason,message});stream.end(message);
   })().catch(error=>{stream.push({type:'error',reason:'error',error});stream.end();});return stream;
@@ -36,7 +44,7 @@ export function typedNitModel(){
 }
 export async function prepareTypedNitFixture(prefix){
  const runtimeProfile={...runtimeFixtureProfile(),dockerConfigDirectory:runtimeFixtureConfig()};await validateRuntimeProfile(runtimeProfile);
- const parent=process.env.GITJIG_RUNTIME_FIXTURE_ROOT??path.resolve('.runtime-fixtures');assert.ok(path.isAbsolute(parent));await fs.mkdir(parent,{recursive:true});
+ const parent=await runtimeFixtureRoot();
  const root=await fs.realpath(await fs.mkdtemp(path.join(parent,prefix))),home=path.join(root,'home'),source=path.join(root,'source');await fs.mkdir(source);await fs.writeFile(path.join(source,'consumer.cjs'),'module.exports=2;\n');await fs.writeFile(path.join(source,'notes.md'),'helo\n```js\nreturn 3;\n```\n');await fs.writeFile(path.join(source,'check.cjs'),"const note=require('fs').readFileSync('notes.md','utf8');const fence=note.match(/```js\\n([\\s\\S]*?)```/)[1];"+correct.replace("passed:require('./consumer.cjs')===3","passed:require('./consumer.cjs')===3&&fence==='return 3;\\n'"));process.env.TMPDIR=path.join(home,'artifacts');return{root,home,source,runtimeProfile};
 }
 export async function assertTypedNitEvidence(c,view){

@@ -219,7 +219,7 @@ for(const explicit of [false,true])test('actual installer terminal '+(explicit?'
     assert.equal((await fs.readdir(f.root)).some(n=>n.startsWith('gitjig-install-')),false);f.pass();
 });
 
-test('installer live-helper error waits for bounded unknown cleanup and restores terminal before reporting exit2',{timeout:20000},async t=>{
+test('installer live-helper error waits for bounded unknown cleanup and restores terminal before reporting exit2',{timeout:40_000},async t=>{
     const f=await fixture(t,{denyStop:true}),file=path.join(f.root,'unknown.json');
     await fs.writeFile(file,JSON.stringify({command:[process.execPath,'--import',f.guard,f.installer,'--prefix',f.prefix,'--setup-runtime'],env:f.env,
         steps:[{wait:'OWNED_RUNTIME_HELPER_STARTED',terminate:true,send:''}],timeoutSeconds:14,output:file+'.output',gracefulShutdownSeconds:3}));

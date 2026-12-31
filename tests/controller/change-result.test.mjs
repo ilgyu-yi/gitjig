@@ -10,6 +10,7 @@ import {freeze, delta, hash} from '../../dist/controller/change-files.js';
 import {caseDescriptor, compareCases} from '../../dist/controller/check-cases.js';
 import {openController} from '../../dist/controller/index.js';
 import {parseCheckOutput} from '../../dist/workflow/protocol.js';
+import {operationalDefaults} from '../../dist/app/operational-limits.js';
 
 const parse = value => JSON.parse(value);
 const ledger = c => ({...workLedger(c), checks:c.store.all('SELECT * FROM check_runs'),
@@ -105,7 +106,10 @@ test('owner file inspection compares selected retained bytes and fails closed on
     const read = relative => f.c.inspectRetainedChangeFile({...request, path:relative});
     await fs.writeFile(path.join(source,'file.txt'), 'Live project changed and must not be read');
     const before = ledger(f.c);
+    const timer = t.mock.method(AbortSignal, 'timeout');
     assert.deepEqual((await read('file.txt')).content, {kind:'text',before:'\ufeffbase\r\nlast',after:proposed['file.txt']});
+    assert.equal(timer.mock.calls[0].arguments[0], operationalDefaults.artifactTimeoutMs);
+    timer.mock.restore();
     assert.deepEqual(await read('removed.txt'), {
         before:{kind:'file',mode:0o600,bytes:8}, after:{kind:'absent'},
         content:{kind:'text',before:'removed\n',after:''},

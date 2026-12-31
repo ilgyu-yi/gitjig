@@ -7,7 +7,9 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {checkout,offlineSourceInstallation,inventory} from './offline-source-fixture.mjs';
 
-test('owner limit customization and the development/result journey reach the actual private installation', {timeout:480000},async t=>{
+// The installer can use 150s. The serial consumers include the 540s
+// historical refresh journey. Keep time for the remaining seven and final inventories.
+test('owner limit customization and the development/result journey reach the actual private installation', {timeout:960_000},async t=>{
  const f=await offlineSourceInstallation(t,'operational-limits',{retain:process.env.GITJIG_RETAIN_INSTALLATION_FIXTURE==='1'});
  const harness=path.join(f.root,'installed consumers');await fs.mkdir(harness);
  await fs.cp(path.join(checkout,'tests'),path.join(harness,'tests'),{recursive:true});
@@ -18,7 +20,9 @@ test('owner limit customization and the development/result journey reach the act
  const cases=['tests/app/operational-limits.test.mjs','tests/controller/native-history-snapshot.test.mjs','tests/controller/development-allowance.test.mjs','tests/controller/goal-native.test.mjs','tests/controller/goal-reopen.test.mjs','tests/controller/historical-baseline-refresh.test.mjs','tests/controller/governed-detail-chunks.test.mjs','tests/pi/conversation-result-detail.test.mjs'];
  const before=await inventory(path.join(harness,'tests'));
  const output=await f.run(process.execPath,['--test','--test-concurrency=1',...cases],'installed-operational-consumers',{
-  timeout:360000,workdir:harness,environment:{...f.env,GITJIG_TEST_CLI_ENTRY:path.join(f.payload,'dist/cli/entry.js')},
+  // Historical BASE refresh has 540 seconds, then allow another 180 for
+  // the other seven serial consumers and their process overhead.
+  timeout:720_000,workdir:harness,environment:{...f.env,GITJIG_TEST_CLI_ENTRY:path.join(f.payload,'dist/cli/entry.js')},
  });
  assert.match(output,/(?:fail 0|failures 0)/);assert.match(output,/(?:cancelled 0|cancelled: 0)/);
  assert.deepEqual(await inventory(path.join(harness,'tests')),before,'Verification inputs changed');

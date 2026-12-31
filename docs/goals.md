@@ -42,7 +42,7 @@ Start and Resume tell the author which objective, criteria and finite limit you 
 
 For a direct managed change, an existing authorized wait can deliver a recorded failure after its execution and cleanup settle. The same coordinator then inspects the original failure in another counted turn. The task and result retain their failed outcome; any retry uses the original task's admission and procedure checks. Cancellation, missing or stale results, uncertain cleanup and external-operation failures retain their original holds. Requesting a new wait on an already unavailable task instead returns its recovery guidance.
 
-Completion requires a fresh, distinct reviewer conversation with read-only tools. Application-managed goals use the reviewer override, or the originating author baseline when no override is set. Explicit external profiles keep their original model route; see [role settings](usage.md#models-and-credentials). It receives current criteria and attributed evidence. It does not receive the author's full conversation. A rejected review creates retained findings. A later clean review must explicitly account for those findings. Pending or unavailable child work, stale evidence, unresolved governed checks/reviews and owner direction changes prevent completion. Goal review does not establish merge or publication authority.
+Completion requires a fresh, distinct reviewer conversation with read-only tools. Application-managed goals use the reviewer override, or the originating author baseline when no override is set. Explicit external profiles keep their original model route; see [role settings](usage.md#models-and-credentials). It receives current criteria and attributed evidence. It does not receive the author's full conversation. A rejected review creates retained findings. A later clean review must explicitly account for those findings. A reviewer can resolve up to 64 findings in one report. When more remain, inspect the pending findings and resume for another independent review. A rejected report interrupted before its disposition carries the new findings into recovery without applying its proposed resolutions. Pending or unavailable child work, stale evidence, unresolved governed checks/reviews and owner direction changes prevent completion. Goal review does not establish merge or publication authority.
 
 The [default allowance](limits.md) can be changed at startup. Both author and completion-review turns count, including original WAIT continuations. An admitted turn is never refunded after cancellation, failure or restart. Each ordinary turn also has its existing provider-request bound. Child/work allowances are separate. A final author proposal without a remaining review turn produces budget exhaustion, not completion.
 
@@ -62,6 +62,27 @@ The [default allowance](limits.md) can be changed at startup. Both author and co
 Cold management inspection reports a Goal left on an exited host as interrupted without changing its saved state or attempts. Normal execution startup records the valid interruption and its event together. If a Goal record or one of its retained attempts or events is unreadable, the CLI Goal list identifies the affected Goal as unavailable. Restore the original record before continuing that Goal.
 
 Normal close and crash recovery retain attempts, input, findings and consumed turns. Inspect the goal, repair any original cleanup/input problem, then explicitly resume. A project change requires finishing or cancelling the existing goal first.
+
+If a reviewer records a rejection and its final reply fails, the next authorized
+review must still address those findings. A pause or failed reply does not
+resolve earlier issues. Changing only the endpoint keeps the findings open.
+
+If the host exits during a review, gitjig can lose confirmation of delivery
+even after cleanup. When the original review request needs reconciliation,
+open **Inspect goal and completion evidence** in `/goal`. The details show the
+review conversation, request, work, run and any findings recorded before the
+interruption. After recovery, `gitjig goal inspect --goal ID` identifies the
+affected records in `reviewInputHold`. Use its `conversationId` and `workId`
+with these commands.
+
+```sh
+gitjig conversation inspect --conversation CONVERSATION_ID
+gitjig work inspect --work WORK_ID
+```
+
+Preserve the original records for investigation. This [delivery hold](file-context.md)
+prevents replay and blocks another review. Neither restart nor the owner's
+`--input` option clears it.
 
 The conversation pane shows the recorded reason for a blocked goal. When the original work has no execution allowance left and gitjig can verify the queued goal continuation or explicitly accepted owner input, use **Review original execution allowance** in `/goal` or in the request review in `/inputs`. The work menu shows the current shared allowance and offers an explicit extension. Return to `/goal` to check whether the original request can continue.
 

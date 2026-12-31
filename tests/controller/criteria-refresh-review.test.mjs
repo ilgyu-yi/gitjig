@@ -4,7 +4,8 @@ import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-import { criteriaWorld } from './criteria-refresh-fixture.mjs';
+import { temporaryDirectory } from '../helpers/temporary-directory.mjs';
+import { copyCriteriaPayload, criteriaWorld } from './criteria-refresh-fixture.mjs';
 import {seedPlanningFailure} from './planning-failure-fixture.mjs';
 import {changeResultText} from '../../dist/ui/change-result.js';
 import {uiText} from '../../dist/ui/i18n.js';
@@ -13,6 +14,38 @@ function fullLedger(c) {
     return Object.fromEntries(c.store.all("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
         .map(({name}) => [name, c.store.all('SELECT * FROM "' + name.replaceAll('"', '""') + '" ORDER BY rowid')]));
 }
+
+test('criteria edits and cleanup leave a read-only installation intact', async t => {
+    const root = await temporaryDirectory('criteria-readonly');
+    const source = path.join(root, 'source'), payload = path.join(root, 'payload');
+    const dist = path.join(root, 'compiled'), nested = path.join(dist, 'controller');
+    await fs.mkdir(source);
+    await fs.mkdir(nested, { recursive: true });
+    t.after(async () => {
+        await fs.chmod(dist, 0o700);
+        await fs.chmod(nested, 0o700);
+        await fs.rm(root, { recursive: true, force: true });
+    });
+    await fs.symlink(dist, path.join(source, 'dist'), 'dir');
+    await fs.writeFile(path.join(nested, 'index.js'), 'export {};', { mode: 0o400 });
+    for (const name of ['package.json', 'MISSION.md', 'PRINCIPLES.md', 'DESIGN.md', 'CONTRACTS.md'])
+        await fs.writeFile(path.join(source, name), name, { mode: 0o400 });
+    for (const dir of [nested, dist]) await fs.chmod(dir, 0o500);
+
+    await copyCriteriaPayload(payload, source);
+    assert.equal(await fs.readFile(path.join(payload, 'dist/controller/index.js'), 'utf8'), 'export {};');
+    assert.equal((await fs.stat(path.join(payload, 'dist/controller'))).mode & 0o700, 0o700);
+    const design = path.join(payload, 'DESIGN.md');
+    assert.equal((await fs.stat(design)).mode & 0o777, 0o600);
+    await fs.appendFile(design, ' private edit');
+    await fs.rm(payload, { recursive: true });
+
+    for (const dir of [nested, dist]) assert.equal((await fs.stat(dir)).mode & 0o777, 0o500);
+    assert.equal(await fs.readFile(path.join(nested, 'index.js'), 'utf8'), 'export {};');
+    const original = path.join(source, 'DESIGN.md');
+    assert.equal((await fs.stat(original)).mode & 0o777, 0o400);
+    assert.equal(await fs.readFile(original, 'utf8'), 'DESIGN.md');
+});
 
 test('hash-only criteria reads detect changed contents with the same size and timestamps', async t => {
     const f = await criteriaWorld(t);

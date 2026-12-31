@@ -346,15 +346,16 @@ export interface PreparedContextComparison {
     }[];
 }
 /** Synchronous binding recheck after awaited artifact reads; callers own native registration checks. */
-export function assertCapturedInputRun(store: import('./store.js').Store, inputId: string, identity: NativeIdentity, kind: 'initial' | 'live',
+export function assertCapturedInputRun(store: import('./store.js').Store, inputId: string, identity: NativeIdentity, kind: 'initial' | 'live' | 'role-continuation',
     prepared?: PreparedContextComparison) {
     const row = store.one('SELECT * FROM conversation_inputs WHERE id=?', inputId), run = store.one('SELECT * FROM runs WHERE id=?', identity.runId);
     const conversation = store.one('SELECT * FROM conversations WHERE id=?', identity.conversationId);
     const state = store.one('SELECT * FROM conversation_state WHERE conversation=?', identity.conversationId);
     const work = store.one('SELECT * FROM works WHERE id=?', identity.workId);
     const data = run && JSON.parse(run.data);
-    let inputOwnerMatches = data?.conversation === identity.conversationId && data?.initialInputId === identity.initialInputId;
-    if (kind === 'live' && identity.launchId !== null && data?.kind === 'governed-role') {
+    let inputOwnerMatches = kind !== 'role-continuation' &&
+        data?.conversation === identity.conversationId && data?.initialInputId === identity.initialInputId;
+    if (kind !== 'initial' && identity.launchId !== null && data?.kind === 'governed-role') {
         // Role allocation binds its conversation through the launch and original input,
         // rather than the ordinary conversation run's data fields.
         const launch = store.one('SELECT * FROM role_launches WHERE id=?', identity.launchId);
@@ -372,7 +373,8 @@ export function assertCapturedInputRun(store: import('./store.js').Store, inputI
         (row.work !== null && row.work !== identity.workId) || state.work !== identity.workId || JSON.parse(state.data).runId !== run.id ||
         run.work !== work.id || run.epoch !== work.epoch || run.generation !== work.generation || work.project !== conversation.project ||
         !inputOwnerMatches ||
-        (kind === 'initial' ? row.id !== identity.initialInputId || row.state !== 'INITIAL_RESERVED' : row.state !== 'QUEUED'))
+        (kind === 'initial' ? row.id !== identity.initialInputId || row.state !== 'INITIAL_RESERVED'
+            : row.state !== (kind === 'live' ? 'QUEUED' : 'CONSUMED')))
         throw new Error('Captured input run identity or generation changed; explicit reconciliation required');
     if (store.one('SELECT conversation FROM sources WHERE id=?', row.source)?.conversation !== row.conversation)
         throw new Error('Captured input source identity changed');
