@@ -2,13 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { assertInstalledDependencies, installationGroupAbsent, inventory, offlineSourceInstallation } from './offline-source-fixture.mjs';
+import { assertInstalledDependencies, installationGroupAbsent, inventory, offlineSourceInstallation, waitForReleasedGroup } from './offline-source-fixture.mjs';
 import { installedTerminalTimeout, sourceTimeoutMs } from './source-timeouts.mjs';
 import { installedTerminal } from './installed-terminal.mjs';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { setTimeout as wait } from 'node:timers/promises';
 import { sendReviewLayout } from './managed-no-launch.mjs';
 
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
@@ -53,12 +52,7 @@ function nativeHold(root, name) {
             const ids = await identities().catch(error => {
                 if (error.code !== 'ENOENT') throw error;
             });
-            if (!ids) return;
-            const until = performance.now() + 5_000;
-            while (!installationGroupAbsent(ids[0])) {
-                assert.ok(performance.now() < until, 'Native hold did not settle after release');
-                await wait(25);
-            }
+            if (ids) await waitForReleasedGroup(ids[0]);
         },
     };
 }

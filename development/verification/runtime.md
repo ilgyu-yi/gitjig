@@ -423,6 +423,14 @@ waits for its process group to stop and preserves failed-world evidence. It can 
 a recorded runtime that belongs to the case. Shared command records become visible by renaming
 a complete file. A missing record can still be pending. A malformed record fails the check.
 
+The managed, discovery, scope removal and merge tests remove their private installations after
+the enclosing test passes and the required process, runtime and receipt checks finish. Set
+`GITJIG_RETAIN_INSTALLATION_FIXTURE=1` to keep successful installations and their receipts.
+Failed and cancelled cases keep their evidence, including earlier scenarios in the owner merge test.
+Set `GITJIG_RETAIN_MERGE_FIXTURE=1` to keep only the merge fixtures. Requesting an external
+`GITJIG_INSTALLED_MERGE_RECEIPT` or `GITJIG_INSTALLED_OWNER_MERGE_RECEIPT` also keeps the
+corresponding installations so the paths in that receipt remain usable.
+
 ### Installed CLI and terminal checks
 
 With `GITJIG_CLI_FINAL_BUILD_RECEIPT` pointing to a current bundle build receipt, run
@@ -433,12 +441,16 @@ With the same receipt, run
 `node --test --test-name-pattern='terminal retain a queued Goal' tests/controller/goal-crash.test.mjs`
 to verify the installed CLI and terminal when the author history of a queued dependency result is
 unreadable and later restored. Both installed tests use disposable installations and need Python 3.
+The queued Goal test removes its private directory after the commands and terminal sessions
+finish and the test passes. Failed and cancelled cases keep the directory shown in the
+diagnostic. Set `GITJIG_RETAIN_INSTALLATION_FIXTURE=1` to keep a successful case too.
 
-Without the receipt, the queued Goal test uses the source CLI. It runs three cold commands
-(cancel, list and inspect) and opens the terminal twice. Allow 60 seconds per command, 130
-seconds per terminal including startup and shutdown, and a minute for setup and cleanup.
-The source case gets 500 seconds. Activation and a health check bring the installed case
-to 740 seconds. In both cases the original input, spending and unfinished dependency must
+Without the receipt, the queued Goal test uses the source CLI. Both paths run four cold commands
+(`goal cancel`, `goal list`, `goal inspect` and `conversation inputs`) and open the terminal twice.
+Allow 60 seconds per command, 130 seconds per terminal including startup and shutdown,
+and a minute for setup and cleanup.
+The source case gets 560 seconds. Activation and a health check bring the installed case
+to 800 seconds. In both cases the original input, spending and unfinished dependency must
 survive cancellation and restoration.
 
 `npm run test:install:repository:local:runtime` reuses the model-free repository fixture and adds a
@@ -449,7 +461,9 @@ and the locked offline npm cache used by the installer.
 Native branch observations bind actual owned bare basis commits; developer commands use only the
 current installed npm payload, with explicit execution traces. One check per provider reaches a
 separately created local Git commit and MATCH audit; stale-source refusal and a hook-induced
-MISMATCH preserve original evidence and commits.
+MISMATCH preserve original evidence and commits. The private npm fixture owns both workspaces
+and joins their Git processes before cleanup. Set `GITJIG_RETAIN_INSTALLATION_FIXTURE=1` to
+keep the administrator and developer evidence after a successful run.
 
 This is npm snapshot qualification, not immutable offline-bundle or live hosting qualification. The
 existing `tests/installation/repository.test.mjs` remains engine/model-free.
@@ -462,6 +476,11 @@ coverage.
 
 Keep their distinct assertions when connecting maintained drivers; do not invoke a child directly
 against a personal account or interpret a missing driver as a skipped passing test.
+
+When a changed path selects `fixtureRelocation`, `verify-changed` checks the reviewed inputs before
+the build, including in `--plan` mode. It lists each missing or changed source. Review the change
+and its installed consumers before updating `tests/installation/normal-installed-sources.mjs`.
+The installed consumers still check the exact bytes they use.
 
 `tests/installation/fixture-relocation.test.mjs` verifies the reviewed inputs to the publication,
 integration and agent integration fixtures. It binds the relocated report producer to the checkout

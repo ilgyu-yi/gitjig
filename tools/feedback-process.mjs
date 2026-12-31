@@ -25,13 +25,17 @@ function commandGroup(child, unavailable) {
     };
 }
 
-function collect(stream, stop, streamLimit, combined) {
+function collect(stream, stop, streamLimit, combined, observe) {
     const chunks = [];
     let size = 0;
     stream.on('data', chunk => {
         const remaining = Math.min(streamLimit - size, combined.remaining);
         combined.remaining -= chunk.length;
-        if (remaining > 0) chunks.push(chunk.subarray(0, remaining));
+        if (remaining > 0) {
+            const retained = chunk.subarray(0, remaining);
+            chunks.push(retained);
+            observe(retained);
+        }
         size += chunk.length;
         if (chunk.length > remaining) stop('output limit');
     });
@@ -69,7 +73,7 @@ export function runCaseCommand(t, file, args, options) {
 // always fails, even when the observed termination matches that expectation.
 export async function runTestCommand(executable, args, {
     cwd, env, timeoutMs, graceMs = 30_000, streamLimit = defaultStreamLimit, combinedLimit = Infinity,
-    signal: cancellation, started, record, expected = { code: 0, signal: null },
+    signal: cancellation, started, onOutput, record, expected = { code: 0, signal: null },
 }) {
     cancellation?.throwIfAborted();
     const deadline = Date.now() + timeoutMs;
@@ -88,8 +92,17 @@ export async function runTestCommand(executable, args, {
         stop('process group unavailable');
     });
     const combined = { remaining: combinedLimit };
-    const stdout = collect(child.stdout, stop, streamLimit, combined);
-    const stderr = collect(child.stderr, stop, streamLimit, combined);
+    function observe(chunk) {
+        try {
+            onOutput?.(chunk);
+        } catch (error) {
+            onOutput = undefined;
+            if (!stopped) failed ??= error;
+            stop('output observer failed');
+        }
+    }
+    const stdout = collect(child.stdout, stop, streamLimit, combined, observe);
+    const stderr = collect(child.stderr, stop, streamLimit, combined, observe);
     child.once('error', error => { failed = error; stop('command error'); });
     // An independent process may keep a pipe open after the leader exits.
     // Check the original group now, before waiting for either stream to drain.

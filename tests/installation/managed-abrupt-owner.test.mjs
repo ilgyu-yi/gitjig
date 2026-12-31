@@ -169,6 +169,9 @@ test('fresh installed CLI survives actual SIGKILL after durable SDK write, resto
             } finally { await fs.rename(missing, barrier.data.historyRef); }
             assert.equal(hold.reviewReady, false);
             assert.ok(hold.blocked.some(reason => reason.includes('Required interrupted native history missing/empty')));
+            assert.equal(hold.recordedNextAction, 'recover');
+            assert.match(hold.nextAction, /restore.*original.*history/i);
+            assert.ok(hold.nextAction.includes('change resume --work ' + barrier.workId));
             assert.equal(requests.length, count);
             assert.equal(read(db => db.prepare('SELECT COUNT(*) n FROM role_launches WHERE work=?').get(barrier.workId).n), launchCount);
             assert.deepEqual(read(db => db.prepare('SELECT * FROM budgets WHERE lineage=? ORDER BY kind').all(barrier.workId)).map(row => ({ ...row })), restored.budgets);

@@ -27,11 +27,12 @@ export const installedCaseMs = Object.freeze({
     terminal: bundleCaseMs({ actions: 4, terminals: 1 }),
 });
 
-// Both history checks open a terminal before and after repairing the record.
-// Cancel, list and inspect run cold. The installed path also activates and checks health.
+// Both history checks run goal cancel/list/inspect and conversation inputs,
+// with a terminal session on either side of the repair.
+const goalHistory = bundleCaseMs({ actions: 4, terminals: 2 });
 export const goalHistoryCaseMs = Object.freeze({
-    source: bundleCaseMs({ actions: 3, terminals: 2 }),
-    installed: bundleCaseMs({ activations: 1, actions: 4, terminals: 2 }),
+    source: goalHistory,
+    installed: goalHistory + activation + action, // Activation and a cold health check.
 });
 
 // The shared fixture starts a private installation, registers the project,

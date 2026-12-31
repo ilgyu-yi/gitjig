@@ -21,6 +21,29 @@ import { nativePreparationMs, preparationTerminal, sendCaseMs } from '../ui/inte
 const execute = promisify(execFile);
 const tool = fileURLToPath(new URL('../../tools/verify-changed.mjs', import.meta.url));
 
+test('shipped guide changes reach real CLI, terminal and installed consumers without engine prerequisites', () => {
+    const docs = readdirSync(new URL('../../docs/', import.meta.url)).filter(name => name.endsWith('.md'));
+    const files = ['src/app/guide.ts', ...docs.map(name => 'docs/' + name)];
+    const guide = selectChanged(files);
+    assert.equal(guide.unknown, false);
+    assert.equal(guide.crosscut, false);
+    assert.deepEqual(requirements(guide).sort(), ['npmCache', 'systemPython']);
+    const focused = feedbackCommands(guide).find(command => command.kind === 'focused');
+    for (const file of ['tests/cli/source-entry-pin.test.mjs', 'tests/ui/repeat-use.test.mjs',
+        'tests/ui/command-discovery-pty.test.mjs', 'tests/installation/npm-global.test.mjs']) {
+        assert.ok(focused.args.includes(file), file);
+    }
+    for (const file of files)
+        assert.deepEqual(selectChanged([file]).groups, guide.groups, file);
+    for (const file of ['docs/usage.md.bak', 'docs/unassigned.md', 'src/app/guide.ts.old']) {
+        const extra = selectChanged([file]);
+        assert.equal(extra.unknown, true);
+        assert.deepEqual(extra.groups, Object.keys(GROUPS));
+    }
+    assert.ok(selectChanged(['docs/usage.md', 'src/ui/command-discovery.ts']).groups.includes('integrated'));
+    assert.deepEqual(selectChanged(['docs/usage.md', 'CONTRACTS.md']).groups, Object.keys(GROUPS));
+});
+
 test('novice delivery retains finite model-free source/terminal consumers without engine or paid prerequisites', () => {
     const plan = aliasPlan('noviceDelivery');
     assert.deepEqual(requirements(plan), ['python', 'systemPython']);
@@ -68,7 +91,51 @@ test('checkout fixture observation preserves existing roots and never follows a 
     assert.throws(() => snapshotCheckoutFixtures(root), /ordinary.*directory/);
 });
 
-for (const mode of ['build', 'functional', 'failed', 'unavailable']) test('actual feedback keeps separate command and checkout hygiene outcomes: ' + mode, async t => {
+test('a running feedback stage exposes private bounded output before a failing command settles', async t => {
+    const parent = await temporaryDirectory('feedback-progress');
+    t.after(() => fs.rm(parent, { recursive: true, force: true }));
+    const root = path.join(parent, 'checkout');
+    await fs.mkdir(path.join(root, 'tools'), { recursive: true });
+    // The child acknowledges visibility itself. A log written after exit cannot pass.
+    await fs.writeFile(path.join(root, 'tools/build.mjs'), `
+        import fs from 'node:fs';
+        import path from 'node:path';
+        import {setTimeout as wait} from 'node:timers/promises';
+        const parent = process.env.TMPDIR;
+        const evidence = fs.readdirSync(parent).find(name => name.startsWith('gitjig-verify-changed-'));
+        const live = path.join(parent, evidence, 'build.live.log');
+        process.stdout.write('PRIVATE_BUILD_OUTPUT');
+        process.stderr.write('PRIVATE_BUILD_DIAGNOSTIC');
+        const end = performance.now() + 5000;
+        while (fs.existsSync(live) && performance.now() < end) {
+            const text = fs.readFileSync(live, 'utf8');
+            if (text.includes('PRIVATE_BUILD_OUTPUT') && text.includes('PRIVATE_BUILD_DIAGNOSTIC')) {
+                fs.writeFileSync('observed', live);
+                break;
+            }
+            await wait(10);
+        }
+        process.exitCode = 9;
+    `);
+    const failure = await execute(process.execPath, [tool, '--group', 'cliOptions'], {
+        cwd: root, env: { PATH: '/usr/bin:/bin', TMPDIR: parent }, timeout: 15_000,
+    }).catch(error => error);
+    assert.equal(failure.code, 2);
+    assert.match(failure.stderr, /Feedback stopped at build/);
+    assert.doesNotMatch(failure.stdout + failure.stderr, /PRIVATE_BUILD_|SELECTED_COMMANDS_COMPLETED/);
+    const live = await fs.readFile(path.join(root, 'observed'), 'utf8');
+    assert.ok(failure.stderr.includes('build · live log ' + JSON.stringify(live)));
+    const evidence = path.dirname(live);
+    assert.equal(path.dirname(evidence), parent);
+    assert.equal((await fs.stat(evidence)).mode & 0o777, 0o700);
+    assert.equal((await fs.stat(live)).mode & 0o777, 0o600);
+    assert.equal(await fs.readFile(path.join(evidence, 'build.log'), 'utf8'), 'PRIVATE_BUILD_OUTPUTPRIVATE_BUILD_DIAGNOSTIC');
+    const [result] = JSON.parse(await fs.readFile(path.join(evidence, 'results.json'), 'utf8'));
+    assert.equal(result.exitCode, 9);
+    assert.match(failure.stderr, /checkout hygiene CLEAN/);
+});
+
+for (const mode of ['build', 'functional', 'failed', 'assertion', 'unavailable']) test('actual feedback keeps separate command and checkout hygiene outcomes: ' + mode, async t => {
     const parent = await temporaryDirectory('feedback-hygiene');
     t.after(() => fs.rm(parent, { recursive: true, force: true }));
     const root = path.join(parent, 'checkout');
@@ -89,11 +156,33 @@ for (const mode of ['build', 'functional', 'failed', 'unavailable']) test('actua
     const focused = feedbackCommands(plan).find(command => command.kind === 'focused');
     await fs.mkdir(path.join(root, 'tests/normal-hosted'), { recursive: true });
     await fs.writeFile(path.join(root, 'tests/normal-hosted/no-external.mjs'), '');
+    // Only the still-running second case can observe an early diagnostic.
+    const assertion = `
+        import test from 'node:test';
+        import path from 'node:path';
+        import { setTimeout as wait } from 'node:timers/promises';
+        test('first case', function originalAssertion() { throw Error('PRIVATE_ASSERTION_FAILURE'); });
+        test('next case', async () => {
+            const parent = process.env.TMPDIR;
+            const evidence = fs.readdirSync(parent).find(name => name.startsWith('gitjig-verify-changed-'));
+            const live = path.join(parent, evidence, 'focused.live.log');
+            const end = performance.now() + 5000;
+            while (performance.now() < end) {
+                const text = fs.readFileSync(live, 'utf8');
+                if (text.includes('PRIVATE_ASSERTION_FAILURE') && text.includes('originalAssertion')) {
+                    fs.writeFileSync('observed', live);
+                    return;
+                }
+                await wait(10);
+            }
+        });
+    `;
+    const extra = mode === 'assertion' ? assertion : mode === 'failed' ? "console.error('ORIGINAL_FUNCTIONAL_FAILURE');process.exit(7);" : '';
     for (const file of focused.args.filter(arg => arg.endsWith('.test.mjs'))) {
         await fs.mkdir(path.dirname(path.join(root, file)), { recursive: true });
         await fs.writeFile(
             path.join(root, file),
-            `import fs from 'node:fs';fs.appendFileSync(${JSON.stringify(marker)},'FOCUSED\\n');${residue}` + (mode === 'failed' ? "console.error('ORIGINAL_FUNCTIONAL_FAILURE');process.exit(7);" : '')
+            `import fs from 'node:fs';fs.appendFileSync(${JSON.stringify(marker)},'FOCUSED\\n');${residue}${extra}`
         );
     }
     let failure;
@@ -111,7 +200,11 @@ for (const mode of ['build', 'functional', 'failed', 'unavailable']) test('actua
     const observations = JSON.parse(await fs.readFile(path.join(retained, 'checkout-fixtures.json'), 'utf8')).observations;
     assert.equal(observations.at(-1).outcome, mode === 'unavailable' ? 'UNAVAILABLE' : 'RESIDUE');
     const results = JSON.parse(await fs.readFile(path.join(retained, 'results.json'), 'utf8'));
-    if (mode === 'failed') {
+    if (mode === 'assertion') {
+        assert.notEqual(results.at(-1).exitCode, 0);
+        assert.doesNotMatch(failure.stdout + failure.stderr, /PRIVATE_ASSERTION_FAILURE/);
+        assert.equal(await fs.readFile(path.join(root, 'observed'), 'utf8'), path.join(retained, 'focused.live.log'));
+    } else if (mode === 'failed') {
         assert.notEqual(results.at(-1).exitCode, 0);
         assert.match(await fs.readFile(path.join(retained, 'focused.log'), 'utf8'), /ORIGINAL_FUNCTIONAL_FAILURE/);
     }
@@ -126,12 +219,13 @@ for (const mode of ['build', 'functional', 'failed', 'unavailable']) test('actua
 });
 test('shared fixture storage selects all migrated consumers without an engine prerequisite', () => {
     const plan = selectChanged(['tests/helpers/temporary-directory.mjs']);
-    assert.deepEqual(new Set(plan.groups), new Set(['unit', 'ui', 'runtimePreparation', 'sdk', 'sourceNpm', 'fixtureRelocation', 'ptyReceipts']));
+    assert.deepEqual(new Set(plan.groups), new Set(['unit', 'ui', 'runtimePreparation', 'sdk', 'sourceNpm', 'fixtureRelocation', 'ptyReceipts', 'hostedNative']));
     assert.ok(!requirements(plan).includes('engine'));
     const args = feedbackCommands(plan).find(command => command.kind === 'focused').args;
     for (const file of [
         'tests/cli/pty-action-times.test.mjs', 'tests/developer/temporary-directory.test.mjs', 'tests/app/startup.test.mjs',
-        'tests/ui/runtime-preparation.test.mjs', 'tests/app/bridge-models.test.mjs'
+        'tests/ui/runtime-preparation.test.mjs', 'tests/app/bridge-models.test.mjs',
+        'tests/controller/synchronized-publication.test.mjs'
     ]) assert.ok(args.includes(file));
     assert.deepEqual(selectChanged(['tools/checkout-fixtures.mjs']).groups, selectChanged(['tools/verify-changed.mjs']).groups);
     const physical = selectChanged(['tests/ui/managed-change-runtime.test.mjs']);
@@ -267,7 +361,26 @@ test('direct test selection preserves the directory checks without unrelated gro
         ['tests/controller/local-git-process.test.mjs', ['unit', 'bridgeSetup']],
         ['tests/pi/input-evidence.test.mjs', ['sdk', 'runtime', 'integrated', 'historicalPlans']],
         ['tests/installation/workflow.test.mjs', ['install', 'integrated', 'fixtureRelocation']],
+        ['tests/controller/application-investigation-model.test.mjs', ['unit']],
+        ['tests/controller/application-model-native.test.mjs', ['roleEvidence']],
+        ['tests/controller/application-model-native-worker.mjs', ['roleEvidence']],
+        ['tests/contributions/publication.test.mjs', ['publication']],
+        ['tests/contributions/publication-agent.test.mjs', ['publication']],
+        ['tests/contributions/publication-cut.test.mjs', ['publication']],
+        ['tests/contributions/publication-send-cut-child.mjs', ['publication']],
+        ['tests/contributions/publication-fixture.mjs', ['publication', 'ui']],
     ]) assert.deepEqual(new Set(selectChanged([file]).groups), new Set(groups), file);
+});
+
+test('retained contribution publication reaches restart, controller and terminal consumers', () => {
+    const publication = ['publication', 'publication-agent', 'publication-cut'].map(name => 'tests/contributions/' + name + '.test.mjs');
+    const fixture = 'tests/contributions/publication-fixture.mjs';
+    for (const file of ['src/controller/contributions.ts', 'src/controller/publication.ts', fixture, 'tests/contributions/publication-send-cut-child.mjs']) {
+        const focused = feedbackCommands(selectChanged([file])).find(command => command.kind === 'focused');
+        for (const test of publication) assert.equal(focused.args.filter(arg => arg === test).length, 1, file);
+        if (file === fixture) assert.ok(focused.args.includes('tests/ui/publication-reconcile-pty.test.mjs'));
+    }
+    assert.deepEqual(requirements(selectChanged(publication)), []);
 });
 
 test('platform inspections and contribution reads include the local HTTPS prerequisites', () => {
@@ -280,16 +393,18 @@ test('platform inspections and contribution reads include the local HTTPS prereq
         'tests/platform/repository-inspect-http.test.mjs', 'tests/platform/repository-configuration.test.mjs',
         'tests/platform/native-protection-creation.test.mjs', 'tests/platform/capability-http.test.mjs',
         'tests/platform/publication-session.test.mjs', 'tests/platform/configuration-mutation.test.mjs',
+        'tests/normal-hosted/native.test.mjs',
     ];
     const checks = [
         identity, catalogue, discovery, inspect, read, ...native, 'tests/cli/contributions.test.mjs',
+        'tests/cli/repository-inspect.test.mjs',
         'tests/platform/github-tls.test.mjs', 'tests/platform/publication-http.test.mjs',
         'tests/platform/configuration-http.test.mjs', 'tests/platform/policy-http.test.mjs',
     ];
     for (const file of [
         'src/platform/repository-identity.ts', 'src/platform/github-contributions.ts', 'src/platform/github-transport.ts',
         'src/controller/contributions.ts', 'src/platform/github-inspect.ts', 'src/platform/github-read-client.ts',
-        'src/platform/repository-inspect.ts', 'src/platform/repository-inspect-transport.ts',
+        'src/platform/repository-inspect.ts', 'src/platform/repository-inspect-transport.ts', 'src/platform/repository-observation.ts',
         'src/platform/repository-configuration.ts', identity, catalogue, discovery, inspect, read, ...native,
     ]) {
         const plan = selectChanged([file]);
@@ -305,7 +420,8 @@ test('platform inspections and contribution reads include the local HTTPS prereq
 test('limit consumers select their controller, transport, recovery and observation regressions on their own', () => {
     const configuration = ['configuration-preview', 'configuration-observation', 'configuration-apply', 'configuration-boundaries',
         'configuration-guidance', 'configuration-recovery', 'native-configuration', 'native-protection-creation'].map(name => 'tests/controller/' + name + '.test.mjs');
-    const publication = ['tests/controller/publication-agent.test.mjs', 'tests/controller/application-effect-model.test.mjs'];
+    const publicNative = 'tests/normal-hosted/native.test.mjs';
+    const publication = ['tests/controller/publication-agent.test.mjs', 'tests/controller/application-effect-model.test.mjs', publicNative];
     const coordination = 'tests/controller/context-coordination.test.mjs';
     const observation = 'tests/app/native-observation.test.mjs';
     for (const [sources, checks] of [
@@ -313,7 +429,7 @@ test('limit consumers select their controller, transport, recovery and observati
             'src/platform/github-transport.ts', 'tests/platform/repository-configuration-fixture.mjs', ...configuration],
         [
             ...configuration, 'tests/platform/repository-configuration.test.mjs',
-            'tests/platform/native-protection-creation.test.mjs'
+            'tests/platform/native-protection-creation.test.mjs', publicNative
         ]],
         [['src/controller/publication.ts', 'src/platform/github-publication.ts', 'src/platform/github-publication-session.ts',
             'src/platform/github-transport.ts', 'src/platform/github-capability.ts', 'tests/controller/publication-agent.test.mjs'], publication],
@@ -387,7 +503,7 @@ test('documented engine checks select one focused command with their original pr
         const commands = feedbackCommands(plan);
         assert.deepEqual(commands.map(command => command.kind), ['build', 'focused']);
         assert.deepEqual(commands[1].args, [
-            '--import', './tests/normal-hosted/no-external.mjs', '--test', '--test-concurrency=1', file,
+            '--import', './tests/normal-hosted/no-external.mjs', '--test', '--test-reporter=tap', '--test-concurrency=1', file,
         ]);
         assert.equal(commands[1].timeoutMs, seconds * 1000);
     }
@@ -425,7 +541,7 @@ test('CLI configuration and real change journeys select the files they exercise'
         assert.deepEqual(requirements(plan), needs);
         assert.equal(feedbackBudgetMs(plan), seconds * 1000);
         const tests = GROUPS[group].tests;
-        assert.equal(tests.length, 3);
+        assert.equal(tests.length, group === 'cliSettings' ? 3 : 4);
         for (const input of ['src/cli/command-options.ts', 'src/cli/main.ts', ...tests]) {
             const selected = selectChanged([input]);
             assert.equal(selected.unknown, false);
@@ -437,6 +553,17 @@ test('CLI configuration and real change journeys select the files they exercise'
     assert.ok(selectChanged(['src/ui/configuration-commands.ts']).groups.includes('cliSettings'));
     assert.ok(selectChanged(['tests/runtime/profile.mjs']).groups.includes('cliChangesRuntime'));
     assert.ok(selectChanged(['tests/cli/normal-hosted-adapter.mjs']).groups.includes('cliChangesRuntime'));
+    for (const source of ['tests/cli/goal-handoff-transport.mjs', 'src/controller/goal-landing.ts', 'src/controller/change-wait-history.ts',
+        'src/controller/goal-grants.ts']) {
+        const plan = selectChanged([source]);
+        assert.equal(plan.unknown, false);
+        assert.deepEqual(plan.groups, ['cliChangesRuntime']);
+        const args = feedbackCommands(plan).find(c => c.kind === 'focused').args;
+        assert.equal(args.filter(file => file === 'tests/cli/goal-handoff-runtime.test.mjs').length, 1);
+    }
+    const history = selectChanged(['src/controller/merge-owner-history.ts']);
+    assert.ok(history.groups.includes('cliChangesRuntime'));
+    for (const group of selectChanged(['src/controller/merge.ts']).groups) assert.ok(history.groups.includes(group));
 });
 
 test('shared inspection and command cleanup changes reach their distinct consumers', () => {
@@ -444,12 +571,17 @@ test('shared inspection and command cleanup changes reach their distinct consume
     assert.ok(requirements(aliasPlan('ui')).includes('openssl'));
     const tasks = focused('src/ui/command-tasks.ts');
     for (const name of ['host-commands', 'model-commands', 'model-quiesce-pty', 'local-commands',
-        'repository-commands', 'hosted-registration-cleanup']) {
+        'repository-commands', 'hosted-registration-cleanup', 'source-save-commands']) {
         const file = 'tests/ui/' + name + '.test.mjs';
         assert.equal(tasks.filter(arg => arg === file).length, 1, file);
         assert.ok(focused(file).includes(file), file);
     }
     assert.ok(focused('src/ui/local-commands.ts').includes('tests/ui/local-commands.test.mjs'));
+    for (const source of ['src/ui/local-observation.ts', 'src/ui/local-presentation.ts']) {
+        const checkout = focused(source);
+        for (const file of ['ui/local-commands', 'ui/source-save-commands', 'controller/source-snapshot-ui-runtime'])
+            assert.equal(checkout.filter(arg => arg === 'tests/' + file + '.test.mjs').length, 1, source);
+    }
     assert.ok(focused('src/ui/repository-commands.ts').includes('tests/ui/hosted-registration-cleanup.test.mjs'));
     assert.ok(focused('src/ui/index.ts').includes('tests/ui/first-run-pty.test.mjs'));
     const inspection = focused('tests/cli/integration-inspection.mjs');
@@ -648,6 +780,35 @@ async function buildCanary(t) {
     return { root, marker };
 }
 
+test('a stale reviewed fixture stops the selected checks before build and identifies every affected input', async t => {
+    const { root, marker } = await buildCanary(t);
+    const file = 'tests/controller/configuration-fixture.mjs', missing = 'tests/normal-hosted/agent-model.mjs';
+    for (const source of Object.keys(installedSourceDigests)) {
+        const copy = path.join(root, source);
+        await fs.mkdir(path.dirname(copy), { recursive: true });
+        await fs.copyFile(new URL('../../' + source, import.meta.url), copy);
+    }
+    await fs.writeFile(path.join(root, 'git'),
+        '#!/bin/sh\nif [ "$1" = diff ]; then printf "tests/installation/fixture-relocation.test.mjs\\0"; fi\n', { mode: 0o700 });
+    const run = (...args) => execute(process.execPath, [tool, ...args], { cwd: root, env: { PATH: root }, timeout: 5000 });
+    const plan = JSON.parse((await run('--plan')).stdout);
+    assert.deepEqual(plan.groups, ['fixtureRelocation']);
+    assert.deepEqual(plan.missingPrerequisites, []);
+    await fs.appendFile(path.join(root, file), '\n');
+    await fs.unlink(path.join(root, missing));
+    for (const args of [['--plan'], []]) {
+        await assert.rejects(run(...args), error => {
+            assert.equal(error.code, 2);
+            const issues = JSON.parse(error.stdout).missingPrerequisites;
+            assert.equal(issues.length, 2);
+            assert.ok(issues.some(issue => issue.includes(file) && issue.includes('changed')));
+            assert.ok(issues.some(issue => issue.includes(missing) && issue.includes('ENOENT')));
+            return true;
+        });
+    }
+    await assert.rejects(fs.stat(marker), { code: 'ENOENT' });
+});
+
 test('real CLI missing integration prerequisites refuses before even a harmless build canary', async t => {
     const { root, marker } = await buildCanary(t);
     await assert.rejects(execute(process.execPath, [tool, '--group', 'acceptance'], {
@@ -771,9 +932,13 @@ const ordinaryRecoveryInstalledMs = sourceGroupMs('ordinaryRecoveryInstalled');
 
 // Dedicated commands pause the focused deadline.
 const ptyReceiptMs = 245_000;
-const unitMs = 900_000 + 740_000;
+const unitMs = 900_000 + 800_000;
 const integrationSendMs = 600_000 + 7 * 60_000 + 7 * 130_000 + 2 * 200_000;
-const allFocusedMs = 57_800_000 + unitMs + integrationSendMs + sourceChecksMs + ptyReceiptMs;
+// Ten standard files, consumer controls, mixed cases, core runtime and group startup.
+const verificationRuntimeMs = (10 * 180 + 8 * 30 + 9 * 180 + 10 * 60 + 90 + 60) * 1000;
+const userGuideMs = 180_000;
+const localCheckReviewMs = 60_000;
+const allFocusedMs = 53_750_000 + verificationRuntimeMs + unitMs + integrationSendMs + sourceChecksMs + ptyReceiptMs + userGuideMs + localCheckReviewMs;
 const allCommandsMs = allFocusedMs + 3 * 600_000 + installedCommandsMs;
 
 test('every serial group contributes its own time once, including previously shared consumers', () => {
@@ -788,7 +953,8 @@ test('every serial group contributes its own time once, including previously sha
         assert.equal(files.length, new Set(files).size, group);
     }
     for (const [group, seconds] of Object.entries({
-        assignmentResultMetadata: 120, scopeAbsence: 180, bridgeSetup: 120,
+        assignmentResultMetadata: 120, scopeAbsence: 180, bridgeSetup: 120, userGuide: userGuideMs / 1000,
+        localCheckReview: localCheckReviewMs / 1000,
         lifecycleConvergence: 180, roleEvidence: 600, integrationSend: integrationSendMs / 1000, integrationStart: 600,
         integrationPreparation: 480, runtimePreparation: runtimePreparationMs / 1000, mergeCore: 240,
         assignmentRecovery: 360, contextAssignmentRecovery: 240, integrationLineageRenewal: 120, ordinaryAdmissionRecovery: 240,
@@ -817,6 +983,28 @@ test('installed journeys allow every serial case to finish plus startup and clea
     for (const [group, cases] of Object.entries(casesByGroup)) {
         const focused = feedbackCommands({ groups: [group] }).find(c => c.kind === 'focused');
         assert.equal(focused.timeoutMs, (60 + cases.reduce((sum, n) => sum + n, 0)) * 1000, group);
+    }
+});
+
+test('local check entry, review and result edits exercise both sides of the work menu once', () => {
+    const checks = ['tests/controller/local-checks.test.mjs', 'tests/ui/local-check-commands.test.mjs', 'tests/ui/local-check-result.test.mjs'];
+    const consumers = [
+        'src/ui/work-commands.ts', 'src/ui/local-commands.ts', 'src/ui/local-check-commands.ts', 'src/ui/local-check-result.ts',
+        'src/controller/local-checks.ts', 'src/controller/capacity-settlement.ts', 'tests/controller/local-check-fixture.mjs',
+    ];
+    for (const paths of [...consumers.map(file => [file]), consumers]) {
+        const plan = selectChanged(paths);
+        const files = feedbackCommands(plan).find(command => command.kind === 'focused').args;
+        for (const check of checks)
+            assert.equal(files.filter(file => file === check).length, 1, paths + ' → ' + check);
+        if (paths.includes('tests/controller/local-check-fixture.mjs'))
+            assert.ok(files.includes('tests/ui/local-check-pty.test.mjs'));
+    }
+    for (const check of checks) {
+        const plan = selectChanged([check]);
+        assert.deepEqual(requirements(plan), []);
+        const files = feedbackCommands(plan).find(command => command.kind === 'focused').args;
+        assert.deepEqual(files.filter(file => file.endsWith('.test.mjs')), checks);
     }
 });
 
@@ -874,6 +1062,11 @@ test('local Git, readback and recovery edits run their own consumers with the ri
     assert.ok(focused(worker).includes('tests/controller/governed-reentry-runtime.test.mjs'));
     assert.ok(!focused(worker).includes(worker));
     assert.deepEqual(requirements(selectChanged([worker])), ['systemPython', 'engine', 'runtimeStorage']);
+    const capture = 'tests/controller/initial-capture-child.mjs';
+    const selected = focused(capture);
+    for (const test of ['initial-capture-loss', 'completed-assignment-protection', 'governed-reentry-runtime'])
+        assert.equal(selected.filter(file => file === 'tests/controller/' + test + '.test.mjs').length, 1, test);
+    assert.ok(!selected.includes(capture));
     assert.deepEqual(requirements({ groups: ['runtime'] }), ['engine', 'runtimeStorage']);
     assert.deepEqual(requirements(selectChanged(['tests/controller/check-output-recovery.test.mjs'])), ['systemPython']);
     assert.deepEqual(requirements(aliasPlan('unit')), ['systemPython']);
@@ -1248,13 +1441,14 @@ test('native preparation covers its serial Git cases and a complete terminal ses
 });
 
 test('queued Goal history funds cold commands and two terminals without requiring a bundle', () => {
-    assert.deepEqual(goalHistoryCaseMs, { source: 500_000, installed: 740_000 });
+    assert.deepEqual(goalHistoryCaseMs, { source: 560_000, installed: 800_000 });
     const unit = aliasPlan('unit');
     assert.equal(requirements(unit).includes('managedBundle'), false);
     const command = feedbackCommands(unit).find(c => c.kind === 'focused');
     assert.equal(command.timeoutMs, 900_000 + goalHistoryCaseMs.installed);
     const history = 'tests/controller/goal-crash.test.mjs';
-    for (const file of [history, 'tools/feedback-process.mjs', 'tests/installation/bundle-timeouts.mjs', 'tests/cli/managed-ui-pty.py']) {
+    for (const file of [history, 'tools/feedback-process.mjs', 'tests/installation/bundle-timeouts.mjs',
+        'tests/installation/fixture-directory.mjs', 'tests/cli/managed-ui-pty.py']) {
         const files = feedbackCommands(selectChanged([file])).flatMap(c => c.args);
         assert.equal(files.filter(f => f === history).length, 1, file);
     }
@@ -1523,12 +1717,14 @@ test('hosted receiver UI has a finite actual-native terminal lane and shared dep
         'tests/ui/integration-read-fixture.mjs', 'tests/ui/integration-read-native-only.mjs',
         'tests/ui/integration-command-fixture.mjs',
         'tests/controller/integration-registry-fixture.mjs',
-        'tests/controller/hosted-integration-fixture.mjs', 'tests/cli/normal-hosted-adapter.mjs'
+        'tests/controller/hosted-integration-fixture.mjs', 'tests/ui/integration-hosted-transport.mjs'
     ]) {
         const plan = selectChanged([file]);
         assert.ok(plan.groups.includes('integrationHostedTargets'), file);
         assert.equal(plan.unknown, false);
     }
+    const transport = selectChanged(['tests/ui/integration-hosted-transport.mjs']);
+    assert.deepEqual(new Set(transport.groups), new Set(['integrationHostedTargets', 'integrationHostedInitialization']));
     const paths = selectChanged(['src/ui/integration-target-paths.ts']);
     assert.deepEqual(new Set(paths.groups), new Set(['integrationTargets', 'integrationHostedTargets']));
     assert.equal(feedbackBudgetMs(paths), 270000);
@@ -1617,7 +1813,7 @@ test('ordinary owner admission recovery selects its real SDK, work command and t
             new Set(plan.groups),
             new Set([
                 'lifecycleConvergence', 'unit', 'ordinaryAdmissionRecovery',
-                ...recovery.includes(file) ? ['integrationLineageRenewal', 'ordinaryRecoveryInstalled', 'assignmentRecovery', 'managedAgentRecoveryInstalled'] : file === 'src/ui/work-commands.ts' ? ['usabilityJourneys', 'ordinaryRecoveryInstalled', 'managedAgentRecoveryInstalled'] : []
+                ...recovery.includes(file) ? ['integrationLineageRenewal', 'ordinaryRecoveryInstalled', 'assignmentRecovery', 'managedAgentRecoveryInstalled'] : file === 'src/ui/work-commands.ts' ? ['usabilityJourneys', 'ordinaryRecoveryInstalled', 'managedAgentRecoveryInstalled', 'localCheckReview'] : []
             ])
         );
         assert.deepEqual(
@@ -1627,7 +1823,7 @@ test('ordinary owner admission recovery selects its real SDK, work command and t
         assert.equal(
             feedbackBudgetMs(plan),
             unitMs + (recovery.includes(file) ? 2_650_000 + assignmentRecoveryMs + ordinaryRecoveryInstalledMs
-                : file === 'src/ui/work-commands.ts' ? 3_430_000 + ordinaryRecoveryInstalledMs : 1_620_000)
+                : file === 'src/ui/work-commands.ts' ? 3_430_000 + ordinaryRecoveryInstalledMs + localCheckReviewMs : 1_620_000)
         );
         const command = feedbackCommands(plan).find(c => c.kind === 'focused');
         for (const test of [
@@ -1716,14 +1912,17 @@ test('governed assignment recovery has a finite lane selected by its authority, 
     const additions = [
         'tests/controller/assignment-ordinal-history.test.mjs',
         'tests/controller/assignment-ordinal-recovered.test.mjs',
-        'tests/controller/completed-assignment-feedback.test.mjs'
+        'tests/controller/completed-assignment-feedback.test.mjs',
+        'tests/controller/completed-assignment-feedback-lifecycle.test.mjs',
+        'tests/controller/completed-assignment-protection.test.mjs'
     ];
     const roster = [
         ...additions, 'tests/controller/assignment-recovery.test.mjs',
         'tests/controller/assignment-result-reconciliation.test.mjs',
         'tests/controller/startup-interrupted-assignment.test.mjs'
     ].sort();
-    for (const file of [...additions, 'tests/controller/assignment-recovery.test.mjs', 'tests/controller/assignment-recovery-worker.mjs']) {
+    for (const file of [...additions, 'tests/controller/completed-assignment-feedback-fixture.mjs',
+        'tests/controller/assignment-recovery.test.mjs', 'tests/controller/assignment-recovery-worker.mjs']) {
         const plan = selectChanged([file]);
         assert.deepEqual(plan.groups, ['assignmentRecovery']);
         assert.deepEqual(requirements(plan), ['python', 'git']);
@@ -1731,6 +1930,7 @@ test('governed assignment recovery has a finite lane selected by its authority, 
         assert.deepEqual(feedbackCommands(plan).find(c => c.kind === 'focused').args.filter(a => a.startsWith('tests/controller/')), roster);
     }
     for (const file of [
+        'src/controller/assignment-owner-inputs.ts', 'src/controller/wait-direction.ts', 'src/controller/consumed-wait.ts',
         'tests/controller/original-failed-wait-fixture.mjs', 'tests/cli/fork-ui-pty.py',
         'tests/controller/structured-assignment-fixture.mjs',
         'tests/controller/recorded-delegated-results-fixture.mjs', 'src/workflow/role-input.ts'
@@ -2016,19 +2216,27 @@ test('recovery command boundaries select their maintained navigation consumer ex
     }
 });
 
-test('shared inspection PTY support selects every direct consumer after a rename', () => {
+test('shared inspection PTY support reaches source and installed terminals without duplicate runs', () => {
     for (const file of ['tests/ui/inspection-pty-observer.mjs', 'tests/ui/inspection-pty.py']) {
         const plan = selectChanged([file]);
         assert.equal(plan.unknown, false);
         assert.ok(plan.groups.includes('ui'));
         assert.ok(plan.groups.includes('roleEvidence'));
         assert.ok(plan.groups.includes('localResultRuntime'));
-        const commands = feedbackCommands(plan).filter(command => command.kind === 'focused');
+        const tests = feedbackCommands(plan).filter(command => command.kind === 'focused').flatMap(command => command.args);
+        const observerOnly = [
+            'tests/ui/reviewed-folder-copy-pty.test.mjs', 'tests/controller/startup-interrupted-assignment.test.mjs',
+            'tests/ui/integration-no-launch-pty.test.mjs', 'tests/ui/integration-send-pty.test.mjs',
+            'tests/ui/integration-reconcile-pty.test.mjs', 'tests/installation/conversation-start.test.mjs',
+            'tests/installation/installer-first-conversation.test.mjs',
+        ];
         for (const consumer of [
             'tests/ui/resume-handoff-pty.test.mjs', 'tests/ui/managed-change-runtime.test.mjs',
-            'tests/ui/local-check-result-runtime.test.mjs'
+            'tests/ui/local-check-result-runtime.test.mjs', 'tests/ui/work-recovery-pty.test.mjs',
         ])
-            assert.equal(commands.flatMap(command => command.args).filter(argument => argument === consumer).length, 1);
+            assert.equal(tests.filter(argument => argument === consumer).length, 1, consumer);
+        for (const consumer of observerOnly)
+            assert.equal(tests.filter(argument => argument === consumer).length, file.endsWith('.mjs') ? 1 : 0, file + ' ' + consumer);
     }
 });
 
@@ -2144,6 +2352,18 @@ test('coordinator outcome feedback reaches original wait and task recovery consu
     assert.equal(args.filter(arg => arg === 'tests/controller/assignment-wait-outcome.test.mjs').length, 1);
 });
 
+
+test('Goal assignment changes reach the reentry and owner-answer consumers exactly once', () => {
+    const reentry = 'tests/controller/goal-governed-runtime.test.mjs';
+    const answers = 'tests/controller/assignment-ordinal-history.test.mjs';
+    for (const source of ['src/controller/goal-reentry.ts', 'src/controller/goal-owner-inputs.ts']) {
+        const plan = selectChanged([source]);
+        assert.equal(plan.unknown, false);
+        const focused = feedbackCommands(plan).find(command => command.kind === 'focused');
+        for (const consumer of [reentry, answers]) assert.equal(focused.args.filter(file => file === consumer).length, 1, source);
+    }
+    assert.ok(!requirements(selectChanged([answers])).includes('engine'));
+});
 
 test('goal dependency feedback reaches the original failed-wait consumer without dropping owner entry', () => {
     for (const file of ['src/controller/goals.ts', 'src/controller/original-wait-outcome.ts', 'src/controller/ordinary.ts']) {
@@ -2294,15 +2514,17 @@ test('finite verification and immutable result feedback reaches original consume
         'tests/controller/verification-cases-consumer.test.mjs',
         'tests/controller/typed-nit-fixture.mjs', 'tests/controller/verification-cases-nit.test.mjs',
         'tests/controller/bounded-drive-nit-runtime.test.mjs',
+        'tests/controller/owner-corrections-runtime.test.mjs',
+        'src/controller/change-source-proof.ts', 'src/controller/change-source-recovery.ts', 'src/controller/change-source-scope.ts',
+        'tests/controller/change-source-recovery-runtime.test.mjs',
         'tests/workflow/mixed-verification-runtime.test.mjs',
         'tests/workflow/mixed-verification-runtime-worker.mjs', 'tests/workflow/mixed-verification-cases.mjs'
     ]) assert.deepEqual(selectChanged([file]).groups, ['verificationRuntime']);
     const runtime = aliasPlan('verificationRuntime');
     for (const need of ['engine', 'runtimeStorage', 'mixedRuntimeStorage']) assert.ok(requirements(runtime).includes(need));
     assert.ok(missingPrerequisites(runtime, {}).some(reason => reason.startsWith('GITJIG_MIXED_RUNTIME_ROOT:')));
-    const runtimeMs = (8 * 180 + 8 * 30 + 9 * 180 + 10 * 60 + 90 + 60) * 1000;
-    assert.equal(feedbackBudgetMs(runtime), runtimeMs);
-    assert.equal(feedbackBudgetMs({ groups: ['integrated', 'verificationRuntime'] }), installedCommandsMs + 180_000 + runtimeMs);
+    assert.equal(feedbackBudgetMs(runtime), verificationRuntimeMs);
+    assert.equal(feedbackBudgetMs({ groups: ['integrated', 'verificationRuntime'] }), installedCommandsMs + 180_000 + verificationRuntimeMs);
     const shared = selectChanged(['tests/workflow/current-verification-fixture.mjs']);
     assert.equal(shared.crosscut, true);
     assert.ok(shared.groups.includes('verificationRuntime'));
@@ -2313,6 +2535,8 @@ test('finite verification and immutable result feedback reaches original consume
         'tests/workflow/mixed-verification-runtime.test.mjs', 'tests/workflow/core-runtime.test.mjs',
         'tests/controller/verification-case-amendment.test.mjs',
         'tests/controller/interaction-runtime.test.mjs',
+        'tests/controller/owner-corrections-runtime.test.mjs',
+        'tests/controller/change-source-recovery-runtime.test.mjs',
         'tests/controller/application-derived-native.test.mjs'
     ]) assert.ok(args.includes(consumer));
     const legacy = selectChanged(['tests/controller/legacy-assignment-outcome-fixture.mjs']);
@@ -2324,6 +2548,7 @@ test('finite verification and immutable result feedback reaches original consume
 test('live role input and delivery attention retain their actual SDK, engine and terminal consumers', () => {
     for (const file of [
         'src/controller/input-context.ts', 'src/controller/interaction.ts',
+        'src/controller/owner-change-feedback.ts',
         'src/controller/captured-input-presentation.ts',
         'tests/controller/role-input-context.test.mjs',
         'tests/controller/role-input-context-worker.mjs'
@@ -2333,7 +2558,8 @@ test('live role input and delivery attention retain their actual SDK, engine and
         const args = feedbackCommands(plan).filter(command => command.kind === 'focused').flatMap(command => command.args);
         for (const consumer of [
             'tests/controller/role-input-context.test.mjs', 'tests/controller/input-context.test.mjs',
-            'tests/ui/reviewer-pty.test.mjs', 'tests/controller/interaction-runtime.test.mjs'
+            'tests/ui/reviewer-pty.test.mjs', 'tests/controller/interaction-runtime.test.mjs',
+            'tests/controller/owner-corrections-runtime.test.mjs'
         ]) assert.equal(args.filter(arg => arg === consumer).length, 1);
         if (file === 'src/controller/captured-input-presentation.ts') for (const group of ['ui', 'goalAnswerInstalled']) assert.ok(plan.groups.includes(group));
     }
@@ -2367,13 +2593,17 @@ test('source-branch native feedback is finite and shared transport changes prese
                 'sourceSaveInstalled', 'sourceProposalMetadata', 'sourceProposalRuntime',
                 'sourceReadRuntime', 'sourceReadAdverseRuntime', 'sourceProfileRuntime',
                 'sourceOwnerLifecycleRuntime', 'sourceSaveTerminalRuntime',
-                'sourceSaveAdverseTerminalRuntime', 'sourceSaveUiRuntime', 'sourceInitializedNative'
+                'sourceSaveAdverseTerminalRuntime', 'sourceSaveUiRuntime', 'git', 'sourceInitializedNative'
             ] : []),
             'sourcePreviewNative', 'sourceSnapshotNative', 'sourceBranchNative'
         ]);
-        assert.equal(feedbackBudgetMs(plan), shared ? 2_340_000 + sourceGroupMs('sourceSaveInstalled') : 540_000);
+        assert.equal(feedbackBudgetMs(plan), shared ? 2_340_000 + 300_000 + sourceGroupMs('sourceSaveInstalled') : 540_000);
         assert.deepEqual(requirements(plan), shared ? ['engine', 'runtimeStorage', 'git', 'systemPython', 'npmCache'] : ['git']);
     }
+    const handoff = selectChanged(['tests/effects/local-branch-handoff.mjs']);
+    assert.deepEqual(handoff.groups, ['git', 'sourceBranchNative']);
+    assert.equal(feedbackBudgetMs(handoff), 540_000);
+    assert.deepEqual(requirements(handoff), ['git']);
     for (const file of ['src/effects/git-process-child.ts', 'src/effects/native-git.ts']) {
         const plan = selectChanged([file]);
         for (const group of ['git', 'sourceBranchNative', 'sourcePreviewNative']) assert.ok(plan.groups.includes(group), file);

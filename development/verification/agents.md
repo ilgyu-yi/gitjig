@@ -416,11 +416,12 @@ Use `npm run test:goals` for finite original-codec goal loops, fresh owner-entry
 recovery (trusted Git required), crash recovery, migration, model-free CLI management and an actual
 terminal navigation/pause scenario (Python 3 required, no paid account/engine).
 
-The separately selected `tests/controller/goal-wait-runtime.test.mjs` and
-`tests/controller/goal-governed-runtime.test.mjs` require the
+The separately selected `tests/controller/goal-wait-runtime.test.mjs`,
+`tests/controller/goal-owner-decisions-runtime.test.mjs` and `tests/controller/goal-governed-runtime.test.mjs` require the
 [explicit engine variables](../verification.md#shared-fixture-inputs), including the already-shared
 `GITJIG_RUNTIME_FIXTURE_ROOT`. They verify actual child reads, counted original WAIT
-continuation/cancellation and changed governed-obligation refusal.
+continuation/cancellation, original owner file evidence after restart, refusal after a changed
+obligation and fresh independent review of the same assignment after a project protection edit.
 
 The portable migration test reconstructs schema 7. The [historical installation check](runtime.md#historical-installation-inputs)
 uses explicit immutable bundles to exercise an actual schema 7 to 8 upgrade.
