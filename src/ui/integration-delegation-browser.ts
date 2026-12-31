@@ -1,3 +1,4 @@
+import { isDelegationLimit, isOwnerRecoveryReason } from '../shared/delegation.js';
 import type { UiLocale } from './i18n.js';
 import { openWorkRecovery, type RecoveryNavigation } from './recovery-navigation.js';
 import type { Controller } from '../controller/controller.js';
@@ -76,7 +77,7 @@ export async function browseIntegrationDelegation(host: Host, c: Controller, tar
                     if (pinnedWorkId) return completed;
                     continue;
                 }
-                if (!reason.trim() || Buffer.byteLength(reason) > 4096)
+                if (!isOwnerRecoveryReason(reason))
                     throw Error('Enter a bounded owner renewal reason');
                 const renewalFresh = () => {
                     host.guard();
@@ -127,8 +128,8 @@ export async function browseIntegrationDelegation(host: Host, c: Controller, tar
                 if (pinnedWorkId) return completed;
                 continue;
             }
-            if (!/^[1-9][0-9]{0,2}$/u.test(value) || Number(value) > 100)
-                throw Error('Enter a finite integration operation limit1..100');
+            if (!/^[1-9][0-9]{0,2}$/u.test(value) || !isDelegationLimit(Number(value)))
+                throw Error('Enter a finite integration operation limit between 1 and 100');
             operationLimit = Number(value);
         }
         if (!await showExactReview(host, 'Review exact owner integration delegation',

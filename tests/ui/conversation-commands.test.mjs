@@ -35,7 +35,7 @@ test(`session details scroll and return to the original draft · ${locale} · ${
             'conversation','ui','--home',home,'--conversation',cid],
         env:{HOME:root,GITJIG_HOME:home,TMPDIR:root,PATH:path.dirname(process.execPath)+':/usr/bin:/bin',TERM:'xterm-256color',
             LANG:locale==='ko'?'ko_KR.UTF-8':'en_US.UTF-8',NODE_OPTIONS:'',NODE_PATH:'',GITJIG_RESULT_OBSERVATION:observation}}));
-    const receipt=JSON.parse((await promisify(execFile)('/usr/bin/python3',['tests/ui/inspection-pty.py',file],{timeout:24000,maxBuffer:2**20})).stdout);
+    const receipt=JSON.parse((await promisify(execFile)('python3',['-I', 'tests/ui/inspection-pty.py',file],{timeout:24000,maxBuffer:2**20})).stdout);
     assert.deepEqual([receipt.exitCode,receipt.stages,receipt.terminalRestored],[0,steps.length,true]);
     const reopened=await openController({installationHome:home});
     try {
@@ -84,7 +84,7 @@ test('actual no-model UI awaits resume cancellation/selection and preserves targ
         await fs.writeFile(file, JSON.stringify({ command: [process.execPath, '--import', './tests/cli/account-ui-no-network.mjs', 'dist/cli/main.js', 'conversation', 'ui', '--home', home, '--conversation', a.conversationId],
             env: { HOME: path.join(root, 'user'), TMPDIR: path.join(root, 'tmp'), PATH: path.dirname(process.execPath), TERM: 'xterm-256color', LANG: 'C.UTF-8', NODE_OPTIONS: '', NODE_PATH: '' },
             database: path.join(home, 'state/controller.sqlite'), expectedInputs: 0, timeoutSeconds: 3, steps, output: file + '.terminal' }), { mode: 0o600 });
-        return JSON.parse((await promisify(execFile)('/usr/bin/python3', ['tests/cli/fork-ui-pty.py', file], { timeout: 4800, maxBuffer: 1024 * 1024 })).stdout);
+        return JSON.parse((await promisify(execFile)('python3', ['-I', 'tests/cli/fork-ui-pty.py', file], { timeout: 4800, maxBuffer: 1024 * 1024 })).stdout);
     };
     const steps = [
         { wait: 'Model: not selected', send: '/name\u001b[27u\u001b[13u\u001bOQ' },

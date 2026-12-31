@@ -5,6 +5,7 @@ import { lstatSync, realpathSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import type { Controller } from '../controller/controller.js';
 import type { HostCommand, HostCommandExecutor } from './host-commands.js';
+import { commandTasks } from './command-tasks.js';
 import { ApplicationLocalConventions, recommendedLocalConventions } from '../app/local-conventions.js';
 import { inspectLocalGit } from '../controller/local-git.js';
 import { LocalMessageInputUnavailable, prepareLocalChange } from '../controller/local-preparation.js';
@@ -32,18 +33,12 @@ const display = (value: unknown) => {
 };
 /** Explicit human local actions, independent of model/agent procedures. No Git mutation. */
 export function localCommands(host: Host) {
-    const c = host.controller, abort = new AbortController(), owned = new Set<Promise<unknown>>();
+    const c = host.controller, abort = new AbortController();
     let closing = false;
-    const cleanupFailures = new Set<unknown>();
-    const track = <T>(task: Promise<T>) => {
-        owned.add(task);
-        void task.then(() => owned.delete(task), error => {
-            owned.delete(task);
-            if (['LOCAL_GIT_CLEANUP_UNKNOWN', 'LOCAL_EVIDENCE_CLEANUP_UNKNOWN'].includes(error?.code))
-                cleanupFailures.add(error);
-        });
-        return task;
-    };
+    const { track, trackCommands, drain } = commandTasks({
+        codes: ['LOCAL_GIT_CLEANUP_UNKNOWN', 'LOCAL_EVIDENCE_CLEANUP_UNKNOWN'],
+        message: 'Local cleanup remains uncertain: ',
+    });
     const commands: HostCommand[] = [{
         name: 'local', descriptionId: 'command.description.local', run: async (_argument, source) => {
             let before = c.inspectConversation(source);
@@ -269,19 +264,11 @@ export function localCommands(host: Host) {
         }
     }];
     return {
-        commands: commands.map(command => ({ ...command, run: (...args: Parameters<HostCommand['run']>) => track(Promise.resolve(command.run(...args))) })),
+        commands: trackCommands(commands),
         async close() {
             closing = true;
             abort.abort(Error('Local UI closing'));
-            while (owned.size)
-                await Promise.allSettled([...owned]);
-            if (cleanupFailures.size === 1)
-                throw [...cleanupFailures][0];
-            if (cleanupFailures.size > 1)
-                throw new AggregateError([...cleanupFailures], 'Local cleanup remains uncertain: ' + [...cleanupFailures].map(error => error &&
-                    typeof error === 'object' && 'recovery' in error
-                    ? String(error.recovery)
-                    : String(error)).join(' | '));
+            await drain();
         }
     };
 }

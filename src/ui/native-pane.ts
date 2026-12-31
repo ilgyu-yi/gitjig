@@ -1,5 +1,4 @@
-import { DynamicBorder } from '@earendil-works/pi-coding-agent';
-import type { CustomEditor, AgentSession, SessionManager } from '@earendil-works/pi-coding-agent';
+import { DynamicBorder, type CustomEditor, type AgentSession, type SessionManager } from '@earendil-works/pi-coding-agent';
 import { Container, VStack, Text, type TUI } from '@earendil-works/pi-tui';
 import { LayoutScrollView } from './layout-scroll-view.js';
 import { nativeMessageGroups, type ToolExpansion } from './native-messages.js';

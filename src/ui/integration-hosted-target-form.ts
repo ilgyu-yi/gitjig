@@ -153,10 +153,8 @@ export async function registerHostedTarget(host: Host, c: Controller, projectId:
             };
         try {
             hostedTarget(request);
-            if (request.authorizedDeltaPaths.some(p => !request.publicationInventory.includes(p)))
-                throw Error('Authorized delta must remain within publication inventory');
             if (jsonByteLength(request) > 131072)
-                throw Error('Registration exceeds bounded128KiB inventory limit');
+                throw Error('Registration exceeds the 128 KiB inventory limit');
         }
         catch (error) {
             await host.show('Receiver fields not ready', error instanceof Error ? error.message : 'Invalid receiver fields');

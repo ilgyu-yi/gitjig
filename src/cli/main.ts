@@ -1,83 +1,28 @@
 #!/usr/bin/env node
 import { matchesExternalModel } from '../controller/model-choice.js';
-import { defaultTransferTimeoutMs, maximumAllowance, maximumGitOutputBytes, maximumNativeGitCommandTimeoutMs } from '../app/operational-limits.js';
 import { homedir } from 'node:os';
 import { captureSourceGitRoute } from '../effects/source-policy.js';
 import { captureClaudeOperatorEnvironment } from '../app/bridge-connection.js';
 import { isAbsolute, resolve } from 'node:path';
 import { parseInvocation, required, nonnegativeInteger, startupMode, UsageError, usage } from './arguments.js';
-import { changeCommandResult, changeReplanExitCode } from './change-result.js';
+import {
+    changeOptions, conversationOptions, deliveryOptions, goalOptions, localOptions, paginationOptions,
+    repositoryOptions, resumeOptions, runtimeProfile, validateSetup,
+} from './command-options.js';
+import { changeCommandResult } from './change-result.js';
+import { commandExitCode } from './command-status.js';
 import { resolveApplicationHome } from '../app/home.js';
 import { initializeApplicationEnvironment } from '../app/environment.js';
 import { assertCompatibleNode } from '../app/runtime-requirements.js';
 import { isRecord } from '../shared/values.js';
 import type { CommandKey } from '../ui/command-key.js';
-import type { RuntimeProfile, ObservationResult } from '../controller/types.js';
-import type { ChangeView } from '../controller/change-types.js';
-import type { EffectsProfile, EffectView, EffectDelegationConfig } from '../controller/effect-types.js';
-import type { RepositoryConfigurationView, RepositoryConfigurationAudit } from '../controller/configuration-types.js';
-import type { PublicationView } from '../controller/publication-types.js';
+
 async function githubCredential(file: string, projectRoots: readonly string[], label = 'GitHub credential profile'): Promise<{
     token: string;
 }> {
     return (await import('../app/repository-credential.js')).readRepositoryCredential(file, projectRoots, label);
 }
-function runtimeProfile(options: ReadonlyMap<string, string>): RuntimeProfile | undefined {
-    const names = ['docker-binary', 'docker-context', 'image', 'docker-config-directory'];
-    if (!names.some(name => options.has(name)))
-        return undefined;
-    const dockerBinary = required(options, 'docker-binary');
-    if (!isAbsolute(dockerBinary))
-        throw new UsageError('--docker-binary must be absolute');
-    return {
-        dockerBinary, dockerContext: required(options, 'docker-context'), image: required(options, 'image'), ...(options.has('docker-config-directory')
-            ? { dockerConfigDirectory: required(options, 'docker-config-directory') }
-            : {})
-    };
-}
-function boundedOption(options: ReadonlyMap<string, string>, key: string): number | undefined {
-    if (!options.has(key))
-        return undefined;
-    const value = nonnegativeInteger(required(options, key), key);
-    if (value < 1)
-        throw new UsageError(`--${key} must be a positive safe integer`);
-    return value;
-}
-function observationExit(result: ObservationResult): number {
-    return result.status === 'succeeded' || result.status === 'delivered' ? 0 : result.status === 'failed' ? 1 : 2;
-}
-function effectsProfile(options: ReadonlyMap<string, string>): EffectsProfile | undefined {
-    if (!['git-binary', 'git-timeout-ms', 'git-output-bytes'].some(name => options.has(name)))
-        return undefined;
-    const gitBinary = required(options, 'git-binary');
-    if (!isAbsolute(gitBinary))
-        throw new UsageError('--git-binary must be absolute');
-    const commandTimeoutMs = options.has('git-timeout-ms') ? nonnegativeInteger(required(options, 'git-timeout-ms'), 'git-timeout-ms') : defaultTransferTimeoutMs;
-    const maxOutputBytes = options.has('git-output-bytes') ? nonnegativeInteger(required(options, 'git-output-bytes'), 'git-output-bytes') : maximumGitOutputBytes;
-    if (commandTimeoutMs < 1 || commandTimeoutMs > maximumNativeGitCommandTimeoutMs)
-        throw new UsageError('--git-timeout-ms must be between 1 and ' + maximumNativeGitCommandTimeoutMs);
-    if (maxOutputBytes < 1 || maxOutputBytes > maximumGitOutputBytes)
-        throw new UsageError('--git-output-bytes must be between 1 and 16777216');
-    return { gitBinary, commandTimeoutMs, maxOutputBytes };
-}
-function integrationGrants(value: string | undefined): readonly EffectDelegationConfig[] | undefined {
-    if (value === undefined)
-        return undefined;
-    const grants = value.split(',').map(part => {
-        const pieces = part.split(':');
-        if (pieces.length !== 3 || !/^[A-Za-z0-9_-]{1,100}$/.test(pieces[0]!) || !/^[A-Za-z0-9_-]{1,100}$/.test(pieces[1]!)) {
-            throw new UsageError('--delegate-integrations requires PROJECT:TARGET:LIMIT triples');
-        }
-        const operationLimit = nonnegativeInteger(pieces[2]!, 'delegate-integrations');
-        if (operationLimit < 1 || operationLimit > 100)
-            throw new UsageError('Integration limits must be between 1 and 100');
-        return { projectId: pieces[0]!, targetId: pieces[1]!, operationLimit };
-    });
-    if (grants.length > 100 || new Set(grants.map(grant => `${grant.projectId}:${grant.targetId}`)).size !== grants.length) {
-        throw new UsageError('Integration grants require at most100 distinct project/target pairs');
-    }
-    return grants;
-}
+
 async function main(args: readonly string[]): Promise<number> {
     const initialDirectory = process.cwd();
     const runtimeEnvironment = Object.freeze({ ...process.env, HOME: homedir() });
@@ -95,7 +40,8 @@ async function main(args: readonly string[]): Promise<number> {
         console.log(usage);
         return 0;
     }
-    const { command, options } = parseInvocation(args);
+    const invocation = parseInvocation(args);
+    const { command, options } = invocation;
     if (command === 'setup edit' && (!process.stdin.isTTY || !process.stdout.isTTY))
         throw new UsageError('Setup editing requires an interactive terminal; use setup inspect or setup save --file for noninteractive repair');
     // Retain explicit launch choices before bridge startup changes cwd/HOME.
@@ -153,376 +99,29 @@ async function main(args: readonly string[]): Promise<number> {
         return 0;
     }
     // Complete syntax checks before opening state or taking its writer lock.
-    if (command === 'auth login') {
-        required(options, 'provider');
-        if (!['api_key', 'oauth'].includes(required(options, 'method')))
-            throw new UsageError('--method must be api_key or oauth');
-        if (!process.stdin.isTTY || !process.stderr.isTTY)
-            throw new UsageError('Login requires an interactive terminal');
-    }
-    if (command === 'auth logout' || command === 'models default')
-        required(options, 'provider');
-    if (command === 'models default')
-        required(options, 'model');
-    if (command === 'models role-set' || command === 'models role-reset') {
-        const { applicationModelRoles } = await import('../app/model-roles.js');
-        if (!(applicationModelRoles as readonly string[]).includes(required(options, 'role')))
-            throw new UsageError('Unknown workflow role');
-    }
-    if (command === 'models role-set') {
-        required(options, 'provider');
-        required(options, 'model');
-    }
-    if (options.has('thinking') && !['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(required(options, 'thinking')))
-        throw new UsageError('Invalid thinking level');
-    if (command === 'change start' || command === 'change prepare') {
-        if (options.has('provider') !== options.has('model') || options.has('thinking') && !options.has('model'))
-            throw new UsageError('Application model selection requires paired --provider and --model');
-        if (options.has('model-profile') && options.has('provider'))
-            throw new UsageError('Choose an application model or --model-profile');
-        if (command === 'change prepare' && (options.has('model-source') && options.get('model-source') !== 'application' || options.has('provider') && options.get('model-source') !== 'application'))
-            throw new UsageError('Use --model-source application for application preparation');
-    }
-    if (command === 'models scope')
-        required(options, 'patterns');
-    if ((command === 'models configure' || command === 'setup save') && !isAbsolute(required(options, 'file')))
-        throw new UsageError('--file must be an absolute owner-only JSON file');
-    if (command === 'settings set') {
-        required(options, 'key');
-        required(options, 'value');
-    }
-    if (command === 'settings approve-project')
-        required(options, 'project');
-    if (command === 'project register') {
-        required(options, 'id');
-        required(options, 'root');
-    }
-    if (command.startsWith('goal ') && !['goal create', 'goal list'].includes(command))
-        required(options, 'goal');
-    if (['goal run', 'goal resume', 'goal pause', 'goal cancel', 'goal revise', 'goal extend', 'goal reopen'].includes(command))
-        nonnegativeInteger(required(options, 'revision'), 'revision');
-    if (['goal pause', 'goal cancel', 'goal revise', 'goal extend', 'goal reopen'].includes(command))
-        required(options, 'reason');
-    if (command === 'goal create')
-        required(options, 'conversation');
-    let goalCriteria: string[] | undefined;
-    let requestedGoalEndpoint: import('../controller/goal-types.js').GoalEndpoint | undefined;
-    if (command === 'goal create' || command === 'goal revise') {
-        const { goalEndpoint } = await import('../controller/goal-definition.js');
-        requestedGoalEndpoint = goalEndpoint(required(options, 'endpoint'));
-        required(options, 'objective');
-        let values: unknown;
-        try {
-            values = JSON.parse(required(options, 'criteria'));
-        }
-        catch {
-            throw new UsageError('--criteria requires a non-empty JSON array of strings');
-        }
-        if (!Array.isArray(values) || !values.length || !values.every(x => typeof x === 'string' && x.trim()))
-            throw new UsageError('--criteria requires an explicit nonempty JSON string array');
-        goalCriteria = values;
-    }
-    if (command === 'goal extend')
-        nonnegativeInteger(required(options, 'units'), 'units');
-    if (options.has('turn-limit'))
-        nonnegativeInteger(required(options, 'turn-limit'), 'turn-limit');
-    const repositoryProvider = options.get('provider') ?? 'github';
-    if (command === 'repo inspect') {
-        required(options, 'owner');
-        required(options, 'repo');
-        required(options, 'credential-profile');
-        if (!['github', 'gitea', 'gitlab'].includes(repositoryProvider))
-            throw new UsageError('--provider must be github, gitea or gitlab');
-        if (repositoryProvider === 'github') {
-            if (options.has('api-base'))
-                throw new UsageError('GitHub inspection uses fixed GitHub.com; --api-base belongs to Gitea/GitLab only');
-        }
-        else {
-            const base = required(options, 'api-base'),
-                { repositoryApiBase } = await import('../platform/repository-inspect-transport.js'),
-                { validateRepositoryInspectionTarget } = await import('../platform/repository-inspect.js');
-            try {
-                repositoryApiBase(repositoryProvider as 'gitea' | 'gitlab', base);
-                validateRepositoryInspectionTarget(repositoryProvider as 'gitea' | 'gitlab', required(options, 'owner'), required(options, 'repo'),
-                    options.get('branch'));
-            }
-            catch (error) {
-                throw new UsageError(error instanceof Error ? error.message : 'Invalid repository inspection target');
-            }
-        }
-    }
-    const configurationNetwork = ['repo preview', 'repo apply', 'repo reconcile', 'repo audit', 'repo guide'].includes(command);
-    if (command === 'merge register-target') {
-        for (const field of ['resource', 'source-target', 'base', 'credential-profile'])
-            required(options, field);
-        try {
-            (await import('../platform/github-merge-protocol.js')).mergeBranchName(required(options, 'base'));
-        }
-        catch {
-            throw new UsageError('--base requires one literal Git branch name');
-        }
-    }
-    const mergeRegistrationRequest = command === 'merge register-target'
-        ? Object.freeze({
-            resourceId: required(options, 'resource'), sourceBranchTargetId: required(options, 'source-target'),
-            baseRef: required(options, 'base')
-        })
-        : undefined;
-    const contributionNetwork = ['repo track', 'repo parent', 'repo refresh'].includes(command);
-    if (contributionNetwork)
-        required(options, 'credential-profile');
-    if (command === 'repo track') {
-        required(options, 'repository-profile');
-        const kind = required(options, 'kind');
-        if (kind !== 'issue' && kind !== 'pull-request')
-            throw new UsageError('--kind must be issue or pull-request');
-    }
-    const contributionNumber = command === 'repo track' ? nonnegativeInteger(required(options, 'number'), 'number') : undefined;
-    if (contributionNumber !== undefined && contributionNumber < 1)
-        throw new UsageError('--number must be positive');
-    if (['repo parent', 'repo contributions', 'repo summary'].includes(command))
-        required(options, 'resource');
-    const contributionRevision = command === 'repo parent'
-        ? nonnegativeInteger(required(options, 'revision'), 'revision')
-        : command === 'repo summary' && options.has('revision') ? nonnegativeInteger(required(options, 'revision'), 'revision') : undefined;
-    const resourceIds = command === 'repo refresh' && options.has('resources') ? required(options, 'resources').split(',') : undefined;
-    if (resourceIds && (resourceIds.length > 4 || new Set(resourceIds).size !== resourceIds.length ||
-        resourceIds.some(id => !id || !/^[A-Za-z0-9_-]{1,100}$/.test(id))))
-        throw new UsageError('--resources requires one to four distinct resource IDs');
-    const observedRegistration = command === 'repo register-target' && !options.has('target-profile');
-    if (command === 'repo register-target') {
-        if (!observedRegistration) {
-            required(options, 'target-profile');
-            if (['provider', 'api-base', 'owner', 'repo', 'credential-profile'].some(k => options.has(k)))
-                throw new UsageError('Choose --target-profile or observed provider registration, not both');
-        }
-        else {
-            const provider = required(options, 'provider');
-            required(options, 'owner');
-            required(options, 'repo');
-            required(options, 'credential-profile');
-            const { validateGitHubConfigurationPath, validateRepositoryIdentityPath } = await import('../platform/repository-identity.js');
-            try {
-                if (provider === 'github') {
-                    if (options.has('api-base'))
-                        throw Error('GitHub registration uses fixed GitHub.com; no --api-base');
-                    validateGitHubConfigurationPath(required(options, 'owner'), required(options, 'repo'));
-                }
-                else if (provider === 'gitea' || provider === 'gitlab') {
-                    const { repositoryApiBase } = await import('../platform/repository-inspect-transport.js');
-                    repositoryApiBase(provider, required(options, 'api-base'));
-                    validateRepositoryIdentityPath(provider, required(options, 'owner'), required(options, 'repo'));
-                }
-                else
-                    throw Error('--provider must be github, gitea or gitlab');
-            }
-            catch (error) {
-                throw new UsageError(error instanceof Error ? error.message : 'Invalid registration target');
-            }
-        }
-    }
-    const configurationListLimit = ['repo targets', 'repo plans'].includes(command) && options.has('limit')
-        ? nonnegativeInteger(required(options, 'limit'), 'limit')
-        : undefined;
-    if (configurationListLimit !== undefined && (configurationListLimit < 1 || configurationListLimit > 100))
-        throw new UsageError('--limit must be between 1 and 100');
-    if (configurationNetwork)
-        required(options, 'credential-profile');
-    if (command === 'repo preview') {
-        required(options, 'target');
-        required(options, 'profile');
-    }
-    if (['repo apply', 'repo reconcile', 'repo audit', 'repo plan'].includes(command))
-        required(options, 'plan');
-    if (command === 'repo guide') {
-        required(options, 'target');
-        required(options, 'branch');
-    }
-    if (command === 'publication register-target')
-        required(options, 'target-profile');
-    if (command === 'publication delegate') {
-        required(options, 'work');
-        required(options, 'target');
-        required(options, 'grant-profile');
-    }
-    if (command === 'publication prepare') {
-        required(options, 'target');
-        required(options, 'payload-file');
-    }
-    if (command === 'publication prepare-contribution-summary') {
-        required(options, 'resource');
-        required(options, 'revision-id');
-        required(options, 'target');
-    }
-    if (['publication dispatch', 'publication reconcile', 'publication inspect'].includes(command))
-        required(options, 'operation');
-    if (['publication dispatch', 'publication reconcile'].includes(command))
-        required(options, 'credential-profile');
-    const nativeLocal = ['local git', 'local prepare', 'local evidence', 'local candidate', 'local audit'].includes(command);
-    const effectProfile = nativeLocal ? undefined : effectsProfile(options);
-    if (nativeLocal && !isAbsolute(required(options, 'git-binary')))
-        throw new UsageError('--git-binary must be an absolute trusted executable');
-    const effectDelegations = integrationGrants(options.get('delegate-integrations'));
-    if (effectDelegations && !effectProfile)
-        throw new UsageError('Integration grants require an explicit Git profile');
-    if (command === 'effect register-target')
-        required(options, 'target-profile');
-    if (['effect delegate-integration', 'effect prepare-integration'].includes(command)) {
-        required(options, 'work');
-        required(options, 'target');
-    }
-    if (['effect dispatch', 'effect reconcile', 'effect inspect', 'merge inspect'].includes(command))
-        required(options, 'operation');
-    if (['effect register-target', 'effect prepare-integration', 'effect dispatch', 'effect reconcile'].includes(command) && !effectProfile)
-        throw new UsageError('Native effect entry requires explicit GIT options; use --help');
-    const effectLimit = ['effect delegate-integration', 'publication delegate'].includes(command)
-        ? nonnegativeInteger(required(options, 'operation-limit'), 'operation-limit')
-        : undefined;
-    if (effectLimit !== undefined && (effectLimit < 1 || effectLimit > 100))
-        throw new UsageError('--operation-limit must be between 1 and 100');
-    const effectScope = options.get('scope');
-    if (effectScope !== undefined && effectScope !== 'work' && effectScope !== 'delegation-lineage')
-        throw new UsageError('--scope must be work or delegation-lineage');
-    const effectMode = options.get('mode') ?? 'ordinary';
-    if (effectMode !== 'ordinary' && effectMode !== 'owner-override')
-        throw new UsageError('--mode must be ordinary or owner-override');
-    if (command.startsWith('work '))
-        required(options, 'work');
-    if (command === 'change prepare' || command === 'change start') {
-        required(options, 'project');
-        required(options, 'message');
-    }
-    if (['change activate', 'change inspect', 'change run', 'change resume', 'change replan', 'change extend-resolution', 'change refresh-criteria',
-        'change allowance', 'change configure-allowance'].includes(command))
-        required(options, 'work');
-    const developmentPolicy = command === 'change configure-allowance' ? {
-        version: 1 as const,
-        baseRepairs: nonnegativeInteger(required(options, 'base-repairs'), 'base-repairs'),
-        conditionalRepairs: nonnegativeInteger(required(options, 'conditional-repairs'), 'conditional-repairs'),
-        technicalReentries: nonnegativeInteger(required(options, 'technical-reentries'), 'technical-reentries'),
-        activeTimeMs: null, providerRequests: null, cost: 'unavailable' as const,
-    } : undefined;
-    if (developmentPolicy) {
-        required(options, 'reason');
-        if (!/^[a-f0-9]{64}$/u.test(required(options, 'fingerprint')))
-            throw new UsageError('--fingerprint must be the exact policy fingerprint from change allowance');
-        if (developmentPolicy.baseRepairs > maximumAllowance || developmentPolicy.conditionalRepairs > 1 ||
-            developmentPolicy.technicalReentries > maximumAllowance)
-            throw new UsageError(`Development policy requires --base-repairs and --technical-reentries 0..${maximumAllowance}, --conditional-repairs 0|1`);
-    }
-    if (command === 'change activate') {
-        required(options, 'epoch');
-        if (options.has('resume-cancelled') && !['true', 'false'].includes(required(options, 'resume-cancelled')))
-            throw new UsageError('--resume-cancelled must be true or false');
-    }
-    if (command === 'change refresh-criteria')
-        required(options, 'reason');
-    const resolutionLimit = boundedOption(options, 'resolution-limit');
-    const executionLimit = boundedOption(options, 'execution-limit');
-    const maximumSteps = boundedOption(options, 'maximum-steps');
-    if (command === 'local check') {
-        required(options, 'project');
-        required(options, 'command');
-    }
-    if (['local inspect', 'local protection', 'local protect', 'local git', 'local conventions', 'local configure', 'local prepare',
-        'local evidence', 'local candidate', 'local audit', 'local candidates', 'local candidate-check'].includes(command))
-        required(options, 'project');
-    if (['local evidence', 'local candidate'].includes(command))
-        required(options, 'work');
-    if (['local audit', 'local candidate-check'].includes(command))
-        required(options, 'candidate');
-    if (command === 'local audit')
-        required(options, 'commit');
-    const localRevision = command === 'local configure' ? nonnegativeInteger(required(options, 'revision'), 'revision') : undefined;
-    if (command === 'local configure' && !isAbsolute(required(options, 'profile')))
-        throw new UsageError('--profile must be an absolute private JSON file');
-    if (['local prepare', 'local candidate'].includes(command) && !isAbsolute(required(options, 'message-file')))
-        throw new UsageError('--message-file must be an absolute text file');
-    const protectionRevision = command === 'local protect' ? nonnegativeInteger(required(options, 'revision'), 'revision') : undefined;
-    if (command === 'local protect')
-        required(options, 'policy-profile');
-    if (command === 'conversation start') {
-        required(options, 'project');
-        required(options, 'message');
-    }
-    if (['conversation inspect', 'conversation parent', 'conversation project', 'conversation archive', 'conversation restore',
-        'conversation reclaim', 'conversation delete'].includes(command))
-        required(options, 'conversation');
-    const relationRevision = command === 'conversation parent' ? nonnegativeInteger(required(options, 'revision'), 'revision') : undefined;
-    const scopeGeneration = command === 'conversation project' ? nonnegativeInteger(required(options, 'generation'), 'generation') : undefined;
-    if (command === 'conversation project')
-        required(options, 'project');
-    const lifecycleGeneration = ['conversation archive', 'conversation restore', 'conversation reclaim', 'conversation delete'].includes(command)
-        ? nonnegativeInteger(required(options, 'generation'), 'generation')
-        : undefined;
-    const resourceMode = options.get('completed-resource-mode') ?? 'immediate';
-    if (!['immediate', 'finite'].includes(resourceMode))
-        throw new UsageError('completed-resource-mode must be immediate or finite');
-    const resourceIdleMs = options.has('completed-resource-idle-ms')
-        ? nonnegativeInteger(required(options, 'completed-resource-idle-ms'), 'completed-resource-idle-ms')
-        : 0;
-    const resourceLimit = options.has('completed-resource-limit')
-        ? nonnegativeInteger(required(options, 'completed-resource-limit'), 'completed-resource-limit')
-        : 0;
-    if (resourceIdleMs > 86400000 || resourceLimit > 16)
-        throw new UsageError('completed-resource-idle-ms requires0..86400000 and limit0..16');
-    const delegatedProjects = options.has('delegate-projects') ? required(options, 'delegate-projects').split(',') : undefined;
-    if (delegatedProjects && (delegatedProjects.some(id => !/^[A-Za-z0-9_-]{1,100}$/.test(id)) || new Set(delegatedProjects).size !== delegatedProjects.length))
-        throw new UsageError('--delegate-projects requires distinct registered IDs separated by commas');
-    const maxAssignments = options.has('max-assignments') ? nonnegativeInteger(required(options, 'max-assignments'), 'max-assignments') : undefined;
-    if (maxAssignments !== undefined && (maxAssignments < 1 || maxAssignments > 100))
-        throw new UsageError('--max-assignments must be between 1 and 100');
-    const completedViewLimit = options.has('completed-view-limit') ? nonnegativeInteger(required(options, 'completed-view-limit'), 'completed-view-limit') : 2;
-    const viewIdleGraceMs = options.has('view-idle-grace-ms') ? nonnegativeInteger(required(options, 'view-idle-grace-ms'), 'view-idle-grace-ms') : 60000;
-    if (completedViewLimit > 100)
-        throw new UsageError('--completed-view-limit must be between 0 and 100');
-    if (viewIdleGraceMs > 86400000)
-        throw new UsageError('--view-idle-grace-ms must be between 0 and 86400000');
-    if (command === 'conversation ui') {
-        if (options.has('project') && options.has('conversation'))
-            throw new UsageError('Select an existing --conversation or create with --project');
-        if (!process.stdin.isTTY || !process.stdout.isTTY)
-            throw new UsageError('Interactive conversation entry requires a terminal on stdin and stdout');
-    }
-    const cwd = options.get('cwd');
-    if (cwd !== undefined && cwd !== 'work' && cwd !== 'scratch')
-        throw new UsageError('--cwd must be work or scratch');
-    const epoch = options.has('epoch') ? nonnegativeInteger(required(options, 'epoch'), 'epoch') : undefined;
-    const isExtension = command === 'work extend' || command === 'change extend-resolution';
-    const additional = isExtension ? nonnegativeInteger(required(options, 'units'), 'units') : undefined;
-    if (isExtension) {
-        required(options, 'reason');
-        if (!additional)
-            throw new UsageError('--units must be a positive safe integer');
-    }
-    if (command === 'work resume' && options.has('command') && options.has('message'))
-        throw new UsageError('Resume accepts either --command or --message');
-    if (command === 'work resume' && options.has('command') && options.has('model-profile'))
-        throw new UsageError('A command resume does not accept a model profile');
-    const changeListLimit = command === 'change list' && options.has('limit') ? nonnegativeInteger(required(options, 'limit'), 'limit') : undefined;
-    if (changeListLimit !== undefined && (changeListLimit < 1 || changeListLimit > 100))
-        throw new UsageError('--limit must be between 1 and 100');
-    let profile = runtimeProfile(options);
-    const mergeListLimit = ['merge list', 'merge targets'].includes(command) && options.has('limit')
-        ? nonnegativeInteger(required(options, 'limit'), 'limit')
-        : undefined;
-    if (mergeListLimit !== undefined && (mergeListLimit < 1 || mergeListLimit > 100))
-        throw new UsageError('--limit must be between 1 and 100');
-    const integrationListLimit = ['effect list', 'effect targets'].includes(command) && options.has('limit')
-        ? nonnegativeInteger(required(options, 'limit'), 'limit')
-        : undefined;
-    if (integrationListLimit !== undefined && (integrationListLimit < 1 || integrationListLimit > 100))
-        throw new UsageError('--limit must be between1 and100');
-    const publicationListLimit = command === 'publication list' && options.has('limit') ? nonnegativeInteger(required(options, 'limit'), 'limit') : undefined;
-    if (publicationListLimit !== undefined && (publicationListLimit < 1 || publicationListLimit > 100))
-        throw new UsageError('--limit must be between1 and100');
-    const invocationRuntime = profile, launchMode = startupMode(command), managementOnly = launchMode !== 'full';
+    await validateSetup(invocation);
+    const { goalCriteria, requestedGoalEndpoint, turnLimit } = await goalOptions(invocation);
+    const {
+        repositoryProvider, configurationNetwork, mergeRegistrationRequest, contributionNetwork,
+        contributionNumber, contributionRevision, resourceIds, observedRegistration,
+    } = await repositoryOptions(invocation);
+    const { effectProfile, effectDelegations, effectLimit, effectScope, effectMode } = deliveryOptions(invocation);
+    const { developmentPolicy, resolutionLimit, executionLimit, maximumSteps } = changeOptions(invocation);
+    const { localRevision, protectionRevision } = localOptions(invocation);
+    const {
+        relationRevision, scopeGeneration, lifecycleGeneration, resourceMode, resourceIdleMs,
+        resourceLimit, delegatedProjects, maxAssignments, completedViewLimit, viewIdleGraceMs,
+    } = conversationOptions(invocation);
+    const { cwd, epoch, additional } = resumeOptions(invocation);
+    const pagination = paginationOptions(options);
+    const invocationRuntime = runtimeProfile(options);
+    const launchMode = startupMode(command), managementOnly = launchMode !== 'full';
     let preparedStartup: import('../app/startup.js').PreparedStartup | undefined, startupDiagnostic: string | undefined, runtimeRouteVanished = false;
     const { openController, ControllerError, GoalReviewInputHeld } = await import('../controller/index.js');
     const controller = await openController({
         installationHome, sourceGitRoute,
-        completedResources: { mode: resourceMode as 'immediate' | 'finite', idleMs: resourceIdleMs, maxRetained: resourceLimit },
-        ...(profile ? { runtimeProfile: profile } : {}),
+        completedResources: { mode: resourceMode, idleMs: resourceIdleMs, maxRetained: resourceLimit },
+        ...(invocationRuntime ? { runtimeProfile: invocationRuntime } : {}),
         ...(effectProfile ? { effectsProfile: effectProfile } : {}), ...(effectDelegations ? { effectDelegations } : {}),
         ...(delegatedProjects !== undefined || maxAssignments !== undefined ? {
             interactionDelegation: {
@@ -565,7 +164,7 @@ async function main(args: readonly string[]): Promise<number> {
             }
         }
     });
-    profile = controller.options.runtimeProfile;
+    const profile = controller.options.runtimeProfile;
     const abort = new AbortController();
     const onSignal = () => abort.abort();
     // SDK dependencies may re-send a signal when no application handler remains.
@@ -665,9 +264,8 @@ async function main(args: readonly string[]): Promise<number> {
             case 'goal create':
                 result = controller.createGoal({
                     endpoint: requestedGoalEndpoint!, conversationId: required(options, 'conversation'),
-                    objective: required(options, 'objective'), criteria: goalCriteria!, ...(options.has('turn-limit')
-                        ? { turnLimit: nonnegativeInteger(required(options, 'turn-limit'), 'turn-limit') }
-                        : {})
+                    objective: required(options, 'objective'), criteria: goalCriteria!,
+                    ...(turnLimit !== undefined ? { turnLimit } : {})
                 });
                 break;
             case 'goal revise':
@@ -899,16 +497,12 @@ async function main(args: readonly string[]): Promise<number> {
                 break;
             }
             case 'repo targets':
-                result = controller.listRepositoryConfigurationTargets({
-                    ...configurationListLimit !== undefined ? { limit: configurationListLimit } : {},
-                    ...options.has('before') ? { before: required(options, 'before') } : {}
-                });
+                result = controller.listRepositoryConfigurationTargets(pagination);
                 break;
             case 'repo plans':
                 result = controller.listRepositoryConfigurationPlans({
-                    ...configurationListLimit !== undefined ? { limit: configurationListLimit } : {},
-                    ...options.has('before') ? { before: required(options, 'before') } : {},
-                    ...options.has('target') ? { targetId: required(options, 'target') } : {}
+                    ...pagination,
+                    ...(options.has('target') ? { targetId: required(options, 'target') } : {})
                 });
                 break;
             case 'repo preview': {
@@ -1001,10 +595,7 @@ async function main(args: readonly string[]): Promise<number> {
                 result = await controller.reconcilePublication({ operationId: required(options, 'operation'), signal: abort.signal });
                 break;
             case 'publication list':
-                result = controller.listPublications({
-                    ...publicationListLimit === undefined ? {} : { limit: publicationListLimit },
-                    ...options.has('before') ? { before: required(options, 'before') } : {}
-                });
+                result = controller.listPublications(pagination);
                 break;
             case 'publication inspect': {
                 const retained = controller.inspectRetainedPublication(required(options, 'operation'));
@@ -1033,10 +624,7 @@ async function main(args: readonly string[]): Promise<number> {
                 });
                 break;
             case 'effect targets':
-                result = controller.listIntegrationTargets({
-                    ...integrationListLimit === undefined ? {} : { limit: integrationListLimit },
-                    ...options.has('before') ? { before: required(options, 'before') } : {}
-                });
+                result = controller.listIntegrationTargets(pagination);
                 break;
             case 'effect target-inspect':
                 result = controller.inspectIntegrationTarget(required(options, 'target'));
@@ -1045,16 +633,10 @@ async function main(args: readonly string[]): Promise<number> {
                 result = await controller.registerMergeTarget(mergeRegistrationRequest!, abort.signal, freshMergeRegistration);
                 break;
             case 'merge list':
-                result = controller.listMerges({
-                    ...mergeListLimit === undefined ? {} : { limit: mergeListLimit },
-                    ...options.has('before') ? { before: required(options, 'before') } : {}
-                });
+                result = controller.listMerges(pagination);
                 break;
             case 'merge targets':
-                result = controller.listMergeTargets({
-                    ...mergeListLimit === undefined ? {} : { limit: mergeListLimit },
-                    ...options.has('before') ? { before: required(options, 'before') } : {}
-                });
+                result = controller.listMergeTargets(pagination);
                 break;
             case 'merge target-inspect':
                 result = controller.inspectMergeTarget(required(options, 'target'));
@@ -1067,10 +649,7 @@ async function main(args: readonly string[]): Promise<number> {
                 break;
             }
             case 'effect list':
-                result = controller.listIntegrations({
-                    ...integrationListLimit === undefined ? {} : { limit: integrationListLimit },
-                    ...options.has('before') ? { before: required(options, 'before') } : {}
-                });
+                result = controller.listIntegrations(pagination);
                 break;
             case 'effect inspect': {
                 const retained = controller.inspectRetainedIntegration(required(options, 'operation'));
@@ -1183,8 +762,7 @@ async function main(args: readonly string[]): Promise<number> {
             case 'change list':
                 result = controller.listChanges({
                     ...(options.has('project') ? { projectId: required(options, 'project') } : {}),
-                    ...(changeListLimit === undefined ? {} : { limit: changeListLimit }),
-                    ...(options.has('before') ? { before: required(options, 'before') } : {})
+                    ...pagination,
                 });
                 break;
             case 'change inspect':
@@ -1418,70 +996,7 @@ async function main(args: readonly string[]): Promise<number> {
         if (startupDiagnostic && command.startsWith('models ') && result && typeof result === 'object')
             result = { ...result, startupDiagnostic };
         console.log(JSON.stringify(changeCommandResult(command, result, options.has('details'), installationHome), null, 2));
-        if (command === 'goal run' || command === 'goal resume')
-            return (result as {
-                state: string;
-            }).state === 'COMPLETED' ? 0 : abort.signal.aborted ? 130 : 2;
-        if (command === 'repo summary')
-            return (result as {
-                complete: boolean;
-            }).complete ? 0 : 2;
-        if (command === 'repo track') {
-            const tracked = result as { observation: string; missing: readonly string[] };
-            return tracked.observation === 'observed' && !tracked.missing.length ? 0 : 2;
-        }
-        if (command === 'repo refresh')
-            return (result as {
-                state: string;
-                view?: {
-                    missing: readonly string[];
-                };
-            }[]).every(item => item.state === 'observed' && !item.view?.missing.length) ? 0 : 2;
-        if (command === 'repo preview')
-            return (result as RepositoryConfigurationView).phase === 'PREVIEWED' && !(result as RepositoryConfigurationView).blocked.length ? 0 : 2;
-        if (command === 'repo apply' || command === 'repo reconcile')
-            return (result as RepositoryConfigurationView).phase === 'CONFIRMED' && !(result as RepositoryConfigurationView).blocked.length ? 0 : 2;
-        if (command === 'repo audit')
-            return (result as RepositoryConfigurationAudit).complete ? 0 : 2;
-        if (command === 'repo inspect')
-            return repositoryProvider === 'github' || (result as {
-                status: string;
-            }).status === 'OBSERVED' ? 0 : 1;
-        if (command.startsWith('repo '))
-            return 0;
-        if (command === 'publication prepare' || command === 'publication prepare-contribution-summary')
-            return (result as PublicationView).phase === 'RESERVED' && !(result as PublicationView).blocked.length ? 0 : 2;
-        if (command === 'publication dispatch' || command === 'publication reconcile')
-            return (result as PublicationView).phase === 'CONFIRMED' && !(result as PublicationView).blocked.length ? 0 : 2;
-        if (command.startsWith('publication '))
-            return 0;
-        if (['change start', 'change run', 'change resume'].includes(command))
-            return (result as ChangeView).reviewReady ? 0 : 2;
-        if (command === 'change prepare')
-            return (result as ChangeView).phase === 'BASE_CAPTURED' ? 0 : 2;
-        if (command === 'change replan')
-            return changeReplanExitCode(result as ChangeView);
-        if (command === 'change refresh-criteria')
-            return (result as ChangeView).phase === 'BASE_CAPTURED' && !(result as ChangeView).blocked.length ? 0 : 2;
-        if (command === 'effect prepare-integration')
-            return (result as EffectView).phase === 'RESERVED' && !(result as EffectView).blocked.length ? 0 : 2;
-        if (command === 'effect dispatch' || command === 'effect reconcile')
-            return (result as EffectView).phase === 'CONFIRMED' && !(result as EffectView).blocked.length ? 0 : 2;
-        if (command === 'local prepare') {
-            const status = (result as {
-                status: string;
-            }).status;
-            return status === 'PASS' ? 0 : status === 'FAIL' ? 1 : 2;
-        }
-        if (command === 'local audit')
-            return (result as {
-                status: string;
-            }).status === 'MATCH' ? 0 : 1;
-        if (command === 'local evidence')
-            return (result as {
-                status: string;
-            }).status === 'CURRENT' ? 0 : 1;
-        return result && typeof result === 'object' && 'kind' in result ? observationExit(result as ObservationResult) : 0;
+        return commandExitCode(command, result, { aborted: abort.signal.aborted, repositoryProvider, resourceIds });
     }
     finally {
         try {

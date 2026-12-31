@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { runtimeFixtureRoot } from '../runtime/profile.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -9,7 +10,8 @@ import {openController} from '../../dist/controller/index.js';
 import {amendmentModel,correct} from '../controller/check-amendment-fixture.mjs';
 const exec=promisify(execFile);
 test('explicit public replan amends an actual case-only failure and preserves same-W failure history through final independent resolution',{timeout:25000},async()=>{
- const root=await fs.realpath(await fs.mkdtemp(path.resolve('.runtime-fixtures/cli-replan-'))),home=path.join(root,'home'),source=path.join(root,'source');
+ const root = await fs.mkdtemp(path.join(await runtimeFixtureRoot(), 'cli-replan-'));
+ const home = path.join(root,'home'), source = path.join(root,'source');
  await fs.mkdir(source);await fs.writeFile(path.join(source,'consumer.cjs'),'module.exports=2;\n');await fs.writeFile(path.join(source,'check.cjs'),correct.replace("require('./consumer.cjs')===3",'true'));process.env.TMPDIR=path.join(home,'artifacts');
  const dockerConfigDirectory=process.env.GITJIG_DOCKER_CONFIG_DIRECTORY;
  const runtimeProfile={dockerBinary:process.env.GITJIG_DOCKER_BINARY??'/opt/homebrew/bin/docker',dockerContext:process.env.GITJIG_DOCKER_CONTEXT,image:process.env.GITJIG_RUNTIME_IMAGE,

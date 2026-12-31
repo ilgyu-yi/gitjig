@@ -34,7 +34,7 @@ interface TaskPresentationInput {
     recordedDelegatedResults?: RecordedDelegatedResults | undefined;
     roleNative?: ((conversationId: string) => Pick<NativeRegistration, 'identity' | 'providerActivity'> | null) | undefined;
 }
-interface TaskPresentation {
+export interface TaskPresentation {
     resourceLabel: string;
     preparationStatus?: string;
     /** Context for an idle composer only; never execution eligibility. */
@@ -52,9 +52,9 @@ interface TaskPresentation {
 }
 export const isActiveTaskConversation = (view: ConversationView) => ['QUEUED', 'RUNNING', 'SETTLING'].includes(view.state);
 /** Corroborated activity below current accepted waits. Display only; never source, navigation or execution authority. */
-export function activeOrdinaryWaitBranches(wait: ConversationWait | undefined, roster: readonly ConversationView[],
+export function activeOrdinaryWaitBranches(wait: ConversationWait | undefined, views: ReadonlyMap<string, ConversationView>,
     readWait: (conversationId: string) => ConversationWait | undefined, liveWork: (workId: string) => boolean): ReadonlySet<string> {
-    const active = new Set<string>(), views = new Map(roster.map(view => [view.conversationId, view]));
+    const active = new Set<string>();
     if (!wait || wait.omitted || wait.settlementUnconfirmed) return active;
     let remaining = 24;
     const inspect = (target: ConversationWait['targets'][number], path: ReadonlySet<string>, depth: number, projectId: string | null): boolean => {

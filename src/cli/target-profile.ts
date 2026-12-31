@@ -1,5 +1,6 @@
 import { isAbsolute } from 'node:path';
 import { readOwnerJson } from '../app/owner-json.js';
+import { hasOnlyRepositoryFields } from '../controller/integration-registration-input.js';
 import { hostedTarget, type RegisterHostedIntegrationTarget } from '../controller/hostedintegration.js';
 interface LocalTargetProfile {
     projectId: string;
@@ -25,15 +26,8 @@ export async function readTargetProfile(file: string, projectRoots: readonly str
                 'authorizedDeltaPaths'].includes(key)) ||
             typeof row.projectId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(row.projectId) ||
             typeof row.ref !== 'string' || typeof row.basisCommit !== 'string' ||
-            !repository || typeof repository !== 'object' || Array.isArray(repository) ||
-            Object.keys(repository).some(key => !['owner', 'repository', 'repositoryId', 'repositoryNodeId', 'visibility'].includes(key)) ||
-            (repository as Record<string, unknown>).visibility !== 'public') {
+            !hasOnlyRepositoryFields(repository) || repository.visibility !== 'public') {
             throw Error('Hosted target requires only PUBLIC canonical repository identity, registered project, branch, basis and explicit inventories');
-        }
-        for (const key of ['publicationInventory', 'authorizedDeltaPaths']) {
-            if (!Array.isArray(row[key]) || row[key].some(p => typeof p !== 'string' || p.includes('\\'))) {
-                throw Error('Hosted inventories require literal supported relative paths');
-            }
         }
         const { kind, ...target } = row as unknown as HostedTargetProfile;
         hostedTarget(target); // Literal shape validation only; native identity is observed at registration.

@@ -1,3 +1,4 @@
+import { isOwnerRecoveryReason } from '../shared/delegation.js';
 import { truncateToWidth } from '@earendil-works/pi-tui';
 import { plainTerminalText } from './chrome.js';
 import { escapeDisplayControls, escapeJsonControls, quoteText } from './inspection-text.js';
@@ -259,7 +260,7 @@ export async function browseIntegrations(host: Host, controller: Controller, ini
                     current();
                     continue;
                 }
-                if (!reason.trim() || Buffer.byteLength(reason) > 4096)
+                if (!isOwnerRecoveryReason(reason))
                     throw Error('Enter a bounded owner reauthorization reason');
                 if (!await showExactReview(host, 'Review exact original authority reauthorization',
                     {

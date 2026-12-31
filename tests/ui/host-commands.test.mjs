@@ -1,9 +1,60 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { setImmediate as nextTurn } from 'node:timers/promises';
+import { commandTasks } from '../../dist/ui/command-tasks.js';
 import { commandInputNotice, HostCommandInputError, HostCommands } from '../../dist/ui/host-commands.js';
 import { initTheme } from '@earendil-works/pi-coding-agent';
 import { TuiAltScreen } from '@earendil-works/pi-tui';
 import { createNativeEditorFactory, handleHostEditorConfirmation } from '../../dist/ui/native-editor.js';
+
+test('closing a command host waits for work added by a settling command', async () => {
+    const tasks = commandTasks();
+    const start = Promise.withResolvers(), child = Promise.withResolvers();
+    const [command] = tasks.trackCommands([{
+        name: 'inspect',
+        async run(argument, target) {
+            assert.deepEqual([argument, target], ['original', 'owner']);
+            await start.promise;
+            assert.equal(tasks.track(child.promise), child.promise);
+            return 'completed';
+        },
+    }]);
+
+    const result = command.run('original', 'owner');
+    let closed = false;
+    const closing = tasks.drain().then(() => { closed = true; });
+    start.resolve();
+    assert.equal(await result, 'completed');
+    await nextTurn();
+    assert.equal(closed, false);
+    child.resolve();
+    await closing;
+    assert.equal(closed, true);
+});
+
+test('a host retains distinct cleanup failures across close and keeps ordinary errors local to their commands', async () => {
+    const tasks = commandTasks({ codes: ['CLEANUP_UNKNOWN'], message: 'Inspect ' });
+    const other = commandTasks();
+    const first = Object.assign(new Error('a'), { code: 'CLEANUP_UNKNOWN', recovery: 'first' });
+    const second = Object.assign(new Error('b'), { code: 'CLEANUP_UNKNOWN', recovery: 'second' });
+    const ordinary = Object.assign(new Error('no'), { code: 'REFUSED' });
+    const reject = (host, error) => assert.rejects(host.track(Promise.reject(error)), actual => actual === error);
+
+    await reject(tasks, ordinary);
+    await tasks.drain();
+    await reject(other, first);
+    await other.drain();
+    await reject(tasks, first);
+    await reject(tasks, first);
+    await assert.rejects(tasks.drain(), error => error === first);
+    await reject(tasks, second);
+    await assert.rejects(tasks.drain(), error => {
+        assert.ok(error instanceof AggregateError);
+        assert.deepEqual(error.errors, [first, second]);
+        assert.equal(error.message, 'Inspect first | second');
+        return true;
+    });
+});
 
 function hostEditor(commands, locale = 'en', bindings = {}) {
     initTheme('dark', false);

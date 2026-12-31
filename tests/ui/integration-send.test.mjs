@@ -9,6 +9,42 @@ import {browseIntegrations} from '../../dist/ui/integration-browser.js';
 
 const shellQuote=value=>"'"+value.replaceAll("'","'\\''")+"'";
 
+test('cancelling local send setup releases the native client before reserving the operation', async t => {
+    const stop = new AbortController();
+    const owner = {
+        signal: AbortSignal.any([t.signal, stop.signal]),
+        after: hook => t.after(hook),
+        diagnostic: message => t.diagnostic(message)
+    };
+    const reason = Error('Stop local send setup');
+    let fixture, original, closed = 0;
+    await assert.rejects(integrationSendWorld(owner, {
+        binary(world) {
+            fixture = world;
+            const effects = world.c.effects;
+            const open = effects.client.bind(effects);
+            effects.client = async (...args) => {
+                assert.equal(args[5], owner.signal);
+                const client = await open(...args);
+                const close = client.close.bind(client);
+                client.close = async () => { await close(); closed++; };
+                const fetch = client.fetchLocalBasis.bind(client);
+                client.fetchLocalBasis = (target, basis, signal) => {
+                    assert.equal(signal, owner.signal);
+                    original = snapshot(world.c);
+                    stop.abort(reason);
+                    return fetch(target, basis, signal);
+                };
+                return client;
+            };
+            return world.git;
+        }
+    }), error => error === reason);
+    assert.equal(closed, 1);
+    assert.equal(snapshot(fixture.c), original);
+    fixture.pass();
+});
+
 for(const [locale,exitPage] of [['en',1],['ko',2]])test(`closing send review page ${exitPage} returns to the same original in ${locale}`,async t=>{
  const f=await integrationSendWorld(t),before=snapshot(f.c);
  const inspect=f.c.inspectIntegrationDispatch.bind(f.c);

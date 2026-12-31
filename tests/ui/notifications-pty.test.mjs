@@ -120,7 +120,7 @@ for (const locale of ['en', 'ko']) for (const scenario of ['malformed sibling', 
             steps, output, observation, database, expectedInputs, columns: 126, rows: 36, timeoutSeconds: 9, noForceKill: true,
         }));
         try {
-            const observed = JSON.parse((await execute('/usr/bin/python3', ['tests/cli/fork-ui-pty.py', file], {timeout: 13500, maxBuffer: 2 ** 20})).stdout);
+            const observed = JSON.parse((await execute('python3', ['-I', 'tests/cli/fork-ui-pty.py', file], {timeout: 13500, maxBuffer: 2 ** 20})).stdout);
             assert.deepEqual([observed.exitCode, observed.stages, observed.terminalRestored], [0, steps.length, true]);
             assert.deepEqual(JSON.parse(await fs.readFile(trace, 'utf8')), {process: 0, network: 0, run: 0, model: 0});
             const terminal = await fs.readFile(output, 'utf8');
@@ -183,7 +183,7 @@ test('actual notification keeps an unavailable legacy destination unread', {time
             TERM: 'xterm-256color', LANG: 'C.UTF-8', NODE_OPTIONS: '', NODE_PATH: '', GITJIG_NAVIGATION_RECEIPT: trace},
         steps, output, database, expectedInputs: 1, columns: 145, rows: 36, timeoutSeconds: 8, noForceKill: true,
     }));
-    const observed = JSON.parse((await execute('/usr/bin/python3', ['tests/cli/fork-ui-pty.py', file],
+    const observed = JSON.parse((await execute('python3', ['-I', 'tests/cli/fork-ui-pty.py', file],
         {timeout: 13000, maxBuffer: 2 ** 20})).stdout);
     assert.deepEqual([observed.exitCode, observed.stages, observed.terminalRestored], [0, steps.length, true]);
     assert.deepEqual(JSON.parse(await fs.readFile(trace, 'utf8')), {process: 0, network: 0, run: 0, model: 0});
