@@ -50,3 +50,21 @@ test('the offline compiler emits normal relative source maps independently of th
     await fs.appendFile(bundle, '// drift\n');
     await assert.rejects(built.assertSourceCurrent(), /Build inputs changed/);
 });
+
+test('work allowance display stays independent of conversation results and publication diagnostics', async () => {
+    const display = new URL('../../dist/ui/work-allowance-presentation.js', import.meta.url);
+    const script = `
+        import { registerHooks } from 'node:module';
+        registerHooks({
+            load(url, context, next) {
+                if (url.endsWith('/controller/conversation-results.js') || url.endsWith('/controller/publication-wait.js'))
+                    throw Error('Unexpected dependency while displaying an allowance ' + url);
+                return next(url, context);
+            }
+        });
+        const { workAllowanceText } = await import(${JSON.stringify(display.href)});
+        console.log(workAllowanceText('en', 'execution', { limit: 12, consumed: 7, reserved: 2 }));
+    `;
+    const { stdout } = await execute(process.execPath, ['--input-type=module', '-e', script], { timeout: 30_000 });
+    assert.match(stdout, /7 consumed \+ 2 reserved \/ 12 · 3 available/u);
+});
