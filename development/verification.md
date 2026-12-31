@@ -76,13 +76,23 @@ executes the check.
 
 ## Shared fixture inputs
 
-For a lane that requires an existing Docker runtime, use its declared executable, local context and
-immutable image. The standard inputs are `GITJIG_DOCKER_BINARY`, `GITJIG_DOCKER_CONTEXT` and
-`GITJIG_RUNTIME_IMAGE=sha256:...`. Supply the absolute private `GITJIG_DOCKER_CONFIG_DIRECTORY` when
-the lane requires it. Use an existing canonical, owner-private directory already shared with the
-engine for `GITJIG_RUNTIME_FIXTURE_ROOT`. Keep the root outside the repository and registered
-projects. The fixtures use that configured route and leave image, context and host mounts under the
-owner's control.
+For a check that uses Docker, verify that the selected context points to your local engine
+and the image exists there. The `verify:changed` engine groups use the declared macOS test
+environment. Some checks call the Homebrew client directly. Before building, the runner checks
+the executable, context name and image ID format.
+
+| Input | Required value |
+| --- | --- |
+| `GITJIG_DOCKER_BINARY` | `/opt/homebrew/bin/docker` |
+| `GITJIG_DOCKER_CONTEXT` | `colima-gitjig-dev` in the selected local configuration |
+| `GITJIG_RUNTIME_IMAGE` | `sha256:` followed by the 64 lowercase hexadecimal digits of an existing image ID |
+
+For checks that require shared storage, set `GITJIG_DOCKER_CONFIG_DIRECTORY` to the absolute
+path of the private client configuration. Set `GITJIG_RUNTIME_FIXTURE_ROOT` to an existing
+canonical, owner-private directory already shared with the engine. Keep the root outside the
+repository and registered projects.
+The owner controls the engine, image, context and host mounts. These fixture requirements apply
+to contributor checks. See [runtime setup](../docs/startup.md) for application settings.
 
 For `--group acceptance` and any plan that selects `integrated`, the installed checker mounts
 snapshots under the fresh installation home. The runner creates that home under

@@ -60,6 +60,7 @@ test('internal native seed reaches actual controller history without fabricated 
         [r => { r.destination.sessionId = 'another-session'; }, /identity mismatch/],
         [r => { r.destination.historyRef = path.join(root, 'outside.jsonl'); }, /identity mismatch/],
         [r => { r.destination.checkpoint.sha256 = '0'.repeat(64); }, /checkpoint identity\/content lost/],
+        [r => { r.source.checkpoint.sha256 = [r.source.checkpoint.sha256]; }, /Invalid native seed checkpoint/],
         [r => { r.source.historyRef = path.join(state, 'different-parent.jsonl'); }, /parent session mismatch/],
     ]) {
         const changed = structuredClone(receipt); alter(changed); install(changed); await assert.rejects(history(), pattern);

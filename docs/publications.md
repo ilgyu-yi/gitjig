@@ -155,10 +155,6 @@ grant new permissions, certify software completion or land a change. A separate
 host summary. Other publication preparation retains its explicit CLI/agent paths and native profile
 restrictions.
 
-Source and fresh installed terminal journeys exercise this orchestration with synthetic native API
-responses, including an accepted POST followed by shutdown and explicit original read
-reconciliation. Live-service qualification remains separate.
-
 ## Review a refused agent summary
 
 If the agent was already waiting for a reviewed change summary when its independent reviewer
@@ -211,7 +207,5 @@ Source, membership, policy or allowance drift refuses the stale form.
 Accepted outcomes remain under the original IDs if you navigate or close. Sending a recovered
 `RESERVED` original still requires its separate exact-carrier review.
 
-Source terminal coverage includes recovery onto a newer complete summary. A fresh installed CLI/TUI
-journey also exercises a native scope refusal, inspection and Escape cancellation without requests
-or spend, same-original preparation recovery with retained prior proof, and separate sending. Native
-service responses are synthetic; live-service qualification remains separate.
+See [repository and delivery coverage](capabilities.md#repository-and-delivery-coverage) for
+the tested recovery paths and limits on live services.

@@ -4,7 +4,6 @@ import { lstatSync, realpathSync } from 'node:fs';
 import { realpath, lstat, stat } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { isAbsolute, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { Controller } from '../controller/controller.js';
 import { ControllerError, type RuntimeProfile } from '../controller/types.js';
 import type { LocalRuntimeConfiguration } from '../controller/local-inspection.js';
@@ -392,12 +391,15 @@ export async function inspectRuntimeConfiguration(home: string, projectRoots: re
     }
 }
 const instances = new WeakMap<Controller, ApplicationStartup>();
+const loadRuntimeSetup = () => import(new URL('../../runtime/setup.mjs', import.meta.url).href);
+type SetupCleanupCode = 'RUNTIME_PREPARATION_CLEANUP_UNKNOWN' | 'RUNTIME_DISCOVERY_CLEANUP_UNKNOWN' | 'CLAUDE_SETUP_CLEANUP_UNKNOWN';
+
 /** Startup storage and explicit runtime application; model/account sources keep their own lifecycle. */
 export class ApplicationStartup {
     private tail: Promise<unknown> = Promise.resolve();
     private closing = false;
-    private discoveries = new Set<AbortController>();
-    private discoveryCleanupFailure: unknown;
+    private activeSetup: AbortController | undefined;
+    private setupCleanupFailure: unknown;
     /** Original operator environment is private to owner-operated preparation children. */
     private readonly runtimeEnvironment: Readonly<NodeJS.ProcessEnv>;
     private constructor(private controller: Controller, private prepared: PreparedStartup | undefined, environment: Readonly<NodeJS.ProcessEnv>) {
@@ -413,9 +415,10 @@ export class ApplicationStartup {
         return value;
     }
     async close(): Promise<void> {
-        this.closing = true; for (const discovery of this.discoveries)
-            discovery.abort(); await this.tail.catch(() => {}); if (this.discoveryCleanupFailure)
-            throw this.discoveryCleanupFailure;
+        this.closing = true;
+        this.activeSetup?.abort();
+        await this.tail.catch(() => {});
+        if (this.setupCleanupFailure) throw this.setupCleanupFailure;
     }
     private serial<T>(action: () => Promise<T>): Promise<T> {
         if (this.closing)
@@ -423,6 +426,25 @@ export class ApplicationStartup {
         const task = this.tail.catch(() => {}).then(action);
         this.tail = task;
         return task;
+    }
+    /** Runtime and bridge processes share one serial owner. Uncertain cleanup holds all further launches. */
+    private runNativeSetup<T>(cleanupCode: SetupCleanupCode, action: (signal: AbortSignal) => Promise<T>, guard?: () => void) {
+        return this.serial(async () => {
+            guard?.();
+            if (this.setupCleanupFailure) throw this.setupCleanupFailure;
+            const abort = new AbortController();
+            this.activeSetup = abort;
+            try {
+                const result = await action(abort.signal);
+                guard?.();
+                return result;
+            } catch (error) {
+                if ((error as { code?: string })?.code === cleanupCode) this.setupCleanupFailure = error;
+                throw error;
+            } finally {
+                this.activeSetup = undefined;
+            }
+        });
     }
     async inspect() {
         return (await this.captureInspection()).view;
@@ -580,7 +602,7 @@ export class ApplicationStartup {
         };
         const checkRuntimeInputs = async (input: RuntimeDiscoveryInput & { image: string }, guard: () => void) => {
             const captured = { ...input };
-            const helper = await import(new URL('../../runtime/setup.mjs', import.meta.url).href);
+            const helper = await loadRuntimeSetup();
             guarded(guard)();
             const image = helper.runtimeCheckImage(captured.image);
             const route = await runtimeRouteInputs(captured, guard);
@@ -592,43 +614,26 @@ export class ApplicationStartup {
             onCheckedRoute?: CheckedRuntimeListener) => {
             const reviewed = structuredClone(input);
             const captured = await runtimeRouteInputs(reviewed, guard);
-            return this.serial(async () => {
-                if (this.discoveryCleanupFailure)
-                    throw this.discoveryCleanupFailure;
-                const abort = new AbortController();
-                this.discoveries.add(abort);
-                try {
-                    const file = fileURLToPath(new URL('../../runtime/setup.mjs', import.meta.url));
-                    const helper = await import(pathToFileURL(file).href);
-                    const check = guarded(() => {
-                        const current = guard();
-                        helper.assertReviewedDockerRoute(reviewed, captured.dockerBinary, captured.dockerConfigDirectory);
-                        return current;
+            return this.runNativeSetup('RUNTIME_PREPARATION_CLEANUP_UNKNOWN', async owned => {
+                const helper = await loadRuntimeSetup();
+                const check = guarded(() => {
+                    const current = guard();
+                    helper.assertReviewedDockerRoute(reviewed, captured.dockerBinary, captured.dockerConfigDirectory);
+                    return current;
+                });
+                check();
+                const result: RuntimeProfile = await helper[inspectOnly ? 'checkRuntime' : 'buildImage']({ ...captured, ...(inspectOnly ? { image: reviewed.image } : {}) },
+                    {
+                        home: this.controller.applicationHome(), cwd: this.controller.applicationHome(), extraPackages,
+                        env: helper.preparationEnvironment(this.runtimeEnvironment),
+                        signal: AbortSignal.any([signal, owned]), guard: check, onOutput: output, checkPath, reviewedDockerRoute: reviewed,
+                        onCheckedRoute: onCheckedRoute && ((verify: (guards: { guard: () => void; checkPath: (file: string) => void }) => Promise<void>,
+                            observation: RuntimeObservation) => {
+                            onCheckedRoute(() => verify({ guard: check, checkPath }), observation);
+                        }),
                     });
-                    check();
-                    const result: RuntimeProfile = await helper[inspectOnly ? 'checkRuntime' : 'buildImage']({ ...captured, ...(inspectOnly ? { image: reviewed.image } : {}) },
-                        {
-                            home: this.controller.applicationHome(), cwd: this.controller.applicationHome(), extraPackages,
-                            env: helper.preparationEnvironment(this.runtimeEnvironment),
-                            signal: AbortSignal.any([signal, abort.signal]), guard: check, onOutput: output, checkPath, reviewedDockerRoute: reviewed,
-                            onCheckedRoute: onCheckedRoute && ((verify: (guards: { guard: () => void; checkPath: (file: string) => void }) => Promise<void>,
-                                observation: RuntimeObservation) => {
-                                onCheckedRoute(() => verify({ guard: check, checkPath }), observation);
-                            }),
-                        });
-                    check();
-                    return result;
-                }
-                catch (error) {
-                    if ((error as {
-                        code?: string;
-                    })?.code === 'RUNTIME_PREPARATION_CLEANUP_UNKNOWN')
-                        this.discoveryCleanupFailure = error;
-                    throw error;
-                }
-                finally {
-                    this.discoveries.delete(abort);
-                }
+                check();
+                return result;
             });
         };
         const buildImage = (input: RuntimeDiscoveryInput, guard: () => void, signal: AbortSignal, output: (text: string) => void, extraPackages = '') => prepareNative(input, guard, signal, output, false, extraPackages);
@@ -647,73 +652,41 @@ export class ApplicationStartup {
             execute(file: string, args: string[], options: Record<string, unknown>): Promise<unknown>;
         }) => {
             const captured = structuredClone(initialRuntime), { extraPackages, locale, checkStarted, checked } = host;
-            return this.serial(async () => {
-                if (this.discoveryCleanupFailure)
-                    throw this.discoveryCleanupFailure;
-                const abort = new AbortController();
-                this.discoveries.add(abort);
+            return this.runNativeSetup('RUNTIME_PREPARATION_CLEANUP_UNKNOWN', async signal => {
                 const check = guarded(guard);
-                try {
-                    const helper = await import(new URL('../../runtime/setup.mjs', import.meta.url).href);
-                    const execute = async (file: string, args: string[], options: Record<string, unknown>) => {
-                        check();
-                        checkPath(await trustedDockerBinary(file));
-                        return host.execute(file, args, options);
-                    };
+                const helper = await loadRuntimeSetup();
+                const execute = async (file: string, args: string[], options: Record<string, unknown>) => {
                     check();
-                    const result: RuntimeProfile | undefined = await helper.interactiveSetup({
-                        initialRuntime: captured, extraPackages, locale, stageOnly: true, home: this.controller.applicationHome(), signal: abort.signal,
-                        ownerHome: this.runtimeEnvironment.HOME, env: this.runtimeEnvironment,
-                        guard: check, checkPath, choose: host.choose, ask: host.ask, output: host.output, execute,
-                        checkStarted,
-                        onCheckedRoute: checked && ((verify: (guards: { checkPath: (file: string) => void }) => Promise<void>) => {
-                            checked(() => verify({ checkPath }));
-                        }),
-                    });
-                    check();
-                    return result;
-                }
-                catch (error) {
-                    if ((error as {
-                        code?: string;
-                    })?.code === 'RUNTIME_PREPARATION_CLEANUP_UNKNOWN')
-                        this.discoveryCleanupFailure = error;
-                    throw error;
-                }
-                finally {
-                    this.discoveries.delete(abort);
-                }
+                    checkPath(await trustedDockerBinary(file));
+                    return host.execute(file, args, options);
+                };
+                check();
+                const result: RuntimeProfile | undefined = await helper.interactiveSetup({
+                    initialRuntime: captured, extraPackages, locale, stageOnly: true, home: this.controller.applicationHome(), signal,
+                    ownerHome: this.runtimeEnvironment.HOME, env: this.runtimeEnvironment,
+                    guard: check, checkPath, choose: host.choose, ask: host.ask, output: host.output, execute,
+                    checkStarted,
+                    onCheckedRoute: checked && ((verify: (guards: { checkPath: (file: string) => void }) => Promise<void>) => {
+                        checked(() => verify({ checkPath }));
+                    }),
+                });
+                check();
+                return result;
             });
         };
         const discover = (kind: 'contexts' | 'images', input: RuntimeDiscoveryInput, guard: () => void,
             { reviewed, signal }: { reviewed?: true; signal?: AbortSignal } = {}) => {
             const captured = structuredClone(input);
-            return this.serial(async () => {
-                if (this.discoveryCleanupFailure)
-                    throw this.discoveryCleanupFailure;
-                const abort = new AbortController();
-                this.discoveries.add(abort);
+            return this.runNativeSetup('RUNTIME_DISCOVERY_CLEANUP_UNKNOWN', owned => {
                 const check = () => {
                     edit.assertCurrent();
                     if (guard() !== undefined)
                         throw Error('Synchronous runtime discovery guard required');
                 };
-                try {
-                    return await discoverRuntimeCandidates(kind, captured, {
-                        home: this.controller.applicationHome(), signal: signal ? AbortSignal.any([signal, abort.signal]) : abort.signal,
-                        guard: check, checkPath, ...(reviewed ? { reviewed } : {}),
-                    });
-                }
-                catch (error) {
-                    if ((error as {
-                        code?: string;
-                    })?.code === 'RUNTIME_DISCOVERY_CLEANUP_UNKNOWN')
-                        this.discoveryCleanupFailure = error;
-                    throw error;
-                }
-                finally {
-                    this.discoveries.delete(abort);
-                }
+                return discoverRuntimeCandidates(kind, captured, {
+                    home: this.controller.applicationHome(), signal: signal ? AbortSignal.any([signal, owned]) : owned,
+                    guard: check, checkPath, ...(reviewed ? { reviewed } : {}),
+                });
             });
         };
         return {
@@ -756,33 +729,17 @@ export class ApplicationStartup {
                 assertStartupAuthorityDisjoint('bridge connection path', file,
                     this.controller.listProjects().map(project => project.sourceRoot), home);
             },
-            run: (action, guard) => this.serial(async () => {
-                assertCurrent(guard);
-                if (this.discoveryCleanupFailure)
-                    throw this.discoveryCleanupFailure;
-                const abort = new AbortController();
-                this.discoveries.add(abort);
-                try {
-                    const result = await action(abort.signal);
-                    assertCurrent(guard);
-                    return result;
-                } catch (error) {
-                    if ((error as { code?: string })?.code === 'CLAUDE_SETUP_CLEANUP_UNKNOWN')
-                        this.discoveryCleanupFailure = error;
-                    throw error;
-                } finally {
-                    this.discoveries.delete(abort);
-                }
-            }),
+            run: (action, guard) => this.runNativeSetup('CLAUDE_SETUP_CLEANUP_UNKNOWN', action, () => assertCurrent(guard)),
             save: (bridge, guard) => edit.save({ ...configuration, bridge }, () => assertCurrent(guard)),
         });
     }
     async prepareBridgeEdit() {
-        const edit = await this.prepareFields('bridge'), value = (bridge: StartupConfiguration['bridge']) => {
-            const result = { ...edit.configuration }; if (bridge)
-                result.bridge = bridge;
-            else
-                delete result.bridge; return result;
+        const edit = await this.prepareFields('bridge');
+        const value = (bridge: StartupConfiguration['bridge']) => {
+            const result = { ...edit.configuration };
+            if (bridge) result.bridge = bridge;
+            else delete result.bridge;
+            return result;
         };
         return {
             bridge: edit.configuration.bridge, runtime: edit.configuration.runtime, assertCurrent: edit.assertCurrent,

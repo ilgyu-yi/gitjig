@@ -446,120 +446,42 @@ report.
 
 ### Local Git and check results
 
-Use `/local` for selected-project Git status/history, plain convention fields, staged preparation,
-isolated checks, retained original-check continuation, candidate recording and historical commit
-audit, or the CLI entries in [Local development](local-development.md) to configure
-branch/commit-message conventions and prepare staged changes without an agent task.
+Open `/local` to [inspect your worktree](local-development.md#inspect-a-git-worktree),
+[set conventions](local-development.md#configure-conventions) or
+[prepare staged changes](local-development.md#prepare-a-change). These actions work without an
+agent task. Preparation checks the configured rules. You still review the diff and make the commit
+with Git.
 
-`local recommend` prints optional rules; `local configure` applies an explicit profile at the
-inspected revision. `local prepare` checks those rules and reports each outcome. It does not commit
-or substitute for tests and review.
-
-Use
-`gitjig local git --home /absolute/gitjig-home --project example --git-binary /absolute/trusted/git`
-to inspect a registered Git worktree. The JSON result separates index and worktree status, retains
-rename origins and untracked/conflicting paths, and lists up to ten recent commits. Unborn and
-detached branches have explicit states. Register the exact canonical worktree root; linked worktrees
-are supported. This command works without a model, execution engine or valid saved startup setup.
-
-Keep repository configuration stable and stop configuration-changing tools during inspection. This
-native Git entry is not an execution sandbox. Preflight refuses configured clean/process filters and
-partial-clone/promisor routes, but a concurrent configuration replacement can introduce a helper
-before a later drift refusal. That refusal does not prove that no helper ran or external action
-occurred.
-
-Use trusted Git directly for unsupported repositories. With stable configuration, inspection leaves
-the index, branch and work files unchanged. It issues no fetch, stage or commit command and does not
-approve a change. Submodule contents and ignored files are excluded; upstream names are local
-observations.
-
-Non-UTF-8 output, incomplete output, more than 16 MiB of combined output per command, commands
-exceeding five seconds, and observed drift refuse with recovery guidance. The observation is not an
-atomic snapshot; inspect again after further edits. A general commit/push gate remains unavailable.
-
-`local check` runs a supported actor-neutral check with its explicit project/runtime inputs. It does
-not require an agent plan or review transcript.
-
-Use `local evidence --project ID --work W --git-binary /absolute/trusted/git` to compare original
-successful /work command evidence with a fresh full source capture and staged raw blobs/modes.
-CURRENT is source/index correspondence, not test adequacy or commit authorization. STALE preserves
-the old result as history. Missing/uncertain/scratch-dependent evidence refuses.
-
-See [Local development](local-development.md#inspect-check-correspondence) for input scope, recovery
-and the remaining commit boundary.
+To check project behavior, [run an isolated command](local-development.md#run-and-inspect-isolated-checks).
+You can resume the original check after an interruption. Before committing,
+[compare the result with the staged files](local-development.md#inspect-check-correspondence).
+`CURRENT` describes the correspondence between the checked source and the index.
+[Record and audit a candidate](local-development.md#record-commit-and-audit) to compare it with
+the commit you made.
 
 ### Repository management
 
-Use [`/repo inspect`](repository-inspection.md) to check current GitHub.com, Gitea or GitLab
-rules without registering a target. For native existing-setting updates and explicit protection creation, use
-[Gitea/GitLab configuration](repository-configuration.md). Those native profiles remain separate
-from the GitHub configuration paths below.
+Open `/repo` directly or from `/ready`. These entries work independently of agent planning.
 
-Use `/repo` (also linked from `/ready`) for target registration, explicit current branch-policy
-observations, staged common settings, retained-plan inspection and explicit
-preview/apply/audit/reconciliation through the existing journal. Credential prompts ask for a
-private file path, not token text. See
-[repository configuration](repository-configuration.md#use-the-terminal-interface).
+| Task | Command |
+| --- | --- |
+| Read [current branch rules](repository-inspection.md) without registering a target | `/repo inspect` |
+| [Register a repository](repository-configuration.md#register-and-preview) | `/repo register` |
+| Inspect a saved identity, track resources or [preview settings](repository-configuration.md#use-the-terminal-interface) | `/repo targets` |
+| [Manage a branch receiver](integrations.md#register-or-inspect-receiver-targets) | `/repo integration-targets` |
+| [Register a PR target or prepare a handoff](integrations.md#github-pr-handoff) | `/repo merge-targets` |
+| [Reopen a PR handoff](integrations.md#prepare-and-complete-a-pr-handoff) | `/repo merge OPERATION_ID` |
 
-Use `/repo register` to open repository registration, `/repo targets` for registered identities and
-resource tracking, `/repo integration-targets` for source branch targets and registration, and
-`/repo merge-targets` for PR targets. `/repo merge OPERATION_ID` opens one retained PR merge's
-original recovery controls. After preparing a PR handoff, choose **Review retained PR handoff** to
-open that exact record.
-
-Closing keeps the preparation and returns to the PR target list. From `/result WORK_ID`, **Review PR
-handoff history for this work** opens only that work's PR records, separately from branch delivery.
-`/repo merge WORK_ID history` opens the same history directly when the original work and source can
-still be verified.
-
-Reading a handoff sends nothing; native observation and any further preparation keep their separate
-reviews and confirmations. These entries preserve each operation's existing reviews, credentials,
-authority and confirmation requirements.
+A credential prompt takes the path to a private file. Keep the token out of the conversation.
+Use the [original plan](repository-configuration.md#recover-without-replay) to check an interrupted
+settings change before considering another write.
 
 ### GitHub targets and policy
 
-Use
-`repo register-target --home HOME --provider github --owner OWNER --repo NAME --credential-profile FILE`
-to observe the current GitHub User/repository IDs and visibility without writing target JSON. GitHub
-remains fixed to GitHub.com; a custom API base refuses. For Gitea/GitLab, supply their explicit
-canonical HTTPS `--api-base`.
+Use the [GitHub configuration guide](repository-configuration.md#github-targets-and-policy) for
+registration, policy recommendations and ruleset recovery. For an existing pull request, see
+[PR handoff and history](integrations.md#prepare-and-complete-a-pr-handoff).
 
-Alternatively retain the private `--target-profile FILE` entry, without mixing provider flags.
-Registration stores an identity and does not activate configuration writes or establish authority.
-`repo targets --home HOME` and `repo plans --home HOME [--target TARGET_ID]` discover retained
-records without dispatch or recovery.
-
-See
-[configuration discovery and recovery](repository-configuration.md#find-retained-targets-and-plans).
-
-GitHub `repo recommend --branch NAME` prints an editable recommendation without credentials or
-mutation. For an existing registered target, use [`repo guide`](repository-inspection.md) to
-read visible branch requirements with the registered account. This read needs no repository
-administration rights. To manage settings, customize the supported fields and use the owner's
-`repo preview`, `repo apply`, `repo audit` and `repo reconcile` commands. Keep private configuration
-and credential profiles outside registered projects.
-
-The GitHub native mutation adapter is limited to the declared public, personal-user-owned, nonfork
-GitHub.com profile. Private, organization and app profiles retain their explicit read/preview or
-unavailable limitations. In the ordinary credential route, private GitHub plans with proposed
-changes remain inspectable and link through Registered targets to **Inspect current branch policy**.
-
-If GitHub ruleset creation is interrupted, run `repo reconcile` on the original plan.
-Gitjig keeps the ruleset ID and node ID from the creation response. A same-name replacement
-cannot satisfy that request. If the response was lost, a matching generated name and settings
-can confirm the current values and let you finish the remaining merge settings. They cannot
-authorize editing the rule. To change a rule with verified creation evidence, pass its original
-plan ID to `repo preview --owned-creation-operation` with the revised profile.
-
-When reconciliation leaves a confirmed rule and a pending merge setting, review the same plan
-and explicitly apply the remaining setting. Recovery sends no writes. If an older interrupted
-plan still shows `PARTIAL`, choose **Reconcile original request (read only)** in `/repo` or run
-`repo reconcile` again. If the criteria changed, keep the confirmed result and use
-`repo preview --continuation-plan` with a profile for the remaining settings.
-
-Plans with no proposed changes can still confirm the current values through a read-only Apply.
-Internal same-account review is not a separate-account GitHub approval. Ordinary landing and
-discretionary override require their actual corresponding account authority and explicit delegation.
 
 ## Installation lifecycle
 

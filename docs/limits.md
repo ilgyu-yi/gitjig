@@ -124,7 +124,7 @@ any verified tree capture. A command can stop earlier if the phase runs out
 of time or the caller cancels. An uncertain send still requires reconciliation
 before any further action.
 
-Local inspection uses separate [read limits](local-development.md). In
+During [local inspection](local-development.md#inspect-a-git-worktree) in the CLI or
 `/local`, each native Git read is limited to five seconds and 16 MiB of
 combined output. A full evidence inspection or candidate recording allows
 the registered capture time once for capture and once for comparing the

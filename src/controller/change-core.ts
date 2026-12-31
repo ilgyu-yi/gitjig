@@ -69,7 +69,9 @@ import {
     retainedBaselineProjection, assertExactRetainedBaseline, assertVerificationScopeFeasible, finiteVerificationSupport,
     manifestScopeComparison, validateScopeManifest, verificationSourcePaths, type ScopeStrategy, type ScopeViolationSample
 } from './verification-strategies.js';
-import { createResultChangesReader, recordedCheckProduction, resultEntries } from './change-result.js';
+import {
+    createResultChangesReader, recordedCheckProduction, recordedCheckDiagnostics, resultEntries, type CheckOutputFailure
+} from './change-result.js';
 import { type InitialWorkLimits, cancellationForReview, workCleanupUnconfirmed, workFamilyUnsettled } from './work-recovery.js';
 import {
     nextChangeStage, changeStageRoles, roleUsesResolutionAllowance, rolePreparesCandidate,
@@ -136,7 +138,10 @@ import {
     type NativeRoleIntentReceipt
 } from '../workflow/native-role-output.js';
 import { assertNativeResponseSchema, structuredOutputContext } from '../pi/structured-output.js';
-import { projectSelectedReview, boundSelectedReviews, reviewEvidenceHold, REVIEW_EVIDENCE_LIMITS } from './selected-review-evidence.js';
+import {
+    projectSelectedReview, boundSelectedReviews, reviewEvidenceHold, REVIEW_EVIDENCE_LIMITS,
+    reviewPosition, validReviewText, completeReviewFinal, recordedReviewProtocol
+} from './selected-review-evidence.js';
 import { ControllerError, ManagedReviewChanged, type ControllerOptions } from './types.js';
 import type { ProjectDirectory, ProjectSourceIdentity } from '../shared/project-directory.js';
 import { sharePreviousCriteriaText } from '../workflow/criteria-text.js';
@@ -147,7 +152,7 @@ import type {
     BeginChangeOptions, ChangeOperation, CheckChangeOperation, ChangeView, DriveChangeOptions, ChangeResultOptions, ChangeResultView, RecordedCheck, RecordedReview,
     VerificationEvidenceView, PlanningFailureView, AssignmentAllowanceHold, AssignmentOwnerAction, WorkflowCriteriaHold
 } from './change-types.js';
-import { nativeRoleEntries } from '../workflow/native-role-records.js';
+import { isNativeCheckpoint, nativeRoleEntries } from '../workflow/native-role-records.js';
 import { sha256 } from '../shared/digest.js';
 import { freezeJson, jsonByteLength } from '../shared/values.js';
 class SourceScopeChangeRequiresPlanning extends Error {
@@ -2245,20 +2250,6 @@ export class ChangeCore {
                     const observed = !!originalBaseline;
                     const data = row ? JSON.parse(row.data) : null;
                     const outputFailure = row ? outputFailures.get(row.id) : undefined;
-                    const outputIssues = outputFailure?.production.report === 'accepted' ? { ...outputFailure.diagnosis.counts } : undefined;
-                    const stderr = options.checkStderr === true && outputFailure?.production.report === 'rejected' &&
-                        typeof data?.actual?.stderr === 'string' ? data.actual.stderr.trim() : '';
-                    const stderrExcerpt = stderr.slice(0, 600).split('\n', 8).join('\n');
-                    const outputIssueIds: NonNullable<RecordedCheck['outputIssueIds']> = {};
-                    if (outputFailure && outputIssues) {
-                        delete outputIssues['assertion-roster-size'];
-                        delete outputIssues['case-roster-size'];
-                        for (const { kind, id, omittedIdCharacters } of outputFailure.diagnosis.problems) {
-                            if (!id || omittedIdCharacters !== undefined || kind === 'assertion-roster-size' || kind === 'case-roster-size') continue;
-                            const ids = outputIssueIds[kind] ??= [];
-                            if (ids.length < 2) ids.push(id);
-                        }
-                    }
                     const passed = !baseline && checkReceiptPassed(row, check, selectedCandidate);
                     const observations = candidate && !baseline && (passed || row?.status === 'fail') ?
                         this.recordedCheckObservations(check, candidate, bound, row, options.caseValues) : undefined;
@@ -2267,10 +2258,7 @@ export class ChangeCore {
                         ...(row ? { production: recordedCheckProduction(data) } : {}),
                         ...(check.consumerControl ? this.recordedConsumerControl(workId, check, passed ? row : undefined) : {}),
                         ...observations,
-                        ...(outputFailure ? { unavailableReason: 'output-contract' as const } : {}),
-                        ...(stderrExcerpt ? { stderrExcerpt: { text: stderrExcerpt, shortened: stderr.length > stderrExcerpt.length } } : {}),
-                        ...(outputIssues && Object.keys(outputIssues).length ? { outputIssues } : {}),
-                        ...(Object.keys(outputIssueIds).length ? { outputIssueIds } : {}),
+                        ...recordedCheckDiagnostics(outputFailure, options.checkStderr === true ? data?.actual?.stderr : undefined),
                         status: row
                             ? baseline && observed
                                 ? 'baseline-observed'
@@ -2294,9 +2282,7 @@ export class ChangeCore {
                 const roster = plan?.verification?.reviewRoles;
                 if (!Array.isArray(roster) || roster.length > 1024) throw Error('Required review roster unavailable');
                 const entries: RecordedReview[] = roster.map((position: any) => {
-                    const key = typeof position === 'string' ? position : position?.key;
-                    const purpose = typeof position === 'string' ? 'general' : position?.purpose;
-                    const requiredPaths = typeof position === 'string' ? [] : position?.requiredPaths;
+                    const { key, purpose, requiredPaths } = reviewPosition(position) ?? {};
                     if (typeof key !== 'string' || !key) throw Error('Required review position unavailable');
                     const id = r.data.selection?.[key];
                     const entry: RecordedReview = {
@@ -2327,27 +2313,20 @@ export class ChangeCore {
                             !Number.isSafeInteger(run.generation) || run.generation < 1 || run.generation > w.generation ||
                             run.phase !== 'SETTLED' || run.reservation !== 'consumed' || rd.cleanup !== 'removed') return entry;
                         const checkpoint = rd.nativeCheckpoint;
-                        if (checkpoint?.sessionId !== rd.nativeSessionId || typeof checkpoint?.leafId !== 'string' || !checkpoint.leafId ||
-                            !Number.isSafeInteger(checkpoint.bytes) || checkpoint.bytes < 1 || checkpoint.bytes > 32 * 1024 * 1024 ||
-                            !/^[a-f0-9]{64}$/u.test(checkpoint.sha256))
-                            return entry;
+                        if (!isNativeCheckpoint(checkpoint) || checkpoint.sessionId !== rd.nativeSessionId) return entry;
                         const outputs = this.s.all("SELECT * FROM role_outputs WHERE launch=? AND status='usable'", id);
                         if (outputs.length !== 1) return entry;
                         const output = outputs[0], metadata = JSON.parse(output.data);
                         if (!rd.historyRef || metadata.historyRef !== rd.historyRef || data.historyRef !== rd.historyRef || !rd.nativeSessionId ||
                             data.nativeSessionId !== rd.nativeSessionId || typeof metadata.nativeEntryId !== 'string' || !metadata.nativeEntryId)
                             return entry;
-                        if (typeof output.raw !== 'string' || Buffer.from(output.raw, 'utf8').toString('utf8') !== output.raw ||
-                            Buffer.byteLength(output.raw) > REVIEW_EVIDENCE_LIMITS.rawBytes || metadata.terminal !== 'complete' ||
-                            metadata.rawFinalTruncated !== false || metadata.omittedFindingCount !== 0 || !Array.isArray(metadata.issues) ||
-                            metadata.issues.length)
-                            return entry;
-                        const protocol = parseRoleOutput(output.raw, 'reviewer');
-                        if (!protocol.value || protocol.issues.length || hash(protocol.value) !== hash(metadata.protocol)) return entry;
+                        if (!validReviewText(output.raw) || !completeReviewFinal(metadata)) return entry;
+                        const protocol = recordedReviewProtocol(output.raw, metadata.protocol);
+                        if (!protocol) return entry;
                         entry.state = carried ? 'carried' : 'selected';
                         entry.outputId = output.id;
-                        entry.findingCount = protocol.value.findings.length;
-                        entry.outcome = protocol.value.findings.length || protocol.value.outcome === 'findings' ? 'findings' : 'clear';
+                        entry.findingCount = protocol.findings.length;
+                        entry.outcome = protocol.findings.length || protocol.outcome === 'findings' ? 'findings' : 'clear';
                         return entry;
                     } catch { return entry; }
                 });
@@ -3972,7 +3951,7 @@ export class ChangeCore {
             const plan = r.plan ? this.version(r.plan).data.plan as PlanProposal : null;
             if (!plan || hash(context.reviews) !== hash(r.data.selection ?? {}))
                 reviewEvidenceHold('current accepted roster/selection missing');
-            const roster = plan.verification.reviewRoles, keys = roster.map(role => typeof role === 'string' ? role : role.key);
+            const roster = plan.verification.reviewRoles.map(reviewPosition), keys = roster.map(role => role.key);
             if (!keys.length || keys.length > REVIEW_EVIDENCE_LIMITS.references || new Set(keys).size !== keys.length ||
                 hash([...keys].sort()) !== hash(Object.keys(r.data.selection ?? {}).sort()) ||
                 new Set(Object.values(r.data.selection)).size !== keys.length)
@@ -3982,10 +3961,7 @@ export class ChangeCore {
                 candidate: r.candidate, plan: r.plan, verification: r.verification
             };
             const reviews = [];
-            for (const entry of roster) {
-                const reviewKey = typeof entry === 'string' ? entry : entry.key,
-                    purpose = typeof entry === 'string' ? 'general' : entry.purpose,
-                    requiredPaths = typeof entry === 'string' ? [] : entry.requiredPaths;
+            for (const { key: reviewKey, purpose, requiredPaths } of roster) {
                 const launch = this.s.one('SELECT * FROM role_launches WHERE id=?', r.data.selection[reviewKey]),
                     run = launch ? this.s.one('SELECT * FROM runs WHERE id=?', launch.run) : null;
                 if (!launch || !run)
@@ -9504,7 +9480,7 @@ export class ChangeCore {
             const typedReview = !!read.strategies();
             let unavailable: NonNullable<RoleResult['verificationDecisions']>[number] | undefined;
             for (const roster of plan.verification.reviewRoles) {
-                const key = typeof roster === 'string' ? roster : roster.key;
+                const { key, purpose, requiredPaths } = reviewPosition(roster);
                 if (selected[key]) {
                     if (!typedReview) {
                         if (this.selectedReviewCurrent(work, r, selected[key])) continue;
@@ -9519,8 +9495,7 @@ export class ChangeCore {
                 }
                 const review = await this.role(options, 'reviewer',
                     {
-                        stage: 'fresh-review', reviewKey: key, purpose: typeof roster === 'string' ? 'general' : roster.purpose,
-                        requiredPaths: typeof roster === 'string' ? [] : roster.requiredPaths, delta: this.version(r.candidate).data.delta
+                        stage: 'fresh-review', reviewKey: key, purpose, requiredPaths, delta: this.version(r.candidate).data.delta
                     });
                 if (this.pending(work).some(o => o.kind === 'reproduction-unresolved'))
                     throw new Error('Declared reproduction needs exact actual receipt on retained candidate before review replacement can complete');
@@ -9773,7 +9748,7 @@ export class ChangeCore {
     }
     /** Current diagnostic for a single synchronous read of the selected sources. */
     private describeCheckOutput(r: ReturnType<ChangeCore['row']>, checks: ReturnType<ChangeCore['checkOutputSources']>) {
-        const failures: { receiptId: string; runId: string; checkId: string; checkBinding: string; candidateVersion: string; verificationVersion: string; production: ReturnType<typeof recordedCheckProduction>; diagnosis: ReturnType<typeof observeCheckOutput>['diagnosis'] }[] = [];
+        const failures: CheckOutputFailure[] = [];
         const unavailable: string[] = [];
         for (const { check, row, run } of checks) {
             if (!row || row.status !== 'unavailable') continue;

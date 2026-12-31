@@ -51,6 +51,7 @@ const sourceFiles = {
     'protection': new Set([...engineCase, 'tests/controller/protection-case.mjs']),
     'derived-reprepare': new Set([
         ...engineCase,
+        'tests/controller/created-acceptance-fixture.mjs',
         'tests/controller/dirty-reprepare-case.mjs',
         'tests/platform/acceptance-fixture.mjs',
         'tests/platform/acceptance-git-fixture.mjs',

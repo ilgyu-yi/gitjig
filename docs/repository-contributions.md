@@ -219,9 +219,7 @@ The CLI remains available as
 below. Use [Publication records](publications.md) to find and inspect already prepared original
 operations.
 
-Other providers' contribution tracking, complete contribution delivery and live-service
-qualification remain separate work. Do not treat this retained browser as complete repository
-adoption or contribution delivery; see [Capabilities and limits](capabilities.md).
+Contribution tracking is limited to GitHub. Linking resources does not deliver the contribution.
 
 ## Prepare a summary publication
 
@@ -259,6 +257,5 @@ from the outcome to open that exact request. For a `RESERVED` original, use the 
 [exact-carrier review and send](publications.md#send-an-already-prepared-original). Later, find it
 by its operation ID under **Retained publications**.
 
-Source and fresh installed terminal journeys cover this path with synthetic native API responses.
-Live-host qualification, arbitrary publication composition and complete repository delivery remain
-separate.
+See [repository and delivery coverage](capabilities.md#repository-and-delivery-coverage) for
+the limits on publication content and live hosting.

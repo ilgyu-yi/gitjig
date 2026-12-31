@@ -1,3 +1,4 @@
+import { isNativeCheckpoint } from '../workflow/native-role-records.js';
 import { inspectCapturedInputSource } from './input-context.js';
 import type { Store } from './store.js';
 import {
@@ -109,9 +110,7 @@ function ordinaryTerminalDiagnostic(s: Store, assignment: any, a: any, work: any
         rd.ordinaryCoordinatorReportRequired !== true || !clean(rd.cleanup) ||
         ['ordinaryReportHash', 'ordinaryReportEntryId', 'ordinaryReportToolResultEntryId'].some(key => Object.hasOwn(rd, key)) ||
         typeof rd.nativeSessionId !== 'string' || !rd.nativeSessionId || state.native_id !== rd.nativeSessionId ||
-        !cp || cp.sessionId !== rd.nativeSessionId || typeof cp.leafId !== 'string' || !cp.leafId ||
-        !Number.isSafeInteger(cp.bytes) || cp.bytes < 1 || cp.bytes > 32 * 1024 * 1024 ||
-        typeof cp.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(cp.sha256)) return false;
+        !isNativeCheckpoint(cp) || cp.sessionId !== rd.nativeSessionId) return false;
     if (raw.responseTimeout !== undefined) {
         if (!ordinaryResponseTimeoutEvidence(s, run.id, rd, input.id, raw.responseTimeout)) return false;
         const timeout = { limitMs: raw.responseTimeout.limitMs };
@@ -141,9 +140,7 @@ function ordinaryRequestLimit(s: Store, assignment: any, a: any, work: any, raw:
     if (!rd || rd.initialInputId !== a.inputId || rd.ordinaryCoordinatorReportRequired !== true ||
         work.source !== a.instructionsSource || !input || input.source !== work.source || object(input.data).assignment !== assignment.id ||
         ['ordinaryAnswerHash', 'ordinaryAnswerEntryId', 'ordinaryReportHash', 'ordinaryReportEntryId', 'ordinaryReportToolResultEntryId'].some(key => Object.hasOwn(rd, key)) ||
-        !cp || cp.sessionId !== rd.nativeSessionId || typeof cp.leafId !== 'string' || !cp.leafId ||
-        !Number.isSafeInteger(cp.bytes) || cp.bytes < 1 || cp.bytes > 32 * 1024 * 1024 ||
-        typeof cp.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(cp.sha256)) return false;
+        !isNativeCheckpoint(cp) || cp.sessionId !== rd.nativeSessionId) return false;
     return jsonSha256(raw) === jsonSha256({
         conversationId: assignment.target, workId: work.id, runId: view.runId,
         status: 'unavailable', cleanup: view.cleanup, ...(view.failure ? { failure: view.failure } : {}), requestLimit: { limit: view.limit }
@@ -185,11 +182,10 @@ function recoveredHistoricalDiagnostic(s: Store, work: any, launch: any, launche
             [native.historyRef, native.sessionId, native.checkpoint, native.containerId].some(value => value !== null) ||
             [native.allocated, native.attained, native.dispatched].some(value => value !== null && value !== 0)) return;
     } else if (proof.method === 'validated-native-entries-collected-before-replacement') {
-        const valid = (cp: any) => cp && cp.sessionId === native.sessionId && typeof cp.leafId === 'string' && !!cp.leafId &&
-            Number.isSafeInteger(cp.bytes) && cp.bytes > 0 && cp.bytes <= 32 * 1024 * 1024 && typeof cp.sha256 === 'string' && /^[a-f0-9]{64}$/.test(cp.sha256);
         const dispatch = native.checkpoint && exact(native.checkpoint), collected = proof.checkpoint;
         if (rd.cleanup !== 'removed' || typeof native.historyRef !== 'string' || !native.historyRef.startsWith('/') ||
-            typeof native.sessionId !== 'string' || !native.sessionId || !valid(dispatch) || !valid(collected) ||
+            !isNativeCheckpoint(dispatch) || dispatch.sessionId !== native.sessionId ||
+            !isNativeCheckpoint(collected) || collected.sessionId !== native.sessionId ||
             collected.bytes < dispatch.bytes || collected.bytes === dispatch.bytes && jsonSha256(collected) !== jsonSha256(dispatch)) return;
     } else return;
     return run.id;

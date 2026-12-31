@@ -1,21 +1,20 @@
 # Configure native repository settings
 
-Use the source CLI or `/repo` to manage Gitea or GitLab settings without a model or execution
-engine. For GitHub, use the [GitHub configuration profile](usage.md#github-targets-and-policy).
+Use `/repo` or the CLI to manage GitHub.com, Gitea and GitLab settings without a model or execution
+engine. To read the current rules without registering a repository, start with
+[repository inspection](repository-inspection.md).
 
-1. [Select a target and profile](#choose-the-target-and-profile).
-   [Creating missing protection](#create-a-missing-protection-rule) has separate fields and review.
-2. [Check supported fields](#supported-profile-fields), then
-   [preview, apply and audit](#preview-apply-and-audit).
+1. [Register and preview in the terminal](#register-and-preview), or choose the CLI instructions
+   for [GitHub](#github-targets-and-policy) or [Gitea and GitLab](#choose-the-target-and-profile).
+2. Review the proposed settings, then [apply and audit the plan](#preview-apply-and-audit).
 3. After an interruption, [find the original plan](#find-retained-targets-and-plans) and
    [recover without replay](#recover-without-replay).
 
-Source checks use controlled HTTP and TLS services. A fresh npm installation also exercises
-recommendations, customization, separate preview, default Back, explicit application, native
-readback, audit and developer guidance. GitLab reconciliation covers a lost response after a
-repository setting changed or protection was created. With the offline launcher, controlled
-GitLab checks cover retaining the rule ID across interruption of creation, reconciliation and
-audit. Live server compatibility and broader offline coverage remain unverified.
+Registration records an identity. Your account still needs the appropriate permission for each
+action. Keep credential, target and desired-profile files outside registered projects. Use private
+regular files you own. Never put tokens in command arguments or URLs. See
+[service coverage](capabilities.md#repository-and-delivery-coverage) for the tested scope.
+
 
 ## Use the terminal interface
 
@@ -187,25 +186,45 @@ reservation fails, the existing plan, requested settings and operation history s
 Applying settings still requires the usual review and authorization.
 Once admitted, a stopped or failed preview remains on the new revision with its recorded outcome.
 
-The terminal journey has actual source UI coverage against an owned HTTPS API with synthetic
-responses and process/model tripwires. It includes missing-rule creation with typed initial role
-choices. A fresh npm-installed terminal also customizes Gitea approvals/priority and GitLab initial
-roles while retaining its selected pipeline/discussion settings.
+## GitHub targets and policy
 
-Developer guidance observes those actual applied values without new work or allowance use. Missing
-or denied policy observations remain unavailable; hidden approval-group metadata is retained, and a
-different actor or repository refuses. After a lost GitLab creation response, discovery and
-read-only reconciliation retain the original plan and both setting/protection steps without replay.
+GitHub uses GitHub.com. A custom API base is unavailable. You can print an editable recommendation
+without credentials or a server request.
 
-This does not qualify a live server, every installed combination or an immutable offline bundle,
-establish agent standing or certify a complete agent workflow.
+```sh
+gitjig repo recommend --branch main
+```
+
+To register a target, supply its owner, repository and the path to a private credential file.
+Gitjig reads the current user and repository IDs and the repository visibility.
+
+```sh
+gitjig repo register-target --home /absolute/gitjig-home --provider github \
+  --owner OWNER --repo NAME --credential-profile /absolute/private/token.json
+```
+
+Alternatively, use `--target-profile FILE` without provider flags. For an existing target,
+[`repo guide`](repository-inspection.md) reads the visible branch requirements with the
+registered account. This read needs no repository administration rights.
+
+Gitjig can write settings only for a public, nonfork GitHub.com repository owned by a personal
+user account. Private repositories, organization ownership and app credentials have a narrower
+read or preview scope, or may be unavailable. With ordinary credentials, you can still inspect
+proposed changes to a private repository and choose **Inspect current branch policy** from
+**Registered targets**.
+
+[Preview the desired profile](#preview-apply-and-audit) before applying it. A plan with no proposed
+changes can confirm the current values through a read-only Apply. If ruleset creation stops,
+[reconcile that plan](#interrupted-github-ruleset-creation) before editing the rule.
 
 ## Choose the target and profile
 
-Use an existing administrator access token in a private credential file as described in
-[Repository inspection](repository-inspection.md). All target, desired-profile and credential files
-must be private, owner-owned regular files outside registered projects. Do not put tokens in
-arguments or URLs. The selected canonical HTTPS API base receives the token.
+For Gitea and GitLab, supply the canonical HTTPS API base of the server you trust. The selected
+server receives the token. Follow the [credential instructions](repository-inspection.md)
+and use an administrator credential for settings changes. Check the
+[supported fields](#supported-profile-fields) and choose between updating an existing rule
+and [creating missing protection](#create-a-missing-protection-rule).
+
 
 The usual entry observes the authenticated actor and repository IDs for you, without a target file:
 
@@ -330,24 +349,30 @@ required type.
 
 ## Preview, apply and audit
 
+If you already registered a target, use its `targetId`. To register an identity from a private
+target file instead, run the following command once.
+
 ```sh
 gitjig repo register-target --home /absolute/gitjig-home \
   --target-profile /absolute/private/target.json
+```
 
+Save your desired settings in a private profile. Preview them against the selected target.
+
+```sh
 gitjig repo preview --home /absolute/gitjig-home --target TARGET_ID \
   --profile /absolute/private/desired.json \
   --credential-profile /absolute/private/token.json
-
-gitjig repo apply --home /absolute/gitjig-home --plan PLAN_ID --revision N \
-  --credential-profile /absolute/private/token.json
-
-gitjig repo audit --home /absolute/gitjig-home --plan PLAN_ID \
-  --credential-profile /absolute/private/token.json
 ```
 
-Registration returns TARGET_ID. Use the `planId` and `revision` from the preview you reviewed for
-PLAN_ID and N. Check the selected settings, intended changes, request payload, preserved values and
-limitations before applying.
+Check the target, intended changes, request payload, preserved values and limitations.
+To apply the changes, use the `planId` and `revision` from the preview you reviewed for
+`PLAN_ID` and `N`.
+
+```sh
+gitjig repo apply --home /absolute/gitjig-home --plan PLAN_ID --revision N \
+  --credential-profile /absolute/private/token.json
+```
 
 A revised preview can keep the same plan ID. With `--revision N`, a different revision stops the
 command before any server request or execution charge, even if the newer plan already completed.
@@ -355,16 +380,21 @@ Inspect the current plan and review its settings before issuing another command.
 applies the revision you reviewed. Omitting `--revision` on the CLI selects the current revision,
 so include it when saving a command for later.
 
-The existing controller journal retains the operation, work, finite execution allowance and
-per-field observations across commands.
+Gitjig retains the operation, work, remaining execution allowance and observations for each field.
 
 `repo plan --home /absolute/gitjig-home --plan PLAN_ID` reads that retained plan without credentials
 or dispatch. Invalid saved model/runtime setup does not block these commands.
 
 Before each write, gitjig checks that the remaining changes still match the preview and that
 earlier confirmed settings still match the plan. If another administrator changes a selected
-setting, review a new preview. Audit also checks settings that already matched at preview, even if
-the plan only needed to write another group of settings.
+setting, review a new preview.
+
+Audit the current values, including settings that already matched at preview.
+
+```sh
+gitjig repo audit --home /absolute/gitjig-home --plan PLAN_ID \
+  --credential-profile /absolute/private/token.json
+```
 
 For an existing GitLab protection rule, gitjig checks the numeric rule ID even when every
 selected rule setting already matched. If the rule was replaced under the same name, or an
@@ -372,13 +402,14 @@ older preview lacks that ID, review a revised preview on the same plan before ap
 Resolve any uncertain write first. Audit reports the identity gap separately from the
 recorded outcome of the write.
 
-Requests omit unselected fields. Another administrator can still change settings between the
-check and the write. Gitea can also reuse a deleted rule's name. Readback reports the selected
+Gitea and GitLab requests omit unselected fields. GitHub previews also show unchanged values
+that the write must preserve. Another administrator can change settings between the check and
+the write. Gitea can also reuse a deleted rule's name. Readback reports the selected
 values observed at that time. It cannot prove which request set them or establish the complete
 effective policy.
 
-Native HTTP rejection, lost response or incomplete readback after handoff retains UNKNOWN rather
-than claiming no effect.
+If the service rejects a request after handoff, the response is lost or readback is incomplete,
+inspect the recorded outcome. An `UNKNOWN` result means an effect is still possible.
 
 ## Find retained targets and plans
 
@@ -403,10 +434,29 @@ commands remain available for automation.
 
 ## Recover without replay
 
+If a write might have reached the server, check the original plan. Reconciliation reads the
+original resource. It never sends the next write or repeats an uncertain request.
+
 ```sh
 gitjig repo reconcile --home /absolute/gitjig-home --plan PLAN_ID \
   --credential-profile /absolute/private/token.json
 ```
+
+### Interrupted GitHub ruleset creation
+
+Gitjig keeps the ruleset ID and node ID returned at creation. A same-name replacement cannot
+satisfy the request. If the response was lost, a matching generated name and settings can confirm
+the current values and let you finish the remaining merge settings. They cannot authorize editing
+the rule. To change a rule with verified creation evidence, include the original plan ID as
+`--owned-creation-operation PLAN_ID` in `repo preview` with the revised profile.
+
+If the rule is confirmed but a merge setting is pending, review the same plan and explicitly apply
+the remaining setting. If an older interrupted plan still shows `PARTIAL`, choose **Reconcile
+original request (read only)** in `/repo` or run `repo reconcile` again. If the criteria changed,
+keep the confirmed result and use `repo preview --continuation-plan PLAN_ID` with a profile for the
+remaining settings.
+
+### Interrupted Gitea or GitLab changes
 
 A Gitea or GitLab operation allows one hour by default, with two minutes per request. A prepared
 write expires 30 seconds after its checks finish or when the
@@ -414,29 +464,20 @@ write expires 30 seconds after its checks finish or when the
 creation can leave the outcome unknown. Gitjig retains a validated rule ID received before
 interruption and refuses a same-name GitLab replacement.
 
-Reconciliation only reads the exact original resource. For Gitea and GitLab plans with executable
-steps, use reconciliation for unresolved transmissions. If all transmissions are settled, use
-`repo audit --plan PLAN_ID` for current observations. If the plan has never sent a request, use
-`repo plan --plan PLAN_ID` to inspect the retained preview. Confirmed step records stay intact when
-current settings drift.
+An interrupted plan can still show `APPLYING`. Inspect the steps on the original plan before
+choosing an action.
 
-An interrupted plan can still show `APPLYING` in the retained list. Check the steps on the
-original plan. If every sent step is confirmed, Audit can recover the recorded outcome and
-compare it with current settings. When only some steps were sent, review the same plan and
-explicitly apply the remaining changes. Recovery never sends the next write on its own.
-If a preflight read stopped before the first write intent was recorded, the original preview
-and any diagnostics remain available for a fresh Apply review.
+| What the plan shows | What to do |
+| --- | --- |
+| No write has started | Use `repo plan --plan PLAN_ID` to inspect the preview and any preflight diagnostics. Review again before applying. |
+| A write might have reached the server | Run `repo reconcile` on this plan. A matching observation can confirm that step. |
+| Every sent step is confirmed | Use `repo audit --plan PLAN_ID` to recover the recorded outcome and compare it with current settings. Confirmed records remain intact even when settings drift. |
+| Confirmed steps and remaining unstarted changes | Review the same plan and explicitly apply the remaining changes. |
+| No unresolved transmissions, but the plan cannot continue | Resolve the reported blockers and revise the preview with `--continuation-plan PLAN_ID`. |
 
-If gitjig stops during an audit, the interrupted read still counts against the original work
-allowance. The plan keeps its recorded status, including any unresolved writes. Run `repo audit`
-again for current observations. Reopening does not resend a request.
+If an audit stops, the read still counts against the original work allowance. The plan retains its
+status and any unresolved writes. Run `repo audit` again to read current values.
 
-Matching current fields can confirm the original step. If that resolves all uncertainty, a later
-explicit apply can perform remaining unstarted steps; it never resends an uncertain original
-request. If gitjig stopped during a write or the subsequent read, use `repo reconcile` with the
-original plan ID. Review the recorded steps before choosing Apply. An interrupted plan that has
-no unresolved transmission and still cannot continue needs a revised preview with
-`--continuation-plan PLAN_ID` after you resolve its recorded blockers.
 
 Partial or unavailable observations remain UNKNOWN. A pending native intent blocks other
 writes and no-op confirmation for the same provider, API base and repository ID, including
@@ -446,11 +487,18 @@ A revised native preview cannot clear that uncertainty. Inspect the original obs
 administrator through the native UI/API when necessary. Gitjig does not automatically widen rights,
 retry writes or roll back intervening edits.
 
-Use [repository inspection](repository-inspection.md) for visible effective requirements and their
-coverage limits.
-`repo guide --home HOME --target TARGET_ID --branch BRANCH --credential-profile FILE` binds those
-native observations to the registered actor and repository IDs; another actor or replacement
-repository refuses rather than silently rebinding the target.
+## Check the rules that apply
 
-Updating configuration does not approve agent work, establish independent platform review or
-authorize a merge.
+Use [repository inspection](repository-inspection.md) to interpret visible requirements and their
+limits. To check a registered branch, run the following command.
+
+```sh
+gitjig repo guide --home /absolute/gitjig-home --target TARGET_ID --branch main \
+  --credential-profile /absolute/private/token.json
+```
+
+The read checks the registered actor and repository IDs. It stops if either identity has changed.
+
+Updating configuration leaves approval of agent work and merge authorization separate.
+Same-account review cannot satisfy a separate-account approval. Merging or overriding a rule
+requires the corresponding account permission and explicit delegation for an agent.

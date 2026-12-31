@@ -1,5 +1,6 @@
 import { delta, hash, verifiedVersionManifest } from './change-files.js';
 import type { ChangeResultView, RecordedCheck } from './change-types.js';
+import type { checkOutputDiagnosis } from './check-cases.js';
 import { providerUsageLimit, providerUsageLimitRole } from '../workflow/provider-failure.js';
 import { isRecord, jsonByteLength } from '../shared/values.js';
 
@@ -20,6 +21,43 @@ export function recordedCheckProduction(data: unknown): NonNullable<RecordedChec
         exitCode: knownExit ? actual.exitCode as number : null,
         termination: knownTermination ? termination : null, report
     };
+}
+
+export interface CheckOutputFailure {
+    receiptId: string;
+    runId: string;
+    checkId: string;
+    checkBinding: string;
+    candidateVersion: string;
+    verificationVersion: string;
+    production: NonNullable<RecordedCheck['production']>;
+    diagnosis: ReturnType<typeof checkOutputDiagnosis>;
+}
+
+type CheckDiagnostics = Pick<RecordedCheck, 'unavailableReason' | 'stderrExcerpt' | 'outputIssues' | 'outputIssueIds'>;
+
+/** Only rejected reports may show owner-requested stderr. Accepted reports provide structural details. */
+export function recordedCheckDiagnostics(failure: CheckOutputFailure | undefined, ownerStderr: unknown): CheckDiagnostics {
+    if (!failure) return {};
+    const result: CheckDiagnostics = { unavailableReason: 'output-contract' };
+    if (failure.production.report === 'rejected' && typeof ownerStderr === 'string') {
+        const stderr = ownerStderr.trim();
+        const text = stderr.slice(0, 600).split('\n', 8).join('\n');
+        if (text) result.stderrExcerpt = { text, shortened: stderr.length > text.length };
+    }
+    if (failure.production.report !== 'accepted') return result;
+
+    const issues = { ...failure.diagnosis.counts };
+    delete issues['assertion-roster-size'];
+    delete issues['case-roster-size'];
+    if (Object.keys(issues).length) result.outputIssues = issues;
+    for (const { kind, id, omittedIdCharacters } of failure.diagnosis.problems) {
+        if (!id || omittedIdCharacters !== undefined || kind === 'assertion-roster-size' || kind === 'case-roster-size') continue;
+        result.outputIssueIds ??= {};
+        const ids = result.outputIssueIds[kind] ??= [];
+        if (ids.length < 2) ids.push(id);
+    }
+    return result;
 }
 
 export function isBaselineCheck(check: RecordedCheck) {

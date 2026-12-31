@@ -228,9 +228,32 @@ async function main() { try {
         assert.deepEqual(await fs.readFile(cloneView.historyRef),cloneBytes);assert.deepEqual(await fs.readFile(sourceView.historyRef),sourceBytes);
         assert.deepEqual(validatedContextOrigin(store,clone.conversationId),origins[1]);
         assert.ok(contextAuthoritySnapshot(store,[cloneWork])[0].context.recovery.fingerprint);
-        if(recovery==='metadata-adverse'){
-            const proof=store.one('SELECT raw FROM sources WHERE id=?',result.sourceId).raw;
-            try{const bad=JSON.parse(proof);bad.sourceEpoch++;store.run('UPDATE sources SET raw=? WHERE id=?',JSON.stringify(bad),result.sourceId);assert.throws(()=>validatedContextOrigin(store,clone.conversationId),/epoch/);assert.equal(requests,4);}finally{store.run('UPDATE sources SET raw=? WHERE id=?',proof,result.sourceId);}
+        if (recovery === 'metadata-adverse') {
+            const proof = store.one('SELECT raw FROM sources WHERE id=?', result.sourceId).raw;
+            const replaceProof = raw => store.run('UPDATE sources SET raw=? WHERE id=?', raw, result.sourceId);
+            for (const [change, expected] of [
+                [event => { event.sourceEpoch++; }, /epoch/],
+                [event => {
+                    const verified = event.histories[0].verified;
+                    verified.sha256 = [verified.sha256];
+                }, /physical proof correspondence/],
+                [event => { delete event.histories[1].verified.leafId; }, /physical proof correspondence/],
+                [event => {
+                    const { checkpoint, verified } = event.histories[1];
+                    verified.bytes = checkpoint.bytes;
+                    verified.sha256 = (checkpoint.sha256.startsWith('0') ? '1' : '0') + checkpoint.sha256.slice(1);
+                }, /physical proof correspondence/],
+            ]) {
+                const damaged = JSON.parse(proof);
+                change(damaged);
+                try {
+                    replaceProof(JSON.stringify(damaged));
+                    assert.throws(() => validatedContextOrigin(store, clone.conversationId), expected);
+                    assert.equal(requests, 4);
+                } finally {
+                    replaceProof(proof);
+                }
+            }
         }
         assert.throws(()=>validatedContextOrigin(store,descendant.conversationId),/effect source epoch/);
         await assert.rejects(controller.recoverContextWorkAdmission(originalRequest,()=>{}),/changed or is held/);

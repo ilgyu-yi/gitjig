@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isNativeCheckpoint } from '../workflow/native-role-records.js';
 import type { Store } from './store.js';
 import { cancelledCapacitySettlement, nativeInputAttemptSql } from './capacity-settlement.js';
 
@@ -306,10 +307,7 @@ export function ordinaryRunCensus(store: Store, workId: string) {
             return true;
         const checkpoint = data.nativeCheckpoint;
         if (typeof data.historyRef !== 'string' || !data.historyRef.startsWith('/') ||
-            typeof data.nativeSessionId !== 'string' || !checkpoint || checkpoint.sessionId !== data.nativeSessionId ||
-            typeof checkpoint.leafId !== 'string' || !checkpoint.leafId || !Number.isSafeInteger(checkpoint.bytes) ||
-            checkpoint.bytes < 1 || checkpoint.bytes > 33554432 || typeof checkpoint.sha256 !== 'string' ||
-            !/^[a-f0-9]{64}$/u.test(checkpoint.sha256))
+            !isNativeCheckpoint(checkpoint) || checkpoint.sessionId !== data.nativeSessionId)
             return false;
         if (!latestNative || row.position > latestNative.position)
             latestNative = { position: row.position, id: row.id, historyRef: data.historyRef, nativeSessionId: data.nativeSessionId, checkpoint };

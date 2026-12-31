@@ -1,6 +1,7 @@
 import type { RecoveryNavigation } from './recovery-navigation.js';
 import type { HostCommandOutcome } from './host-commands.js';
 import type { Controller } from '../controller/controller.js';
+import { integrationWorkPicker } from './integration-work-picker.js';
 import { showReviewAction, showReviewText, type ReviewPageHost } from './exact-review.js';
 import { escapeJsonControls, quoteText } from './inspection-text.js';
 import { translator, type UiLocale } from './i18n.js';
@@ -26,42 +27,14 @@ interface Host extends RecoveryNavigation, ReviewPageHost, UiChoiceHost {
 /** First preparation is explicit; an existing original always owns recovery. */
 export async function browseFirstIntegration(host: Host, c: Controller, targetId: string, workId?: string, expectedContextFingerprint?: string) {
     const locale = host.locale ?? 'en', t = translator(locale);
-    let before: string | undefined, completed = false;
-    const newer: (string | undefined)[] = [];
+    const pickWork = integrationWorkPicker(host, c, targetId, 'prepare');
+    let completed = false;
     while (true) {
         host.guard();
-        const page = workId
-            ? { works: [c.inspectIntegrationDelegation(workId, targetId)], nextCursor: null }
-            : c.listIntegrationDelegationWorks(targetId, { limit: 25, ...before ? { before } : {} }),
-            labels = page.works.map(work => `${work.recordedPhase} · ${work.workId}`),
-            pick = workId
-                ? labels[0]
-                : await host.choose(page.works.length
-                    ? 'First integration · select original owner work'
-                    : 'First integration · no retained work; use /change start',
-                    [...labels, ...(!page.works.length && !before && host.navigate
-                        ? ['Review a new managed change · /change start']
-                        : []),
-                    ...page.nextCursor ? ['Older work'] : [], ...newer.length ? ['Newer work'] : [], 'Refresh work list', 'Back']);
+        const selected = workId ? c.inspectIntegrationDelegation(workId, targetId) : await pickWork();
+        if (typeof selected === 'string') return selected;
+        if (!selected) return completed;
         host.guard();
-        if (!pick || pick === 'Back')
-            return completed;
-        if (pick === 'Review a new managed change · /change start')
-            return host.navigate!('/change start');
-        if (pick === 'Refresh work list')
-            continue;
-        if (pick === 'Older work' && page.nextCursor) {
-            newer.push(before);
-            before = page.nextCursor;
-            continue;
-        }
-        if (pick === 'Newer work' && newer.length) {
-            before = newer.pop();
-            continue;
-        }
-        const selected = page.works[labels.indexOf(pick)];
-        if (!selected)
-            throw Error('Unknown first integration work');
         let context = c.inspectFirstIntegrationPreparation(selected.workId, targetId);
         if (context.delegation.fingerprint !== selected.fingerprint)
             throw Error('Original integration work changed; refresh its list');

@@ -549,10 +549,6 @@ existing clients retain their original reconciliation requirements. Captured aut
 original client identity remain required across initialization and cancellation. No projection or
 continuation may begin after close. Unconfirmed cleanup remains a recovery hold.
 
-First-preparation interaction coverage uses controlled procedure evidence; actual-engine
-procedure-to-preparation has separate installed owner coverage. Neither establishes live provider or
-hosting authority.
-
 ## Open the retained list
 
 Open `/repo`, then **Retained integrations**. The list shows the original operation ID, target
@@ -810,10 +806,7 @@ Supported recovery preserves the original work, assignment, grant, operation and
 Owner recovery and authenticated coordinator recovery have different provenance requirements;
 neither can turn a possible handoff into an unsent operation. Use the specific
 [recovery routes](work-recovery.md#recover-a-conversation-or-assignment) and
-[capability limits](capabilities.md) before retrying.
-
-Scripted model decisions and owned hosting fixtures do not establish live provider judgment or
-hosting authority.
+[delivery limits](capabilities.md#repository-and-delivery-coverage) before retrying.
 
 ## Register an existing PR merge target
 
@@ -855,8 +848,8 @@ committed target remains discoverable by its ID. Opening a retained target is a 
 
 ## GitHub PR handoff
 
-Use **PR merge targets** under `/repo` to register the tracked, open PR, exact same-repository
-source receiver and literal target branch. The handoff supports public nonfork GitHub repositories
+Open `/repo merge-targets` or choose **PR merge targets** under `/repo`. Register the tracked, open
+PR, exact same-repository source receiver and literal target branch. The handoff supports public nonfork GitHub repositories
 under a personal account or organization. Each maintainer uses their own registered account and
 supported credential with repository write access.
 
@@ -895,15 +888,26 @@ original again.
    credential. Preparation checks the visible base rules, PR identity, reviewed head/tree, CI and
    approvals. It retains one original under the work's separate bounded handoff grant.
 3. On the preparation outcome, choose **Review retained PR handoff**, then **Review exact GitHub PR
-   handoff**. To return later, open `/result WORK_ID` and choose **Review PR handoff history for
-   this work**. The global **Retained PR merges** list remains available. Compare both refs and
-   commits to the current PR. If the base has advanced, use the continuation below. An authorized
-   maintainer completes the merge in GitHub under the repository’s usual rules. Use a merge commit
+   handoff**. Compare both refs and commits to the current PR. If the base has advanced, use
+   the continuation below. An authorized maintainer completes the merge in GitHub under the
+   repository’s usual rules. Use a merge commit
    to preserve the expected tree and ordered parents.
 4. Choose **Review original merge reconciliation** and confirm the read with a current credential.
    Gitjig observes the external merge only when the exact PR, tree and ordered parents correspond. A
    squash, rebase, stale head or different base may leave the result unconfirmed. This read cannot
    send a merge.
+
+Closing the review keeps the preparation and returns to the PR target list. To return later,
+choose the entry that matches the ID you have.
+
+| Starting point | How to reopen the handoff |
+| --- | --- |
+| Operation ID | `/repo merge OPERATION_ID` opens the original recovery controls. |
+| Work ID | `/repo merge WORK_ID history` or **Review PR handoff history for this work** in `/result WORK_ID` shows that work's PR records when the original work and source can still be verified. |
+| Neither ID | Open **Retained PR merges** in `/repo`. |
+
+Reading a retained record sends nothing. A fresh observation or another preparation requires its
+own review, credentials and confirmation.
 
 ### Inspect preparation and CI evidence
 
