@@ -32,8 +32,23 @@ test('public local target needs no hosted credential and refuses owner override 
     catch (error) { if (typeof error.code !== 'number') throw error; result = { code: error.code, stdout: error.stdout, stderr: error.stderr }; }
     calls.push({ args, ...result }); return result;
   };
-  const registered = await call(['effect', 'register-target', '--target-profile', profile, '--git-binary', git]);
-  assert.equal(registered.code, 0, registered.stderr + registered.stdout); const { targetId } = JSON.parse(registered.stdout);
+  async function register(args, expectedTimeout, expectedOutput = 16 * 1024 ** 2) {
+    const registered = await call(['effect', 'register-target', '--target-profile', profile, '--git-binary', git, ...args]);
+    assert.equal(registered.code, 0, registered.stderr + registered.stdout);
+    const { targetId } = JSON.parse(registered.stdout);
+    const runs = path.join(home, 'effects', 'registration-' + targetId, 'client', 'runs');
+    const descriptors = await Promise.all((await fs.readdir(runs)).map(async id =>
+      JSON.parse(await fs.readFile(path.join(runs, id, 'descriptor.json'), 'utf8'))));
+    assert.ok(descriptors.some(d => d.argv.includes('fetch') && d.argv.includes(receiver)));
+    for (const descriptor of descriptors) {
+      assert.equal(descriptor.timeoutMs, expectedTimeout);
+      assert.equal(descriptor.excerptBytes, expectedOutput);
+    }
+    return targetId;
+  }
+  const targetId = await register([], 600_000);
+  await register(['--git-timeout-ms', '17500', '--git-output-bytes', '8192'], 17_500, 8192);
+  await register(['--git-timeout-ms', '3600000'], 3_600_000);
   const counts = async () => { c = await openController({ installationHome: home }); try { return { sources: c.store.one('SELECT COUNT(*) n FROM sources').n, grants: c.store.one('SELECT COUNT(*) n FROM effect_delegations').n }; } finally { await c.close(); } };
   const before = await counts();
   const denied = await call(['effect', 'delegate-integration', '--work', workId, '--target', targetId, '--operation-limit', '1', '--mode', 'owner-override']);

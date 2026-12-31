@@ -3,7 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import {execFile} from 'node:child_process';
+import {execFile,execFileSync} from 'node:child_process';
+import {inspectLocalGit} from '../../dist/controller/local-git.js';
 import {promisify} from 'node:util';
 import {DatabaseSync} from 'node:sqlite';
 const execute=promisify(execFile),git=(await execute('/usr/bin/which',['git'])).stdout.trim();
@@ -29,6 +30,37 @@ test('actual local CLI reads exact staged/unstaged/rename paths and pinned histo
  const db=new DatabaseSync(path.join(f.home,'state/controller.sqlite'),{readOnly:true});try{for(const table of ['works','sources','runs','role_launches','effect_operations'])assert.equal(db.prepare('SELECT COUNT(*) AS n FROM '+table).get().n,0,table);}finally{db.close();}
  await f.native('checkout','--detach');const detached=await f.inspect();assert.equal(detached.code,0,detached.stderr);assert.equal(JSON.parse(detached.stdout).branch,'(detached)');
 });
+test('a literal (detached) branch differs from detached HEAD at the same commit',async t=>{
+ const f=await fixture(t);
+ await f.native('symbolic-ref','HEAD','refs/heads/(detached)');
+ const inspect=async()=>{const result=await f.inspect();assert.equal(result.code,0,result.stderr);return JSON.parse(result.stdout);};
+ const unborn=await inspect();
+ assert.equal(unborn.head,'(initial)');assert.equal(unborn.branch,'(detached)');assert.equal(unborn.detached,false);
+ await f.native('commit','--allow-empty','-m','initial');
+ const named=await inspect();
+ assert.equal(named.branch,'(detached)');assert.equal(named.detached,false);
+ await f.native('checkout','--detach');
+ const detached=await inspect();
+ assert.equal(detached.head,named.head);assert.equal(detached.branch,named.branch);assert.equal(detached.detached,true);
+});
+test('staged gitlinks remain visible without inspecting dirty child files',async t=>{
+ const f=await fixture(t),name='child repo';
+ await f.native('init','-b','main',name);
+ const child=(...args)=>f.native('-C',name,'-c','user.name=Child','-c','user.email=child@example.invalid',...args);
+ const changes=async()=>{const result=await f.inspect();assert.equal(result.code,0,result.stderr);return JSON.parse(result.stdout).changes;};
+ await child('commit','--allow-empty','-m','initial');
+ await f.native('config','diff.ignoreSubmodules','all');
+ await f.native('add',name);
+ assert.ok((await changes()).some(c=>c.path===name&&c.index==='A'));
+ await f.native('commit','-m','Record child');
+ await fs.writeFile(path.join(f.source,name,'dirty'),'private child file');
+ assert.deepEqual(await changes(),[]);
+ await child('commit','--allow-empty','-m','next');
+ await f.native('add',name);
+ assert.ok((await changes()).some(c=>c.path===name&&c.index==='M'));
+ await f.native('rm','--cached','-f',name);
+ assert.ok((await changes()).some(c=>c.path===name&&c.index==='D'));
+});
 test('unborn worktree, actual conflict and linked worktree retain their distinct Git states; nested roots refuse',async t=>{
  const f=await fixture(t);const unborn=await f.inspect();assert.equal(unborn.code,0,unborn.stderr);assert.equal(JSON.parse(unborn.stdout).head,'(initial)');assert.deepEqual(JSON.parse(unborn.stdout).commits,[]);
  await fs.writeFile(path.join(f.source,'conflict'),'initial');await f.native('add','.');await f.native('commit','-m','base');await f.native('checkout','-b','other');await fs.writeFile(path.join(f.source,'conflict'),'other');await f.native('commit','-am','other');await f.native('checkout','main');await fs.writeFile(path.join(f.source,'conflict'),'main');await f.native('commit','-am','main');await assert.rejects(f.native('merge','other'));
@@ -47,14 +79,46 @@ test('actual helper control executes, but local entry refuses included filters a
  await f.native('config','remote.origin.promisor','true');await f.native('config','remote.origin.url',`ext::sh -c touch% ${marker}`);
  const partial=await f.inspect();assert.equal(partial.code,2);assert.match(partial.stderr,/Partial-clone\/promisor/);await assert.rejects(fs.access(marker),{code:'ENOENT'});
 });
+test('a complete index and commit tree can each exceed one MiB of Git metadata', async t=>{
+ const f=await fixture(t), file=path.join(f.root,'blob');
+ await fs.writeFile(file,'tracked\n');
+ const blob=(await f.native('hash-object','-w',file)).trim();
+ const names=Array.from({length:5000},(_,i)=>'tracked-'+String(i).padStart(5,'0')+'-'+'x'.repeat(160));
+ const input=names.map(n=>'100644 '+blob+' 0\t'+n+'\0').join('');
+ assert.ok(Buffer.byteLength(input)>1024*1024);
+ execFileSync(git,['update-index','-z','--index-info'],{cwd:f.source,input,
+   env:{...process.env,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'}});
+ await f.native('checkout-index','--all');
+ await f.native('commit','-q','-m','Large tree');
+ const view=await inspectLocalGit({project:{id:'p',sourceRoot:f.source},gitBinary:git,projectRoots:[f.source],
+   installationHome:f.home,signal:new AbortController().signal,includeIndex:true,commitRef:'HEAD'});
+ assert.deepEqual(view.index.entries.map(e=>e.path),names);
+ assert.equal(view.commit.roster.entries,names.length);
+ assert.equal(view.commit.oid,view.head);
+ assert.deepEqual(view.changes,[]);
+});
 test('unsafe executable, undecodable Git output and excessive subprocess output refuse instead of reporting a clean tree',async t=>{
  const f=await fixture(t),marker=path.join(f.root,'unsafe-ran'),unsafe=path.join(f.source,'unsafe-git');await fs.writeFile(unsafe,`#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(marker)},'ran');\n`,{mode:0o700});
  const rejected=await f.cli(['local','git','--home',f.home,'--project','p','--git-binary',unsafe]);assert.equal(rejected.code,2);assert.match(rejected.stderr,/outside application storage and registered projects/);await assert.rejects(fs.access(marker),{code:'ENOENT'});await fs.unlink(unsafe);
  // APFS refuses non-UTF-8 filenames. Exercise undecodable native bytes through an explicit trusted driver instead.
  const invalid=path.join(f.root,'invalid-git');await fs.writeFile(invalid,`#!${process.execPath}\nprocess.stdout.write(Buffer.from([255]));\n`,{mode:0o700});
  const encoding=await f.cli(['local','git','--home',f.home,'--project','p','--git-binary',invalid]);assert.equal(encoding.code,2);assert.match(encoding.stderr,/Non-UTF-8/);assert.match(encoding.stderr,/recovery/);
- const loud=path.join(f.root,'loud-git');await fs.writeFile(loud,`#!${process.execPath}\nprocess.stdout.write('x'.repeat(1024*1024+1));\n`,{mode:0o700});
+ const loud=path.join(f.root,'loud-git');await fs.writeFile(loud,`#!${process.execPath}\nprocess.stdout.write('x'.repeat(16*1024*1024+1));\n`,{mode:0o700});
  const overflow=await f.cli(['local','git','--home',f.home,'--project','p','--git-binary',loud]);assert.equal(overflow.code,2);assert.match(overflow.stderr,/No complete observation/);assert.equal(overflow.stdout,'');
+});
+test('changing only branch attachment between observations refuses an otherwise identical status',async t=>{
+ const f=await fixture(t);
+ await f.native('commit','--allow-empty','-m','initial');await f.native('checkout','-b','(detached)');
+ const driver=path.join(f.root,'detach-between-reads.cjs');
+ await fs.writeFile(driver,`#!${process.execPath}
+const {execFileSync}=require('node:child_process'),args=process.argv.slice(2),git=${JSON.stringify(git)};
+const bytes=execFileSync(git,args);
+if(args.at(-1)==='--show-current'&&bytes.length)execFileSync(git,['checkout','--quiet','--detach']);
+process.stdout.write(bytes);
+`,{mode:0o700});
+ const result=await f.cli(['local','git','--home',f.home,'--project','p','--git-binary',driver]);
+ assert.equal(result.code,2);assert.equal(result.stdout,'');assert.match(result.stderr,/observed status changed/);
+ assert.equal(await f.native('branch','--show-current'),'');
 });
 test('late configuration replacement can execute a helper; original CLI refuses the observation and explains possible effects',async t=>{
  const f=await fixture(t),marker=path.join(f.root,'late-helper'),once=path.join(f.root,'changed-config');

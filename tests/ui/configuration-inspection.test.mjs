@@ -27,6 +27,50 @@ async function fixture(t) {
         root, home, c, settings, accounts, models, cid: view.conversationId, base, commands: extra => new HostCommands(configurationCommands({ ...base, ...extra }))
     };
 }
+test('process limits use the startup snapshot in both settings entries and never edit preferences', async t => {
+    const f = await fixture(t);
+    await f.settings.setPreference('steeringMode', 'one-at-a-time');
+    const file = path.join(f.home, 'config/settings.json'), before = await fs.readFile(file);
+    const limits = f.settings.inspect().operationalDefaults;
+    const original = process.env.GITJIG_HOSTED_OPERATION_MS;
+    t.after(() => {
+        if (original === undefined) delete process.env.GITJIG_HOSTED_OPERATION_MS;
+        else process.env.GITJIG_HOSTED_OPERATION_MS = original;
+    });
+    process.env.GITJIG_HOSTED_OPERATION_MS = 'changed-after-startup';
+    for (const locale of ['en', 'ko']) {
+        const label = locale === 'ko' ? '실행 한도 · /settings limits' : 'Execution limits · /settings limits';
+        const details = [];
+        let current = true;
+        const commands = f.commands({
+            uiLocale: () => locale, isCurrent: () => current,
+            choose: async (_title, options) => {
+                assert.ok(options.includes(label));
+                return label;
+            },
+            show: async (title, text) => details.push({title, text}),
+            apply: () => assert.fail('Inspection must not apply preferences'),
+        });
+        assert.equal(await commands.execute('/settings limits', f.cid), 'completed');
+        assert.equal(await commands.execute('/settings', f.cid), 'completed');
+        assert.deepEqual(details[0], details[1]);
+        assert.equal(details[0].title, label);
+        const {text} = details[0];
+        assert.doesNotMatch(text, /changed-after-startup|steeringMode/);
+        for (const [name, limit] of Object.entries(limits)) {
+            const source = limit.source === 'default' ? (locale === 'ko' ? '기본값' : 'default') : limit.source;
+            const value = limit.value ?? (locale === 'ko' ? '설정 오류' : 'invalid');
+            assert.ok(text.includes(`${name} = ${value} · ${source}`), name);
+            assert.ok(text.includes(`${limit.minimum}–${limit.maximum}`), name);
+        }
+        await assert.rejects(commands.execute('/settings limits 300', f.cid), /\/settings limits/);
+        current = false;
+        await assert.rejects(commands.execute('/settings limits', f.cid), /target changed/);
+        assert.equal(details.length, 2);
+    }
+    assert.deepEqual(await fs.readFile(file), before);
+    assert.equal(f.c.store.one('SELECT COUNT(*) n FROM works').n, 0);
+});
 test('startup and project-effective preferences use keyboard-scrollable full details without changing configuration', async (t) => {
     const f = await fixture(t), project = path.join(f.root, 'project');
     await fs.mkdir(project);

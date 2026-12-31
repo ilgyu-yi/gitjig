@@ -1,4 +1,4 @@
-import { hostedOperationSignal, nativeJsonTransport, type NativeJsonTransport, type ReadLimits } from './github-transport.js';
+import { checkGitHubRead, maximumRepositoryReadLimits, repositoryReadDefaults, githubReadSignal, hostedOperationSignal, nativeJsonTransport, type NativeJsonTransport, type ReadLimits } from './github-transport.js';
 import { GitHubReadClient } from './github-read-client.js';
 import { fixedClassicTransport, type ClassicObservation } from './github-classic.js';
 import { createNativeCapabilityObserver, createNativeRepositoryWriterObserver, type CapabilityTarget, type CapabilityObservation } from './github-capability.js';
@@ -94,14 +94,8 @@ function commit(value: string) {
         throw Error('Expected exact native commit identity');
 }
 export function policyReadLimits(input?: Partial<ReadLimits>): ReadLimits {
-    const result: ReadLimits = {
-        requestTimeoutMs: 10000, responseBytes: 1024 * 1024, pages: 100, collectionBytes: 8 * 1024 * 1024,
-        collectionItems: 10000, ...input
-    };
-    const maxima: ReadLimits = {
-        requestTimeoutMs: 120000, responseBytes: 16 * 1024 * 1024, pages: 1000, collectionBytes: 64 * 1024 * 1024,
-        collectionItems: 100000
-    };
+    const result = { ...repositoryReadDefaults, ...input };
+    const maxima = maximumRepositoryReadLimits;
     if (Object.keys(result).some(key => !Object.hasOwn(maxima, key)))
         throw Error('Unsupported policy read limit');
     for (const key of Object.keys(maxima) as (keyof ReadLimits)[])
@@ -159,8 +153,8 @@ class PolicyReader {
         let requests = 0, bytes = 0, items = 0, latestRepo: unknown, capability: CapabilityObservation | null = null, before: Collection | null = null;
         let budgetFailure: string | null = null;
         const bounded: NativeJsonTransport = (url, request, requestedSignal) => {
-            signal.throwIfAborted();
-            requestedSignal?.throwIfAborted();
+            checkGitHubRead(signal);
+            checkGitHubRead(requestedSignal);
             if (url.origin !== origin)
                 throw Error('Policy native origin changed');
             if (requests >= this.limits.pages) {
@@ -168,7 +162,7 @@ class PolicyReader {
                 throw Error(budgetFailure);
             }
             requests++;
-            const requestSignal = requestedSignal && requestedSignal !== signal ? AbortSignal.any([signal, requestedSignal]) : signal;
+            const requestSignal = requestedSignal && requestedSignal !== signal ? githubReadSignal([signal, requestedSignal]) : signal;
             const native = this.native(url, request, requestSignal);
             return {
                 handoff: native.handoff, response: native.response.then(response => {
@@ -221,6 +215,10 @@ class PolicyReader {
                 },
                 ordinary, override, receipts, requests, bytes, items, conditions
             });
+        const incompleteAccess = (observed: CapabilityObservation) =>
+            output(noRoute('Actual native User/account/granted-scope operands unavailable'),
+                noRoute('Actual native User/account/granted-scope operands unavailable'), false, null,
+                [...observed.conditions, ...(budgetFailure ? [budgetFailure] : [])]);
         const get = async (route: string) => {
             const result = await read(new URL(route, origin), signal);
             if (result.status !== 200)
@@ -317,9 +315,7 @@ class PolicyReader {
         try {
             capability = await cap.observePublicationCapability(capRequest, signal);
             if (capability.state !== 'matched')
-                return output(noRoute('Actual native User/account/granted-scope operands unavailable'),
-                    noRoute('Actual native User/account/granted-scope operands unavailable'), false, null,
-                    [...capability.conditions, ...(budgetFailure ? [budgetFailure] : [])]);
+                return incompleteAccess(capability);
             if (policyObject(latestRepo).fork !== false)
                 throw Error('Initial landing profile requires explicit native nonfork repository; fork inheritance coverage unavailable');
             if (this.normalPublic && (captured.target.visibility !== 'public' || policyObject(latestRepo).private !== false))
@@ -373,7 +369,9 @@ class PolicyReader {
                 assertMergeMethod();
                 const first = await collectShared();
                 const afterCap = await cap.observePublicationCapability(capRequest, signal);
-                if (afterCap.state !== 'matched' || afterCap.profile !== capability.profile ||
+                if (afterCap.state !== 'matched')
+                    return incompleteAccess(afterCap);
+                if (afterCap.profile !== capability.profile ||
                     afterCap.credentialInstanceId !== capability.credentialInstanceId ||
                     policyCanonical(afterCap.grantedScopes) !== policyCanonical(capability.grantedScopes))
                     throw Error('Shared repository account or grants changed during observation');
@@ -395,7 +393,9 @@ class PolicyReader {
             }
             before = await collect();
             const afterCap = await cap.observePublicationCapability(capRequest, signal);
-            if (afterCap.state !== 'matched' || afterCap.profile !== capability.profile ||
+            if (afterCap.state !== 'matched')
+                return incompleteAccess(afterCap);
+            if (afterCap.profile !== capability.profile ||
                 afterCap.credentialInstanceId !== capability.credentialInstanceId ||
                 policyCanonical(afterCap.grantedScopes) !== policyCanonical(capability.grantedScopes) || policyObject(latestRepo).fork !== false)
                 throw Error('Native User/grants/visibility/fork state changed during policy observation');

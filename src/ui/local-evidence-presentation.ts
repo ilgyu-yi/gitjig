@@ -39,7 +39,8 @@ export function localEvidenceText(view: Evidence) {
         field('Next', view.nextAction),
         field('Original command', view.command), field('Isolated cwd', view.cwd),
         'Full captured source: ' + outcome(view.sourceMatches),
-        field('Regular index files compared', view.index.entries), field('Current branch', view.index.branch), field('Observed HEAD', view.index.head),
+        field('Regular index files compared', view.index.entries), view.index.detached ? 'Detached HEAD' : field('Current branch', view.index.branch),
+        field('Observed HEAD', view.index.head),
         ...view.index.mismatchedPaths.map(path => field('Index mismatch', path)),
         ...(view.index.remainingMismatches ? [field('Additional index mismatches not listed', view.index.remainingMismatches)] : []),
         ...(!view.sourceMatches && !view.index.mismatchedPaths.length
@@ -128,7 +129,7 @@ export function localAuditText(view: Audit) {
         field('Original checked command', view.originalCheck.command), field('Original isolated cwd', view.originalCheck.cwd),
         ...checkReferences(view.expected.check),
         'Later context · shown separately; it does not replace the historical receipt or make its check current.',
-        field('Current branch', view.current.branch), field('Current HEAD', view.current.head),
+        view.current.detached ? 'Detached HEAD' : field('Current branch', view.current.branch), field('Current HEAD', view.current.head),
         field('Current original work state', view.current.work.state), field('Current original work epoch', view.current.work.epoch),
         field('Current result run', view.current.work.currentResultRunId), field('Current work has unsettled input or producers', view.current.work.pending),
         field('Current convention state', typeof policy.state === 'string' ? policy.state : undefined),

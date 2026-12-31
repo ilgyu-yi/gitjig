@@ -1,7 +1,8 @@
 import { readGitLabCollection } from './repository-collection.js';
 import { readGiteaProtectionInventory } from './gitea-protection-inventory.js';
 import { validateRepositoryIdentityPath, nativeActorIdentity, nativeRepositoryIdentity } from './repository-identity.js';
-import { RepositoryReadError, repositoryReadTransport, type RepositoryReadOptions, type RepositoryResponse } from './repository-inspect-transport.js';
+import { checkRepositoryRead, RepositoryReadError, repositoryReadTransport, type RepositoryReadOptions, type RepositoryResponse } from './repository-inspect-transport.js';
+import { hostedOperationSignal } from './github-transport.js';
 import { jsonSha256 } from '../shared/digest.js';
 import { isRecord } from '../shared/values.js';
 type Row = Record<string, unknown>;
@@ -117,11 +118,11 @@ class RepositoryInspector {
     }) {
         const { owner, repository, branch } = validateRepositoryInspectionTarget(this.client.provider, options.owner, options.repository, options.branch),
             { provider, base, limits } = this.client;
-        const signal = AbortSignal.any([AbortSignal.timeout(30000), ...(options.signal ? [options.signal] : [])]), receipts: Receipt[] = [];
+        const signal = hostedOperationSignal(options.signal), receipts: Receipt[] = [];
         let count = 0, bytes = 0, items = 0, exhausted = false;
         const budgetFailure = (message: string): never => { exhausted = true; throw fail(message); };
         const get = async (route: string) => {
-            signal.throwIfAborted();
+            checkRepositoryRead(signal);
             if (exhausted || count >= limits.pages)
                 budgetFailure('Operation-global repository request limit reached');
             count++;
@@ -129,6 +130,7 @@ class RepositoryInspector {
                 bytes += size; if (bytes > limits.collectionBytes)
                     budgetFailure('Operation-global repository byte limit reached');
             });
+            checkRepositoryRead(signal);
             receipts.push({
                 path: url.pathname + url.search, method: 'GET', status: response.status, bodyHash: response.bodyHash,
                 bodyBytes: response.bodyBytes
@@ -156,7 +158,7 @@ class RepositoryInspector {
                 return { state: 'OBSERVED', value: await operation() };
             }
             catch (error) {
-                signal.throwIfAborted();
+                checkRepositoryRead(signal);
                 if (exhausted)
                     throw error;
                 return unavailable(error instanceof RepositoryReadError
@@ -216,7 +218,7 @@ class RepositoryInspector {
             if (jsonSha256(later) !== jsonSha256(branchView))
                 throw fail('Selected branch observation changed during inspection; refresh before using guidance');
         }
-        signal.throwIfAborted();
+        checkRepositoryRead(signal);
         let effectiveRule: RepositoryField = unavailable('This provider does not expose Gitea effective-rule selection');
         if (provider === 'gitea' && branchView.state === 'OBSERVED' && inventory.state === 'OBSERVED') {
             const native = (branchView.value as ReturnType<typeof branchOf>).fields.effective_branch_protection_name;

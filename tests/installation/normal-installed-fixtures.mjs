@@ -17,7 +17,7 @@ const sourceDigests = {
     "tests/controller/configuration-fixture.mjs": "3296556e64e851a1009e33ce27786ccde760ca0e0676001531346369785a004b",
     "tests/controller/effect-fixture.mjs": "16c6a692a8547210c95e7dc82915ca60db5b742a82d2036518bfd1665e01f9c8",
     "tests/controller/hosted-core-fixture.mjs": "e744f9f4fda86a1b7e613aac668b26b391c207a39e2b635a140423c740d8f9b3",
-    "tests/controller/hosted-integration-fixture.mjs": "635dd12dac15b80d54c877f5d295e18c49d234197feab6385181add0e49653cc",
+    "tests/controller/hosted-integration-fixture.mjs": "467abf8a6252cb407eb80af5347e063969c873254adafdbe718072ebcd2c6e47",
     "tests/controller/normal-landing-agent.test.mjs": "bf1f1328adc82261d205b7d496b6c87c92e69928c722cf45b92530dddbb0bc3c",
     "tests/normal-hosted/agent-model.mjs": "54752797e7500a62c7aba9a9d70ef0d15dc9641fd3836c26c5b17b0697d8616f",
     "tests/normal-hosted/agent.test.mjs": "7e3f0d5dcb4b28831544ec3ebefb40532eff7773a708fa09f3c0b365156d80ac",

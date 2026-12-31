@@ -14,6 +14,42 @@ import {repeatedMergeFixture,cycleModel,cyclePublicationFixture} from './repeate
 import {uiText} from '../../dist/ui/i18n.js';
 const execute=promisify(execFile), git='/opt/homebrew/bin/git';
 
+function assertPublishedEvidence(view, evidence, value) {
+    assert.equal(view.reviewReady,true);
+    assert.equal(evidence.workId,view.workId);
+    assert.equal(evidence.versions.base,view.baseVersion);
+    assert.equal(evidence.versions.candidate,view.candidateVersion);
+    assert.equal(evidence.versions.plan,view.planVersion);
+    assert.equal(evidence.versions.verification,view.verificationVersion);
+    assert.equal(evidence.candidateDigest,view.versions.find(v=>v.id===view.candidateVersion).hash);
+    const proof=view.verificationEvidence;
+    assert.equal(proof.availability,'available');
+    assert.equal(proof.requirements.length,1);
+    const [consumer]=proof.requirements;
+    assert.equal(consumer.kind,'consumer-cases');
+    assert.equal(consumer.witnessAvailability,'recorded');
+    assert.deepEqual(consumer.witnessIds,evidence.checkIds);
+    assert.deepEqual(consumer.reviewLaunchIds,evidence.reviewLaunchIds);
+    assert.equal(evidence.checkIds.length,1);
+    assert.equal(evidence.reviewLaunchIds.length,1);
+    const check=view.checks.find(c=>c.id===evidence.checkIds[0]);
+    assert.equal(check.candidate,view.candidateVersion);
+    assert.equal(check.verification,view.verificationVersion);
+    assert.equal(check.status,'pass');
+    assert.equal(check.data.purpose,'required');
+    assert.equal(check.data.caseResults.complete,true);
+    assert.deepEqual(check.data.caseResults.mismatches,[]);
+    assert.deepEqual(check.data.check.cases.map(c=>[c.kind,c.input.literalUtf8,c.expected.kind,c.expected.value]),[
+        ['healthy',String(value),'return',String(value)],['adverse',String(value===3?4:3),'rejection',String(value)]
+    ]);
+    const reviewer=view.launches.find(l=>l.id===evidence.reviewLaunchIds[0]);
+    assert.equal(reviewer.role,'reviewer');
+    assert.equal(reviewer.status,'COMPLETE');
+    assert.equal(reviewer.data.stage,'fresh-review');
+    assert.deepEqual(reviewer.data.inputVersions,evidence.versions);
+    assert.notEqual(reviewer.run,check.run);
+}
+
 async function inspectFirstMergeInTerminal(controller, root, first) {
     const home=path.join(root,'home'),database=path.join(home,'state/controller.sqlite');
     const panes=['en','ko'].flatMap(locale=>['catalogue','pinned'].map(entry=>{
@@ -149,9 +185,11 @@ test('two reviewed hosted cycles preserve colleague branch writes and synchroniz
             assert.equal((await f.native.command(['show','-s','--format=%P',actual])).toString().trim(),basis+' '+head);assert.equal((await f.native.command(['rev-parse',actual+'^{tree}'])).toString().trim(),tree);
             assert.match((await f.native.command(['show',actual+':consumer.cjs'])).toString(),new RegExp('exports='+value));
             assert.equal(c.store.one('SELECT COUNT(*) n FROM budgets WHERE reserved!=0').n,0);assert.equal(c.store.one("SELECT COUNT(*) n FROM capacity_leases WHERE state IN ('QUEUED','ACTIVE','ADMITTED','QUARANTINED')").n,0);
-            const assignment=c.store.one("SELECT * FROM conversation_assignments WHERE source_conversation=? AND json_extract(data,'$.operation')='change'",parent.conversationId)??c.store.one('SELECT * FROM conversation_assignments WHERE source_conversation=? ORDER BY rowid',parent.conversationId);
-            assert.equal(c.inspectChange(assignment.work).reviewReady,true);
-            const checks=c.store.all('SELECT * FROM check_runs WHERE work=?',assignment.work);assert.ok(checks.some(check=>check.status==='pass'&&JSON.parse(check.data).caseResults?.complete));
+            const assignment=c.store.one("SELECT * FROM conversation_assignments WHERE id=? AND source_conversation=? AND json_extract(data,'$.operation')='change'",
+                publication.reviewedAssignmentId,parent.conversationId);
+            assert.ok(assignment);
+            assertPublishedEvidence(c.inspectChange(assignment.work),publication.evidence,value);
+            const checks=c.store.all('SELECT * FROM check_runs WHERE work=? ORDER BY rowid',assignment.work);
             const history=(await c.getConversationHistory(parent.conversationId)).sessionManager.getEntries();for(const tool of ['conversation_assign','conversation_integrate','conversation_merge','effect_inspect'])assert.ok(history.some(entry=>entry.type==='message'&&entry.message.role==='toolResult'&&entry.message.toolName===tool));
             const result={number,value,parent:parent.conversationId,workId:started.workId,assignmentWork:assignment.work,targets,basis,head,tree,actual,branch,merge,colleagueRef,checks,roles:c.store.all('SELECT * FROM role_launches WHERE work=?',assignment.work)};
             receipts.cycles.push(result);return result;
@@ -183,6 +221,18 @@ test('two reviewed hosted cycles preserve colleague branch writes and synchroniz
         c=await openController({installationHome:path.join(f.native.root,'home'),effectsProfile:{gitBinary:git}});
         const secondTargets=await register(c,13,'feature/second',first.actual);await reopen(secondTargets);
         const second=await cycle(13,4,'feature/second',first.actual,secondTargets);
+        assert.notEqual(first.workId,second.workId);
+        assert.notEqual(first.assignmentWork,second.assignmentWork);
+        assert.notEqual(first.branch.grant_id,second.branch.grant_id);
+        assert.notEqual(first.merge.grant_id,second.merge.grant_id);
+        const earlier=JSON.parse(first.branch.data).evidence,later=JSON.parse(second.branch.data).evidence;
+        for(const key of ['base','candidate','plan','verification','requirements'])assert.notEqual(earlier.versions[key],later.versions[key],key);
+        assert.notEqual(earlier.candidateDigest,later.candidateDigest);
+        assert.notDeepEqual(earlier.checkIds,later.checkIds);
+        assert.notDeepEqual(earlier.reviewLaunchIds,later.reviewLaunchIds);
+        for(const original of [first.branch,first.merge])assert.deepEqual(c.store.one('SELECT * FROM effect_operations WHERE id=?',original.id),original);
+        assert.deepEqual(c.store.all('SELECT * FROM check_runs WHERE work=? ORDER BY rowid',first.assignmentWork),first.checks);
+        assert.deepEqual(c.store.all('SELECT * FROM role_launches WHERE work=?',first.assignmentWork),first.roles);
         assert.notEqual(first.head,second.head);assert.notEqual(first.tree,second.tree);assert.notEqual(first.targets.mergeTarget,second.targets.mergeTarget);
         assert.deepEqual(c.store.one('SELECT * FROM effect_targets WHERE id=?',firstTargets.branchTarget),firstTarget);
         assert.deepEqual(c.store.one('SELECT * FROM effect_delegations WHERE id=?',first.merge.grant_id),firstGrant);

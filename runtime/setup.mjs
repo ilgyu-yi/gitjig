@@ -17,6 +17,9 @@ const printable = value => typeof value === 'string' && value.length > 0 && !/[\
 const validContextName = value => typeof value === 'string' && /^[a-zA-Z0-9_.-]{1,100}$/u.test(value);
 const check = options => { options.signal?.throwIfAborted(); options.guard?.(); };
 const completeOutputBytes = 64 * 1024;
+// This standalone installer can run before the application build is available.
+const preparationCommandMs = 60 * 60_000;
+const preparationMetadataMs = 2 * 60_000;
 const invalidObservation = (message, cause) => Object.assign(Error(message, {cause}), {code: 'RUNTIME_PREPARATION_OBSERVATION_INVALID'});
 
 export async function executable(file) {
@@ -56,6 +59,9 @@ export function assertReviewedDockerRoute(reviewed, dockerBinary, dockerConfigDi
 export async function runCommand(file, args, options = {}) {
     if (process.platform === 'win32') throw Error('Runtime preparation requires Unix process-group ownership; use Linux/WSL');
     check(options);
+    const timeout = options.timeoutMs ?? preparationCommandMs;
+    if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 2 ** 31 - 1)
+        throw Error('Preparation timeout must be a whole number between 1 and 2147483647 milliseconds');
     file = await executable(file); check(options);
     options.checkPath?.(file);
     const began = performance.now();
@@ -102,7 +108,6 @@ export async function runCommand(file, args, options = {}) {
             finish();
         };
         const abort = () => stop(Object.assign(Error('Preparation cancelled. Downloaded packages, a started VM or engine build state may remain; saved runtime is unchanged.'), {code: 'RUNTIME_PREPARATION_CANCELLED'}));
-        const timeout = options.timeoutMs ?? 1800000;
         const deadline = setTimeout(() => stop(Object.assign(Error(`Preparation command exceeded its ${timeout / 1000}-second deadline.`), {code: 'RUNTIME_PREPARATION_TIMEOUT'})), timeout);
         const heartbeat = options.onProgress ? setInterval(() => { try { options.onProgress(performance.now() - began); } catch (error) { stop(error); } }, 1000) : undefined;
         for (const [stream, isError] of [[child.stdout, false], [child.stderr, true]]) {
@@ -387,7 +392,7 @@ async function inspectSelectedContext(dockerBinary, dockerConfigDirectory, conte
     options.onOutput?.('\nInspecting selected Docker context ' + context + ' · local metadata\n');
     try {
         const args = ['--config', dockerConfigDirectory, 'context', 'inspect', '--format', dockerContextInspectionFormat, context];
-        const quiet = { ...options, env: preparationEnvironment(options.env), timeoutMs: 15000, onOutput: undefined };
+        const quiet = { ...options, env: preparationEnvironment(options.env), timeoutMs: options.timeoutMs ?? preparationMetadataMs, onOutput: undefined };
         return JSON.parse(await observePreparationOutput(dockerBinary, args, quiet));
     } catch (error) {
         if (['RUNTIME_PREPARATION_CLEANUP_UNKNOWN', 'RUNTIME_DISCOVERY_CLEANUP_UNKNOWN', 'RUNTIME_PREPARATION_CANCELLED'].includes(error?.code) ||
@@ -444,7 +449,8 @@ const dockerCommandUnavailable = error => ['RUNTIME_PREPARATION_COMMAND_FAILED',
 async function observeDockerServer(captured, args, options, assertSameRoute) {
     let failure;
     try {
-        const stdout = await observePreparationOutput(captured.dockerBinary, [...args, 'version', '--format', '{{json .Server.Version}}'], {...options, timeoutMs: 15000});
+        const stdout = await observePreparationOutput(captured.dockerBinary, [...args, 'version', '--format', '{{json .Server.Version}}'],
+            {...options, timeoutMs: options.timeoutMs ?? preparationMetadataMs});
         check(options);
         const version = JSON.parse(stdout.trim());
         if (printable(version) && version.trim()) return version;
@@ -518,7 +524,8 @@ export async function checkRuntime(input, options = {}) {
     await assertSameRoute();
     let inspected, failure;
     try {
-        inspected = await observePreparationOutput(captured.dockerBinary, [...args, 'image', 'inspect', '--format', '{{json .Id}}', image], {...execution, timeoutMs: 15000});
+        inspected = await observePreparationOutput(captured.dockerBinary, [...args, 'image', 'inspect', '--format', '{{json .Id}}', image],
+            {...execution, timeoutMs: execution.timeoutMs ?? preparationMetadataMs});
     } catch (error) {
         if (!dockerCommandUnavailable(error)) throw error;
         failure = error;

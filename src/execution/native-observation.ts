@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { defaultServiceRequestTimeoutMs, maximumGitOutputBytes } from '../app/operational-limits.js';
 import { ControllerError } from '../controller/types.js';
 /** Finite owner-requested native read, not an agent sandbox. Own the process group and pipes. */
 interface NativeObservationOptions {
@@ -100,11 +101,13 @@ export function readNativeObservationResult(file: string, args: string[], option
         // A plain abort carries the generic AbortError ("This operation was aborted"); report it as a
         // cancellation of this observation. A caller's own Error reason is returned unchanged.
         const cancel = () => stop(cancellation(name, options.signal));
-        const deadline = setTimeout(() => stop(Error(name + ' observation exceeded its five-second deadline')), 5000);
+        const timeoutMs = name === 'Git' ? 5000 : defaultServiceRequestTimeoutMs;
+        const deadline = setTimeout(() => stop(Error(name + ' observation exceeded its ' + timeoutMs / 1000 + '-second deadline')), timeoutMs);
+        const outputLimit = name === 'Git' ? maximumGitOutputBytes : 1024 * 1024;
         const collect = (chunk: Buffer, stdout: boolean) => {
             bytes += chunk.length;
-            if (bytes > 1024 * 1024) {
-                stop(Error(name + ' observation exceeded 1 MiB'));
+            if (bytes > outputLimit) {
+                stop(Error(name + ' observation exceeded ' + outputLimit / (1024 * 1024) + ' MiB'));
                 return;
             }
             if (stdout)

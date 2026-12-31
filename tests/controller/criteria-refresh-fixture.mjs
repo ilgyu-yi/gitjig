@@ -3,16 +3,27 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
 
+/** Isolate rule edits even when the test root links to a read-only installation. */
+export async function copyCriteriaPayload(payload, source = process.cwd()) {
+    await fs.mkdir(payload, { mode: 0o700 });
+    const dist = path.join(payload, 'dist');
+    await fs.cp(await fs.realpath(path.join(source, 'dist')), dist, { recursive: true });
+    // cp preserves the installed modes. Only the private directories need write access for teardown.
+    await fs.chmod(dist, 0o700);
+    for (const entry of await fs.readdir(dist, { recursive: true, withFileTypes: true })) {
+        if (entry.isDirectory()) await fs.chmod(path.join(entry.parentPath, entry.name), 0o700);
+    }
+    await fs.copyFile(path.join(source, 'package.json'), path.join(payload, 'package.json'));
+    for (const name of ['MISSION.md', 'PRINCIPLES.md', 'DESIGN.md', 'CONTRACTS.md']) {
+        await fs.writeFile(path.join(payload, name), await fs.readFile(path.join(source, name)), { flag: 'wx', mode: 0o600 });
+    }
+    for (const name of ['node_modules', 'runtime']) await fs.symlink(path.join(source, name), path.join(payload, name), 'dir');
+}
+
 /** Actual copied product/controller and owned rule assets; no model or engine. */
 export async function criteriaWorld(t) {
     const root = await temporaryDirectory('criteria-ui'), payload = path.join(root, 'payload');
-    // Materialize the installed code when a qualification root exposes dist
-    // through a symlink, so owned rule edits belong to this isolated payload.
-    await fs.mkdir(payload); await fs.cp(await fs.realpath('dist'), path.join(payload, 'dist'), { recursive: true });
-    await fs.copyFile('package.json', path.join(payload, 'package.json'));
-    await fs.symlink(path.resolve('node_modules'), path.join(payload, 'node_modules'));
-    await fs.symlink(path.resolve('runtime'), path.join(payload, 'runtime'));
-    for (const name of ['MISSION.md', 'PRINCIPLES.md', 'DESIGN.md', 'CONTRACTS.md']) await fs.copyFile(name, path.join(payload, name));
+    await copyCriteriaPayload(payload);
     const { openController } = await import(pathToFileURL(path.join(payload, 'dist/controller/index.js')).href);
     const c = await openController({ installationHome: path.join(root, 'home') }), source = path.join(root, 'project');
     await fs.mkdir(source); await fs.writeFile(path.join(source, 'file.txt'), 'Original owner bytes');

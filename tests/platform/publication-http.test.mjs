@@ -33,7 +33,11 @@ async function fixture(options={}){
    const url=new URL(req.url,origin),page=Number(url.searchParams.get('page'));
    if(options.badPage && page===2){send({message:'unavailable'},500);return;}
    const listed=options.lookupRows?options.lookupRows(rows):rows;
-   if(options.pages && page===1){const next=new URL(url);next.searchParams.set('page','2');send([],200,{link:`<${next}>; rel="next", <${next}>; rel="last"`});return;}
+   if(options.pages && page===1){
+    const next=new URL(url),last=new URL(url);
+    next.searchParams.set('page','2');last.searchParams.set('page',String(options.last??2));
+    send([],200,{link:`<${next}>; rel="next", <${last}>; rel="last"`});return;
+   }
    send(listed);return;
   }
   const row=(options.lookupRows?options.lookupRows(rows):rows).find(row=>new URL(row.url).pathname===req.url);
@@ -68,6 +72,19 @@ test('known forbidden carriers zeroPOST; explicit allowed mention and captured/e
 
 test('serveraccepted then EOF yields UNKNOWN; complete two-page restart lookup confirms without resend',async()=>{
  const f=await fixture({drop:true,pages:true});try{const c=f.client(),i=input(),p=await c.preparePublication(i,new AbortController().signal),saved=retained(i,p,c);const a=await c.invokePreparedPublication(p);assert.equal(a.outcome,'unknown');assert.equal(f.rows.length,1);const lookup=await f.client().reconcilePublication(saved,new AbortController().signal);assert.equal(lookup.outcome,'confirmed',JSON.stringify(lookup));assert.equal(lookup.complete,true);assert.equal(lookup.exactMatches,1);assert.equal(f.posts.length,1);assert.ok(f.requests.some(r=>r.path.includes('page=2')));}finally{await f.close();}
+});
+
+test('an exact marker before the advertised last page cannot confirm a lost publication',async()=>{
+ const f=await fixture({drop:true,pages:true,last:3});
+ try{
+  const c=f.client(),i=input(),p=await c.preparePublication(i,new AbortController().signal),saved=retained(i,p,c);
+  await c.invokePreparedPublication(p);
+  const lookup=await f.client().reconcilePublication(saved,new AbortController().signal);
+  assert.equal(lookup.outcome,'unknown');
+  assert.equal(lookup.complete,false);
+  assert.equal(lookup.exactMatches,null);
+  assert.equal(f.posts.length,1);
+ }finally{await f.close();}
 });
 
 test('zero/two/conflicting/incomplete lookups remain UNKNOWN, retain exact bytes, never retry',async()=>{

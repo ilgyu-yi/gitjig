@@ -10,8 +10,12 @@ test('preview stop preserves admitted original and allows its explicit next revi
  t.after(async()=>{await c.close();await fixture.close();await fs.rm(root,{recursive:true,force:true});});
  const target=c.registerRepositoryConfigurationTarget({target:configurationTarget}),profile=configurationProfile();
  configureOwnedRepositoryConfigurationFixture(c,{origin:fixture.origin,token:'fixture-original'});
- const reason=Error('Owner stopped the settings preview'),before=fixture.requests.length;
+ const reason=Error('private caller text'),before=fixture.requests.length;
  await assert.rejects(async()=>c.previewRepositoryConfiguration({targetId:target.targetId,profile,signal:AbortSignal.abort(reason)}),error=>error===reason);
+ const capture=new AbortController();
+ await assert.rejects(async()=>c.previewRepositoryConfiguration({
+  signal:capture.signal,profile,get targetId(){capture.abort(reason);return target.targetId;}
+ }),error=>error===reason);
  assert.equal(c.store.one('SELECT COUNT(*) n FROM works').n,0);
  assert.equal(fixture.requests.length,before);
  const hold=fixture.holdNext('/user','GET'),stop=new AbortController();
@@ -22,17 +26,24 @@ test('preview stop preserves admitted original and allows its explicit next revi
  assert.equal(stopped.phase,'REFUSED');
  assert.equal(stopped.plan,null);
  assert.match(stopped.blocked.join(),/Owner stopped the settings preview/);
+ assert.doesNotMatch(JSON.stringify(c.inspectRepositoryConfiguration(stopped.planId)),/private caller text/);
  assert.equal(stopped.revision,1);
  assert.equal(c.inspectWork(stopped.workId).state,'ACTIVE');
- assert.deepEqual({...c.inspectWork(stopped.workId).allowance},{limit:8,consumed:1,reserved:0});
+ assert.deepEqual({...c.inspectWork(stopped.workId).allowance},{limit:Number(process.env.GITJIG_WORK_EXECUTION_LIMIT ?? 8192),consumed:1,reserved:0});
  assert.deepEqual(fixture.requests.slice(before).map(({method,path})=>[method,path]),[['GET','/user']]);
  assert.equal(c.store.one('SELECT COUNT(*) n FROM effect_receipts').n,0);
  const resumed=await c.previewRepositoryConfiguration({targetId:target.targetId,profile,continuationPlanId:stopped.planId});
  assert.deepEqual([resumed.planId,resumed.workId,resumed.phase,resumed.revision],[stopped.planId,stopped.workId,'PREVIEWED',2]);
- assert.deepEqual({...c.inspectWork(stopped.workId).allowance},{limit:8,consumed:2,reserved:0});
+ assert.deepEqual({...c.inspectWork(stopped.workId).allowance},{limit:Number(process.env.GITJIG_WORK_EXECUTION_LIMIT ?? 8192),consumed:2,reserved:0});
  assert.equal(c.store.one('SELECT COUNT(*) n FROM effect_operations').n,1);
  assert.equal(c.store.one('SELECT COUNT(*) n FROM effect_delegations').n,1);
  assert.ok(fixture.requests.every(request=>request.method==='GET'));
+ const allowance=c.inspectWork(stopped.workId).allowance,requests=fixture.requests.length;
+ const cancelled=await c.applyRepositoryConfiguration({planId:resumed.planId,signal:AbortSignal.abort(reason)});
+ assert.doesNotMatch(JSON.stringify(cancelled),/private caller text/);
+ assert.deepEqual(cancelled,resumed);
+ assert.equal(fixture.requests.length,requests);
+ assert.deepEqual(c.inspectWork(stopped.workId).allowance,allowance);
 });
 
 test('a revised preview preserves held work and unresolved executions', async t => {

@@ -146,7 +146,7 @@ export async function inspectLocalEvidence(input: {
         const later = await inspectLocalGit(gitInput);
         assertCurrent();
         await assertRoot();
-        if (git.head !== later.head || git.branch !== later.branch || index.fingerprint !== later.index!.fingerprint)
+        if (git.head !== later.head || git.branch !== later.branch || git.detached !== later.detached || index.fingerprint !== later.index!.fingerprint)
             throw unavailable('Git HEAD, branch or full index changed during evidence inspection');
         const currentSource = sameCapturePayload(current, manifest), status = currentSource && !mismatches.length ? 'CURRENT' : 'STALE';
         return {
@@ -156,7 +156,7 @@ export async function inspectLocalEvidence(input: {
             sourceMatches: currentSource,
             index: {
                 roster: localRoster(index.entries, true), fingerprint: index.fingerprint, objectFormat: index.objectFormat,
-                entries: index.entries.length, head: git.head, branch: git.branch, mismatchedPaths: mismatches.slice(0, 100),
+                entries: index.entries.length, head: git.head, branch: git.branch, detached: git.detached, mismatchedPaths: mismatches.slice(0, 100),
                 remainingMismatches: Math.max(0, mismatches.length - 100)
             },
             scope: 'Exact successful owner command against captured /work source, with current raw-file/index correspondence. Not test adequacy, review, commit approval or an immutable commit reservation.',

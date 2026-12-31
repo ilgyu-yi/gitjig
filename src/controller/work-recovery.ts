@@ -6,12 +6,14 @@ import { hash } from './change-files.js';
 import { ControllerError } from './types.js';
 import { ordinaryRunCensus, unsettledLineageRun } from './run-census.js';
 import { boundedSqlText } from './sql-bounds.js';
-// New conversational families must leave room for governed planning, checks and review.
-// Retained and explicitly selected allowances are never migrated by this default.
-export const defaultConversationExecutionLimit = () => operationalDefaults.workExecution;
-// Resolution is a redundant technical rail for new families: every such role
-// also reserves execution. Owner episodes supply the meaningful change limit.
-export const defaultConversationResolutionLimit = defaultConversationExecutionLimit;
+export interface InitialWorkLimits { execution: number; resolution: number }
+// Only new families receive these technical allowances. Starting another
+// operation on retained work must neither replenish them nor grant a write.
+export function initializeWorkAllowances(store: Store, lineage: string, selected?: InitialWorkLimits) {
+    const execution = selected?.execution ?? operationalDefaults.workExecution;
+    store.run('INSERT INTO budgets VALUES(?,?,?,0,0)', lineage, 'execution', execution);
+    store.run('INSERT INTO budgets VALUES(?,?,?,0,0)', lineage, 'resolution', selected?.resolution ?? execution);
+}
 /** Retained work states that cannot establish execution settlement. */
 export function isWorkSettlementUnconfirmed(state: string): boolean {
     return state === 'UNKNOWN' || state === 'QUARANTINED';

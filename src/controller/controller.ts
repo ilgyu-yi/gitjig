@@ -38,7 +38,7 @@ import { integrationGrantHistory } from './integration-grant-history.js';
 import { integrationDelegation, integrationDelegationWorks } from './integration-delegation.js';
 import { listIntegrationTargets, inspectIntegrationTarget, type IntegrationTargetPage } from './integration-targets.js';
 import type { RetainedIntegrationPage } from './integration-registry.js';
-import { initialWorkAllowance, listLocalChecks, inspectLocalCheck, localCheckNeedsRecovery, type LocalCheckView } from './local-checks.js';
+import { listLocalChecks, inspectLocalCheck, localCheckNeedsRecovery, type LocalCheckView } from './local-checks.js';
 import {
     inspectConfigurationTarget, inspectConfigurationPlanEntry, listConfigurationTargets, listConfigurationPlans,
     type ConfigurationDiscoveryOptions
@@ -46,7 +46,7 @@ import {
 import {
     ordinaryWorkRecovery, workAllowance, assertAllowanceExtension, workFamilyUnsettled, inspectWorkFamilyHold, isWorkSettlementUnconfirmed,
     workCleanupUnconfirmed, lineageAllowance, managedStartExecutionHold,
-    defaultConversationExecutionLimit, defaultConversationResolutionLimit, type WorkAllowanceSnapshot
+    initializeWorkAllowances, type InitialWorkLimits, type WorkAllowanceSnapshot
 } from './work-recovery.js';
 import { contextWorkRecovery } from './context-admission-recovery.js';
 import { contextAdmissionProof } from './context-admission-proof.js';
@@ -99,6 +99,7 @@ import { createScope, reconcileScope, settleRejectedScopeCreate, type ContainerS
 import { validateRuntimeProfile, trustedDockerBinary, trustedDockerConfiguration } from '../execution/runtime-profile.js';
 import { Store } from './store.js';
 import { capture, validateCaptureProfile, type Manifest } from './capture.js';
+import { defaultTransferTimeoutMs, maximumTimerMs, operationalDefaults } from '../app/operational-limits.js';
 import { privateDirectory, privateFile, acquireOwner, inside, type OwnerLease } from './ownership.js';
 import {
     ControllerError, ConversationLifecycleHeld, InterruptedInputBindingChanged, ManagedConversationOperationActive, ManagedReviewChanged,
@@ -2041,7 +2042,8 @@ export class Controller {
                 else
                     this.assertExecutionAdmission();
             },
-            admit: (p, k, r, invocation, baseline, initialize) => this.admit(p, k, r, undefined, 'work', invocation, baseline, undefined, initialize),
+            admit: (p, k, r, invocation, baseline, limits, initialize) =>
+                this.admit(p, k, r, undefined, 'work', invocation, baseline, undefined, { limits, initialize }),
             applicationModelResolverInstalled: () => !!this.applicationModelResolver, resolveApplicationRole: request => {
                 this.assertOpen();
                 this.assertExecutionAdmission();
@@ -2715,8 +2717,8 @@ export class Controller {
         if (sourceWorkId !== null && !lineage)
             throw Error('Original shared allowance is missing');
         const balances = lineage ? lineageAllowance(this.store, lineage) : {
-            execution: { limit: defaultConversationExecutionLimit(), consumed: 0, reserved: 0 },
-            resolution: { limit: defaultConversationResolutionLimit(), consumed: 0, reserved: 0 },
+            execution: { limit: operationalDefaults.workExecution, consumed: 0, reserved: 0 },
+            resolution: { limit: operationalDefaults.workExecution, consumed: 0, reserved: 0 },
         };
         if (Object.values(balances).some(({ limit, consumed, reserved }) => ![limit, consumed, reserved].every(Number.isSafeInteger) ||
             limit < 0 || consumed < 0 || reserved < 0 || consumed + reserved > limit))
@@ -3539,7 +3541,7 @@ export class Controller {
     inspectRetainedChangeFile(input: import('./retained-change-file.js').RetainedChangeFileRequest) {
         this.assertOpen();
         const request = structuredClone(input);
-        const signal = AbortSignal.any([this.contextAbort.signal, AbortSignal.timeout(5000)]);
+        const signal = AbortSignal.any([this.contextAbort.signal, AbortSignal.timeout(operationalDefaults.artifactTimeoutMs)]);
         return this.trackContextInput(import('./retained-change-file.js').then(({ readRetainedChangeFile }) =>
             readRetainedChangeFile(this.store, this.options.installationHome, request, signal)));
     }
@@ -3800,11 +3802,11 @@ export class Controller {
         signal?: AbortSignal;
     }) {
         this.assertOpen();
-        const { projectId, workId, gitBinary } = options,
-            signal = AbortSignal.any([this.contextAbort.signal, AbortSignal.timeout(30000), ...(options.signal ? [options.signal] : [])]);
+        const { projectId, workId, gitBinary } = options;
         const read = () => this.readLocalCheckEvidence(projectId, workId);
         const task = (async () => {
             try {
+                const signal = this.localObservationSignal(options.signal, projectId);
                 const { inspectLocalEvidence } = await import('./local-evidence.js');
                 return await inspectLocalEvidence({
                     read, installationHome: this.options.installationHome,
@@ -3838,7 +3840,7 @@ export class Controller {
                     return this.readLocalCheckEvidence(projectId, workId);
                 }
             });
-        });
+        }, projectId);
     }
     auditLocalCommit(options: {
         projectId: string;
@@ -3876,12 +3878,19 @@ export class Controller {
             return result;
         });
     }
-    private localCommitObservation<T>(caller: AbortSignal | undefined, operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    private localObservationSignal(caller: AbortSignal | undefined, captureProject?: string) {
+        // Reserve a pass for capture and a second for hashing the retained bytes.
+        // Metadata work includes repeated full Git observations, each command still bounded.
+        const row = captureProject === undefined ? undefined : this.store.one('SELECT profile FROM projects WHERE id=?', captureProject);
+        const pass = row ? validateCaptureProfile(JSON.parse(row.profile)).timeoutMs : 0;
+        const timeout = AbortSignal.timeout(Math.min(maximumTimerMs, 2 * pass + defaultTransferTimeoutMs));
+        return AbortSignal.any([this.contextAbort.signal, timeout, ...(caller ? [caller] : [])]);
+    }
+    private localCommitObservation<T>(caller: AbortSignal | undefined, operation: (signal: AbortSignal) => Promise<T>, captureProject?: string): Promise<T> {
         this.assertOpen();
-        const signal = AbortSignal.any([this.contextAbort.signal, AbortSignal.timeout(30000), ...(caller ? [caller] : [])]);
         const task = (async () => {
             try {
-                return await operation(signal);
+                return await operation(this.localObservationSignal(caller, captureProject));
             }
             catch (error) {
                 if (error instanceof ControllerError)
@@ -3897,7 +3906,7 @@ export class Controller {
             assertCurrent(): void;
             mode: Record<string, unknown>;
             identity: ReturnType<typeof modelConfigurationIdentity>;
-        }, initialize?: (workId: string) => void, admissionGuard?: () => void) {
+        }, managed?: { limits: InitialWorkLimits; initialize(workId: string): void }, admissionGuard?: () => void) {
         const applicationModelBaseline = modelBaseline === undefined ? undefined : captureWorkModelBaseline(modelBaseline);
         this.assertOpen();
         this.assertExecutionAdmission();
@@ -4038,8 +4047,7 @@ export class Controller {
                 if (invocation?.assignmentId)
                     this.store.run('UPDATE conversation_assignments SET work=?,state=? WHERE id=?', w.id, 'RUNNING', String(invocation.assignmentId));
                 if (context?.initializeBudgets !== false)
-                    for (const budgetKind of ['execution', 'resolution'])
-                        this.store.run('INSERT INTO budgets VALUES(?,?,?,0,0)', w.lineage, budgetKind, initialWorkAllowance);
+                    initializeWorkAllowances(this.store, w.lineage, managed?.limits);
                 if (ownerEntry) {
                     const cid = String(invocation!.conversationId);
                     this.store.run('UPDATE conversation_state SET work=? WHERE conversation=?', w.id, cid);
@@ -4065,7 +4073,7 @@ export class Controller {
                 createdAt: Date.now(), controllerPid: process.pid,
                 ...(investigation ? { modelMode: investigation.mode, modelIdentity: investigation.identity } : {})
             }));
-            initialize?.(w.id);
+            managed?.initialize(w.id);
             return { w, runId, staging, project, conversation, previousHistory, previousSessionId, runtimeProfile };
         });
     }

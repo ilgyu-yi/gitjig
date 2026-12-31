@@ -24,10 +24,15 @@ export async function commit(root, repository, parent, label, operationId) {
     return (await command(root, repository, ['commit-tree', tree, ...(parent ? ['-p', parent] : [])],
         Buffer.from(operationId ? `Owned Gitjig integration\nOperation: ${operationId}\n` : label))).toString().trim();
 }
-export async function gitFixture() {
-    const rest = await fixture();
-    await fs.mkdir('.runtime-fixtures', { recursive: true });
-    const root = await fs.realpath(await fs.mkdtemp(path.resolve('.runtime-fixtures/acceptance-git-')));
+async function sharedDirectory(prefix) {
+    // Existing engine callers mount this tree. Platform-only tests inject
+    // their ordinary private allocator and never write into the checkout.
+    const parent = path.resolve('.runtime-fixtures');
+    await fs.mkdir(parent, {recursive: true});
+    return fs.realpath(await fs.mkdtemp(path.join(parent, prefix + '-')));
+}
+export async function gitFixture(allocateDirectory = sharedDirectory) {
+    const root = await allocateDirectory('acceptance-git');
     await fs.chmod(root, 0o700);
     const owner = user.login, repository = base.split('/').at(-1), receiver = path.join(root, owner, repository + '.git');
     await fs.mkdir(path.dirname(receiver), { recursive: true, mode: 0o700 });
@@ -70,7 +75,14 @@ export async function gitFixture() {
         });
     });
     server.on('connection', socket => { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); });
-    await new Promise(r => server.listen(0, '127.0.0.1', r)); origin = 'https://127.0.0.1:' + server.address().port;
+    const rest = await fixture();
+    try {
+        await new Promise((resolve, reject) => {
+            server.once('error', reject);
+            server.listen(0, '127.0.0.1', () => { server.off('error', reject); resolve(); });
+        });
+    } catch (error) { await rest.close(); throw error; }
+    origin = 'https://127.0.0.1:' + server.address().port;
     return { ...rest, gitRoot: root, receiver, B, requests, gitState: state,
         ownedHttps: { origin, caFile, execPath },
         profile: name => ({ gitBinary: git, ownedClientRoot: path.join(root, name), commandTimeoutMs: 2000 }),

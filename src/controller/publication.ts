@@ -1,4 +1,5 @@
-import { hostedOperationSignal } from '../platform/github-transport.js';
+import { checkGitHubRead, githubReadSignal, hostedOperationSignal } from '../platform/github-transport.js';
+import { initializeWorkAllowances } from './work-recovery.js';
 import { softwareEvidenceIdentity } from './effect-types.js';
 import { cancelledCapacitySettlement } from './capacity-settlement.js';
 import { assertOwnerRootActivated, ownerRootActivation } from './owner-activation.js';
@@ -250,8 +251,7 @@ export class Publications {
             JSON.stringify({ kind: 'publication', raw: JSON.stringify(action) }));
         this.s.run('INSERT INTO requirements VALUES(?,?,?,?)', work, 1, JSON.stringify(action),
             JSON.stringify({ status: 'owner-exact-action', sourceId: source }));
-        for (const kind of ['execution', 'resolution'])
-            this.s.run('INSERT INTO budgets VALUES(?,?,8,0,0)', work, kind);
+        initializeWorkAllowances(this.s, work);
         return this.work(work);
     }
     private grant(work: string, target: string, action: PublicationActionClass) {
@@ -464,7 +464,7 @@ export class Publications {
                     nextAction: 'Use offline/local work or obtain the separately authorized real profile; no POST was sent'
                 });
         try {
-            await this.run(id, 'preflight', input.signal, async (session, signal) => {
+            await this.run(id, 'preflight', hostedOperationSignal(input.signal), async (session, signal) => {
                 await this.capability(id, session, signal);
                 const handle = await session.preparePublication(this.input(this.op(id)), signal), copy = session.inspectPreparedPayload(handle);
                 if (copy.sha256 !== sealed.payloadHash || !Buffer.from(copy.jsonUtf8).equals(Buffer.from(sealed.payloadUtf8)))
@@ -690,7 +690,7 @@ export class Publications {
                 throw Error('Actual interrupted publication producer recovery required before reentry');
             this.s.run('UPDATE works SET state=? WHERE id=?', 'ACTIVE', work.id);
         }
-        return this.own(this.prepareAgent(op.id, operation).then(p => p.phase === 'RESERVED' ? this.dispatch({ operationId: p.operationId }) : p));
+        return this.own(this.prepareAgent(op.id, operation));
     }
     holdInheritedSource(id: string) {
         const op = this.op(id);
@@ -743,6 +743,7 @@ export class Publications {
         operation = this.h.changes.captureModelOperation(operation);
         if (this.op(id).work !== operation.workId)
             throw Error('Publication model operation subject changed');
+        let hosted: AbortSignal;
         try {
             let op = this.op(id);
             if (this.h.changes.publicationBlockers(op.work, id).length)
@@ -850,18 +851,21 @@ export class Publications {
                         blocked: ['HOSTED_PUBLICATION_DISABLED'],
                         nextAction: 'Retain original operation; authorized actual profile acceptance remains unavailable'
                     });
-            await this.run(id, 'preflight', undefined, async (session, signal) => {
+            // Start after independent judgment. Automatic dispatch is part of this same hosted operation.
+            hosted = hostedOperationSignal(operation.signal);
+            await this.run(id, 'preflight', hosted, async (session, signal) => {
                 await this.capability(id, session, signal);
                 const handle = await session.preparePublication(this.input(this.op(id)), signal), copy = session.inspectPreparedPayload(handle);
                 if (copy.sha256 !== sealed.payloadHash)
                     throw Error('Final native bytes differ from independently judged payload');
             });
-            return this.patch(id, 'RESERVED', { activation: this.session.activation, blocked: [], nextAction: 'dispatchPublication' });
+            this.patch(id, 'RESERVED', { activation: this.session.activation, blocked: [], nextAction: 'dispatchPublication' });
         }
         catch (error) {
             return this.patch(id, 'REFUSED',
                 { blocked: [String(error)], nextAction: 'Inspect exact retained finding/source/prerequisite; explicit same-operation recovery only' });
         }
+        return this.dispatch({ operationId: id, signal: hosted });
     }
     private async capability(id: string, session: PublicationSession, signal: AbortSignal) {
         const op = this.op(id),
@@ -872,6 +876,7 @@ export class Publications {
             };
         const observation = await session.observePublicationCapability({ expectedUserId: op.data.target.actorUserId, target, action: op.data.action.kind },
             signal);
+        checkGitHubRead(signal);
         if (this.session !== session)
             throw Error('Configured credential instance changed during native preflight');
         const receipt = this.receipt(id, 'capability', { credentialSessionId: session.credentialSessionId, observation });
@@ -935,7 +940,7 @@ export class Publications {
             const op = this.validate(id);
             if (!['RESERVED', 'PREPARED', 'REFUSED'].includes(op.phase))
                 throw Error('Publication cannot be blindly resent; inspect/reconcile');
-            return await this.run(id, 'dispatch', input.signal, async (session, signal) => {
+            return await this.run(id, 'dispatch', hostedOperationSignal(input.signal), async (session, signal) => {
                 const cap = await this.capability(id, session, signal),
                     current = this.validate(id),
                     handle = await session.preparePublication(this.input(current), signal),
@@ -946,10 +951,10 @@ export class Publications {
                     this.validate(id);
                     if (this.session !== session)
                         throw Error('Configured credential session changed before durable intent');
-                    signal.throwIfAborted();
+                    checkGitHubRead(signal);
                     this.patch(id, 'INVOKING', { dispatchIntent: Date.now(), credentialSessionId: session.credentialSessionId, capability: cap });
                 });
-                signal.throwIfAborted();
+                checkGitHubRead(signal);
                 this.validate(id);
                 if (this.session !== session)
                     throw Error('Configured credential session changed before HTTP handoff');
@@ -992,7 +997,7 @@ export class Publications {
             throw Error('Only an actual uncertain publication can reconcile');
         if (this.reconciliationContextFor(op.id, caller).unsettled)
             throw Error('Original publication producer is unsettled; resolve its original recovery/cleanup before another request');
-        return this.run(op.id, 'reconcile', input.signal, async (session, signal) => {
+        return this.run(op.id, 'reconcile', hostedOperationSignal(input.signal), async (session, signal) => {
             const result = await session.reconcilePublication({
                 input: this.input(op), payloadUtf8: Buffer.from(op.data.payloadBase64, 'base64'),
                 payloadHash: op.data.payloadHash, ...(op.data.creationHint ? { creationHint: op.data.creationHint } : {})
@@ -1173,7 +1178,7 @@ export class Publications {
         void task.then(() => this.tasks.delete(task), () => this.tasks.delete(task));
         return task;
     }
-    private async run<T>(id: string, phase: string, outer: AbortSignal | undefined,
+    private async run<T>(id: string, phase: string, outer: AbortSignal,
         body: (session: PublicationSession, signal: AbortSignal) => Promise<T>, caller?: ReconciliationCaller): Promise<T> {
         this.h.assertInteractionAdmission();
         const op = this.op(id), w = this.work(op.work), session = this.session;
@@ -1188,8 +1193,8 @@ export class Publications {
             throw Error('Publication work busy');
         if (['UNKNOWN', 'CANCELLED', 'INTERRUPTED'].includes(w.state) && phase !== 'reconcile')
             throw Error('Publication work unavailable');
-        const abort = new AbortController(), stop = () => abort.abort(outer?.reason);
-        const signal = hostedOperationSignal(abort.signal), run = randomUUID();
+        checkGitHubRead(outer);
+        const abort = new AbortController(), signal = githubReadSignal([outer, abort.signal]), run = randomUUID();
         this.s.tx(() => {
             caller?.assert();
             if (caller && this.reconciliationContextFor(id, caller).unsettled)
@@ -1205,9 +1210,6 @@ export class Publications {
         if (!caller)
             this.h.register(w.id, { abort });
         this.aborts.set(id, abort);
-        outer?.addEventListener('abort', stop, { once: true });
-        if (outer?.aborted)
-            stop();
         let result: T;
         try {
             result = await body(session, signal);
@@ -1218,7 +1220,6 @@ export class Publications {
             this.aborts.delete(id);
             if (!caller)
                 this.h.unregister(w.id);
-            outer?.removeEventListener('abort', stop);
         }
     }
     signalCancellation(id: string) {

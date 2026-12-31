@@ -1,6 +1,5 @@
 import type { Store } from './store.js';
 import { workAllowance, workFamilyUnsettled } from './work-recovery.js';
-export const initialWorkAllowance = 8;
 const parse = (raw: string) => {
     if (Buffer.byteLength(raw) > 262144)
         throw Error('Local check record exceeds the supported view bound');

@@ -101,6 +101,11 @@ test('Git summary distinguishes staged and unstaged changes, conflicts and renam
   {kind:'untracked',index:'?',worktree:'?',path:'untracked.txt'},
  ]};
  const summary=localGitSummary(view).split('\n\nOriginal observation')[0];
+ for(const locale of ['en','ko']){
+  const render=detached=>localGitSummary({...view,branch:'(detached)',detached},locale).split('\n\nOriginal observation')[0];
+  assert.ok(render(false).includes('"(detached)"'));
+  assert.ok(render(true).includes(locale==='ko'?'분리된 HEAD':'Detached HEAD'));
+ }
  assert.match(summary,/Staged modified · Unstaged modified: "both.txt"/);
  assert.ok(summary.includes('Staged renamed: "new\\nname" ← "old\\u009b31m"'));
  assert.match(summary,/Conflict: "conflict.txt"/);assert.match(summary,/Untracked: "untracked.txt"/);

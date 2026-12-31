@@ -6,13 +6,14 @@ import {createOwnedFixedAcceptanceSetup, createOwnedAcceptanceSetup} from '../..
 import { captureAcceptanceCredential, openCreatedAcceptanceGit } from '../../dist/effects/native-git.js';
 import { acceptanceSyntheticFiles } from '../../.qualification/acceptance-synthetic.js';
 import { gitFixture, command } from './acceptance-git-fixture.mjs';
+import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
 async function empty(f) {
     const refs=(await command(f.gitRoot,f.receiver,['for-each-ref','--format=%(refname)'])).toString().trim().split('\n');
     for (const ref of refs) if(ref) await command(f.gitRoot,f.receiver,['update-ref','-d',ref]);
     f.state.native={command:args=>command(f.gitRoot,f.receiver,args)};
 }
 test('fixed empty-main bootstrap, five exact refs and controlled peer use actual supervised TLS and fixed assets',async t=>{
-    const f=await gitFixture(); let setup;
+    const f=await gitFixture(temporaryDirectory); let setup;
     try {
         await empty(f); setup=await createOwnedFixedAcceptanceSetup({...f.setupOptions,ownedHttps:f.ownedHttps});
         const c=await setup.create(); assert.equal(setup.inspect().nativeOperationLimit,96);
@@ -35,7 +36,7 @@ test('fixed empty-main bootstrap, five exact refs and controlled peer use actual
     } finally {await setup?.close();await f.close();}
 });
 test('ref response drop is readonly recovered without second POST; old64 profile remains64 through new fixed factory',async()=>{
-    const f=await gitFixture();let setup;
+    const f=await gitFixture(temporaryDirectory);let setup;
     try {
         await empty(f);setup=await createOwnedFixedAcceptanceSetup({...f.setupOptions,ownedHttps:f.ownedHttps});const c=await setup.create();
         const h=await setup.prepareBootstrapMain(c,{clientProfile:f.profile('bootstrap')});await setup.invokePreparedSetup(h);await setup.reconcileSetupStep(c,'bootstrap-main');
@@ -50,7 +51,7 @@ test('ref response drop is readonly recovered without second POST; old64 profile
     }finally{await setup?.close();await f.close();}
 });
 test('preexisting unexpected ref refuses empty-main bootstrap before any push and copied context is rejected',async()=>{
-    const f=await gitFixture();let setup;
+    const f=await gitFixture(temporaryDirectory);let setup;
     try{
         await empty(f);await command(f.gitRoot,f.receiver,['update-ref','refs/heads/unexpected',f.B]);
         setup=await createOwnedFixedAcceptanceSetup({...f.setupOptions,ownedHttps:f.ownedHttps});const c=await setup.create();
@@ -60,7 +61,7 @@ test('preexisting unexpected ref refuses empty-main bootstrap before any push an
     }finally{await setup?.close();await f.close();}
 });
 test('fixed96 actual native admissions exhaust once and retain the ceiling/count across setup reopen',async()=>{
-    const f=await gitFixture();let setup;
+    const f=await gitFixture(temporaryDirectory);let setup;
     try{
         const options={...f.setupOptions,ownedHttps:f.ownedHttps};setup=await createOwnedFixedAcceptanceSetup(options);const c=await setup.create();
         const client=await setup.openNativeGit(c,f.profile('cap-client'));

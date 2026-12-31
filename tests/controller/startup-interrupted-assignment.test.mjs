@@ -88,7 +88,7 @@ for(const clean of [false,true])test('actual cold CLI renders original startup i
  await fs.writeFile(file,JSON.stringify({steps,output,observation,database:path.join(f.home,'state/controller.sqlite'),columns:100,rows:30,timeoutSeconds:9,expectedInputs,
  command:[process.execPath,...nodePreloads(),'--import',path.resolve('tests/ui/reopen-no-dispatch.mjs'),'--import',path.resolve('tests/ui/inspection-pty-observer.mjs'),process.env.GITJIG_TEST_CLI_ENTRY??path.resolve('dist/cli/entry.js'),'conversation','ui','--home',f.home,'--conversation',f.parent],
  env:{HOME:path.dirname(f.home),TMPDIR:path.dirname(f.home),PATH:path.dirname(process.execPath)+':/usr/bin:/bin',TERM:'xterm-256color',LANG:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:'',GITJIG_RESULT_OBSERVATION:observation}}));
- const response=JSON.parse((await promisify(execFile)('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:13000,maxBuffer:2**20})).stdout);assert.equal(response.exitCode,0);assert.equal(response.stages,steps.length);assert.equal(response.terminalRestored,true);f.pass();
+ const response=JSON.parse((await promisify(execFile)('python3',['-I','tests/cli/fork-ui-pty.py',file],{timeout:13000,maxBuffer:2**20})).stdout);assert.equal(response.exitCode,0);assert.equal(response.stages,steps.length);assert.equal(response.terminalRestored,true);f.pass();
  }finally{await x.c.close();}
 });
 

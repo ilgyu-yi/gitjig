@@ -7,6 +7,13 @@ import {createHash} from 'node:crypto';
 import {openController} from '../../dist/controller/index.js';
 
 import {fixture} from './local-evidence-fixture.mjs';
+for (const timeoutMs of [123456, 2147483647]) test('local inspection reserves both file passes using registered timeout ' + timeoutMs, async t => {
+    const f = await fixture(t, undefined, 'sha1', false, true, {timeoutMs});
+    const timer = t.mock.method(AbortSignal, 'timeout');
+    assert.equal((await f.inspect()).status, 'CURRENT');
+    assert.equal(timer.mock.calls[0].arguments[0], Math.min(2147483647, 2 * timeoutMs + 600000));
+    f.accept();
+});
 test('local evidence accepts a historical capture order and becomes stale after a real file edit', async t => {
     const f = await fixture(t, async ({source}) => {
         await fs.writeFile(path.join(source, 'README.md'), 'original');

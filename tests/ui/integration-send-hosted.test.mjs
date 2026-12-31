@@ -5,6 +5,26 @@ import {hostedPreparedSendWorld as prepared} from './integration-send-hosted-fix
 import {snapshot} from '../controller/integration-registry-fixture.mjs';
 import {readSendCommand as readCommand} from './integration-send-fixture.mjs';
 const choices=['Retained integrations','github-existing-ref','Review and send original prepared integration','Send this original prepared integration','Back without action','Back','Close'];
+test('cancelling the admitted native send keeps caller text out of the retained operation',{timeout:16000},async t=>{
+ const f=await prepared(t),owner=new AbortController(),client=f.c.effects.client.bind(f.c.effects);
+ const context=f.c.inspectIntegrationDispatch(f.op.operationId),before=f.c.inspectWork(f.op.workId).allowance;
+ t.mock.method(f.c.effects,'client',async(...args)=>{
+  const native=await client(...args);
+  owner.abort(Error('private sender reason'));
+  return native;
+ });
+ const result=await f.c.dispatchRetainedIntegration({operationId:f.op.operationId,expectedContext:context.contextFingerprint,signal:owner.signal});
+ assert.ok(owner.signal.aborted);
+ assert.equal(result.phase,'REFUSED');
+ const retained=f.c.store.one('SELECT data FROM effect_operations WHERE id=?',f.op.operationId).data;
+ assert.doesNotMatch(retained,/private sender reason/);
+ assert.match(result.blocked.join(),/cancel|abort/i);
+ assert.equal(Object.hasOwn(JSON.parse(retained),'dispatchRun'),false);
+ assert.equal(f.native.requests.filter(row=>row.path.endsWith('/git-receive-pack')).length,0);
+ assert.equal(f.c.inspectWork(f.op.workId).allowance.consumed,before.consumed+1);
+ assert.equal(f.c.inspectWork(f.op.workId).allowance.reserved,0);
+ f.pass();
+});
 test('registered collaborator can send the original ordinary branch update with their own credential', {timeout:16000}, async t => {
  const f=await prepared(t,{actor:{id:8,type:'User',login:'colleague'},repoPatch:{permissions:{admin:false,push:true}}});
  assert.equal(f.c.inspectIntegrationTarget(f.op.targetId).configuration.expectedUserId,8);

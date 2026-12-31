@@ -24,7 +24,7 @@ type Identity = {
     inode: string;
 };
 export interface Candidate {
-    version: 1;
+    version: 1 | 2;
     id: string;
     projectId: string;
     createdAt: string;
@@ -66,9 +66,12 @@ function keys(v: unknown, list: string[]): v is Record<string, unknown> {
     return !!v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === list.length && list.every(k => Object.hasOwn(v, k));
 }
 function validIdentity(v: unknown) { return keys(v, ['device', 'inode']) && [v.device, v.inode].every(x => typeof x === 'string' && /^\d+$/u.test(x)); }
+// Version 1 reserved the porcelain marker, even for an attached branch.
+// Only that literal name needs a new encoding. Never reinterpret an old receipt.
+const candidateVersion = (namedBranch: string) => namedBranch === '(detached)' ? 2 : 1;
 function validate(value: unknown): Candidate {
     if (!keys(value, ['version', 'id', 'projectId', 'createdAt', 'home', 'source', 'index', 'messageSha256', 'policy', 'check']) ||
-        value.version !== 1 || !isUuidV4(value.id) || typeof value.projectId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/u.test(value.projectId) ||
+        !isUuidV4(value.id) || typeof value.projectId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/u.test(value.projectId) ||
         typeof value.createdAt !== 'string' || !Number.isFinite(Date.parse(value.createdAt)) || !isSha256(value.messageSha256))
         throw unavailable('Malformed retained candidate identity');
     for (const name of ['home', 'source']) {
@@ -78,7 +81,7 @@ function validate(value: unknown): Candidate {
     }
     const index = value.index;
     if (!keys(index, ['objectFormat', 'roster', 'parent', 'intendedBranch']) || !['sha1', 'sha256'].includes(String(index.objectFormat)) ||
-        typeof index.intendedBranch !== 'string' || !index.intendedBranch || index.intendedBranch === '(detached)' ||
+        typeof index.intendedBranch !== 'string' || !index.intendedBranch || value.version !== candidateVersion(index.intendedBranch) ||
         !(index.parent === null || typeof index.parent === 'string' && new RegExp('^[a-f0-9]{' + (index.objectFormat === 'sha1' ? 40 : 64) + '}$', 'u').test(index.parent)) ||
         !keys(index.roster, ['sha256', 'entries', 'directories']) || !isSha256(index.roster.sha256) ||
         ![index.roster.entries, index.roster.directories].every(n => Number.isSafeInteger(n) && Number(n) >= 0))
@@ -189,11 +192,12 @@ export async function createLocalCandidate(input: {
     originalLocalEvidence(input.read());
     if (!sameJson(homeIdentity, identity(store.home, true)) || !sameJson(sourceIdentity, identity(policy.project.sourceRoot)) ||
         !matchesLocalMessage(input.messageFile, message.bytes) || localEvidenceBinding(input.read()) !== evidence.provenanceHash ||
-        prepared.observation?.head !== git.head || prepared.observation?.branch !== git.branch || git.head !== evidence.index.head ||
+        git.detached || prepared.observation?.detached !== false || evidence.index.detached !== false ||
+        prepared.observation.head !== git.head || prepared.observation.branch !== git.branch || git.head !== evidence.index.head ||
         git.branch !== evidence.index.branch || git.index!.fingerprint !== evidence.index.fingerprint)
         throw unavailable('Message, rules, source, index, HEAD or original evidence changed during candidate preparation');
     const record: Candidate = {
-        version: 1, id: randomUUID(), projectId: input.projectId, createdAt: new Date().toISOString(),
+        version: candidateVersion(git.branch), id: randomUUID(), projectId: input.projectId, createdAt: new Date().toISOString(),
         home: { path: store.home, identity: homeIdentity }, source: { path: policy.project.sourceRoot, identity: sourceIdentity },
         index: {
             objectFormat: git.index!.objectFormat, roster: evidence.index.roster, parent: git.head === '(initial)' ? null : git.head,
@@ -297,7 +301,7 @@ export async function auditLocalCommit(input: {
             scratchInput: original.result.scratchInput, limitations: original.result.limitations
         },
         current: {
-            branch: git.branch, head: git.head, policy: currentPolicy,
+            branch: git.branch, detached: git.detached, head: git.head, policy: currentPolicy,
             work: { state: now.work.state, epoch: now.work.epoch, currentResultRunId: now.work.currentResult?.runId ?? null, pending: now.pending }
         },
         scope: 'Historical commit tree, message, parent and original evidence correspondence only. Native author/committer fields are unverified Git metadata. Intended branch is preparation context; a commit object cannot prove its original branch. No current eligibility, test adequacy, independent review, account standing or repository approval is established.',

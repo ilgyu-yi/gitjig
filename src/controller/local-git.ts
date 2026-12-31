@@ -169,7 +169,7 @@ export async function inspectLocalGit(input: {
                 !await enclosingGitEntry())
                 throw refuse('Registered project must be the exact Git worktree root; this folder has no .git entry, so it is not a Git working tree.',
                     'To start a repository here, run git init in this folder and retry. Bare repositories are not supported by local git; register a working tree instead.');
-            throw refuse('Git inspection failed, was cancelled, exceeded its 5-second command limit or exceeded 1 MiB of output. No complete observation is available.',
+            throw refuse('Git inspection failed, was cancelled, exceeded its 5-second command limit or exceeded 16 MiB of output. No complete observation is available.',
                 'Inspect the trusted executable and repository configuration, including possible helper effects. Failure does not prove that no helper ran. Stop configuration-changing tools and retry only with stable trusted configuration.');
         }
     };
@@ -250,8 +250,18 @@ export async function inspectLocalGit(input: {
         };
     }
     const index = input.includeIndex ? await readIndex() : null;
-    const before = status(await run(['status', '--porcelain=v2', '-z', '--branch', '--no-ahead-behind', '--untracked-files=all',
-        '--ignore-submodules=all', '--renames']));
+    const readStatus = async () => {
+        // Ignore child worktree dirt while retaining parent index gitlink changes.
+        const view = status(await run(['status', '--porcelain=v2', '-z', '--branch', '--no-ahead-behind',
+            '--untracked-files=all', '--ignore-submodules=dirty', '--renames']));
+        // Porcelain spells a detached HEAD exactly like this legal branch name.
+        if (view.branch !== '(detached)') return { ...view, detached: false };
+        const current = await run(['branch', '--show-current']);
+        if (!current.length && view.head !== '(initial)') return { ...view, detached: true };
+        if (current.equals(Buffer.from('(detached)\n'))) return { ...view, detached: false };
+        throw refuse('Git branch identity changed or is unavailable during inspection');
+    };
+    const before = await readStatus();
     const commits: {
         commit: string;
         author: string;
@@ -268,8 +278,7 @@ export async function inspectLocalGit(input: {
         for (let i = 0; i < fields.length; i += 4)
             commits.push({ commit: fields[i]!, author: fields[i + 1]!, authoredAt: fields[i + 2]!, subject: fields[i + 3]! });
     }
-    const after = status(await run(['status', '--porcelain=v2', '-z', '--branch', '--no-ahead-behind', '--untracked-files=all',
-        '--ignore-submodules=all', '--renames']));
+    const after = await readStatus();
     if (!configuration.equals(await run(['config', '--includes', '--null', '--list'])) || !sameJson(before, after))
         throw refuse('Repository configuration or observed status changed during inspection; no valid observation is available',
             'Stop configuration-changing tools and inspect any configured helpers and their possible effects. This drift refusal does not prove that no helper ran. Retry only with stable trusted configuration.');

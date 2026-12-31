@@ -17,6 +17,14 @@ test('CURRENT leads with correspondence, original check and next step while pres
  assert.match(text,/not check adequacy, review, commit approval or a reservation/);
  assert.match(text,/Next:/);assert.deepEqual(details(text),view);assert.deepEqual(view,before);
 });
+test('current evidence and audit distinguish a named branch from the detached state',()=>{
+ for(const [view,key,render] of [[evidence(),'index',localEvidenceText],[audit(),'current',localAuditText]]){
+  const summary=detached=>render({...view,[key]:{...view[key],branch:'(detached)',detached}}).split('\n\nOriginal observation · details\n\n')[0];
+  assert.match(summary(false), /Current branch: "\(detached\)"/);
+  assert.match(summary(true), /Detached HEAD/);
+  assert.doesNotMatch(summary(true), /Current branch:/);
+ }
+});
 test('source-only STALE remains stale even without an index mismatch path',()=>{
  const text=localEvidenceText({...evidence(),status:'STALE',sourceMatches:false,currentCapture:sha('9')});
  assert.match(text,/^STALE/);assert.match(text,/No index mismatch is named, but the full source capture changed/);

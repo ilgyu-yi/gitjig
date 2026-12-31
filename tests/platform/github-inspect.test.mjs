@@ -25,7 +25,7 @@ test('repository inspection reaches fixed classic reads and retains unavailable/
           ref: { __typename: 'Ref', id: 'REF', name: 'main', prefix: 'refs/heads/', target: { __typename: 'Commit', oid: '1'.repeat(40) } },
           branchProtectionRules: { nodes: [], totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null } } } } };
         if (mode === 'partial-error') value.errors = [{ message: 'hidden' }];
-        if (mode === 'cancel') abort.abort();
+        if (mode === 'cancel') abort.abort(new DOMException('Private owner note', 'TimeoutError'));
       } else value = request.url.endsWith('/protection') ? { message: 'Not Found' } : [];
       response.writeHead(request.url.endsWith('/protection') ? 404 : 200, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify(value));
@@ -37,7 +37,7 @@ test('repository inspection reaches fixed classic reads and retains unavailable/
     const client = new GitHubReadClient(origin, (url, signal) => start(url, { method: 'GET' }, signal).response, limits, fixedClassicTransport(origin, start));
     try {
       const pending = inspectGitHubRepository(client, 'owner', 'repo', undefined, abort.signal);
-      if (mode === 'cancel') await assert.rejects(pending);
+      if (mode === 'cancel') await assert.rejects(pending, { message: 'GitHub read cancelled' });
       else {
         const result = await pending;
         assert.equal(result.observations.classicTargetProtection.status, 404);
@@ -53,3 +53,34 @@ test('repository inspection reaches fixed classic reads and retains unavailable/
     } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
   }
 });
+
+for (const stage of ['before dispatch', 'first response', 'classic failure', 'classic success']) {
+  test('repo inspect keeps one GitHub deadline through ' + stage, async t => {
+    const caller = new AbortController(), expiry = new AbortController();
+    const reason = new DOMException('Private caller note', 'TimeoutError');
+    const deadlines = t.mock.method(AbortSignal, 'timeout', () => expiry.signal);
+    const seen = [];
+    const read = (value, interrupt) => async (...args) => {
+      seen.push(args.at(-1));
+      if (interrupt) expiry.abort(reason);
+      return value;
+    };
+    const client = {
+      authenticatedUser: read({ status: 200, data: { id: 7, login: 'owner', type: 'User' } }, stage === 'first response'),
+      repository: read({ status: 200, data: { id: 8, node_id: 'REPO', full_name: 'owner/repo', default_branch: 'main' } }),
+      repositoryRulesets: read([]), branchRules: read([]), branchProtection: read({ status: 404 }),
+      async classicTargetProtection(...args) {
+        seen.push(args.at(-1));
+        expiry.abort(reason);
+        if (stage === 'classic failure') throw Error('Optional inventory unavailable');
+        return {};
+      },
+    };
+    if (stage === 'before dispatch') caller.abort(reason);
+    await assert.rejects(inspectGitHubRepository(client, 'owner', 'repo', undefined, caller.signal),
+      { message: stage === 'before dispatch' ? 'GitHub read cancelled' : 'GitHub read deadline exceeded' });
+    assert.equal(seen.length, stage === 'before dispatch' ? 0 : stage === 'first response' ? 1 : 6);
+    assert.ok(seen.every(signal => signal === seen[0] && signal.aborted));
+    assert.deepEqual(deadlines.mock.calls.map(call => call.arguments[0]), [Number(process.env.GITJIG_HOSTED_OPERATION_MS ?? 3_600_000)]);
+  });
+}

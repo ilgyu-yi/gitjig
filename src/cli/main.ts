@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { matchesExternalModel } from '../controller/model-choice.js';
-import { maximumAllowance } from '../app/operational-limits.js';
+import { defaultTransferTimeoutMs, maximumAllowance, maximumGitOutputBytes, maximumNativeGitCommandTimeoutMs } from '../app/operational-limits.js';
 import { homedir } from 'node:os';
 import { captureSourceGitRoute } from '../effects/source-policy.js';
 import { captureClaudeOperatorEnvironment } from '../app/bridge-connection.js';
@@ -52,11 +52,11 @@ function effectsProfile(options: ReadonlyMap<string, string>): EffectsProfile | 
     const gitBinary = required(options, 'git-binary');
     if (!isAbsolute(gitBinary))
         throw new UsageError('--git-binary must be absolute');
-    const commandTimeoutMs = options.has('git-timeout-ms') ? nonnegativeInteger(required(options, 'git-timeout-ms'), 'git-timeout-ms') : 10000;
-    const maxOutputBytes = options.has('git-output-bytes') ? nonnegativeInteger(required(options, 'git-output-bytes'), 'git-output-bytes') : 1024 * 1024;
-    if (commandTimeoutMs < 1 || commandTimeoutMs > 120000)
-        throw new UsageError('--git-timeout-ms must be between 1 and 120000');
-    if (maxOutputBytes < 1 || maxOutputBytes > 16 * 1024 * 1024)
+    const commandTimeoutMs = options.has('git-timeout-ms') ? nonnegativeInteger(required(options, 'git-timeout-ms'), 'git-timeout-ms') : defaultTransferTimeoutMs;
+    const maxOutputBytes = options.has('git-output-bytes') ? nonnegativeInteger(required(options, 'git-output-bytes'), 'git-output-bytes') : maximumGitOutputBytes;
+    if (commandTimeoutMs < 1 || commandTimeoutMs > maximumNativeGitCommandTimeoutMs)
+        throw new UsageError('--git-timeout-ms must be between 1 and ' + maximumNativeGitCommandTimeoutMs);
+    if (maxOutputBytes < 1 || maxOutputBytes > maximumGitOutputBytes)
         throw new UsageError('--git-output-bytes must be between 1 and 16777216');
     return { gitBinary, commandTimeoutMs, maxOutputBytes };
 }
@@ -1424,6 +1424,10 @@ async function main(args: readonly string[]): Promise<number> {
             return (result as {
                 complete: boolean;
             }).complete ? 0 : 2;
+        if (command === 'repo track') {
+            const tracked = result as { observation: string; missing: readonly string[] };
+            return tracked.observation === 'observed' && !tracked.missing.length ? 0 : 2;
+        }
         if (command === 'repo refresh')
             return (result as {
                 state: string;

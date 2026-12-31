@@ -8,7 +8,7 @@ import { inspectSourceCapture, assertSourceCaptureMetadata, sourceCaptureLimits,
 import { jsonSha256 } from '../shared/digest.js';
 import { jsonByteLength } from '../shared/values.js';
 
-type FolderCopyRefusalReason = 'path' | 'parent' | 'exists' | 'destination' | 'unsupported' | 'readiness';
+type FolderCopyRefusalReason = 'path' | 'parent' | 'exists' | 'destination' | 'unsupported' | 'capture-limit' | 'readiness';
 export class FolderCopyRefused extends Error {
     constructor(readonly reason: FolderCopyRefusalReason, message: string, options?: ErrorOptions) {
         super(message, options); this.name = 'FolderCopyRefused';
@@ -109,6 +109,8 @@ export async function prepareReviewedFolderCopy(h: Host, destination: string, si
     const compatibility = folderCopyCompatibility(manifest, input.candidate.digest);
     if (compatibility === 'unavailable')
         throw new FolderCopyRefused('readiness', 'Nothing was omitted. Complete captured candidate metadata is unavailable');
+    if (compatibility === 'capture-limit')
+        throw new FolderCopyRefused('capture-limit', 'Complete capture exceeds the folder copy entry or byte limit. Inspect retained files.');
     if (compatibility !== 'supported')
         throw new FolderCopyRefused('unsupported',
             'Folder copy supports complete captured trees without Git administration or dependency links. Nothing was omitted. Use branch-save review for a captured Git project, or inspect the retained files.');

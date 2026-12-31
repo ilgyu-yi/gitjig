@@ -2,7 +2,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { isUtf8 } from 'node:buffer';
 import { parseUniqueJson } from '../workflow/json.js';
-import type { ReadLimits } from './github-transport.js';
+import { hostedDeadlineExpired, maximumRepositoryReadLimits, repositoryReadDefaults, type ReadLimits } from './github-transport.js';
 import { sha256 } from '../shared/digest.js';
 export type RepositoryProvider = 'gitea' | 'gitlab';
 export interface RepositoryReadOptions {
@@ -25,6 +25,12 @@ export interface RepositoryResponse {
 export class RepositoryReadError extends Error {
 }
 const fail = (message: string) => new RepositoryReadError(message);
+const interrupted = (signal: AbortSignal) => fail(hostedDeadlineExpired(signal)
+    ? 'Repository operation deadline exceeded' : 'Repository inspection cancelled');
+export function checkRepositoryRead(signal: AbortSignal): void {
+    if (signal.aborted)
+        throw interrupted(signal);
+}
 export function repositoryApiBase(provider: RepositoryProvider, value: string, fixture = false): URL {
     if (!['gitea', 'gitlab'].includes(provider) || typeof value !== 'string' || value.length > 2048 || /[\s\\%?#]/u.test(value))
         throw fail('Select a supported provider and canonical API base without escapes, query or fragment');
@@ -45,8 +51,8 @@ export function repositoryApiBase(provider: RepositoryProvider, value: string, f
     return url;
 }
 function repositoryReadLimits(input?: Partial<ReadLimits>): ReadLimits {
-    const limits = { requestTimeoutMs: 5000, responseBytes: 1024 * 1024, pages: 100, collectionBytes: 8 * 1024 * 1024, collectionItems: 10000, ...input };
-    const max = { requestTimeoutMs: 30000, responseBytes: 16 * 1024 * 1024, pages: 1000, collectionBytes: 64 * 1024 * 1024, collectionItems: 100000 };
+    const limits = { ...repositoryReadDefaults, ...input };
+    const max = maximumRepositoryReadLimits;
     if (Object.keys(limits).some(k => !Object.hasOwn(max, k)))
         throw fail('Unsupported repository read limit');
     for (const key of Object.keys(max) as (keyof ReadLimits)[])
@@ -68,7 +74,7 @@ function nativeRepositoryTransport(options: RepositoryReadOptions, fixture: bool
         let handed = false;
         const pending = new Promise<RepositoryResponse>((resolve, reject) => {
             if (signal.aborted) {
-                reject(fail('Repository inspection cancelled'));
+                reject(interrupted(signal));
                 return;
             }
             let request: http.ClientRequest | undefined, timer: ReturnType<typeof setTimeout> | undefined, finished = false;
@@ -85,7 +91,7 @@ function nativeRepositoryTransport(options: RepositoryReadOptions, fixture: bool
                 else
                     resolve(response!);
             };
-            const abort = () => finish(fail('Repository inspection cancelled'));
+            const abort = () => finish(interrupted(signal));
             try {
                 request = (url.protocol === 'https:' ? https : http).request(url,
                     {

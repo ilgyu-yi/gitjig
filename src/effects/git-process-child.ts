@@ -4,6 +4,7 @@ import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
+import { maximumGitOutputBytes, maximumNativeGitCommandTimeoutMs } from '../app/operational-limits.js';
 import { assertNativeGitBinaryMetadata } from './native-initialized.js';
 import { sourceConfigFacts } from './source-policy.js';
 import type { NativeGitFileMetadata } from './types.js';
@@ -117,7 +118,8 @@ try {
         ? fs.realpathSync(d.binary) !== d.binary
         : path.resolve(d.binary) !== d.binary || d.binary.includes('\0')) || !Array.isArray(d.argv) ||
         d.argv.some(v => typeof v !== 'string' || v.includes('\0')) || !Number.isSafeInteger(d.timeoutMs) || d.timeoutMs < 1 ||
-        d.timeoutMs > 120000 || !Number.isSafeInteger(d.maxStdout) || d.maxStdout < 1 || d.maxStdout > 512 * 1024 * 1024 + 1)
+        d.timeoutMs > maximumNativeGitCommandTimeoutMs || !Number.isSafeInteger(d.maxStdout) || d.maxStdout < 1 || d.maxStdout > 512 * 1024 * 1024 + 1 ||
+        !Number.isSafeInteger(d.excerptBytes) || d.excerptBytes < 1 || d.excerptBytes > maximumGitOutputBytes)
         throw new Error('Unsupported supervisor command bounds');
     if (d.sourcePolicyOutput && (d.authProfile || !path.isAbsolute(d.sourcePolicyOutput.targetPath) ||
         !sameJson(d.argv.slice(-6), ['config', '--null', '--show-origin', '--show-scope', '--list', '--includes'])))
@@ -138,7 +140,8 @@ try {
         auth = await new Promise<Buffer>((resolve, reject) => {
             const chunks: Buffer[] = [];
             let length = 0, done = false;
-            const timer = setTimeout(() => finish(Error('Credential envelope deadline')), d.timeoutMs);
+            // The local credential pipe does not need the full network transfer time.
+            const timer = setTimeout(() => finish(Error('Credential envelope deadline')), Math.min(d.timeoutMs, 120_000));
             const finish = (error?: Error) => {
                 if (done)
                     return;

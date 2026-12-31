@@ -7,6 +7,7 @@ import {createAssistantMessageEventStream} from '@earendil-works/pi-ai/compat';
 import {openController} from '../../dist/controller/index.js';
 import {configureOwnedPublicationFixture} from '../../.qualification/controller-testing.js';
 import {publicationServer,target} from './publication-fixture.mjs';
+import {cancelAtResponseEnd} from '../platform/repository-configuration-fixture.mjs';
 import {settledRoot} from './effect-fixture.mjs';
 const temporaryRoot=os.tmpdir();let serial=0;
 const usage={input:0,output:0,cacheRead:0,cacheWrite:0,totalTokens:0,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}};
@@ -121,4 +122,39 @@ for(const world of ['match','missing','other-producer','caller-cleanup','caller-
   }
   assert.equal(x.f.requests.filter(row=>row.method==='POST').length,1);passed=true;
  }finally{held?.release();if(extraLease&&!closed)x.c.store.run('DELETE FROM capacity_leases WHERE id=?',extraLease);if(holdId&&!closed)x.c.store.run('DELETE FROM runs WHERE id=?',holdId);await close(x,passed);}
+});
+
+test('queued publication keeps one hosted deadline from approved preflight through automatic dispatch',{timeout:15000},async t=>{
+ const x=await setup();
+ let passed=false;
+ try{
+  const deadline=new AbortController(),timeout=AbortSignal.timeout.bind(AbortSignal);
+  const observed=[],parent=x.c.createConversation(),model=scripted(x.t.targetId,observed);
+  const limit=Number(process.env.GITJIG_HOSTED_OPERATION_MS??3600000);
+  let started=false;
+  t.mock.method(AbortSignal,'timeout',ms=>{
+   if(started||ms!==limit||!observed.some(o=>o.role==='adjudicator'))return timeout(ms);
+   started=true;
+   return deadline.signal;
+  });
+  cancelAtResponseEnd(t,deadline,req=>req.method==='GET'&&!!x.c.store.one(
+   "SELECT id FROM runs WHERE phase='RUNNING' AND json_extract(data,'$.kind')='publication-http' AND json_extract(data,'$.phase')='dispatch'"));
+  await x.c.queueConversationInput({conversationId:parent.conversationId,expectedGeneration:0,text:'Create one scoped issue only',mode:'idle'});
+  const first=await x.c.runConversation({conversationId:parent.conversationId,model});
+  const operation=()=>x.c.store.one('SELECT * FROM effect_operations WHERE work=?',first.workId);
+  await waitUntil(()=>['REFUSED','CONFIRMED','UNKNOWN'].includes(operation()?.phase),'finished publication');
+  const op=operation();
+  assert.ok(started&&deadline.signal.aborted);
+  assert.equal(observed.filter(o=>o.role==='adjudicator').length,1);
+  assert.equal(observed.find(o=>o.queued).queued.operationId,op.id);
+  assert.equal(x.f.requests.filter(row=>row.method==='POST').length,0);
+  assert.equal(op.phase,'REFUSED');
+  assert.equal(JSON.parse(op.data).dispatchIntent,undefined);
+  assert.doesNotMatch(op.data,/private owner reason/);
+  assert.match(JSON.parse(op.data).blocked.join(),/deadline exceeded/);
+  const runs=x.c.store.all("SELECT phase,reservation FROM runs WHERE work=? AND json_extract(data,'$.kind')='publication-http' ORDER BY rowid",first.workId);
+  assert.deepEqual(runs.map(r=>[r.phase,r.reservation]),[['SETTLED','consumed'],['SETTLED','consumed']]);
+  assert.equal(x.c.inspectWork(first.workId).allowance.reserved,0);
+  passed=true;
+ }finally{await close(x,passed);}
 });

@@ -5,10 +5,68 @@ import path from 'node:path';
 import os from 'node:os';
 import {openController} from '../../dist/controller/index.js';
 import {configureOwnedRepositoryConfigurationFixture} from '../../.qualification/controller-testing.js';
-import {nativeConfigurationFixture,createdProtection} from '../platform/repository-configuration-fixture.mjs';
+import {nativeConfigurationFixture,createdProtection,cancelAtResponseEnd} from '../platform/repository-configuration-fixture.mjs';
 import {recommendedConfiguration} from '../../dist/platform/repository-recommendation.js';
 async function world(t,provider,options={}){const f=await nativeConfigurationFixture(provider,{absent:true,...options}),root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-native-create-'))),home=path.join(root,'home');let c=await openController({installationHome:home},{managementOnly:true});const configure=()=>configureOwnedRepositoryConfigurationFixture(c,{origin:f.origin,token:'fixture-native-token'});configure();const target=c.registerRepositoryConfigurationTarget({target:f.target}),profile=recommendedConfiguration('main',provider,'create');delete profile.repository;
  t.after(async()=>{await c.close();await f.close();await fs.rm(root,{recursive:true,force:true});});return {f,get c(){return c;},profile,targetId:target.targetId,preview:()=>c.previewRepositoryConfiguration({targetId:target.targetId,profile}),async reopen(){await c.close();c=await openController({installationHome:home},{managementOnly:true});configure();},writes:()=>f.requests.filter(r=>r.method!=='GET')};}
+for (const stage of ['apply', 'audit', 'reconcile']) {
+    test('cancelled GitLab ' + stage + ' pins a completed creation response across restart without replay', async t => {
+        const w = await world(t, 'gitlab', {intercept:({req, res, body, state}) => {
+            if (stage !== 'apply' && req.method === 'POST') {
+                state.protection = createdProtection('gitlab', body);
+                res.destroy();
+                return true;
+            }
+        }});
+        const plan = await w.preview(), {planId, workId} = plan;
+        if (stage !== 'apply') {
+            const lost = await w.c.applyRepositoryConfiguration({planId});
+            assert.equal(lost.phase, 'UNKNOWN');
+            assert.equal(lost.steps[0].nativeResource, undefined);
+            await w.reopen();
+        }
+        const before = w.c.inspectWork(workId).allowance;
+        const owner = new AbortController(), options = {planId, signal:owner.signal};
+        const hook = cancelAtResponseEnd(t, owner, pending =>
+            stage === 'apply' ? pending.method === 'POST' : pending.path.endsWith('/protected_branches/main'));
+        if (stage === 'apply') await w.c.applyRepositoryConfiguration(options);
+        else if (stage === 'reconcile') await w.c.reconcileRepositoryConfiguration(options);
+        else {
+            const audit = await w.c.auditRepositoryConfiguration(options);
+            assert.equal(audit.complete, false);
+            assert.deepEqual(audit.steps, []);
+        }
+        hook.mock.restore();
+        assert.ok(owner.signal.aborted);
+        await w.reopen();
+        const saved = w.c.inspectRepositoryConfiguration(planId);
+        assert.equal(saved.workId, workId);
+        assert.equal(saved.phase, 'UNKNOWN');
+        assert.equal(saved.steps[0].nativeResource?.id, 21);
+        assert.deepEqual({...w.c.inspectWork(workId).allowance}, {...before, consumed:before.consumed + 1, reserved:0});
+        assert.doesNotMatch(JSON.stringify(saved), /private owner reason/);
+        w.f.state.protection.id = 22;
+        const result = await w.c.reconcileRepositoryConfiguration({planId});
+        assert.equal(result.phase, 'UNKNOWN');
+        assert.equal(result.steps[0].nativeResource.id, 21);
+        assert.equal(w.writes().length, 1);
+    });
+}
+
+test('eight technical charges leave room for a ninth audit without granting another write', async t => {
+    const w = await world(t, 'gitlab'), {planId, workId} = await w.preview();
+    assert.equal((await w.c.applyRepositoryConfiguration({planId})).phase, 'CONFIRMED');
+    for (let n = 2; n < 8; n++) assert.ok((await w.c.auditRepositoryConfiguration({planId})).complete);
+    await w.reopen();
+    const afterEight = w.c.inspectWork(workId).allowance;
+    assert.equal(afterEight.consumed, 8);
+    const audit = await w.c.auditRepositoryConfiguration({planId});
+    const limit = Number(process.env.GITJIG_WORK_EXECUTION_LIMIT ?? 8192);
+    assert.equal(audit.complete, limit > 8);
+    assert.deepEqual({...w.c.inspectWork(workId).allowance}, {limit, consumed:Math.min(9, limit), reserved:0});
+    assert.equal(w.c.store.one("SELECT COUNT(*) n FROM works").n, 1);
+    assert.equal(w.writes().length, 1);
+});
 test('existing owner journal retains native creation identity across restart without fake GitHub hints or new work/budget',async t=>{
  for(const provider of ['gitea','gitlab']){const w=await world(t,provider),plan=await w.preview();assert.equal(plan.phase,'PREVIEWED');assert.equal(plan.steps[0].kind,'create-native-protection');const applied=await w.c.applyRepositoryConfiguration({planId:plan.planId});assert.equal(applied.phase,'CONFIRMED',JSON.stringify(applied));assert.equal(applied.steps[0].creationHint,null);assert.equal(applied.steps[0].nativeResource.provider,provider);assert.equal(w.writes().length,1);assert.equal(w.c.inspectWork(plan.workId).allowance.consumed,2);await w.reopen();const retained=w.c.inspectRepositoryConfiguration(plan.planId);assert.deepEqual(retained.steps[0].nativeResource,applied.steps[0].nativeResource);assert.equal(retained.workId,plan.workId);const audit=await w.c.auditRepositoryConfiguration({planId:plan.planId});assert.equal(audit.complete,true,JSON.stringify(audit));assert.equal(w.c.inspectWork(plan.workId).allowance.consumed,3);assert.equal(w.c.store.one('SELECT COUNT(*) AS n FROM works').n,1);assert.equal(w.writes().length,1);}
 });

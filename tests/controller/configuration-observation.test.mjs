@@ -1,6 +1,91 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs/promises';import path from 'node:path';import os from 'node:os';
 import {openController} from '../../dist/controller/index.js';import {configureOwnedRepositoryConfigurationFixture} from '../../.qualification/controller-testing.js';import {configurationServer,configurationTarget} from './configuration-fixture.mjs';
-import {nativeConfigurationFixture} from '../platform/repository-configuration-fixture.mjs';
+import {cancelAtResponseEnd,nativeConfigurationFixture} from '../platform/repository-configuration-fixture.mjs';
+
+for(const action of ['preview','apply'])
+test('GitHub no-op '+action+' cannot accept a final GET after its deadline',{timeout:5000},async t=>{
+ const fixture=await configurationServer();
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-config-noop-end-')));
+ const c=await openController({installationHome:path.join(root,'home')});
+ t.after(async()=>{await c.close();await fixture.close();await fs.rm(root,{recursive:true,force:true});});
+ const {targetId}=c.registerRepositoryConfigurationTarget({target:configurationTarget});
+ configureOwnedRepositoryConfigurationFixture(c,{origin:fixture.origin,token:'fixture-original'});
+ const preview=()=>c.previewRepositoryConfiguration({targetId,profile:{version:'no-op',mergeMethods:{merge:true}}});
+ const plan=action==='apply'?await preview():null;
+ const deadline=new AbortController(),timeout=AbortSignal.timeout.bind(AbortSignal);
+ let first;
+ t.mock.method(AbortSignal,'timeout',ms=>{
+  if(first!==undefined)return timeout(ms);
+  first=ms;
+  return deadline.signal;
+ });
+ cancelAtResponseEnd(t,deadline,request=>request.method==='GET'&&request.path==='/repos/owner/repo');
+ const result=plan?await c.applyRepositoryConfiguration({planId:plan.planId}):await preview();
+ assert.ok(deadline.signal.aborted);
+ assert.equal(first,Number(process.env.GITJIG_HOSTED_OPERATION_MS??3600000));
+ assert.equal(result.phase,'REFUSED');
+ assert.doesNotMatch(JSON.stringify(result),/private owner reason/);
+ assert.match(result.blocked.join(),/deadline exceeded/);
+ assert.equal(c.inspectWork(result.workId).state,'ACTIVE');
+ assert.equal(c.inspectWork(result.workId).allowance.reserved,0);
+ assert.equal(result.receiptIds.length,plan?.receiptIds.length??0);
+ assert.ok(fixture.requests.every(r=>r.method==='GET'));
+});
+
+for(const provider of ['gitea','gitlab'])for(const action of ['apply','audit'])
+test(provider+' configuration '+action+' shares the original deadline across separately charged steps',{timeout:10000},async t=>{
+ const deadline=new AbortController(),entered=new Set();
+ let armed=false;
+ const fixture=await nativeConfigurationFixture(provider,{intercept({req}){
+  if(!armed)return;
+  const run=c.store.one("SELECT id FROM runs WHERE phase='RUNNING'");
+  if(run&&req.method==='GET')entered.add(run.id);
+  if(entered.size===2)deadline.abort(new DOMException('private clock detail','TimeoutError'));
+ }});
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-config-clock-')));
+ const c=await openController({installationHome:path.join(root,'home')});
+ t.after(async()=>{await c.close();await fixture.close();await fs.rm(root,{recursive:true,force:true});});
+ const {targetId}=c.registerRepositoryConfigurationTarget({target:fixture.target});
+ configureOwnedRepositoryConfigurationFixture(c,{origin:fixture.origin,token:'fixture-native-token'});
+ const {planId,workId,steps}=await c.previewRepositoryConfiguration({targetId,profile:fixture.profile});
+ assert.equal(steps.length,2);
+ const apply=()=>c.applyRepositoryConfiguration({planId});
+ const audit=()=>c.auditRepositoryConfiguration({planId});
+ const writes=()=>fixture.requests.filter(r=>r.method!=='GET').map(r=>r.path);
+ if(action==='audit')assert.equal((await apply()).phase,'CONFIRMED');
+ const before=c.inspectWork(workId).allowance;
+ const timeout=AbortSignal.timeout.bind(AbortSignal);
+ let first;
+ const hook=t.mock.method(AbortSignal,'timeout',ms=>{
+  if(first!==undefined)return timeout(ms);
+  first=ms;
+  return deadline.signal;
+ });
+ armed=true;
+ const result=await (action==='apply'?apply():audit());
+ armed=false;
+ hook.mock.restore();
+ assert.equal(first,Number(process.env.GITJIG_HOSTED_OPERATION_MS??3600000));
+ assert.equal(entered.size,2);
+ assert.deepEqual({...c.inspectWork(workId).allowance},{...before,consumed:before.consumed+2,reserved:0});
+ assert.doesNotMatch(JSON.stringify(result),/private clock detail/);
+ if(action==='apply'){
+  assert.equal(result.phase,'PARTIAL');
+  assert.deepEqual(result.steps.map(s=>s.state),['CONFIRMED','PENDING']);
+  assert.equal(result.nextAction,'applyRepositoryConfiguration');
+  assert.equal(writes().length,1);
+  assert.match(result.blocked.join(),/deadline exceeded/);
+  assert.equal((await apply()).phase,'CONFIRMED');
+ }else{
+  assert.equal(result.complete,false);
+  assert.equal(result.view.phase,'CONFIRMED');
+  assert.deepEqual(result.steps.map(s=>s.journalId),[steps[0].journalId]);
+  assert.match(result.unknowns.join(),/deadline exceeded/);
+  assert.ok((await audit()).complete);
+ }
+ assert.equal(writes().length,2);
+ assert.equal(new Set(writes()).size,2);
+});
 
 test('stopping the second audit read preserves only the completed observation', {timeout:5000}, async t=>{
  let hold=false, enter, close;

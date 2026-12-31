@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { hostedOperationSignal, nativeReadTransport, type ReadLimits, type ReadResponse, type ReadTransport } from './github-transport.js';
+import { maximumRepositoryReadLimits, repositoryReadDefaults, GitHubReadInterruption, githubReadSignal, hostedOperationSignal, nativeReadTransport, type ReadLimits, type ReadResponse, type ReadTransport } from './github-transport.js';
 import { sameJson } from '../shared/values.js';
 export interface CapabilityTarget {
     owner: string;
@@ -99,14 +99,8 @@ function validate(input: CapabilityRequest) {
         throw Error('Unsupported finite capability request');
 }
 function limits(options: Options): ReadLimits {
-    const result: ReadLimits = {
-        requestTimeoutMs: 10000, responseBytes: 1024 * 1024, pages: 100, collectionBytes: 8 * 1024 * 1024,
-        collectionItems: 10000, ...options.limits
-    };
-    const max: ReadLimits = {
-        requestTimeoutMs: 120000, responseBytes: 16 * 1024 * 1024, pages: 1000, collectionBytes: 64 * 1024 * 1024,
-        collectionItems: 100000
-    };
+    const result = { ...repositoryReadDefaults, ...options.limits };
+    const max = maximumRepositoryReadLimits;
     if (Object.keys(result).some(key => !Object.hasOwn(max, key)))
         throw Error('Unsupported capability read limit');
     for (const key of Object.keys(max) as (keyof ReadLimits)[])
@@ -137,13 +131,13 @@ export function openGitHubCapabilityReader(options: Options) {
 /** Internal trusted policy composition: fixed canonical origin, same native validator.
  * Public options/CLI/model entries never accept this transport callback. */
 export function createNativeCapabilityObserver(read: ReadTransport, timeoutMs: number) {
-    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120000)
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > maximumRepositoryReadLimits.requestTimeoutMs)
         throw Error('Finite capability observation deadline required');
     return new CapabilityReader('https://api.github.com', read, timeoutMs);
 }
 /** Only bounded branch publication and PR handoff use the shared repository profile. */
 export function createNativeRepositoryWriterObserver(read: ReadTransport, timeoutMs: number) {
-    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120000)
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > maximumRepositoryReadLimits.requestTimeoutMs)
         throw Error('Finite capability observation deadline required');
     return new CapabilityReader('https://api.github.com', read, timeoutMs, true);
 }
@@ -162,7 +156,7 @@ class CapabilityReader {
     constructor(private readonly origin: string, private readonly read: ReadTransport, private readonly timeoutMs: number,
         private readonly allowShared = false) {}
     private async get(route: string, context: Context, signal: AbortSignal) {
-        const response = await this.read(new URL(route, this.origin), AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)]));
+        const response = await this.read(new URL(route, this.origin), githubReadSignal([signal], this.timeoutMs));
         context.receipts.push({
             route, status: response.status, requestId: response.requestId, bodyHash: response.bodyHash, bodyBytes: response.bodyBytes,
             grantedScopeHeader: header(response, 'x-oauth-scopes'), acceptedScopeHeader: header(response, 'x-accepted-oauth-scopes'),
@@ -239,7 +233,7 @@ class CapabilityReader {
                 actual.personalAdmin ? 'scope-bearing-user/personal-admin/v1' : 'scope-bearing-user/public-repository-writer/v1');
         }
         catch (error) {
-            return this.result(context, error instanceof ObservationFailure ? error.state : 'unknown', [error instanceof ObservationFailure
+            return this.result(context, error instanceof ObservationFailure ? error.state : 'unknown', [error instanceof ObservationFailure || error instanceof GitHubReadInterruption
                 ? error.message
                 : 'Native read cancelled/unavailable or unsupported response',
                 'Hosted activation remains disabled; obtain supported operands or use the manual path']);
@@ -284,7 +278,7 @@ class CapabilityReader {
             };
         }
         catch (error) {
-            return result(error instanceof ObservationFailure ? error.state : 'unknown', [error instanceof ObservationFailure
+            return result(error instanceof ObservationFailure ? error.state : 'unknown', [error instanceof ObservationFailure || error instanceof GitHubReadInterruption
                 ? error.message
                 : 'Native ruleset read cancelled/unavailable or unsupported response',
                 'No policy creation probe; select an existing eligible rule/profile or use manual guidance']);

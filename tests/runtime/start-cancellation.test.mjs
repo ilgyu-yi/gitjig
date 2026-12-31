@@ -29,6 +29,25 @@ test('settled output overflow preserves its termination when a process-group sig
     f.pass();
 });
 
+test('scope startup and file IO keep their foreground allowances separate from cleanup', async t => {
+    const f = await fixture(t, 'shell');
+    const timer = t.mock.method(globalThis, 'setTimeout');
+    const requests = () => timer.mock.calls.map(call => call.arguments[1]).filter(ms => ms >= 15000);
+    const scope = await createScope(f.options);
+    try {
+        assert.deepEqual(requests(), [600000, 600000, 120000, 600000]);
+        timer.mock.resetCalls();
+        await scope.access('/scratch', 'read');
+        assert.deepEqual(requests(), [120000, 600000]);
+        timer.mock.resetCalls();
+    } finally {
+        await scope.close();
+    }
+    assert.deepEqual(requests(), [15000, 15000]);
+    assert.equal((await f.journal()).state, 'removed');
+    f.pass();
+});
+
 test('Bash and direct execution accept the same timer range before dispatch', async t => {
     const f = await fixture(t, 'shell');
     const scope = await createScope(f.options);
@@ -118,6 +137,24 @@ test('canceled held create keeps its original full-ID outcome then cleans withou
  await fs.writeFile(path.join(f.root,'release-create'),'release');const result=await pending;
  assert.match(result.error?.message??'',/aborted before start/);assert.equal(result.value,undefined);
  const log=await f.log(),journal=await f.journal();assert.ok(!log.some(row=>row.command==='start'));assert.equal(journal.id,'a'.repeat(64));assert.equal(journal.state,'removed');f.pass();
+});
+
+test('a lost create reply after cancellation keeps the original journal quarantined', async t => {
+    const f = await fixture(t, 'create'), abort = new AbortController();
+    const pending = createScope({...f.options, signal:abort.signal});
+    await until(async () => (await f.log()).some(row => row.command === 'create'));
+    const original = globalThis.setTimeout;
+    const timer = t.mock.method(globalThis, 'setTimeout', (callback, ms, ...args) =>
+        original(callback, ms === 15000 ? 25 : ms, ...args));
+    abort.abort();
+    await assert.rejects(pending, /scope create uncertain/);
+    assert.equal(timer.mock.calls.filter(call => call.arguments[1] === 15000).length, 1);
+    timer.mock.restore();
+    const journal = await f.journal();
+    assert.equal(journal.state, 'quarantined');
+    assert.equal(journal.createOutcome.termination, 'aborted');
+    assert.deepEqual((await f.log()).map(row => row.command), ['create']);
+    f.pass();
 });
 
 test('only a dispatched shell cancellation closes the owned scope', async t => {

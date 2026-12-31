@@ -24,7 +24,7 @@ function changes(rows: GitObservation['changes'], locale: UiLocale = 'en'): stri
 
 export function localGitSummary(value: GitObservation, locale: UiLocale = 'en'): string {
     const t = translator(locale);
-    const branch = value.branch === '(detached)' ? t('localGit.detached') : quoteIdentity(value.branch);
+    const branch = value.detached ? t('localGit.detached') : quoteIdentity(value.branch);
     return appendObservation([
         t('localGit.title'),
         t('localGit.project', { project: quoteIdentity(value.projectId) }),
@@ -78,7 +78,9 @@ export function localPreparationSummary(value: Awaited<ReturnType<typeof prepare
             : check.status === 'FAIL' ? 'Failed' : 'Unavailable'} · ${ruleNames[check.rule] ?? check.rule}${check.status === 'PASS' ? '' : ': ' + check.reason}`),
         '',
         'Next: ' + value.nextAction,
-        ...('observation' in value && value.observation ? ['', 'Branch: ' + quoteIdentity(value.observation.branch), changes(value.observation.changes)] : []),
+        ...('observation' in value && value.observation
+            ? ['', value.observation.detached ? 'Detached HEAD' : 'Branch: ' + quoteIdentity(value.observation.branch), changes(value.observation.changes)]
+            : []),
         'No check, hook or commit ran. This is not test evidence, review or commit approval. Your private message body is not displayed.',
     ].join('\n'), value);
 }

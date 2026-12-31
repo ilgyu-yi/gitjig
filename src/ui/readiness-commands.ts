@@ -23,7 +23,8 @@ import { isProviderAuthenticationFailure } from './failure-details.js';
 import { inspectQueuedTaskRecovery, recoverQueuedTask, type QueuedTaskRecovery } from './queued-assignment-recovery.js';
 import { interruptedOriginalInput, type RetainedInput, type ReviewRetainedInput } from './input-commands.js';
 import { inspectAccountSetupHold, accountSetupHoldGuidance, type AccountSetupHold } from './account-setup-hold.js';
-type QueueRecovery = { kind: 'review'; entry: QueuedTaskRecovery } | { kind: 'held' | 'unavailable' | 'lookup-unavailable' };
+type QueueRecovery = { kind: 'review'; entry: QueuedTaskRecovery } | { kind: 'lookup-unavailable' } |
+{ kind: 'held' | 'unavailable'; entries: { assignmentId: string; fingerprint: string | undefined }[] };
 type OriginalWorkRoute = { kind: 'work'; workId: string; epoch: number; state: string } |
 { kind: 'held'; workId: string } | { kind: 'none' | 'unavailable' };
 
@@ -241,14 +242,18 @@ export function readinessCommands(host: ReadinessHost): HostCommand[] {
                         return;
                     if (host.show && host.notice && !another && entry.review && (!hasInputs || entry.review.targetConversationId === target))
                         return { kind: 'review', entry };
-                    return { kind: entries.some(item => !item.review) ? 'unavailable' : 'held' };
+                    return {
+                        kind: entries.some(item => !item.review) ? 'unavailable' : 'held',
+                        entries: entries.map(item => ({ assignmentId: item.assignmentId, fingerprint: item.review?.fingerprint })),
+                    };
                 };
                 const queue = readQueue();
                 const queuedTask = queue?.kind === 'review' ? queue.entry : undefined;
-                const delegatedLookupUnavailable = queue?.kind === 'lookup-unavailable';
-                const queueIssue = delegatedLookupUnavailable || queue?.kind === 'unavailable' ? unavailableQueue :
+                const queueIssue = queue?.kind === 'lookup-unavailable' || queue?.kind === 'unavailable' ? unavailableQueue :
                     queue?.kind === 'held' ? t('ready.queuedHeld') : undefined;
-                const inspectOriginal = !live && !goalOwnsContinuation && !currentRequestNext && (!queue || delegatedLookupUnavailable);
+                // An unsettled source can itself make a queued task unreadable.
+                // Keep its independently verified work reachable for inspection only.
+                const inspectOriginal = !live && !goalOwnsContinuation && !currentRequestNext && !queuedTask;
                 const readOriginalRoute = (): OriginalWorkRoute | undefined => {
                     if (!inspectOriginal)
                         return;
@@ -284,7 +289,7 @@ export function readinessCommands(host: ReadinessHost): HostCommand[] {
                             ApplicationStartup.open(host.controller).continuationArguments(host.restartArguments ?? []))
                     });
                 const idleOwner = !view.role && ['IDLE', 'WAITING'].includes(view.state);
-                const assessOriginal = idleOwner && !delegatedLookupUnavailable && originalRoute?.kind === 'work' ? originalRoute : undefined;
+                const assessOriginal = idleOwner && !queue && originalRoute?.kind === 'work' ? originalRoute : undefined;
                 const readAssessment = () => assessOriginal && observeRecovery(() => {
                     const prerequisites = managedModelGuidance(host, assessOriginal.workId, interfaceLanguage.locale);
                     return { prerequisites, repairState: managedModelRepairState(host.controller, assessOriginal.state, prerequisites) };
@@ -294,9 +299,9 @@ export function readinessCommands(host: ReadinessHost): HostCommand[] {
                 const originalCurrent = () => {
                     if (!inspectOriginal)
                         return true;
-                    if (readQueue()?.kind !== queue?.kind || !isDeepStrictEqual(originalRoute, readOriginalRoute()))
+                    if (!isDeepStrictEqual(queue, readQueue()) || !isDeepStrictEqual(originalRoute, readOriginalRoute()))
                         return false;
-                    if (!original || delegatedLookupUnavailable)
+                    if (!original || queue)
                         return true;
                     return host.controller.options.runtimeProfile === activeRuntime &&
                         isDeepStrictEqual(assessment, readAssessment());
@@ -344,7 +349,7 @@ export function readinessCommands(host: ReadinessHost): HostCommand[] {
                     }
                     if (originalRoute?.kind === 'unavailable')
                         return { label: t('ready.originalWorkUnavailable'), command: '/work' };
-                    if (original && delegatedLookupUnavailable)
+                    if (original && queue)
                         return { label: t('ready.originalNext'), command: `/work ${original}` };
                     if (goalOwnsContinuation)
                         return { label: t('ready.goalNext'), command: '/goal' };
@@ -468,7 +473,7 @@ export function readinessCommands(host: ReadinessHost): HostCommand[] {
                 const next = accountSetupAction(await (goalRepair ?? workflowNext ?? recommendNextAction()));
                 const workflowCurrent = (now: ConversationView) => localRequestCurrent(now) &&
                     isDeepStrictEqual(workflow, readinessWorkflow(host.controller, now)) &&
-                    (inspectOriginal || queue === undefined || queue.kind === 'review' || readQueue()?.kind === queue.kind);
+                    (inspectOriginal || queue === undefined || queue.kind === 'review' || isDeepStrictEqual(queue, readQueue()));
                 const currentRecommendationScope = readCurrentScope();
                 if (!sameSnapshot(currentRecommendationScope) ||
                     (projectFolder ? !workflowCurrent(currentRecommendationScope) : !localRequestCurrent(currentRecommendationScope)))
@@ -610,6 +615,8 @@ export function readinessCommands(host: ReadinessHost): HostCommand[] {
                     item('return-request', { label: t('ready.returnRequest') }),
                 ] : [
                     item('next', next),
+                    ...(queueIssue && next.command !== '/error'
+                        ? [item('queue-recovery', { label: t('error.title'), command: '/error' })] : []),
                     ...(goalRepair && workflowNext ? [item('goal-continuation', workflowNext)] : []),
                     ...(requestSetupCurrent ? [] : [
                         ...(host.show
@@ -648,6 +655,7 @@ export function readinessCommands(host: ReadinessHost): HostCommand[] {
                 const recommendationCurrent = async (now: ConversationView, readScope: () => ConversationView = assertCurrent): Promise<boolean> => {
                     if (row.accountHold && !isDeepStrictEqual(row.accountHold, inspectAccountSetupHold(host.controller))) return false;
                     if (row.id === 'goal-continuation') return workflowCurrent(now);
+                    if (row.id === 'queue-recovery') return workflowCurrent(now) && originalCurrent();
                     if (row.id !== 'next') return true;
                     if (projectFolder) {
                         const folder = await inspectProjectFolder(projectFolder.id);

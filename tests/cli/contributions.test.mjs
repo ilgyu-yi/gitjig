@@ -1,7 +1,49 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs/promises';import path from 'node:path';import {execFile} from 'node:child_process';import {promisify} from 'node:util';import {DatabaseSync} from 'node:sqlite';
 import {fixture,repository,resource} from '../contributions/fixture.mjs';
 import {readContributionRepository} from '../../dist/cli/contribution-profile.js';
+import {contributionServer} from '../contributions/native-server.mjs';
+import {repositoryTlsFixture} from '../platform/repository-tls-fixture.mjs';
 const execute=promisify(execFile);
+
+test('repo track exits successfully only for a current observation with no missing facets', {timeout:20000}, async t=>{
+ const {root,cert,tls}=await repositoryTlsFixture(t);
+ const server=await contributionServer({tls});
+ t.after(()=>server.close());
+ const home=path.join(root,'home'),profile=path.join(root,'repository.json'),credential=path.join(root,'credential.json');
+ await fs.writeFile(profile,JSON.stringify(repository),{mode:0o600});
+ await fs.writeFile(credential,JSON.stringify({token:'fixture-only'}),{mode:0o600});
+ const args=['--import',path.resolve('tests/ui/contribution-network-only.mjs'),path.resolve('dist/cli/main.js'),
+  'repo','track','--home',home,'--repository-profile',profile,'--kind','pull-request','--number','1','--credential-profile',credential];
+ const env={HOME:root,PATH:path.dirname(process.execPath)+':/usr/bin:/bin',NODE_EXTRA_CA_CERTS:cert,GITJIG_CONTRIBUTION_PORT:new URL(server.origin).port};
+ const track=async expected=>{
+  let result;
+  try{result={code:0,...await execute(process.execPath,args,{env,cwd:root,timeout:5000})};}
+  catch(error){if(typeof error.code!=='number')throw error;result=error;}
+  assert.doesNotMatch(result.stdout+result.stderr,/fixture-only/);
+  assert.equal(result.code,expected,result.stderr);
+  return JSON.parse(result.stdout);
+ };
+ const first=await track(0);
+ assert.equal(first.observation,'observed');
+ assert.deepEqual(first.missing,[]);
+ server.setBad(true);
+ const partial=await track(2);
+ assert.equal(partial.observation,'observed');
+ assert.match(partial.missing.join(' '),/verification: .*503/);
+ server.setBad(false);
+ const restored=await track(0);
+ assert.deepEqual(restored.missing,[]);
+ server.replace();
+ const failed=await track(2);
+ assert.equal(failed.observation,'unavailable');
+ assert.match(failed.reason,/native resource replaced/);
+ for(const view of [partial,restored,failed]){
+  assert.equal(view.resourceId,first.resourceId);
+  assert.equal(view.nativeId,first.nativeId);
+ }
+ assert.ok(server.requests.length>0&&server.requests.every(r=>r.method==='GET'));
+});
+
 test('SDK-free public catalogue inspection renders actual retained human merge, refuses incomplete completion and never accepts caller proof',{timeout:10000},async t=>{
  const f=await fixture();t.after(()=>f.close());const home=path.join(f.root,'home'),absent=path.join(f.root,'unallocated'),cli=path.resolve('dist/cli/main.js'),tripwire=path.resolve('tests/cli/no-sdk-loader.mjs');
  const run=async args=>{try{return{code:0,...await execute(process.execPath,['--import',tripwire,cli,...args],{timeout:5000,maxBuffer:2**20})};}catch(e){if(typeof e.code==='number')return{code:e.code,stdout:e.stdout,stderr:e.stderr};throw e;}};

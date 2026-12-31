@@ -84,7 +84,7 @@ test('ordinary admission recovery validates and binds every run beyond the forme
     for (let i = 1; i < 129; i++) await turn();
     await f.c.cancelWork({workId: f.wid});
     const budget = f.c.inspectWorkAllowance(f.wid).execution;
-    assert.deepEqual(budget, {limit: 1000, consumed: 129, reserved: 0});
+    assert.deepEqual(budget, {limit: 8192, consumed: 129, reserved: 0});
     const original = f.c.inspectOrdinaryWorkRecovery(f.wid);
     assert.equal(original.eligible, true, JSON.stringify(original.holds));
     const oldest = f.s.one('SELECT id,data FROM runs WHERE work=? ORDER BY rowid LIMIT 1', f.wid);

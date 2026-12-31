@@ -1,11 +1,12 @@
 import { assertNativeResource } from '../platform/native-protection-creation.js';
+import { initializeWorkAllowances } from './work-recovery.js';
 import { accountedCreatedResource, buildCreatedResourceAccounting } from './configuration-provenance.js';
 import { createdAcceptanceSession, type CreatedAcceptanceContext } from '../platform/hosted-context.js';
 import { assertNoPendingBranchWrite } from './policy-handoff.js';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { hash } from './change-files.js';
-import { hostedOperationSignal } from '../platform/github-transport.js';
+import { githubReadSignal, hostedDeadlineExpired, hostedOperationSignal } from '../platform/github-transport.js';
 import { loadCriteriaSync } from './criteria.js';
 import type { EffectHost } from './effects.js';
 import {
@@ -22,6 +23,13 @@ import {
     type RepositoryConfigurationOperation, type RepositoryConfigurationAudit, type RepositoryConfigurationGuidance
 } from './configuration-types.js';
 import { sha256 } from '../shared/digest.js';
+// Only the recorded timer identifies a deadline. A caller's interruption
+// reason may contain private text, including a user-supplied TimeoutError.
+function configurationFailure(signal: AbortSignal, error: unknown, cancelled: string) {
+    if (!signal.aborted || signal.reason !== error)
+        return String(error);
+    return hostedDeadlineExpired(signal) ? 'Repository configuration deadline exceeded' : cancelled;
+}
 /** Owner-only finite configuration actions on the existing controller ledger. */
 export class Configurations {
     private session: Session | null = null;
@@ -180,9 +188,9 @@ export class Configurations {
     }
     preview(input: PreviewRepositoryConfiguration): Promise<RepositoryConfigurationView> {
         this.assertAdmission();
-        input.signal?.throwIfAborted();
-        const { signal, ...rest } = input,
-            captured = structuredClone(rest),
+        const { signal, ...rest } = input;
+        signal?.throwIfAborted();
+        const captured = structuredClone(rest),
             profile = parseConfigurationProfile(captured.profile),
             target = this.target(captured.targetId);
         validateConfigurationTarget(target.data.target);
@@ -217,6 +225,8 @@ export class Configurations {
             source = randomUUID(),
             grant = prior?.grant_id ?? randomUUID(),
             descriptor = this.descriptor(profile);
+        const operation = hostedOperationSignal(signal);
+        operation.throwIfAborted();
         this.s.tx(() => {
             this.s.run('INSERT INTO sources VALUES(?,?,?,?)', source, null,
                 JSON.stringify({
@@ -227,8 +237,7 @@ export class Configurations {
             if (!prior) {
                 this.s.run('INSERT INTO works VALUES(?,NULL,?,NULL,?,?,?,?,NULL,?)', wid, source, wid, 'ACTIVE', 1, 1,
                     JSON.stringify({ kind: 'repository-configuration', operationId: id, raw: JSON.stringify(profile) }));
-                for (const kind of ['execution', 'resolution'])
-                    this.s.run('INSERT INTO budgets VALUES(?,?,8,0,0)', wid, kind);
+                initializeWorkAllowances(this.s, wid);
             }
             const w = this.work(wid);
             this.s.run('INSERT INTO requirements VALUES(?,?,?,?)', wid, revision, JSON.stringify(profile),
@@ -253,9 +262,9 @@ export class Configurations {
                 this.s.run('INSERT INTO effect_operations VALUES(?,?,?,?,?,?)', id, wid, target.id, grant, 'PREVIEWING', JSON.stringify(data));
             }
         });
-        return this.own(this.previewAdmitted(id, revision, signal));
+        return this.own(this.previewAdmitted(id, revision, operation));
     }
-    private async previewAdmitted(id: string, revision: number, signal?: AbortSignal): Promise<RepositoryConfigurationView> {
+    private async previewAdmitted(id: string, revision: number, signal: AbortSignal): Promise<RepositoryConfigurationView> {
         try {
             return await this.run(id, 'preview', signal, async (session, combined, runId) => {
                 const op = this.op(id),
@@ -264,7 +273,7 @@ export class Configurations {
                         ...(op.data.ownedRuleset ? { ownedRuleset: op.data.ownedRuleset } : {})
                     },
                         combined)
-                        .finally(() => signal?.throwIfAborted());
+                        .finally(() => combined.throwIfAborted());
                 this.assertEntry(id, revision, session, runId);
                 const actual = this.op(id);
                 if (plan.operationId !== id || hash(plan.target) !== hash(actual.data.target))
@@ -291,10 +300,13 @@ export class Configurations {
         catch (error) {
             const op = this.op(id), cancelled = this.work(op.work).state === 'CANCELLED';
             return this.patch(id, cancelled ? 'CANCELLED' : 'REFUSED',
-                { blocked: [String(error)], nextAction: 'Inspect retained plan/work; explicit same-operation preview after fixing prerequisite' });
+                {
+                    blocked: [configurationFailure(signal, error, 'Owner stopped the settings preview')],
+                    nextAction: 'Inspect retained plan/work; explicit same-operation preview after fixing prerequisite'
+                });
         }
     }
-    private async observeNoop(id: string, stage: 'audit' | 'reconcile', outer?: AbortSignal) {
+    private async observeNoop(id: string, stage: 'audit' | 'reconcile', outer: AbortSignal) {
         const op = this.op(id);
         this.pendingNativeWrite(id);
         if (!op.data.plan || op.data.plan.steps.length)
@@ -305,7 +317,7 @@ export class Configurations {
                 ...(op.data.ownedRuleset ? { ownedRuleset: op.data.ownedRuleset } : {})
             },
                 signal)
-                .finally(() => outer?.throwIfAborted());
+                .finally(() => outer.throwIfAborted());
             this.pendingNativeWrite(id);
             if (this.sessionFor(op.data.target) !== session || this.op(id).data.revision !== op.data.revision)
                 throw Error('No-op observation credential/plan changed');
@@ -381,14 +393,13 @@ export class Configurations {
     }
     apply(input: RepositoryConfigurationOperation): Promise<RepositoryConfigurationView> {
         this.assertAdmission();
-        this.currentPlan(input.planId);
-        return this.own(this.applyInner(input.planId, input.signal));
+        const { planId, signal } = input, op = this.currentPlan(planId);
+        if (signal?.aborted || op.phase === 'CONFIRMED') return Promise.resolve(this.view(planId));
+        return this.own(this.applyInner(planId, hostedOperationSignal(signal)));
     }
-    private async applyInner(id: string, outer?: AbortSignal): Promise<RepositoryConfigurationView> {
+    private async applyInner(id: string, outer: AbortSignal): Promise<RepositoryConfigurationView> {
         try {
             let op = this.currentPlan(id);
-            if (op.phase === 'CONFIRMED')
-                return this.view(id);
             this.assertWorkAvailable(op.work, id);
             this.pendingNativeWrite(id);
             if (op.data.plan.manual.length)
@@ -407,6 +418,7 @@ export class Configurations {
                         ...(op.data.ownedRuleset ? { ownedRuleset: op.data.ownedRuleset } : {})
                     },
                         signal);
+                    signal.throwIfAborted();
                     this.assertEntry(id, op.data.revision, session, runId);
                     this.pendingNativeWrite(id);
                     if (fresh.steps.length || fresh.manual.length)
@@ -503,13 +515,16 @@ export class Configurations {
                 unknown = op.data.steps.some((j: any) => j.state === 'INVOKING' || j.state === 'UNKNOWN'),
                 partial = op.data.steps.some((j: any) => j.state === 'CONFIRMED'),
                 cancelled = this.work(op.work).state === 'CANCELLED';
+            const active = (op.data.steps as RepositoryConfigurationView['steps']).filter(j => j.revision === op.data.revision);
+            const unfinished = hostedDeadlineExpired(outer) && !cancelled && active.some(j => j.state === 'PENDING') &&
+                active.every(j => j.state === 'PENDING' || j.state === 'CONFIRMED');
             return this.patch(id, unknown ? 'UNKNOWN' : cancelled ? 'CANCELLED' : partial ? 'PARTIAL' : 'REFUSED',
                 {
-                    blocked: [String(error)], nextAction: unknown
+                    blocked: [configurationFailure(outer, error, 'Configuration apply cancelled')], nextAction: unknown
                         ? nativeConfigurationTarget(op.data.target)
                             ? 'Read-only reconcile of the exact original intent; if values remain conflicting/unavailable, inspect the native UI/API with its administrator. No automatic replay or revised native preview is allowed until the original intent is reconciled.'
                             : 'reconcileRepositoryConfiguration (read-only; no replay)'
-                        : 'Explicit same-operation revised preview after resolving prerequisite'
+                        : unfinished ? 'applyRepositoryConfiguration' : 'Explicit same-operation revised preview after resolving prerequisite'
                 });
         }
     }
@@ -528,11 +543,12 @@ export class Configurations {
     }
     reconcile(input: RepositoryConfigurationOperation): Promise<RepositoryConfigurationView> {
         this.assertAdmission();
-        this.op(input.planId);
-        return this.own(this.reconcileInner(input.planId, input.signal));
+        const { planId, signal } = input;
+        this.op(planId);
+        return this.own(this.reconcileInner(planId, hostedOperationSignal(signal)));
     }
-    private async reconcileNoop(id: string, work: string, revision: number, outer?: AbortSignal) {
-        outer?.throwIfAborted();
+    private async reconcileNoop(id: string, work: string, revision: number, outer: AbortSignal) {
+        outer.throwIfAborted();
         const fresh = await this.observeNoop(id, 'reconcile', outer);
         if (this.op(id).data.revision !== revision)
             throw Error('No-op reconciliation plan changed');
@@ -550,7 +566,7 @@ export class Configurations {
                 : 'Explicit same-operation revised preview'
         });
     }
-    private async reconcileInner(id: string, outer?: AbortSignal): Promise<RepositoryConfigurationView> {
+    private async reconcileInner(id: string, outer: AbortSignal): Promise<RepositoryConfigurationView> {
         const op = this.op(id), noop = op.data.plan?.steps.length === 0;
         const native = nativeConfigurationTarget(op.data.target);
         const hadTransmission = repositoryHasTransmissionToReconcile(op.data.steps);
@@ -564,14 +580,14 @@ export class Configurations {
             throw Error('No unresolved native configuration transmission. Use ' + guidance + '.');
         }
         try {
-            outer?.throwIfAborted();
+            outer.throwIfAborted();
             if (!op.data.plan)
                 return this.patch(id, 'REFUSED',
                     { blocked: ['Actual complete preview plan unavailable'], nextAction: 'Explicit same-operation preview with current observation' });
             if (noop && !hadTransmission)
                 return await this.reconcileNoop(id, op.work, op.data.revision, outer);
             for (const j of journals) {
-                outer?.throwIfAborted();
+                outer.throwIfAborted();
                 const revision = op.data.revisions.find((r: any) => r.revision === j.revision);
                 if (!revision)
                     throw Error('Actual original step plan revision missing');
@@ -583,9 +599,14 @@ export class Configurations {
                         ...(j.nativeResource ? { nativeResource: j.nativeResource } : {})
                     },
                         signal);
-                    outer?.throwIfAborted();
                     if (this.sessionFor(op.data.target) !== session)
                         throw Error('Configured credential changed during read-only reconciliation');
+                    // Cancellation withholds the verdict. The first validated native
+                    // identity still belongs to this intent, even across restart.
+                    if (outer.aborted) {
+                        this.nativeResource(id, j.journalId, result.nativeResource);
+                        outer.throwIfAborted();
+                    }
                     this.s.tx(() => {
                         const receipt = this.receipt(id, 'step-reconciliation', { stepJournalId: j.journalId, revision: j.revision, runId, result });
                         this.nativeResource(id, j.journalId, result.nativeResource);
@@ -639,14 +660,21 @@ export class Configurations {
             // A failed read-only reconciliation reports uncertainty only where a possible write exists.
             const current = this.op(id);
             if (current.data.revision !== op.data.revision) throw error;
-            if (outer?.aborted && error === outer.reason) return this.view(id);
-            if (noop && !repositoryHasTransmissionToReconcile(current.data.steps) &&
-                (hadTransmission || repositoryHasConfirmedForwardedTransmission(current.data.revision, current.data.steps)))
-                return this.patch(id, this.work(current.work).state === 'CANCELLED' ? 'CANCELLED' : 'REFUSED',
-                    { blocked: [String(error)], nextAction: 'auditRepositoryConfiguration' });
+            if (outer.aborted && error === outer.reason && !hostedDeadlineExpired(outer)) return this.view(id);
+            const blocked = [configurationFailure(outer, error, 'Configuration reconciliation cancelled')];
+            const forwarded = repositoryHasConfirmedForwardedTransmission(current.data.revision, current.data.steps);
+            if (noop && !repositoryHasTransmissionToReconcile(current.data.steps) && (hadTransmission || forwarded)) {
+                const cancelled = this.work(current.work).state === 'CANCELLED';
+                // Keep the original read-only continuation when the last
+                // observation expired after the earlier intent was settled.
+                if (!cancelled && forwarded && hostedDeadlineExpired(outer))
+                    return this.patch(id, current.phase, { blocked, nextAction: 'reconcileRepositoryConfiguration' });
+                return this.patch(id, cancelled ? 'CANCELLED' : 'REFUSED',
+                    { blocked, nextAction: 'auditRepositoryConfiguration' });
+            }
             const uncertain = current.phase === 'UNKNOWN' || current.data.steps.some((j: any) => j.state === 'INVOKING' || j.state === 'UNKNOWN');
             return this.patch(id, uncertain ? 'UNKNOWN' : current.phase, {
-                blocked: [String(error)], ...(uncertain
+                blocked, ...(uncertain
                     ? { nextAction: 'Retain exact original steps; resolve read-only observation prerequisite' }
                     : {})
             });
@@ -654,45 +682,43 @@ export class Configurations {
     }
     audit(input: RepositoryConfigurationOperation): Promise<RepositoryConfigurationAudit> {
         this.assertAdmission();
-        const { planId, signal: callerSignal } = input;
-        const op = this.op(planId);
+        const op = this.op(input.planId), operation = hostedOperationSignal(input.signal);
         return this.own((async () => {
             const observations = [];
             let complete = true;
             const unknowns: string[] = [];
             try {
-                callerSignal?.throwIfAborted();
+                operation.throwIfAborted();
                 if (!op.data.plan)
                     throw Error('Actual complete preview plan unavailable');
                 if (!op.data.plan.steps.length) {
-                    const actual = await this.observeNoop(op.id, 'audit', callerSignal);
+                    const actual = await this.observeNoop(op.id, 'audit', operation);
                     complete = !actual.steps.length && !actual.manual.length;
                     observations.push({ journalId: 'revision-' + op.data.revision + '-noop-observation', result: actual });
                     if (!complete)
                         unknowns.push('Actual selected desired values drifted or preservation is unavailable');
                 }
                 for (const j of op.data.steps.filter((x: any) => x.revision === op.data.revision)) {
-                    callerSignal?.throwIfAborted();
+                    operation.throwIfAborted();
                     if (!j.intent) {
                         complete = false;
                         unknowns.push(j.journalId + ': never invoked');
                         continue;
                     }
                     const revision = op.data.revisions.find((r: any) => r.revision === j.revision);
-                    const result = await this.run(op.id, 'audit', callerSignal, async (session, signal) => {
+                    const result = await this.run(op.id, 'audit', operation, async (session, signal) => {
                         const result = await session.reconcileConfigurationStep({
                             plan: revision.plan, stepId: j.stepId,
                             ...(j.creationHint ? { creationHint: j.creationHint } : {}),
                             ...(j.nativeResource ? { nativeResource: j.nativeResource } : {})
                         },
-                            signal)
-                            .finally(() => callerSignal?.throwIfAborted());
+                            signal);
                         if (this.sessionFor(op.data.target) !== session)
                             throw Error('Configured credential changed during configuration audit');
+                        this.nativeResource(op.id, j.journalId, result.nativeResource);
                         return result;
                     });
-                    callerSignal?.throwIfAborted();
-                    this.nativeResource(op.id, j.journalId, result.nativeResource);
+                    operation.throwIfAborted();
                     this.receipt(op.id, 'audit', { stepJournalId: j.journalId, result });
                     observations.push({ journalId: j.journalId, result });
                     if (result.outcome !== 'confirmed') {
@@ -707,7 +733,7 @@ export class Configurations {
             }
             catch (error) {
                 complete = false;
-                unknowns.push(String(error));
+                unknowns.push(configurationFailure(operation, error, 'Configuration audit cancelled'));
             }
             return { planId: op.id, targetId: op.target, view: this.view(op.id), steps: observations, complete, unknowns };
         })());
@@ -764,17 +790,20 @@ export class Configurations {
             activation: op.data.activation ?? 'disabled', blocked: op.data.blocked ?? [], nextAction: op.data.nextAction ?? ''
         };
     }
-    private async run<T>(id: string, stage: string, outer: AbortSignal | undefined,
+    private async run<T>(id: string, stage: string, outer: AbortSignal,
         body: (s: Session, signal: AbortSignal, runId: string) => Promise<T>): Promise<T> {
         this.assertAdmission();
+        outer.throwIfAborted();
         const op = this.op(id), w = this.work(op.work), session = this.sessionFor(this.op(id).data.target);
         if (!session)
             throw Error('Configure captured owner credential for actual repository observation');
         if (this.h.busy(w.id))
             throw Error('Configuration work busy');
         if (!['reconcile', 'audit'].includes(stage)) this.assertWorkAvailable(w.id, id);
-        const abort = new AbortController(), stop = () => abort.abort(outer?.reason);
-        const signal = hostedOperationSignal(abort.signal), run = randomUUID(), handle = { abort };
+        // The command owns elapsed time. Each admitted step still has its own
+        // charge and cancellation handle, including a final no-op observation.
+        const abort = new AbortController();
+        const signal = githubReadSignal([outer, abort.signal]), run = randomUUID(), handle = { abort };
         let registered = false;
         try {
             this.s.tx(() => {
@@ -795,9 +824,6 @@ export class Configurations {
                 this.h.unregister(w.id, handle);
             throw error;
         }
-        outer?.addEventListener('abort', stop, { once: true });
-        if (outer?.aborted)
-            stop();
         this.aborts.set(id, abort);
         try {
             signal.throwIfAborted();
@@ -809,7 +835,6 @@ export class Configurations {
             } finally {
                 this.aborts.delete(id);
                 this.h.unregister(w.id, handle);
-                outer?.removeEventListener('abort', stop);
             }
         }
     }

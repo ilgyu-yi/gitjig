@@ -36,6 +36,31 @@ test('observed policy/grant/target identity drift invalidates snapshot without a
  for(const options of [{sets:[set()],drift:true},{sets:[set()],scopeFlip:true},{wrongBase:true},{wrongUser:true}]){const f=await fixture(options);try{const r=await f.reader().observeTargetPolicy(input());assert.equal(r.completeVisibleInputs,false);assert.equal(r.fingerprint,null);assert.ok(f.requests.length<30);noMutation(f);}finally{await f.close();}}
 });
 
+for (const failure of ['unavailable', 'denied', 'changed']) test('personal policy access recheck retains ' + failure + ' evidence', async () => {
+ let accounts = 0;
+ const f = await fixture({scopeFlip:failure === 'changed', intercept({req,send}) {
+  if (req.url !== '/user' || ++accounts !== 2 || failure === 'changed') return false;
+  if (failure === 'denied') send({id:8,type:'User',login:'colleague'},200,{'x-oauth-scopes':'repo'});
+  else send({message:'private detail'},503);
+  return true;
+ }});
+ try {
+  const result = await f.reader().observeTargetPolicy(input());
+  assert.equal(accounts,2);
+  assert.equal(result.completeVisibleInputs,false);
+  assert.equal(result.fingerprint,null);
+  assert.equal(result.ordinary.state,'unknown');
+  assert.equal(result.override.state,'unknown');
+  const diagnosis = result.conditions.join(' ');
+  assert.match(diagnosis, failure === 'unavailable' ? /response unavailable/ : failure === 'denied'
+   ? /Actual User does not match/ : /state changed during policy observation/);
+  assert.doesNotMatch(diagnosis,/private detail/);
+  if(failure !== 'changed') assert.doesNotMatch(diagnosis,/state changed/);
+  assert.equal(result.receipts.filter(row=>row.route==='/user').length,2);
+  noMutation(f);
+ } finally { await f.close(); }
+});
+
 test('one operation-global request/byte/item budget includes capability, details, classic and final refresh',async()=>{
  for(const limits of [{pages:1},{pages:8},{collectionBytes:1},{collectionItems:1}]){const f=await fixture({sets:[set()]});try{const r=await f.reader(limits).observeTargetPolicy(input());assert.equal(r.completeVisibleInputs,false);assert.equal(r.fingerprint,null);if(limits.pages)assert.ok(f.requests.length<=limits.pages);if(limits.pages===1)assert.deepEqual(f.requests.map(x=>x.path),['/user']);assert.ok(r.conditions.some(x=>x.includes('global')));noMutation(f);}finally{await f.close();}}
 });

@@ -5,10 +5,11 @@ import path from 'node:path';
 import {createOwnedAcceptanceSetup, createdAcceptanceSession} from '../../dist/platform/hosted-context.js';
 import { openGitHubHttpsGit } from '../../dist/effects/native-git.js';
 import { gitFixture, command, commit, files } from './acceptance-git-fixture.mjs';
+import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
 
 const target = (context, ref = 'refs/heads/main') => ({ ...context.target, ref });
 test('opaque created context binds actual REST+supervised TLS Git credential and exact native conditional push without local/raw escape', async t => {
-    const f = await gitFixture(); let setup;
+    const f = await gitFixture(temporaryDirectory); let setup;
     try {
         const options = { ...f.setupOptions, ownedHttps: { ...f.ownedHttps } };
         setup = await createOwnedAcceptanceSetup(options); options.token = 'caller-changed'; options.ownedHttps.origin = 'https://example.invalid';
@@ -40,7 +41,7 @@ test('opaque created context binds actual REST+supervised TLS Git credential and
 });
 
 test('exact target/ref and session binding refuse before network; aborted native attempts consume12/64 caps and survive reopen', async () => {
-    const f = await gitFixture(); let setup;
+    const f = await gitFixture(temporaryDirectory); let setup;
     try {
         const options = { ...f.setupOptions, ownedHttps: f.ownedHttps }; setup = await createOwnedAcceptanceSetup(options);
         const c = await setup.create(), client = await setup.openNativeGit(c, f.profile('client'));
@@ -71,14 +72,14 @@ test('exact target/ref and session binding refuse before network; aborted native
 });
 
 test('context close owns native opener/observation admission and accepted-but-stalled push cleanup; uncertainty is not resent', async () => {
-    const first = await gitFixture(); let setup;
+    const first = await gitFixture(temporaryDirectory); let setup;
     try {
         setup = await createOwnedAcceptanceSetup({ ...first.setupOptions, ownedHttps: first.ownedHttps }); const c = await setup.create();
         let settled = false; const opening = setup.openNativeGit(c, first.profile('opening')).finally(() => settled = true);
         const outcome = opening.then(() => 'unexpected', () => 'closed'); await setup.close(); assert.equal(await outcome, 'closed'); assert.equal(settled, true);
         assert.equal(first.requests.length, 0);
     } finally { await setup?.close(); await first.close(); }
-    const f = await gitFixture(); let second;
+    const f = await gitFixture(temporaryDirectory); let second;
     try {
         second = await createOwnedAcceptanceSetup({ ...f.setupOptions, ownedHttps: f.ownedHttps }); const c = await second.create(), client = await second.openNativeGit(c, f.profile('client'));
         await client.fetchHttpsBasis(target(c), f.B); const operationId = 'unknown', I = await commit(f.gitRoot, path.join(client.root, 'client.git'), f.B, 'unknown-content', operationId);
