@@ -6,6 +6,7 @@ import { effective, hash } from './change-files.js';
 import type { SourceSaveInputSnapshot } from './effect-types.js';
 import type { ObjectFormat } from '../effects/types.js';
 import { sha256 } from '../shared/digest.js';
+import { isLiteralGitRefPath } from '../shared/values.js';
 
 const capturedGitBasisLimits = Object.freeze({ headBytes: 4096, referenceBytes: 4096, packedBytes: 1024 * 1024 });
 export interface CapturedGitBasis {
@@ -18,16 +19,12 @@ export interface CapturedGitBasis {
 }
 const utf8 = (bytes: Buffer) => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
 const sameDirectory = (a: Stats, b: Stats) => a.dev === b.dev && a.ino === b.ino && a.uid === b.uid && a.mode === b.mode;
-function literalRefPath(value: string): boolean {
-    return !/[\x00-\x20\x7f~^:?*\[\\]/u.test(value) && !value.includes('..') && !value.includes('@{') &&
-        value.split('/').every(part => !!part && !part.startsWith('.') && !part.endsWith('.') && !part.endsWith('.lock'));
-}
 function branchReference(value: string): boolean {
-    return value.startsWith('refs/heads/') && literalRefPath(value);
+    return value.startsWith('refs/heads/') && isLiteralGitRefPath(value);
 }
 /** Syntax only. Native Git still determines ref validity and availability. */
 export function isSourceSaveBranchName(value: unknown): value is string {
-    return typeof value === 'string' && Buffer.byteLength(value) <= 1000 && literalRefPath(value);
+    return typeof value === 'string' && Buffer.byteLength(value) <= 1000 && isLiteralGitRefPath(value);
 }
 /** Read original capture facts only. Never invokes Git, loads its config or reads a later source tree. */
 export async function resolveCapturedGitBasis(base: SourceSaveInputSnapshot['base'], objectFormat?: ObjectFormat, signal?: AbortSignal): Promise<CapturedGitBasis> {

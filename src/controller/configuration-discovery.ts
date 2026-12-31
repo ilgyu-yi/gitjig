@@ -79,10 +79,13 @@ type PlanRow = {
     nextAction: string | null;
 };
 function planEntry(store: Store, row: PlanRow) {
-    const target = store.one(`SELECT project,substr(data,1,16385) AS data FROM effect_targets WHERE id=? AND ${targetFamily}`, row.target);
+    const target = store.one(`SELECT project,substr(data,1,16385) AS data FROM effect_targets
+        WHERE id=? AND CASE WHEN json_valid(data) THEN ${targetFamily} ELSE 0 END`, row.target);
     const identity = target ? targetView(target.data, target.project) : { state: 'UNAVAILABLE' as const, reason: 'Original configuration target unavailable' };
     const base = { planId: row.id, workId: row.work, targetId: row.target };
-    const work = store.one("SELECT w.project,json_extract(w.data,'$.kind') AS kind,json_extract(w.data,'$.operationId') AS operationId,json_extract(s.origin,'$.kind') AS sourceKind,json_extract(s.origin,'$.operationId') AS sourceOperation FROM works w JOIN sources s ON s.id=w.source WHERE w.id=?",
+    const work = store.one(`SELECT w.project,json_extract(w.data,'$.kind') AS kind,json_extract(w.data,'$.operationId') AS operationId,
+        json_extract(s.origin,'$.kind') AS sourceKind,json_extract(s.origin,'$.operationId') AS sourceOperation
+        FROM works w JOIN sources s ON s.id=w.source WHERE w.id=? AND json_valid(w.data) AND json_valid(s.origin)`,
         row.work);
     if (identity.state === 'UNAVAILABLE' || !work || work.project !== null || work.kind !== 'repository-configuration' ||
         work.operationId !== row.id || work.sourceKind !== 'owner-repository-configuration' || work.sourceOperation !== row.id ||

@@ -1,7 +1,7 @@
 import { hostedOperationSignal } from './github-transport.js';
 import type {
     ConfigurationTarget, ConfigurationProfile, ConfigurationPlan, ConfigurationStep, ConfigurationAttempt, ConfigurationReconciliation,
-    ConfigurationPreviewInput, RetainedConfigurationStep, PreparedConfigurationStep
+    ConfigurationPreviewInput, RetainedConfigurationStep, PreparedConfigurationStep, RulesetSelection
 } from './github-configuration-types.js';
 import { validateConfigurationTarget } from './github-configuration.js';
 import { parseConfigurationProfile } from './github-configuration-profile.js';
@@ -17,12 +17,23 @@ export type RepositoryPlan = Omit<ConfigurationPlan, 'target' | 'profile' | 'ste
     target: RepositoryTarget;
     profile: RepositoryProfile;
     steps: readonly RepositoryStep[];
+    /** Existing GitLab rule selected at preview but absent from the write steps. */
+    matchedGitLabProtectionId?: number;
     activation: RepositoryActivation;
 };
 export type RepositoryPreview = Omit<ConfigurationPreviewInput, 'target' | 'desired'> & {
     target: RepositoryTarget;
     desired: RepositoryProfile;
 };
+/** Undefined outside existing GitLab rules, null for a preview missing its original identity. */
+export function previewedGitLabProtectionId(plan: RepositoryPlan): number | null | undefined {
+    const profile = plan.profile;
+    if (!('provider' in profile) || profile.provider !== 'gitlab' || !profile.protection || profile.protection.mode === 'create')
+        return;
+    const step = plan.steps.find(step => step.kind === 'patch-native-protection');
+    const id = step ? step.resourceId : plan.matchedGitLabProtectionId;
+    return typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? id : null;
+}
 export interface NativeProtectionResource {
     provider: 'gitea' | 'gitlab';
     apiBase: string;
@@ -30,6 +41,9 @@ export interface NativeProtectionResource {
     name: string;
     id?: number;
 }
+/** Persist the first verified identity synchronously, before any subsequent read. */
+export type RetainNativeResource = (resource: NativeProtectionResource) => void;
+export type RetainConfigurationResource = (resource: NativeProtectionResource | RulesetSelection) => void;
 export type RepositoryAttempt = ConfigurationAttempt & {
     nativeResource?: NativeProtectionResource;
 };
@@ -56,13 +70,14 @@ export interface ConfigurationSession {
     }, signal?: AbortSignal): Promise<unknown>;
     prepareConfigurationStep(input: RepositoryRetained & {
         revisionId: string;
+        ownedRuleset?: NonNullable<ConfigurationPreviewInput['ownedRuleset']>;
     }, signal?: AbortSignal): Promise<PreparedConfigurationStep>;
     inspectPreparedConfigurationPayload(handle: PreparedConfigurationStep): {
         jsonUtf8: Uint8Array;
         sha256: string;
     };
-    invokePreparedConfigurationStep(handle: PreparedConfigurationStep): Promise<RepositoryAttempt>;
-    reconcileConfigurationStep(input: RepositoryRetained, signal?: AbortSignal): Promise<RepositoryReconciliation>;
+    invokePreparedConfigurationStep(handle: PreparedConfigurationStep, retain?: RetainConfigurationResource): Promise<RepositoryAttempt>;
+    reconcileConfigurationStep(input: RepositoryRetained, signal?: AbortSignal, retain?: RetainConfigurationResource): Promise<RepositoryReconciliation>;
 }
 export function nativeConfigurationTarget(target: RepositoryTarget): target is ProviderConfigurationTarget { return Object.hasOwn(target, 'provider'); }
 export function validateRepositoryConfigurationTarget(input: unknown): RepositoryTarget {
@@ -101,7 +116,7 @@ export function legacyConfigurationSession(session: Pick<ReturnType<typeof impor
         observeConfigurationGuidance: (input, signal) => session.observeConfigurationGuidance({ ...input, target: target(input.target) }, signal),
         prepareConfigurationStep: (input, signal) => session.prepareConfigurationStep({ ...input, plan: plan(input.plan) }, signal ?? hostedOperationSignal()),
         inspectPreparedConfigurationPayload: handle => session.inspectPreparedConfigurationPayload(handle),
-        invokePreparedConfigurationStep: handle => session.invokePreparedConfigurationStep(handle),
-        reconcileConfigurationStep: (input, signal) => session.reconcileConfigurationStep({ ...input, plan: plan(input.plan) }, signal)
+        invokePreparedConfigurationStep: (handle, retain) => session.invokePreparedConfigurationStep(handle, retain),
+        reconcileConfigurationStep: (input, signal, retain) => session.reconcileConfigurationStep({ ...input, plan: plan(input.plan) }, signal, retain)
     };
 }

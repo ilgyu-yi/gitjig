@@ -55,16 +55,13 @@ function validateContinuation(response: RepositoryResponse, current: URL) {
                 throw fail('Contradictory native page relation');
         }
     }
-    if (last !== null && (next !== null && last < next || response.nextPage === '' && last > page ||
-        response.data instanceof Array && response.data.length > 0 && last < page))
-        throw fail('Contradictory native page total');
     return { next, last };
 }
 /** Native GitLab offset collection, sharing the caller's complete-operation budget. */
 export async function readGitLabCollection(get: (route: string) => Promise<RepositoryResponse>, base: URL, path: string,
     key: (row: Record<string, unknown>) => string, chargeItems: (count: number) => void) {
     const result: Record<string, unknown>[] = [], seen = new Set<string>();
-    let total: string | null = null;
+    let total: string | null = null, lastPage: number | null = null, promisedNext = false;
     for (let page = 1; ; page++) {
         const url = new URL(base.href + path);
         url.searchParams.set('per_page', '100');
@@ -73,11 +70,36 @@ export async function readGitLabCollection(get: (route: string) => Promise<Repos
         if (response.status !== 200 || !Array.isArray(response.data))
             throw fail('Native collection unavailable (HTTP ' + response.status + '); no empty inventory is inferred');
         chargeItems(response.data.length);
-        const next = validateContinuation(response, url);
+        const { next, last } = validateContinuation(response, url);
+        if (last !== null && lastPage !== null && last !== lastPage)
+            throw fail('Native last page changed during collection');
+        lastPage ??= last;
         if (response.total !== null) {
             if (!/^\d+$/u.test(response.total) || !Number.isSafeInteger(Number(response.total)) || total !== null && total !== response.total)
                 throw fail('Native collection total changed or is invalid');
             total = response.total;
+        }
+        // The empty probe is valid only beyond the final populated page.
+        // An empty inventory can be reported as zero pages or one empty first page.
+        if (!response.data.length) {
+            const invalidEnd = lastPage !== null && (page === 1 ? lastPage > 1 : lastPage !== page - 1);
+            if (promisedNext || next !== null || invalidEnd || total !== null && Number(total) !== result.length)
+                throw fail('Native collection ended with contradictory continuation or total');
+            return result;
+        }
+        if (response.nextPage === '') {
+            if (lastPage !== null && lastPage !== page)
+                throw fail('Native terminal page conflicts with the declared last page');
+            lastPage = page;
+        }
+        if (lastPage !== null && (next ?? page) > lastPage)
+            throw fail('Native collection continued beyond its declared last page');
+        promisedNext = next !== null;
+        if (total !== null) {
+            const remaining = Number(total) - result.length - response.data.length;
+            const pagesLeft = lastPage !== null ? lastPage - page : promisedNext ? 1 : 0;
+            if (remaining < pagesLeft || lastPage === page && remaining !== 0)
+                throw fail('Native collection total conflicts with pagination');
         }
         for (const value of response.data) {
             if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -88,12 +110,5 @@ export async function readGitLabCollection(get: (route: string) => Promise<Repos
             seen.add(id);
             result.push(row);
         }
-        if (!response.data.length) {
-            if (next.next !== null || next.last !== null && next.last > page || total !== null && Number(total) !== result.length)
-                throw fail('Native collection ended with contradictory continuation or total');
-            return result;
-        }
-        if (total !== null && result.length > Number(total))
-            throw fail('Native collection exceeds its declared total');
     }
 }

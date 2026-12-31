@@ -20,7 +20,7 @@ import {
 import { privateDirectory } from '../controller/ownership.js';
 import { effective, freeze } from '../controller/change-files.js';
 import type { Manifest } from '../controller/capture.js';
-import { captureSourceGitEnvironment, sourcePolicyFile, type SourceConfigFacts } from './source-policy.js';
+import { assertLiteralLocalBranch, assertReceiverBranch, assertSourceReferences, captureSourceGitEnvironment, sourcePolicyFile, type SourceConfigFacts } from './source-policy.js';
 import type {
     SourceGitEnvironment, SourceBranchTarget, SourcePolicyFile, SourceBranchCreate, PreparedSourceBranchCreate,
     SourceBranchCreationReceipt, SourceBranchReconciliation, NativeGitLifecycle, NativeGitNamespaceProof,
@@ -32,7 +32,7 @@ import type {
     ForwardReconciliation
 } from './types.js';
 import { sha256, jsonSha256 } from '../shared/digest.js';
-import { jsonByteLength, sameJson } from '../shared/values.js';
+import { isLiteralGitRefPath, jsonByteLength, sameJson } from '../shared/values.js';
 const contains = (root: string, target: string) => target === root || target.startsWith(root + path.sep);
 const text = (bytes: Buffer) => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
 function commandResultLimit(excerptBytes: number) {
@@ -277,13 +277,20 @@ interface SourceCommandProof {
     directories: readonly { directory: string; identity: string }[];
     leaves: readonly { file: string; identity: string }[];
 }
-function assertSourceCommandProof(proof: SourceCommandProof): void {
-    for (const item of proof.directories) {
+type NativeCommandRoute =
+    | { kind: 'repository'; repo: string | undefined; projection: SourceCommandProof | undefined }
+    | { kind: 'source'; context: SourceCommandContext }
+    | { kind: 'forward'; destinationRef: string; integrationCommit: string }
+    | { kind: 'https' };
+function assertSourceDirectories(directories: SourceCommandProof['directories'], message: string): void {
+    for (const item of directories) {
         const stat = fsSync.lstatSync(item.directory);
-        if (!stat.isDirectory() || stat.isSymbolicLink() || fsSync.realpathSync(item.directory) !== item.directory ||
-            JSON.stringify([stat.dev, stat.ino, stat.uid, stat.mode]) !== item.identity)
-            throw Error('Original projection command namespace changed before launcher');
+        if (!stat.isDirectory() || stat.isSymbolicLink() || fsSync.realpathSync.native(item.directory) !== item.directory ||
+            sourceDirectoryIdentity(stat) !== item.identity) throw Error(message);
     }
+}
+function assertSourceCommandProof(proof: SourceCommandProof): void {
+    assertSourceDirectories(proof.directories, 'Original projection command namespace changed before launcher');
     for (const item of proof.leaves) if (sourceStat(fsSync.lstatSync(item.file)) !== item.identity)
         throw Error('Original projection spool leaf changed before launcher');
 }
@@ -379,7 +386,7 @@ class OwnedNativeGit {
     /** Same durable command admission and native lifetime, with a closed policy-preserving route. */
     private sourceRun(args: readonly string[], context: SourceCommandContext, commands: CommandReceipt[], signal: AbortSignal): Promise<Run> {
         const pending = (async () => {
-            const result = await this.launch(await this.prepareCommand(args, signal, undefined, this.outputLimit, undefined, false, context));
+            const result = await this.launch(await this.prepareCommand(args, signal, undefined, this.outputLimit, { kind: 'source', context }));
             commands.push(result.receipt);
             this.throwSettledAbort(result.receipt, signal);
             if (!result.receipt.settled || result.receipt.truncated || result.receipt.timedOut || result.receipt.aborted)
@@ -399,31 +406,7 @@ class OwnedNativeGit {
         if (jsonSha256(target.identity) !== target.policyFingerprint ||
             !sameJson(target.identity.map(entry => this.sourceFile(entry.path, entry.configurationAncestor === true)), target.identity))
             throw Error('Source Git policy identity changed');
-        this.assertSourceHeads(target.commonDirectory, creating ? target.destinationRef : undefined);
-    }
-    private assertSourceHeads(common: string, destination: string | undefined): void {
-        const roots = [common], worktrees = path.join(common, 'worktrees');
-        try {
-            const entries = fsSync.readdirSync(worktrees);
-            if (entries.length > 128) throw Error('Source worktree census exceeds profile');
-            for (const entry of entries) {
-                const directory = path.join(worktrees, entry);
-                if (this.sourceFile(directory).kind !== 'directory') throw Error('Source worktree metadata unavailable');
-                roots.push(directory);
-            }
-        } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-        for (const root of roots) {
-            const head = path.join(root, 'HEAD'); this.sourceFile(head);
-            const fd = fsSync.openSync(head, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-            try {
-                const stat = fsSync.fstatSync(fd), bytes = Buffer.alloc(4097);
-                if (!stat.isFile() || stat.size > 4096) throw Error('Source worktree HEAD unavailable');
-                const count = fsSync.readSync(fd, bytes, 0, bytes.length, 0);
-                if (count !== stat.size) throw Error('Source worktree HEAD changed');
-                if (destination && text(bytes.subarray(0, count)).trim() === `ref: ${destination}`)
-                    throw Error('Destination is attached to an existing or unborn worktree');
-            } finally { fsSync.closeSync(fd); }
-        }
+        assertSourceReferences(target.commonDirectory, target.destinationRef, target.objectFormat, creating);
     }
     /** Observes a normal root repository. No permission, work admission or source ref write. */
     async observeSourceBranchTarget(input: { targetId: string; path: string; destinationRef: string }, environment: SourceGitEnvironment,
@@ -438,7 +421,7 @@ class OwnedNativeGit {
     private async observeSourceTarget(input: { targetId: string; path: string; destinationRef: string }, environment: SourceGitEnvironment,
         creating: boolean, signal?: AbortSignal): Promise<SourceBranchTarget> {
         if (typeof input.destinationRef !== 'string' || !input.destinationRef.startsWith('refs/heads/') ||
-            Buffer.byteLength(input.destinationRef) > 1024 || /[\x00-\x20\x7f]/u.test(input.destinationRef))
+            Buffer.byteLength(input.destinationRef) > 1024 || !isLiteralGitRefPath(input.destinationRef))
             throw Error('Destination must be a bounded literal new branch');
         const bounded = this.finite(signal), commands: CommandReceipt[] = [];
         const canonicalPath = await fs.realpath(input.path), gitDirectory = path.join(canonicalPath, '.git');
@@ -591,11 +574,13 @@ class OwnedNativeGit {
         },
             owned.target.environment, bounded);
         if (current.policyFingerprint !== owned.target.policyFingerprint) throw Error('Reviewed source policy changed');
-        const command = await this.prepareCommand(sourcePushArguments(this.gitBinary, owned), bounded, undefined, this.outputLimit, undefined, false,
-            {
+        const command = await this.prepareCommand(sourcePushArguments(this.gitBinary, owned), bounded, undefined, this.outputLimit, {
+            kind: 'source',
+            context: {
                 environment: owned.target.environment, repository: this.repo, cwd: this.root,
-                ...(this.initialized ? { sourceCreation: sourceCreationBinding(owned) } : {})
-            });
+                sourceCreation: sourceCreationBinding(owned)
+            }
+        });
         const handle = Object.freeze({
             operationId: owned.operationId, target: structuredClone(owned.target),
             integrationCommit: owned.integrationCommit, commands: Object.freeze(commands)
@@ -628,8 +613,8 @@ class OwnedNativeGit {
         if (!state || state.used) return Promise.resolve(refused('Unknown or consumed prepared source handle'));
         state.used = true;
         try {
-            state.signal.throwIfAborted(); this.assertSourceSnapshot(state.input.target);
-            return this.launch(state.command).then(({ receipt: command }) => {
+            state.signal.throwIfAborted();
+            return this.launch(state.command, state.input.target).then(({ receipt: command }) => {
                 const rows = command.stdout.split('\n').filter(line => line.includes('\t')).map(line => line.split('\t'));
                 const complete = command.settled && !command.aborted && !command.timedOut && !command.truncated && !command.stdoutExcerpted;
                 const exact = rows.length === 1 && rows[0]![1] === `${state.input.integrationCommit}:${state.input.target.destinationRef}` &&
@@ -760,9 +745,11 @@ class OwnedNativeGit {
             throw new Error('Malformed Git object identity');
         return value;
     }
-    private async prepareCommand(args: readonly string[], signal: AbortSignal, stdin: Buffer | undefined, maxBytes: number, repo?: string,
-        authenticated = false, source?: SourceCommandContext, projectionProof?: SourceCommandProof): Promise<PreparedCommand> {
-        const projection = projectionProof ? structuredClone(projectionProof) : undefined;
+    private async prepareCommand(args: readonly string[], signal: AbortSignal, stdin: Buffer | undefined, maxBytes: number,
+        route: NativeCommandRoute): Promise<PreparedCommand> {
+        const source = route.kind === 'source' ? route.context : undefined, authenticated = route.kind === 'https';
+        const repo = route.kind === 'repository' ? route.repo : undefined;
+        const projection = route.kind === 'repository' && route.projection ? structuredClone(route.projection) : undefined;
         this.assertAdmission();
         if (projection) assertSourceCommandProof(projection);
         signal.throwIfAborted();
@@ -782,14 +769,15 @@ class OwnedNativeGit {
             await fs.realpath(runRoot) !== runRoot)
             throw new Error('Owned command namespace changed');
         await privateDirectory(directory);
-        const directoryIdentity = source?.sourceCreation || this.expectedBinary !== undefined ? sourceDirectoryIdentity(await fs.lstat(directory)) : undefined;
+        const retainedCreation = this.initialized && source?.sourceCreation;
+        const directoryIdentity = retainedCreation || this.expectedBinary !== undefined ? sourceDirectoryIdentity(await fs.lstat(directory)) : undefined;
         const input = stdin ?? EMPTY, descriptor = path.join(directory, 'descriptor.json');
         const write = async (file: string, bytes: Buffer | string) => {
             const handle = await fs.open(path.join(directory, file), 'wx', 0o600);
             try {
                 await handle.writeFile(bytes);
                 await handle.sync();
-                if (source?.sourceCreation && file === 'descriptor.json') return sourceStat(await handle.stat());
+                if (retainedCreation && file === 'descriptor.json') return sourceStat(await handle.stat());
             }
             finally {
                 await handle.close();
@@ -805,6 +793,7 @@ class OwnedNativeGit {
                 ? {}
                 : { expectedBinary: this.expectedBinary }),
             ...(authenticated ? { authProfile: 'fd4-config-env-v1' } : {}),
+            ...(route.kind === 'forward' ? { localForward: route } : {}),
             ...(source ? { sourceDiagnostics: true } : {}), ...(source?.sourceCreation ? { sourceCreation: source.sourceCreation } : {}),
             ...(source?.configTarget
                 ? { sourcePolicyOutput: { targetPath: source.configTarget } }
@@ -876,11 +865,12 @@ class OwnedNativeGit {
         command.auth?.fill(0);
         this.unlaunched.delete(command);
     }
-    private launch(command: PreparedCommand): Promise<Run> {
+    private launch(command: PreparedCommand, sourceTarget?: SourceBranchTarget): Promise<Run> {
         this.assertAdmission();
         command.signal.throwIfAborted();
         if (command.projection) assertSourceCommandProof(command.projection);
         this.assertPreparedSourceDescriptor(command);
+        if (sourceTarget) this.assertSourceSnapshot(sourceTarget);
         // Exact final handoff is this synchronous installed LAUNCHER spawn.
         // Actual Git start is separately journalled by that supervisor.
         const child = spawn(process.execPath, [fileURLToPath(new URL('./git-process-child.js', import.meta.url)), command.descriptor],
@@ -984,7 +974,7 @@ class OwnedNativeGit {
     private start(args: readonly string[], signal?: AbortSignal, stdin?: Buffer, maxBytes = this.outputLimit, repo?: string,
         projection?: SourceCommandProof): Promise<Run> {
         const combined = signal ? AbortSignal.any([signal, this.shutdown.signal]) : this.shutdown.signal;
-        const result = (async () => this.launch(await this.prepareCommand(args, combined, stdin, maxBytes, repo, false, undefined, projection)))();
+        const result = (async () => this.launch(await this.prepareCommand(args, combined, stdin, maxBytes, { kind: 'repository', repo, projection })))();
         this.running.add(result);
         void result.then(() => this.running.delete(result), () => this.running.delete(result));
         return result;
@@ -1414,25 +1404,20 @@ class OwnedNativeGit {
                 throw Error('Owned spool namespace unavailable');
             if (directory === this.repo && JSON.stringify([String(stat.dev), String(stat.ino)]) !== this.repositoryIdentity)
                 throw Error('Original owned repository was replaced');
-            directories.push({ directory, identity: JSON.stringify([stat.dev, stat.ino, stat.uid, stat.mode]) });
+            directories.push({ directory, identity: sourceDirectoryIdentity(stat) });
         };
         // Check each ancestor before creating any descendant. In particular an
         // EEXIST symlink parent never permits mkdir through a foreign target.
         await captureDirectory(this.root); await captureDirectory(this.repo);
-        const pureNamespace = async (withoutInvocation = false) => {
-            for (const item of directories) {
-                if (withoutInvocation && item.directory === spool) continue;
-                const stat = await fs.lstat(item.directory);
-                if (!stat.isDirectory() || stat.isSymbolicLink() || JSON.stringify([stat.dev, stat.ino, stat.uid, stat.mode]) !== item.identity ||
-                    await fs.realpath(item.directory) !== item.directory)
-                    throw Error('Owned spool namespace changed; inert residue retained');
-            }
+        const pureNamespace = (withoutInvocation = false) => {
+            assertSourceDirectories(withoutInvocation ? directories.filter(item => item.directory !== spool) : directories,
+                'Owned spool namespace changed; inert residue retained');
         };
-        const namespace = async () => { this.assertAdmission(); signal.throwIfAborted(); await pureNamespace(); };
+        const namespace = () => { this.assertAdmission(); signal.throwIfAborted(); pureNamespace(); };
         const parent = path.join(this.repo, 'gitjig-source-spool');
-        await namespace();
+        namespace();
         await fs.mkdir(parent, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'EEXIST') throw error; });
-        await captureDirectory(parent); await namespace();
+        await captureDirectory(parent); namespace();
         const spool = path.join(parent, randomUUID());
         await fs.mkdir(spool, { mode: 0o700 });
         await captureDirectory(spool);
@@ -1444,9 +1429,22 @@ class OwnedNativeGit {
         const assertLeaves = async () => {
             for (const [file, identity] of live) if (sourceStat(await fs.lstat(file)) !== identity) throw Error('Owned spool leaf changed');
         };
+        const removeInput = async (file: string) => {
+            pureNamespace();
+            if (sourceStat(fsSync.lstatSync(file)) !== live.get(file)) throw Error('Spool cleanup identity changed');
+            await fs.unlink(file);
+            live.delete(file);
+        };
         const syncDir = async (directory: string) => {
+            pureNamespace();
             const handle = await fs.open(directory, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-            try { await handle.sync(); } finally { await handle.close(); }
+            try {
+                pureNamespace();
+                signal.throwIfAborted();
+                if (sourceDirectoryIdentity(fsSync.fstatSync(handle.fd)) !== directories.find(item => item.directory === directory)?.identity)
+                    throw Error('Owned spool directory changed before sync');
+                await handle.sync();
+            } finally { await handle.close(); }
         };
         let spoolPeakBytes = 0, sampledPeakRssBytes = process.memoryUsage().rss;
         const blobs: SourceSnapshotBlob[] = [], byBody = new Map<string, string>(), imported = new Set(basisEntries.map(e => e.objectId));
@@ -1457,8 +1455,8 @@ class OwnedNativeGit {
             const buffer = Buffer.alloc(64 * 1024);
             let cursor = 0, serial = 0;
             while (cursor < records.length) {
-                await namespace();
-                const chunk: { record: typeof records[number]; aliases: typeof records; file: string; operand: string }[] = [];
+                namespace();
+                const chunk: { record: typeof records[number]; aliases: typeof records; file: string; operand: string; expectedId: string }[] = [];
                 const stagedBodies = new Map<string, typeof chunk[number]>();
                 let bytes = 0, pathBytes = 0;
                 while (cursor < records.length) {
@@ -1477,24 +1475,25 @@ class OwnedNativeGit {
                     const file = path.join(spool, String(serial++));
                     const operand = path.relative(this.root, file).split(path.sep).join('/');
                     if (!/^client\.git\/gitjig-source-spool\/[a-f0-9-]+\/[0-9]+$/u.test(operand)) throw Error('Closed spool operand differs');
-                    const identity = await copySourceBlob(record.capture, record.file, file, signal, pureNamespace, buffer);
+                    const { identity, expectedId } = await copySourceBlob(record.capture, record.file, file, signal, pureNamespace, buffer, this.objectFormat);
                     live.set(file, identity);
-                    const item = { record, aliases: [] as typeof records, file, operand };
+                    const item = { record, aliases: [] as typeof records, file, operand, expectedId };
                     chunk.push(item); stagedBodies.set(key, item);
                     bytes += record.file.size; pathBytes += Buffer.byteLength(operand) + 1; cursor++;
                 }
                 if (!chunk.length) continue;
                 spoolPeakBytes = Math.max(spoolPeakBytes, bytes); sampledPeakRssBytes = Math.max(sampledPeakRssBytes, process.memoryUsage().rss);
-                await syncDir(spool); await syncDir(parent); await namespace();
+                await syncDir(spool); await syncDir(parent); namespace();
                 // Command admission checks the captured leaves before preparing and launching Git.
                 const frame = Buffer.from(chunk.map(item => item.operand + '\n').join(''));
                 const ids = parseSourceOids(await this.run(['hash-object', '--no-filters', '--stdin-paths'], commands, signal, frame, undefined,
                     undefined, commandProof()),
                     chunk.length, this.objectFormat);
-                await assertLeaves(); await namespace();
+                await assertLeaves(); namespace();
                 const write: number[] = [];
                 for (let index = 0; index < chunk.length; index++) {
-                    const { record } = chunk[index]!, objectId = ids[index]!;
+                    const { record, expectedId } = chunk[index]!, objectId = ids[index]!;
+                    if (objectId !== expectedId) throw Error('Spool object differs from the reviewed input');
                     const entry = record.file;
                     byBody.set(entry.sha256 + ':' + entry.size, objectId);
                     for (const original of [record, ...chunk[index]!.aliases])
@@ -1509,18 +1508,13 @@ class OwnedNativeGit {
                         Buffer.from(write.map(index => chunk[index]!.operand + '\n').join('')), undefined, undefined, commandProof()),
                         write.length,
                         this.objectFormat);
-                    await assertLeaves(); await namespace();
+                    await assertLeaves(); namespace();
                     write.forEach((index, position) => {
                         if (importedIds[position] !== ids[index]) throw Error('Spool import hash differs');
                         imported.add(ids[index]!);
                     });
                 }
-                for (const item of chunk) {
-                    await pureNamespace();
-                    if (sourceStat(await fs.lstat(item.file)) !== live.get(item.file)) throw Error('Spool cleanup identity changed');
-                    await fs.unlink(item.file);
-                    live.delete(item.file);
-                }
+                for (const item of chunk) await removeInput(item.file);
             }
             const mappings = { base: new Map<string, string>(), candidate: new Map<string, string>() };
             for (const blob of blobs) mappings[blob.side].set(blob.path, blob.objectId);
@@ -1550,11 +1544,11 @@ class OwnedNativeGit {
             for (const entry of projectedEntries)
                 if (candidate.files.get(entry.path)?.opaque && entry.objectId !== k.get(entry.path)?.objectId)
                     throw Error('Opaque projected identity changed');
-            await assertSourceCapture(base, signal); await assertSourceCapture(candidate, signal); await namespace();
+            await assertSourceCapture(base, signal); await assertSourceCapture(candidate, signal); namespace();
             const projectedCommit = await this.commit(projectedTree, [input.basisCommit], commands, signal, input.operationId, commandProof());
             if (await this.commitTree(projectedCommit, commands, signal, commandProof()) !== projectedTree)
                 throw Error('Source projection commit roundtrip differs');
-            await assertSourceCapture(base, signal); await assertSourceCapture(candidate, signal); await namespace();
+            await assertSourceCapture(base, signal); await assertSourceCapture(candidate, signal); namespace();
             const effectiveDifferences = [];
             const h = new Map(projectedEntries.map(e => [e.path, e]));
             for (const name of new Set([...candidate.files.keys(), ...h.keys()])) {
@@ -1603,13 +1597,8 @@ class OwnedNativeGit {
                 if (commands.some(command => command.cleanup !== 'confirmed' || !command.settled))
                     throw Error('Original command cleanup UNKNOWN; retain its spool namespace');
                 // Inert residue is distinct from process cleanup. Never delete a replacement leaf.
-                await pureNamespace();
-                for (const [file, identity] of live) {
-                    await pureNamespace();
-                    if (sourceStat(await fs.lstat(file)) !== identity) throw Error('Owned spool residue identity changed');
-                    await fs.unlink(file);
-                }
-                await pureNamespace();
+                for (const file of live.keys()) await removeInput(file);
+                pureNamespace();
                 await fs.rmdir(spool);
             } catch (cleanupError) {
                 throw new AggregateError(failed ? [failure, cleanupError] : [cleanupError],
@@ -1618,7 +1607,7 @@ class OwnedNativeGit {
             }
             if (successful) {
                 await assertSourceCapture(base, signal); await assertSourceCapture(candidate, signal);
-                await pureNamespace(true); this.assertAdmission(); signal.throwIfAborted();
+                pureNamespace(true); this.assertAdmission(); signal.throwIfAborted();
             }
         }
     }
@@ -1833,12 +1822,14 @@ class OwnedNativeGit {
             throw new Error('Only one explicit branch ref is supported');
         await this.run(['check-ref-format', ref], commands, signal);
     }
-    private targetIdentitySync(target: LocalBareTarget): PolicyIdentity {
+    private targetIdentitySync(target: LocalBareTarget, sending = false): PolicyIdentity {
         const directory = fsSync.lstatSync(target.canonicalPath);
         if (!directory.isDirectory() || directory.isSymbolicLink() || fsSync.realpathSync(target.canonicalPath) !== target.canonicalPath ||
             String(directory.dev) !== target.device || String(directory.ino) !== target.inode || directory.uid !== target.ownerUid ||
             directory.uid !== process.getuid?.() || (directory.mode & 0o022))
             throw new Error('Registered owned receiver identity changed');
+        const checkBranch = sending ? assertReceiverBranch : assertLiteralLocalBranch;
+        checkBranch(target.canonicalPath, target.ref, target.objectFormat);
         const configPath = path.join(target.canonicalPath, 'config'), config = fsSync.lstatSync(configPath);
         if (!config.isFile() || config.isSymbolicLink() || config.nlink !== 1 || config.uid !== target.ownerUid || (config.mode & 0o022) ||
             config.size > 256 * 1024)
@@ -1899,6 +1890,7 @@ class OwnedNativeGit {
                 : key === 'core.repositoryformatversion' ? !['0', '1'].includes(value) : !['true', 'false', 'yes', 'no', 'on', 'off', '1', '0'].includes(value))
                 throw new Error(`Receiver config value outside finite profile: ${key}`);
         }
+        this.targetIdentitySync(target);
         return Object.freeze(target);
     }
     async observeLocalRef(target: LocalBareTarget, signal?: AbortSignal): Promise<LocalRefObservation> {
@@ -1911,6 +1903,7 @@ class OwnedNativeGit {
         this.throwSettledAbort(result.receipt, signal);
         if (result.receipt.exitCode !== 0 || result.receipt.truncated || !result.receipt.settled || result.receipt.aborted || result.receipt.timedOut)
             throw new Error('Receiver ref observation unavailable');
+        this.targetIdentitySync(target);
         // ls-remote patterns match ref name tails, so keep only the exact ref.
         const exact = exactRefRows(text(result.bytes), target.ref);
         if (!exact || exact.length > 1)
@@ -1967,7 +1960,7 @@ class OwnedNativeGit {
         const validated = await this.registerLocalTarget({ targetId: owned.target.targetId, path: owned.target.canonicalPath, ref: owned.target.ref }, signal);
         if (!sameTarget(validated, owned.target))
             throw new Error('Registered target changed');
-        const policy = this.targetIdentitySync(owned.target);
+        const policy = this.targetIdentitySync(owned.target, true);
         signal.throwIfAborted();
         const handle = Object.freeze({
             operationId: owned.operationId, expectedBase: owned.expectedBase, integrationCommit: owned.integrationCommit,
@@ -1977,7 +1970,7 @@ class OwnedNativeGit {
         const command = await this.prepareCommand(['push', '--porcelain', '--no-verify', '--recurse-submodules=no',
             `--force-with-lease=${owned.target.ref}:${owned.expectedBase}`, '--', owned.target.canonicalPath,
             `${owned.integrationCommit}:${owned.target.ref}`],
-            signal, undefined, this.outputLimit);
+            signal, undefined, this.outputLimit, { kind: 'forward', destinationRef: owned.target.ref, integrationCommit: owned.integrationCommit });
         signal.throwIfAborted();
         this.prepared.set(handle, { input: owned, signal, policy, used: false, command });
         return handle;
@@ -2046,7 +2039,7 @@ class OwnedNativeGit {
         try {
             this.assertOpen();
             state.signal.throwIfAborted();
-            if (!sameTarget(handle.targetIdentity, state.input.target) || !sameJson(this.targetIdentitySync(state.input.target), state.policy))
+            if (!sameTarget(handle.targetIdentity, state.input.target) || !sameJson(this.targetIdentitySync(state.input.target, true), state.policy))
                 throw new Error('Prepared target/policy identity changed');
             const { input } = state;
             // NO await between captured cancellation/endpoint comparison and
@@ -2081,6 +2074,7 @@ class OwnedNativeGit {
             const ancestry = await this.start(['merge-base', '--is-ancestor', input.integrationCommit, targetCommit], signal);
             commands.push(ancestry.receipt);
             this.throwSettledAbort(ancestry.receipt, signal);
+            this.targetIdentitySync(input.target);
             if (ancestry.receipt.exitCode === 0 && !ancestry.receipt.truncated && ancestry.receipt.settled && !ancestry.receipt.aborted &&
                 !ancestry.receipt.timedOut)
                 return {
@@ -2111,7 +2105,7 @@ class OwnedNativeGit {
     }
     private httpsRun(args: string[], signal: AbortSignal, commands: CommandReceipt[]): Promise<Buffer> {
         return this.ownAdmission((async () => {
-            const result = await this.launch(await this.prepareCommand(args, signal, undefined, this.outputLimit, undefined, true));
+            const result = await this.launch(await this.prepareCommand(args, signal, undefined, this.outputLimit, { kind: 'https' }));
             commands.push(result.receipt);
             this.throwSettledAbort(result.receipt, signal);
             if (result.receipt.exitCode !== 0 || !result.receipt.settled || result.receipt.truncated || result.receipt.aborted || result.receipt.timedOut)
@@ -2158,7 +2152,7 @@ class OwnedNativeGit {
                         throw Error('Fixed acceptance setup unavailable');
                     const command = await this.prepareCommand(['push', '--porcelain', '--no-verify', '--recurse-submodules=no',
                         `--force-with-lease=${owned.target.ref}:${parent ?? ''}`, '--', this.httpsUrl(owned.target), `${commit}:${owned.target.ref}`],
-                        signal, undefined, this.outputLimit, undefined, true);
+                        signal, undefined, this.outputLimit, { kind: 'https' });
                     const handle = Object.freeze({
                         operationId, expectedBase: parent ?? '', integrationCommit: commit,
                         credentialSessionId: this.https.credentialSessionId, tree
@@ -2268,7 +2262,7 @@ class OwnedNativeGit {
             const command = await this.prepareCommand(['push', '--porcelain', '--no-verify', '--recurse-submodules=no',
                 `--force-with-lease=${owned.target.ref}:${owned.expectedBase}`, '--', this.httpsUrl(owned.target),
                 `${owned.integrationCommit}:${owned.target.ref}`],
-                signal, undefined, this.outputLimit, undefined, true);
+                signal, undefined, this.outputLimit, { kind: 'https' });
             const handle = Object.freeze({
                 operationId: owned.operationId, expectedBase: owned.expectedBase,
                 integrationCommit: owned.integrationCommit, credentialSessionId: this.https!.credentialSessionId

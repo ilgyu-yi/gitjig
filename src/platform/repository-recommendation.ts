@@ -1,11 +1,15 @@
 import { parseConfigurationProfile } from './github-configuration-profile.js';
 import { parseProviderConfigurationProfile, giteaProtectionSettings } from './repository-configuration-profile.js';
 import type { RepositoryProfile } from './configuration-session.js';
+import { isLiteralGitRefPath } from '../shared/values.js';
+export function isRecommendationBranch(branch: string, provider: 'github' | 'gitea' | 'gitlab') {
+    // GitHub stores the complete ref in the bounded include field.
+    const pattern = provider === 'github' ? 'refs/heads/' + branch : branch;
+    return !!branch && Buffer.byteLength(pattern) <= 1024 && branch !== '@' && isLiteralGitRefPath(branch);
+}
 /** Editable starting point only. Applying it still needs owner preview and actual native authority. */
 export function recommendedConfiguration(branch: string, provider: 'github' | 'gitea' | 'gitlab' = 'github', mode: 'update' | 'create' = 'update'): RepositoryProfile {
-    if (!branch || Buffer.byteLength(branch) > 1024 || branch === '@' || /[\x00-\x20\x7f~^:?*\[\\\uD800-\uDFFF]/u.test(branch) ||
-        branch.startsWith('/') || branch.endsWith('/') || branch.includes('..') || branch.includes('@{') ||
-        branch.split('/').some(p => !p || p.startsWith('.') || p.endsWith('.') || p.endsWith('.lock')))
+    if (!isRecommendationBranch(branch, provider))
         throw Error('A literal branch name is required for the editable recommendation');
     if (!['update', 'create'].includes(mode))
         throw Error('Native recommendation mode must be update or create');

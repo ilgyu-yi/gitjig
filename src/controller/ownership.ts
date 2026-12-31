@@ -5,6 +5,49 @@ import { randomUUID } from 'node:crypto';
 import { ControllerError } from './types.js';
 /** ROOT-FIRST containment for canonical absolute paths, including filesystem roots. */
 export const inside = (root: string, target: string) => target === root || target.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+const folded = (name: string) => name.normalize('NFD').toLowerCase();
+/** Keep a registered path reserved across removal, including a case or normalization
+ * variant on macOS. Distinct existing paths can be distinguished on a case-sensitive volume. */
+export function registeredPathsOverlap(left: string, right: string) {
+    const overlap = (a: string, b: string) => inside(a, b) || inside(b, a);
+    if (overlap(left, right)) return true;
+    if (process.platform !== 'darwin' || !overlap(folded(left), folded(right))) return false;
+    if (!fsSync.lstatSync(left, { throwIfNoEntry: false }) || !fsSync.lstatSync(right, { throwIfNoEntry: false })) return true;
+    return overlap(fsSync.realpathSync.native(left), fsSync.realpathSync.native(right));
+}
+/** Before mkdir neither spelling has an inode. On macOS the same absent
+ * name can be entered in another case or Unicode normalization form. */
+export function newFolderContains(root: string, file: string) {
+    if (inside(root, file)) return true;
+    if (process.platform !== 'darwin') return false;
+    return inside(folded(root), folded(file)) && !fsSync.lstatSync(root, { throwIfNoEntry: false }) &&
+        !fsSync.lstatSync(file, { throwIfNoEntry: false });
+}
+/** Only a missing canonical suffix can be reserved without resolving the full path.
+ * A dangling link can point into a project that supplies the missing file later. */
+export function hasCanonicalMissingSuffix(file: string) {
+    if (!path.isAbsolute(file) || path.resolve(file) !== file || /[\ud800-\udfff]/u.test(file)) return false;
+    let existing = file;
+    while (!fsSync.lstatSync(existing, { throwIfNoEntry: false })) existing = path.dirname(existing);
+    return existing !== file && !fsSync.lstatSync(existing).isSymbolicLink() && fsSync.realpathSync.native(existing) === existing;
+}
+/** Check both the reserved name and the location it reaches today. An absent
+ * directory can be offline. A dangling link may become live during creation. */
+export function conflictsWithRegistration(root: string, registered: string) {
+    if (registeredPathsOverlap(root, registered)) return true;
+    try {
+        const current = fsSync.realpathSync.native(registered);
+        return current !== registered && registeredPathsOverlap(root, current);
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        return !hasCanonicalMissingSuffix(registered);
+    }
+}
+export function assertMissingStartupPath(file: string, root?: string) {
+    if (!hasCanonicalMissingSuffix(file))
+        throw Error('Cannot establish the missing startup path. Inspect the original route before continuing.');
+    if (root && newFolderContains(root, file)) throw Error('The new folder could overlap a missing startup path');
+}
 export async function privateDirectory(directory: string, { create = true } = {}) {
     let created = false;
     if (create) {

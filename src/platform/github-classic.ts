@@ -1,4 +1,4 @@
-import type { NativeJsonTransport, ReadLimits, ReadResponse } from './github-transport.js';
+import { GitHubReadUnavailable, type NativeJsonTransport, type ReadLimits, type ReadResponse } from './github-transport.js';
 import { sha256 } from '../shared/digest.js';
 import { sameJson } from '../shared/values.js';
 const queries = {
@@ -65,6 +65,7 @@ export async function readClassicTarget(transport: ClassicTransport, limits: Rea
     name: string;
     branch: string;
     repositoryNodeId: string;
+    expectedBase?: string;
 }, signal?: AbortSignal): Promise<ClassicObservation> {
     const repositoryId = text(input.repositoryNodeId), qualifiedName = `refs/heads/${input.branch}`;
     const responses: GraphQLResponse[] = [];
@@ -100,6 +101,8 @@ export async function readClassicTarget(transport: ClassicTransport, limits: Rea
         const valueRef = ref(value);
         if (valueRef.prefix !== 'refs/heads/' || valueRef.name !== input.branch)
             throw Error('Classic target ref identity changed');
+        if (input.expectedBase !== undefined && valueRef.oid !== input.expectedBase)
+            throw Error('Classic comparison target differs from expected B');
         if (selected && !sameJson(valueRef, selected))
             throw Error('Classic target changed during observation');
         selected ??= valueRef;
@@ -113,8 +116,11 @@ export async function readClassicTarget(transport: ClassicTransport, limits: Rea
         if (bytes > limits.collectionBytes)
             throw Error('Classic global byte allowance exhausted');
         const envelope = object(response.data);
-        if (response.status !== 200 || Object.hasOwn(envelope, 'errors'))
+        if (response.status !== 200 || Object.hasOwn(envelope, 'errors')) {
+            if (envelope.data == null && responses.length === 1)
+                throw new GitHubReadUnavailable('Classic GraphQL inventory unavailable');
             throw Error('Classic GraphQL response incomplete or errored');
+        }
         return object(envelope.data);
     };
     const collect = async (page: (after: string | null) => Promise<unknown>, key: (node: Record<string, any>) => string) => {

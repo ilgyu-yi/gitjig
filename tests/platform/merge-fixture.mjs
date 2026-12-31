@@ -75,7 +75,8 @@ export async function mergeFixture(t, changes={}) {
  options.intercept=async({req,res,raw,send,requests})=>{
   if(nativeRepository){options.base=await native('--git-dir='+bare,'rev-parse','refs/heads/main');options.head=await native('--git-dir='+bare,'rev-parse','refs/heads/feature/path');}
   const collaborator=req.headers.authorization==='Bearer owned-native-collaborator'&&options.collaborator;
-  assert.ok(collaborator||req.headers.authorization==='Bearer owned-native-merge-only');assert.equal(req.headers['x-github-api-version'],'2026-03-10');
+  const manual=options.secondOwnerToken&&req.headers.authorization==='Bearer owned-native-merge-action';
+  assert.ok(collaborator||manual||req.headers.authorization==='Bearer owned-native-merge-only');assert.equal(req.headers['x-github-api-version'],'2026-03-10');
   const url=new URL(req.url,'https://api.github.com'),route=url.pathname;
   if(await intercepted?.({req,res,raw,send,requests,options}))return true;
   if(collaborator&&route==='/user'){send({id:8,type:'User',login:'colleague'},200,{'x-oauth-scopes':'public_repo'});return true;}

@@ -8,6 +8,17 @@ export function asRecord(value: unknown): Record<string, unknown> | undefined {
     return isRecord(value) ? value : undefined;
 }
 
+/** Git ref path below a prefix such as refs/heads/. Only the last component must not end in a dot. */
+export function isGitRefSuffix(value: string): boolean {
+    return !/[\x00-\x20\x7f~^:?*\[\\\uD800-\uDFFF]/u.test(value) && !value.includes('..') && !value.includes('@{') &&
+        !value.endsWith('.') && value.split('/').every(part => !!part && !part.startsWith('.') && !part.endsWith('.lock'));
+}
+
+/** Source refs and managed policy paths additionally exclude dot-terminated directory names. */
+export function isLiteralGitRefPath(value: string): boolean {
+    return isGitRefSuffix(value) && !value.includes('./');
+}
+
 /** A lowercase hexadecimal UUID of any version. */
 export function isUuid(value: unknown): value is string {
     return typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(value);

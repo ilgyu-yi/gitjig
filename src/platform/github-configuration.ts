@@ -1,22 +1,25 @@
 import { randomUUID } from 'node:crypto';
 import { acceptanceContextResources, type CreatedAcceptanceContext } from './hosted-context.js';
 import { GitHubReadClient } from './github-read-client.js';
+import { githubActorIdentity, githubRepositoryIdentity, isRepositoryGuidanceBranch } from './repository-identity.js';
 import {
     checkGitHubRead, resolveReadLimits, githubReadSignal, hostedOperationSignal, hostedPreflightFreshnessMs, nativeConfigurationTransport, type NativeConfigurationTransport, type ReadLimits,
     type ReadTransport
 } from './github-transport.js';
 import { createNativeCapabilityObserver, createNativePublicOwnerCapabilityObserver } from './github-capability.js';
-import { createNativePolicyObserver } from './github-policy.js';
-import { normalizePolicyRule, normalizePolicySet, policyCanonical, policyHash, policyObject, policyText, policyId } from './github-policy-schema.js';
-import { parseConfigurationProfile } from './github-configuration-profile.js';
+import { createNativePolicyObserver, type HostedPolicyObservation } from './github-policy.js';
+import {
+    guidanceRule, visibleBranchRules, normalizePolicyRule, normalizePolicySet, policyCanonical, policyHash, policyObject,
+    policySetKey, policyText, policyId
+} from './github-policy-schema.js';
+import { githubMergeKeys as mergeKeys, githubMergePayload as mergePayload, parseConfigurationProfile, unchangedGitHubFields } from './github-configuration-profile.js';
 import type {
     ConfigurationPlan, ConfigurationPreviewInput, ConfigurationStep, ConfigurationReceipt, ConfigurationTarget, ConfigurationProfile,
     PreparedConfigurationStep, ConfigurationAttempt, RetainedConfigurationStep, ConfigurationReconciliation, ConfigurationResourceHint,
-    ConfigurationAccountObservation, ConfigurationResourceObservation
+    ConfigurationAccountObservation, ConfigurationResourceObservation, RetainRuleset
 } from './github-configuration-types.js';
 import { sha256 } from '../shared/digest.js';
 const canonicalOrigin = 'https://api.github.com';
-const mergeKeys = { merge: 'allow_merge_commit', squash: 'allow_squash_merge', rebase: 'allow_rebase_merge' } as const;
 function configurationLimits(input?: Partial<ReadLimits>): ReadLimits {
     return resolveReadLimits(input, { invalid: 'Finite configuration read limits required' });
 }
@@ -117,12 +120,111 @@ function ownedWritable(value: unknown) {
     policyText(raw.name);
     return Object.fromEntries(['name', 'target', 'enforcement', 'conditions', 'rules', 'bypass_actors'].map(k => [k, structuredClone(raw[k])]));
 }
-/** Read/preview only in this first vertical. No production or fixture write entry yet. */
+async function rulesetDetail(client: GitHubReadClient, target: ConfigurationTarget, owned: ConfigurationPreviewInput['ownedRuleset'],
+    signal: AbortSignal) {
+    const inventory = await client.repositoryRulesets(target.owner, target.repository, signal);
+    const ids = new Set<string>();
+    for (const item of inventory.items) {
+        const r = policyObject(item), key = policyCanonical([r.source_type, r.source, policyId(r.id)]);
+        if (ids.has(key))
+            throw Error('Repeated configuration inventory identity');
+        ids.add(key);
+    }
+    if (owned) {
+        policyId(owned.id);
+        policyText(owned.nodeId);
+        const detail = await client.repositoryRuleset(target.owner, target.repository, owned.id, signal);
+        if (detail.status !== 200)
+            throw Error('Owned configuration resource unavailable');
+        const d = policyObject(detail.data);
+        if (d.id !== owned.id || d.node_id !== owned.nodeId || d.source_type !== 'Repository' ||
+            d.source !== target.owner + '/' + target.repository || !inventory.items.some(x => {
+                const m = policyObject(x);
+                return m.id === d.id && m.node_id === d.node_id && m.source_type === d.source_type && m.source === d.source;
+            }))
+            throw Error('Owned configuration resource identity differs');
+        return d;
+    }
+}
+
+function rulePayload(p: NonNullable<ConfigurationProfile['ruleset']>, name: string, writable?: Record<string, unknown>) {
+    return {
+        ...(writable ?? {}), name, target: 'branch', enforcement: p.enforcement,
+        conditions: { ref_name: { include: [...p.include], exclude: [...p.exclude] } },
+        rules: rules(p, (writable?.rules as unknown[] | undefined) ?? []),
+        bypass_actors: p.bypassUsers.map(a => ({ actor_type: 'User', actor_id: a.userId, bypass_mode: a.mode }))
+    };
+}
+
 interface ConfigurationContext {
     signal: AbortSignal;
     receipts: ConfigurationReceipt[];
     read: ReadTransport;
     start: NativeConfigurationTransport;
+}
+function matchesGuidanceRepository(value: unknown, target: ConfigurationTarget) {
+    const repo = githubRepositoryIdentity(value, target.owner, target.repository);
+    const owner = policyObject(policyObject(value).owner);
+    policyId(owner.id);
+    return repo.id === target.repositoryId && repo.nodeId === target.repositoryNodeId && repo.visibility === target.visibility &&
+        owner.login === target.owner && (owner.type === 'User' || owner.type === 'Organization');
+}
+/** The policy observer can report incomplete access. Identity is mandatory for
+ * registered guidance, including every recheck made inside that observer. */
+function guidanceIdentity(target: ConfigurationTarget, context: ConfigurationContext) {
+    const repository = route(target);
+    let actorObserved = false, repositoryObserved = false, failure: Error | undefined;
+    const check = () => {
+        checkGitHubRead(context.signal);
+        if (failure) throw failure;
+    };
+    const refuse = (error: unknown): never => {
+        failure = error instanceof Error ? error : Error('GitHub guidance identity unavailable');
+        throw failure;
+    };
+    const start: NativeConfigurationTransport = (url, request, signal) => {
+        check();
+        const actor = url.pathname === '/user';
+        if (request.method !== 'GET' || (!actor && url.pathname !== repository))
+            return context.start(url, request, signal);
+        try {
+            const result = context.start(url, request, signal);
+            return {
+                handoff: result.handoff, response: result.response.then(response => {
+                    if (response.status !== 200)
+                        throw Error('GitHub guidance identity unavailable. Check the registered target and credential visibility.');
+                    const matches = actor ? githubActorIdentity(response.data).id === target.actorUserId
+                        : matchesGuidanceRepository(response.data, target);
+                    if (!matches)
+                        throw Error('Guidance native actor/repository differs from the registered target. Register the intended current identity explicitly.');
+                    if (actor) actorObserved = true;
+                    else repositoryObserved = true;
+                    return response;
+                }).catch(refuse)
+            };
+        } catch (error) { return refuse(error); }
+    };
+    return {
+        start,
+        observedPair() {
+            check();
+            return actorObserved && repositoryObserved;
+        },
+        async readRepository(recheckActor: boolean) {
+            check();
+            // A missing branch can skip policy collection, including its actor read.
+            if (!actorObserved || recheckActor)
+                await start(new URL('/user', canonicalOrigin), { method: 'GET' }, context.signal).response;
+            return (await start(new URL(repository, canonicalOrigin), { method: 'GET' }, context.signal).response).data;
+        }
+    };
+}
+type GuidanceBranchRules = { state: 'OBSERVED'; head: string; rules: ReturnType<typeof guidanceRule>[] } |
+{ state: 'UNAVAILABLE'; reason: string };
+function applicableBranchRules(observation: Pick<HostedPolicyObservation, 'sets' | 'applicableSetKeys'>) {
+    const applicable = new Set(observation.applicableSetKeys);
+    return observation.sets.filter(set => set.target === 'branch' && applicable.has(policySetKey(set))).flatMap(set =>
+        set.rules.map(rule => guidanceRule(set.sourceType, set.source, set.id, rule)));
 }
 interface SavedConfiguration {
     plan: ConfigurationPlan;
@@ -147,9 +249,14 @@ class ConfigurationReader {
     private context(callerSignal?: AbortSignal): ConfigurationContext {
         const signal = hostedOperationSignal(callerSignal), receipts: ConfigurationReceipt[] = [];
         let calls = 0, bytes = 0, items = 0;
+        const checkCollection = () => {
+            if (bytes > this.bounds.collectionBytes || items > this.bounds.collectionItems)
+                throw Error('Configuration global byte/item allowance exhausted');
+        };
         const start: NativeConfigurationTransport = (url, request, requestedSignal) => {
             checkGitHubRead(signal);
             checkGitHubRead(requestedSignal);
+            checkCollection();
             if (url.origin !== canonicalOrigin)
                 throw Error('Configuration canonical endpoint changed');
             if (calls >= this.bounds.pages)
@@ -168,8 +275,7 @@ class ConfigurationReader {
                     // A completed write response may carry a creation identity
                     // that must survive interruption. Only discard a late read.
                     if (request.method === 'GET') checkGitHubRead(requestSignal);
-                    if (bytes > this.bounds.collectionBytes || items > this.bounds.collectionItems)
-                        throw Error('Configuration global byte/item allowance exhausted');
+                    checkCollection();
                     return r;
                 })
             };
@@ -193,28 +299,9 @@ class ConfigurationReader {
             manual: string[] = [],
             preserved = ['Unselected repository fields are not transmitted', 'Third-party and parent rulesets are not writable through this plan'];
         if (profile.ruleset) {
-            const inventory = await client.repositoryRulesets(captured.target.owner, captured.target.repository, signal);
-            const ids = new Set<string>();
-            for (const item of inventory.items) {
-                const r = policyObject(item), key = policyCanonical([r.source_type, r.source, policyId(r.id)]);
-                if (ids.has(key))
-                    throw Error('Repeated configuration inventory identity');
-                ids.add(key);
-            }
+            const d = await rulesetDetail(client, captured.target, captured.ownedRuleset, signal);
             let writable: Record<string, unknown> | undefined, current: unknown = null;
-            if (captured.ownedRuleset) {
-                policyId(captured.ownedRuleset.id);
-                policyText(captured.ownedRuleset.nodeId);
-                const detail = await client.repositoryRuleset(captured.target.owner, captured.target.repository, captured.ownedRuleset.id, signal);
-                if (detail.status !== 200)
-                    throw Error('Owned configuration resource unavailable');
-                const d = policyObject(detail.data);
-                if (d.id !== captured.ownedRuleset.id || d.node_id !== captured.ownedRuleset.nodeId || d.source_type !== 'Repository' ||
-                    d.source !== captured.target.owner + '/' + captured.target.repository || !inventory.items.some(x => {
-                        const m = policyObject(x);
-                        return m.id === d.id && m.node_id === d.node_id && m.source_type === d.source_type && m.source === d.source;
-                    }))
-                    throw Error('Owned configuration resource identity differs');
+            if (d) {
                 try {
                     writable = ownedWritable(d);
                     current = structuredClone(writable);
@@ -224,13 +311,8 @@ class ConfigurationReader {
                 }
             }
             if (!captured.ownedRuleset || writable) {
-                const p = profile.ruleset,
-                    payload = {
-                        ...(writable ?? {}), name: captured.ownedRuleset ? p.name : `gitjig/${p.name}/${captured.operationId}`,
-                        target: 'branch', enforcement: p.enforcement, conditions: { ref_name: { include: [...p.include], exclude: [...p.exclude] } },
-                        rules: rules(p, (writable?.rules as unknown[] | undefined) ?? []),
-                        bypass_actors: p.bypassUsers.map(a => ({ actor_type: 'User', actor_id: a.userId, bypass_mode: a.mode }))
-                    };
+                const p = profile.ruleset;
+                const payload = rulePayload(p, captured.ownedRuleset ? p.name : `gitjig/${p.name}/${captured.operationId}`, writable);
                 if (policyCanonical(current) !== policyCanonical(payload)) {
                     const kind = captured.ownedRuleset ? 'update-owned-ruleset' : 'create-ruleset';
                     const basis = { identity, owned: captured.ownedRuleset ?? null, writable: current };
@@ -248,9 +330,7 @@ class ConfigurationReader {
             }
         }
         if (profile.mergeMethods) {
-            const before = mergeState(response.data), payload: Record<string, unknown> = {};
-            for (const [key, value] of Object.entries(profile.mergeMethods))
-                payload[mergeKeys[key as keyof typeof mergeKeys]] = value;
+            const before = mergeState(response.data), payload = mergePayload(profile.mergeMethods);
             const after = { ...before, ...payload };
             if (!Object.values(after).some(v => v === true))
                 throw Error('At least one actual resulting merge method must remain enabled');
@@ -322,12 +402,15 @@ class ConfigurationReader {
         branch: string;
     }, signal?: AbortSignal) {
         const captured = structuredClone(input), context = this.context(signal);
-        route(captured.target);
-        let policy: Awaited<ReturnType<ReturnType<typeof createNativePolicyObserver>['observeTargetPolicy']>> | null = null;
+        if (!isRepositoryGuidanceBranch(captured.branch, captured.target))
+            throw Error('Literal guidance branch required');
+        const identity = guidanceIdentity(captured.target, context);
+        const observer = createNativePolicyObserver(identity.start, this.bounds);
+        let observation: Awaited<ReturnType<typeof observer.observeGuidance>> | undefined;
         let mergeMethods: Record<string, boolean> | null = null;
         const conditions: string[] = [];
         try {
-            policy = await createNativePolicyObserver(context.start, this.bounds).observeTargetPolicy({
+            observation = await observer.observeGuidance({
                 expectedUserId: captured.target.actorUserId,
                 target: {
                     owner: captured.target.owner, repository: captured.target.repository, repositoryId: captured.target.repositoryId,
@@ -340,21 +423,41 @@ class ConfigurationReader {
         catch (error) {
             conditions.push(String(error));
         }
+        const policy = observation?.policy ?? null;
+        let branchRules: GuidanceBranchRules = { state: 'UNAVAILABLE', reason: 'Current branch rules could not be established.' };
+        let recheckActor = false;
+        if (policy?.completeVisibleInputs) {
+            branchRules = { state: 'OBSERVED', head: policy.request.expectedBase, rules: applicableBranchRules(policy) };
+        } else if (observation?.branch && identity.observedPair()) {
+            recheckActor = true;
+            const { target, branch } = captured;
+            try {
+                let rules;
+                if (observation.branch === 'unread') {
+                    const client = new GitHubReadClient(canonicalOrigin, context.read, this.bounds);
+                    const { items } = await client.branchRules(target.owner, target.repository, branch, context.signal);
+                    rules = visibleBranchRules(items, target.owner, target.repository);
+                } else rules = applicableBranchRules(observation.branch);
+                const head = await this.guidanceBase(target, branch, context);
+                if (head !== observation.policy.request.expectedBase)
+                    throw Error('Branch head changed during guidance. Inspect the current branch again.');
+                branchRules = { state: 'OBSERVED', head, rules };
+            } catch (error) {
+                checkGitHubRead(context.signal);
+                branchRules = { state: 'UNAVAILABLE', reason: String(error) };
+            }
+        }
+        const repository = await identity.readRepository(recheckActor);
         try {
-            const response = await context.read(new URL(route(captured.target), canonicalOrigin), context.signal);
-            if (response.status !== 200)
-                throw Error('Merge-method guidance unavailable');
-            repoIdentity(response.data, captured.target);
-            mergeMethods = mergeState(response.data);
+            mergeMethods = mergeState(repository);
         }
         catch (error) {
             conditions.push(String(error));
         }
-        return { credentialSessionId: this.credentialSessionId, policy, mergeMethods, receipts: context.receipts, conditions, activation: 'disabled' as const };
+        checkGitHubRead(context.signal);
+        return { credentialSessionId: this.credentialSessionId, policy, branchRules, mergeMethods, receipts: context.receipts, conditions, activation: 'disabled' as const };
     }
     private async guidanceBase(target: ConfigurationTarget, branch: string, context: ConfigurationContext): Promise<string> {
-        if (!branch || branch.length > 1024 || /[\x00-\x20\x7f]/.test(branch) || branch === '.' || branch === '..')
-            throw Error('Literal guidance branch required');
         const result = await context.read(new URL(route(target) + '/git/ref/heads/' + encodeURIComponent(branch), canonicalOrigin), context.signal);
         if (result.status !== 200)
             throw Error('Current guidance base unavailable');
@@ -367,6 +470,7 @@ class ConfigurationReader {
         plan: ConfigurationPlan;
         stepId: string;
         revisionId?: string;
+        ownedRuleset?: NonNullable<ConfigurationPreviewInput['ownedRuleset']>;
     }, signal: AbortSignal): Promise<PreparedConfigurationStep> {
         if (!this.#fixtureWrites || this.#publicOwner && input.plan.target.visibility !== 'public')
             throw Error('HOSTED_CONFIGURATION_DISABLED: authorized Administration-write acceptance unavailable');
@@ -382,17 +486,24 @@ class ConfigurationReader {
         const account = await this.account(captured.plan.target, context);
         if (account.native.state !== 'matched')
             throw Error('Current same-credential User/admin/granted-scope operands unavailable');
-        const desired: ConfigurationProfile = step.kind === 'patch-merge-methods'
-            ? { version: captured.plan.profile.version, mergeMethods: captured.plan.profile.mergeMethods! }
-            : { version: captured.plan.profile.version, ruleset: captured.plan.profile.ruleset! };
+        const remaining = captured.plan.steps.slice(captured.plan.steps.indexOf(step));
+        const prior = captured.plan.steps[0]!;
+        // A new ruleset has a generated name. Recheck its original payload and
+        // actual resource identity before preparing the later merge settings.
+        if (prior !== step) {
+            const identity = prior.ownedRuleset ?? captured.ownedRuleset;
+            if (!identity || !(await this.readStep(captured.plan, prior, context, { creationHint: identity })).matched)
+                throw Error('Previously applied ruleset changed or unavailable; revised preview required');
+        }
+        const ownedRuleset = prior === step ? step.ownedRuleset ?? captured.ownedRuleset : undefined;
+        const desired: ConfigurationProfile = prior === step ? captured.plan.profile
+            : { version: captured.plan.profile.version, mergeMethods: captured.plan.profile.mergeMethods! };
         const fresh = await this.preview({
             operationId: captured.plan.operationId, target: captured.plan.target, desired,
-            ...(step.ownedRuleset ? { ownedRuleset: step.ownedRuleset } : {})
+            ...(ownedRuleset ? { ownedRuleset } : {})
         },
-            context),
-            now = fresh.steps.find(value => value.id === step.id);
-        if (fresh.manual.length || !now || now.basisHash !== step.basisHash || now.payloadHash !== step.payloadHash ||
-            policyCanonical(now.fields) !== policyCanonical(step.fields))
+            context);
+        if (fresh.manual.length || policyCanonical(fresh.steps) !== policyCanonical(remaining))
             throw Error('Configuration relevant basis/desired delta drift; revised preview required');
         if (step.kind === 'create-ruleset') {
             const client = new GitHubReadClient(canonicalOrigin, context.read, this.bounds),
@@ -421,9 +532,14 @@ class ConfigurationReader {
             throw Error('Foreign configuration handle');
         return { jsonUtf8: Uint8Array.from(saved.bytes), sha256: handle.payloadHash };
     }
-    private unknownFields(step: ConfigurationStep) { return step.fields.map(field => ({ path: field.path, state: 'unknown' as const, actual: null })); }
-    private compareFields(step: ConfigurationStep, value: Record<string, unknown>) {
-        return step.fields.map(field => {
+    private observedFields(step: ConfigurationStep, audit?: RetainedConfigurationStep['audit']) {
+        return audit ? [...step.fields, ...unchangedGitHubFields(step)] : step.fields;
+    }
+    private unknownFields(step: ConfigurationStep, audit?: RetainedConfigurationStep['audit']) {
+        return this.observedFields(step, audit).map(field => ({ path: field.path, state: 'unknown' as const, actual: null }));
+    }
+    private compareFields(fields: readonly { path: string; intended: unknown }[], value: Record<string, unknown>) {
+        return fields.map(field => {
             const key = field.path.replace(/^ruleset\./, ''), actual = value[key];
             return {
                 path: field.path, state: actual === undefined
@@ -472,13 +588,24 @@ class ConfigurationReader {
             throw Error('Configuration readback unavailable');
         return r.data;
     }
-    private async readStep(plan: ConfigurationPlan, step: ConfigurationStep, context: ConfigurationContext, hint?: ConfigurationResourceHint) {
+    private async readStep(plan: ConfigurationPlan, step: ConfigurationStep, context: ConfigurationContext,
+        { creationHint: hint, audit, identitySource }: Pick<RetainedConfigurationStep, 'creationHint' | 'audit' | 'identitySource'>,
+        retain?: RetainRuleset) {
         const target = plan.target, base = route(target);
+        let unchanged: ConfigurationReconciliation['fieldObservations'] = [];
         let observed: Record<string, unknown>,
             creationHint: ConfigurationResourceHint | null = null,
             understood = true,
             resourceObservation: ConfigurationResourceObservation | undefined;
         if (step.kind === 'patch-merge-methods') {
+            if (audit && plan.steps.length === 1 && plan.profile.ruleset) {
+                if (!audit.ownedRuleset) throw Error('Original owned ruleset identity required for audit');
+                const client = new GitHubReadClient(canonicalOrigin, context.read, this.bounds);
+                const detail = await rulesetDetail(client, target, audit.ownedRuleset, context.signal);
+                if (!detail) throw Error('Original owned ruleset unavailable');
+                const current = ownedWritable(detail), desired = rulePayload(plan.profile.ruleset, plan.profile.ruleset.name, current);
+                unchanged = this.compareFields(Object.entries(desired).map(([key, intended]) => ({ path: 'ruleset.' + key, intended })), current);
+            }
             const value = await this.get(context, base);
             repoIdentity(value, target);
             observed = mergeState(value);
@@ -514,6 +641,7 @@ class ConfigurationReader {
                 if (candidates.length !== 1)
                     throw Error('Configuration lookup is zero/ambiguous; never resend POST');
                 identity = { id: policyId(candidates[0]!.id), nodeId: policyText(candidates[0]!.node_id) };
+                retain?.({ creationHint: identity });
             }
             const value = await this.get(context, base + '/rulesets/' + identity.id + '?includes_parents=true'), actual = this.ruleHint(value, target);
             if (actual.id !== identity.id || actual.nodeId !== identity.nodeId)
@@ -528,22 +656,25 @@ class ConfigurationReader {
                 observed = Object.fromEntries(['name', 'target', 'enforcement', 'conditions', 'rules', 'bypass_actors'].filter(k => Object.hasOwn(raw, k)).map(k => [k, raw[k]]));
             }
             // Observable same-path repo replacement cannot confirm even an exact rule ID/body.
-            const repository = repoIdentity(await this.get(context, base), target);
+            const rawRepository = await this.get(context, base), repository = repoIdentity(rawRepository, target);
+            if (audit && plan.steps.length === 1 && plan.profile.mergeMethods)
+                unchanged = this.compareFields(Object.entries(mergePayload(plan.profile.mergeMethods)).map(([path, intended]) => ({ path, intended })),
+                    mergeState(rawRepository));
             if (understood)
                 resourceObservation = {
                     version: 'configuration-resource-observation/v1', kind: 'ruleset', identity: actual,
-                    identitySource: hint ? 'retained-post-hint' : step.ownedRuleset ? 'owned-plan' : 'name-correlation',
+                    identitySource: step.ownedRuleset ? 'owned-plan' : hint ? identitySource ?? 'retained-post-hint' : 'name-correlation',
                     sourceType: 'Repository', source: raw.source as string, target: 'branch', repository, supported: true,
                 };
         }
-        const fields = this.compareFields(step, observed),
+        const fields = [...this.compareFields(this.observedFields(step, audit), observed), ...unchanged],
             allPayload = Object.keys(step.payload).every(key => Object.hasOwn(observed, key) && this.sameValue(key, observed[key], step.payload[key]));
         return {
             observed, fieldObservations: fields, creationHint, ...(resourceObservation ? { resourceObservation } : {}), matched: understood &&
                 allPayload && fields.every(f => f.state === 'matching')
         };
     }
-    invokePreparedConfigurationStep(handle: PreparedConfigurationStep): Promise<ConfigurationAttempt> {
+    invokePreparedConfigurationStep(handle: PreparedConfigurationStep, retain?: RetainRuleset): Promise<ConfigurationAttempt> {
         const saved = this.prepared.get(handle);
         if (!saved || saved.used)
             throw Error('Foreign or consumed configuration handle');
@@ -578,8 +709,10 @@ class ConfigurationReader {
                         ...base, handoff: request.handoff, outcome: 'unknown',
                         reason: 'Unsupported native status cannot prove absence or full application'
                     } as ConfigurationAttempt;
-                if (step.kind === 'create-ruleset')
+                if (step.kind === 'create-ruleset') {
                     base.creationHint = this.ruleHint(response.data, plan.target);
+                    retain?.({ creationHint: base.creationHint, creationResponse: context.receipts.at(-1)! });
+                }
                 else if (step.kind === 'update-owned-ruleset') {
                     const actual = this.ruleHint(response.data, plan.target);
                     if (actual.id !== step.ownedRuleset!.id || actual.nodeId !== step.ownedRuleset!.nodeId)
@@ -587,7 +720,7 @@ class ConfigurationReader {
                 }
                 else
                     repoIdentity(response.data, plan.target);
-                const readback = await this.readStep(plan, step, context, base.creationHint ?? undefined);
+                const readback = await this.readStep(plan, step, context, base.creationHint ? { creationHint: base.creationHint } : {});
                 return {
                     ...base, ...readback, handoff: request.handoff, outcome: readback.matched ? 'confirmed' : 'unknown', reason: readback.matched
                         ? 'Exact current native values observed; no CAS/causality claim'
@@ -602,16 +735,20 @@ class ConfigurationReader {
             }
         })();
     }
-    async reconcileConfigurationStep(input: RetainedConfigurationStep, signal?: AbortSignal): Promise<ConfigurationReconciliation> {
+    async reconcileConfigurationStep(input: RetainedConfigurationStep, signal?: AbortSignal, retain?: RetainRuleset): Promise<ConfigurationReconciliation> {
         const captured = structuredClone(input),
             step = this.step(captured.plan, captured.stepId),
             context = this.context(signal),
+            extra = !captured.audit || captured.plan.steps.length !== 1 ? [] : step.kind === 'patch-merge-methods'
+                ? captured.plan.profile.ruleset ? ['ruleset'] : []
+                : Object.keys(mergePayload(captured.plan.profile.mergeMethods ?? {})),
             base = {
                 operationId: captured.plan.operationId, stepId: step.id, creationHint: captured.creationHint ?? null, observed: null as unknown,
-                fieldObservations: this.unknownFields(step), receipts: context.receipts
+                fieldObservations: [...this.unknownFields(step, captured.audit), ...extra.map(path => ({ path, state: 'unknown' as const, actual: null }))],
+                receipts: context.receipts
             };
         try {
-            const current = await this.readStep(captured.plan, step, context, captured.creationHint);
+            const current = await this.readStep(captured.plan, step, context, captured, retain);
             return {
                 ...base, ...current, outcome: current.matched ? 'confirmed' : 'unknown', reason: current.matched
                     ? 'Actual desired values observed; original transport uncertainty remains separate'
@@ -667,16 +804,19 @@ export function createContextConfigurationClient(context: CreatedAcceptanceConte
             target: ConfigurationTarget;
             branch: string;
         }, signal?: AbortSignal) { target(input.target); resources.assertBranch(input.branch); return client.observeConfigurationGuidance(input, signal); },
-        prepareConfigurationStep(input: {
-            plan: ConfigurationPlan;
-            stepId: string;
-            revisionId?: string;
-        }, signal: AbortSignal) { target(input.plan.target); profile(input.plan.profile); return client.prepareConfigurationStep(input, signal); },
-        inspectPreparedConfigurationPayload(handle: PreparedConfigurationStep) { resources.live(); return client.inspectPreparedConfigurationPayload(handle); },
-        invokePreparedConfigurationStep(handle: PreparedConfigurationStep) { resources.live(); return client.invokePreparedConfigurationStep(handle); },
-        reconcileConfigurationStep(input: RetainedConfigurationStep, signal?: AbortSignal) {
+        prepareConfigurationStep(input: Parameters<ConfigurationReader['prepareConfigurationStep']>[0], signal: AbortSignal) {
             target(input.plan.target);
-            return client.reconcileConfigurationStep(input, signal);
+            profile(input.plan.profile);
+            return client.prepareConfigurationStep(input, signal);
+        },
+        inspectPreparedConfigurationPayload(handle: PreparedConfigurationStep) { resources.live(); return client.inspectPreparedConfigurationPayload(handle); },
+        invokePreparedConfigurationStep(handle: PreparedConfigurationStep, retain?: RetainRuleset) {
+            resources.live();
+            return client.invokePreparedConfigurationStep(handle, retain);
+        },
+        reconcileConfigurationStep(input: RetainedConfigurationStep, signal?: AbortSignal, retain?: RetainRuleset) {
+            target(input.plan.target);
+            return client.reconcileConfigurationStep(input, signal, retain);
         },
     });
 }

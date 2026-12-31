@@ -40,7 +40,14 @@ test('native actor, administration, inherited/missing ownership and selected-bas
 test('partial silent native write and lost response retain original unknown outcomes; read-only reconciliation never replays',async()=>{
  for(const mode of ['silent','lost','denied']){
   const f=await nativeConfigurationFixture('gitea',{intercept:({req,res,relative,body,state,send})=>{if(req.method!=='PATCH'||!relative.endsWith('/main'))return false;if(mode==='denied'){send({},403);return true;}state.protection.required_approvals=body.required_approvals;if(mode==='lost'){res.destroy();return true;}send(state.protection);return true;}});
-  try{const client=await f.client(),plan=await preview(client,f),handle=await client.prepareConfigurationStep({plan,stepId:'patch-native-protection',revisionId:'journal'}),result=await client.invokePreparedConfigurationStep(handle);assert.equal(result.outcome,'unknown');assert.equal(result.handoff,'request-created');const writes=mutating(f).length;const observed=await client.reconcileConfigurationStep({plan,stepId:'patch-native-protection'});assert.equal(observed.outcome,'unknown');assert.equal(mutating(f).length,writes);if(mode!=='denied')assert.ok(observed.fieldObservations.some(o=>o.path==='protection.required_approvals'&&o.state==='matching'));}
+  try {
+   const client = await f.client(), plan = await preview(client, f);
+   const protection = {plan, stepId: 'patch-native-protection', revisionId: 'journal'};
+   await assert.rejects(client.prepareConfigurationStep(protection), /revise the original preview/);
+   assert.equal(mutating(f).length, 0);
+   const repository = await client.prepareConfigurationStep({plan, stepId: 'patch-native-repository', revisionId: 'repository'});
+   assert.equal((await client.invokePreparedConfigurationStep(repository)).outcome, 'confirmed');
+   const handle=await client.prepareConfigurationStep(protection),result=await client.invokePreparedConfigurationStep(handle);assert.equal(result.outcome,'unknown');assert.equal(result.handoff,'request-created');const writes=mutating(f).length;const observed=await client.reconcileConfigurationStep({plan,stepId:'patch-native-protection'});assert.equal(observed.outcome,'unknown');assert.equal(mutating(f).length,writes);if(mode!=='denied')assert.ok(observed.fieldObservations.some(o=>o.path==='protection.required_approvals'&&o.state==='matching'));}
   finally{await f.close();}
  }
 });

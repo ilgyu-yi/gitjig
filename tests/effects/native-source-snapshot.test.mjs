@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { execFile } from 'node:child_process';
@@ -259,6 +260,147 @@ for(const cancelled of [false,true])test('replaced spool namespace retains expli
     assert.ok((await fs.readdir(retained)).length>0,'owned old descriptor residue remains explicit, not attributed to replacement');
     assert.equal((await fs.stat(path.join(retained,'0'))).size,0,'post-open drift is refused before writing captured bytes');
     t.diagnostic(JSON.stringify({fixtureRoot:f.root,replacement,retained}));
+});
+
+for (const change of ['leaf after open', 'leaf during read', 'parent during read', 'link during read'])
+test('private preparation refuses displaced output before the next effect · ' + change, {timeout:45000}, async t => {
+    const f = await fixture(t), candidate = await f.capture('candidate'), open = fs.open;
+    const outside = path.join(f.root, 'displaced');
+    const effects = [];
+    let leaf, retained, replaced;
+    const displace = async () => {
+        retained = outside;
+        if (change === 'parent during read') {
+            await fs.rename(path.dirname(leaf), outside);
+            await fs.mkdir(path.dirname(leaf), {mode:0o700});
+            retained = path.join(outside, path.basename(leaf));
+        } else if (change === 'link during read') {
+            await fs.link(leaf, outside);
+        } else {
+            await fs.rename(leaf, outside);
+            await fs.writeFile(leaf, 'owner replacement', {mode:0o600, flag:'wx'});
+            replaced = await fs.stat(leaf);
+        }
+    };
+    t.mock.method(fs, 'open', async (name, ...args) => {
+        const handle = await open(name, ...args);
+        if (!leaf && String(name).includes('/gitjig-source-spool/') && args[0] === 'wx') {
+            leaf = name;
+            for (const key of ['chmod', 'writeFile', 'write']) {
+                const original = handle[key].bind(handle);
+                handle[key] = async (...values) => {
+                    if (retained) effects.push(key);
+                    return original(...values);
+                };
+            }
+            if (change === 'leaf after open') await displace();
+        } else if (String(name).startsWith(f.base.root + path.sep) || String(name).startsWith(candidate.root + path.sep)) {
+            const read = handle.read.bind(handle);
+            handle.read = async (...values) => {
+                const result = await read(...values);
+                if (leaf && !retained && result.bytesRead) await displace();
+                return result;
+            };
+        }
+        return handle;
+    });
+    const result = await f.run(candidate, []);
+    assert.equal(result.value.kind, 'unavailable');
+    assert.ok(retained);
+    assert.deepEqual(effects, []);
+    assert.equal((await fs.stat(retained)).size, 0);
+    if (replaced) {
+        assert.equal((await fs.stat(leaf)).ino, replaced.ino);
+        assert.equal(await fs.readFile(leaf, 'utf8'), 'owner replacement');
+    }
+});
+
+for (const format of ['sha1', 'sha256'])
+test(format + ' preparation rejects a same-size edit of the private Git input before import', {timeout:45000}, async t => {
+    const f = await fixture(t, {format}), original = Buffer.from('reviewed candidate content\n');
+    await fs.writeFile(path.join(f.source, 'code.txt'), original);
+    const candidate = await f.capture('candidate'), open = fs.open;
+    let altered = false;
+    t.mock.method(fs, 'open', async (name, ...args) => {
+        const handle = await open(name, ...args);
+        if (String(name).includes('/gitjig-source-spool/') && args[0] === 'wx') {
+            const write = handle.write.bind(handle);
+            handle.write = async (bytes, offset, length, position) => {
+                const result = await write(bytes, offset, length, position);
+                if (!altered && bytes.subarray(offset, offset + result.bytesWritten).equals(original)) {
+                    await fs.writeFile(name, Buffer.alloc(original.length, 0x78), {flag:'r+'});
+                    altered = true;
+                }
+                return result;
+            };
+        }
+        return handle;
+    });
+    const result = await f.run(candidate, ['code.txt']);
+    assert.ok(altered);
+    assert.equal(result.value.kind, 'unavailable');
+    assert.match(result.value.reason, /spool.*reviewed/i);
+    for (const id of result.commandIds) {
+        const log = path.join(result.clientRoot, 'runs', id, 'descriptor.json');
+        const {argv} = JSON.parse(await fs.readFile(log, 'utf8'));
+        assert.ok(!argv.includes('hash-object') || !argv.includes('-w'));
+    }
+});
+
+test('private preparation leaves the replacement of an observed input intact during cleanup', {timeout:45000}, async t => {
+    const f = await fixture(t), candidate = await f.capture('candidate');
+    const open = fs.open, lookup = fs.lstat, current = fsSync.lstatSync;
+    let leaf, observed = false, replacement;
+    const replace = () => {
+        fsSync.renameSync(leaf, path.join(f.root, 'retired'));
+        fsSync.writeFileSync(leaf, 'owner replacement', {flag:'wx', mode:0o600});
+        replacement = current(leaf);
+    };
+    t.mock.method(fs, 'open', async (name, ...args) => {
+        if (!leaf && String(name).includes('/gitjig-source-spool/') && args[0] === 'wx') leaf = name;
+        return open(name, ...args);
+    });
+    // After the post-command observation, cross the next lookup boundary. An async lookup can
+    // return a stale result. A synchronous lookup observes the replacement before withdrawal.
+    t.mock.method(fs, 'lstat', async (name, ...args) => {
+        const stat = await lookup(name, ...args);
+        if (name === leaf && !replacement) {
+            if (observed) replace();
+            observed = true;
+        }
+        return stat;
+    });
+    t.mock.method(fsSync, 'lstatSync', (name, ...args) => {
+        if (name === leaf && observed && !replacement) replace();
+        return current(name, ...args);
+    });
+    const result = await f.run(candidate, []);
+    assert.ok(replacement);
+    assert.equal((await fs.stat(leaf)).ino, replacement.ino);
+    assert.equal(await fs.readFile(leaf, 'utf8'), 'owner replacement');
+    assert.equal(result.value.kind, 'unavailable');
+});
+
+test('private preparation never syncs a displaced spool directory', {timeout:45000}, async t => {
+    const f = await fixture(t), candidate = await f.capture('candidate'), open = fs.open;
+    let directory, moved = false, synced = false;
+    t.mock.method(fs, 'open', async (name, ...args) => {
+        const handle = await open(name, ...args);
+        if (String(name).includes('/gitjig-source-spool/') && args[0] === 'wx') directory = path.dirname(name);
+        if (!moved && name === directory) {
+            moved = true;
+            await fs.rename(directory, path.join(f.root, 'moved inputs'));
+            await fs.mkdir(directory, {mode:0o700});
+            const sync = handle.sync.bind(handle);
+            handle.sync = async () => { synced = true; return sync(); };
+        }
+        return handle;
+    });
+    const result = await f.run(candidate, []);
+    assert.equal(result.value.kind, 'unavailable');
+    assert.ok(moved);
+    assert.equal(synced, false);
+    assert.deepEqual(await fs.readdir(directory), []);
 });
 
 test('actual partial-spool chmod failure retains original diagnosis, closes FDs and leaves no untracked leaf',{timeout:45000},async t=>{

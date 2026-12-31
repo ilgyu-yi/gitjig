@@ -138,10 +138,20 @@ class OrdinaryMergeSession {
         const reader = new GitHubReadClient(origin, (url, abort) => native(url, { method: 'GET' }, abort).response, this.limits);
         return { native, reader, signal: combined, receipts };
     }
-    private async authority(value: NativeMergeIdentity, op: ReturnType<OrdinaryMergeSession['operation']>) {
-        const observed = await createNativeRepositoryWriterObserver((url, signal) => op.native(url, { method: 'GET' }, signal).response,
-            this.limits.requestTimeoutMs)
+    private async authority(value: NativeMergeIdentity, op: ReturnType<OrdinaryMergeSession['operation']>, guard?: () => void) {
+        // The capability reader reports transport exceptions as unknown authority. Preserve a
+        // local refusal separately so a stale review can return to its original form.
+        let refusal: { error: unknown } | undefined;
+        const observed = await createNativeRepositoryWriterObserver(async (url, signal) => {
+            const response = await op.native(url, { method: 'GET' }, signal).response;
+            if (guard) {
+                try { sync(guard); }
+                catch (error) { refusal = { error }; throw error; }
+            }
+            return response;
+        }, this.limits.requestTimeoutMs)
             .observePublicationCapability({ expectedUserId: value.expectedUserId, target: value.target, action: 'merge-pull-request' }, op.signal);
+        if (refusal) throw refusal.error;
         if (observed.state !== 'matched')
             throw Error('Original native merge account or repository unavailable: ' + observed.conditions[0]);
     }
@@ -151,7 +161,7 @@ class OrdinaryMergeSession {
             const value = identity(input);
             const op = this.operation(signal);
             sync(guard);
-            await this.authority(value, op);
+            await this.authority(value, op, guard);
             const read = async () => {
                 const response = await op.reader.pullRequest(value.target.owner, value.target.repository, value.pullNumber, op.signal);
                 const row = successful(response), head = policyObject(row.head), base = policyObject(row.base);
@@ -162,7 +172,8 @@ class OrdinaryMergeSession {
                 return { identity: structuredClone(input), head: candidate.expectedHead, base: candidate.expectedBase, sourceHash: checked.sourceHash };
             };
             const before = await read();
-            await this.authority(value, op);
+            sync(guard);
+            await this.authority(value, op, guard);
             const after = await read();
             sync(guard);
             checkGitHubRead(op.signal);

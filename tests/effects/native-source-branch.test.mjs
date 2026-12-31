@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import {aliasAtHandoff} from './local-branch-handoff.mjs';
 import path from 'node:path';
 import os from 'node:os';
 import {execFile} from 'node:child_process';
@@ -39,6 +40,8 @@ test('source create-only native push preserves HEAD/index/worktree and durable o
  assert.equal(await f.run(['rev-parse','refs/heads/reviewed']),f.input.integrationCommit);assert.deepEqual(await f.state(),before);
  await assert.rejects(f.run(['show','refs/heads/reviewed:.env']));
  assert.equal((await f.client.spawnPreparedSourceBranchCreate(prepared)).handoff,'not-started');
+ await f.run(['pack-refs','--all']);
+ await assert.rejects(fs.stat(path.join(f.source,'.git',f.target.destinationRef)),{code:'ENOENT'});
  await f.reopen();assert.equal((await f.client.reconcileSourceBranchCreate(f.input,receipt)).kind,'confirmed-creation');
  await assert.rejects(f.client.reconcileSourceBranchCreate({...f.input,operationId:'different-operation'},{...receipt,operationId:'different-operation'}),/exact operation identity/);
  const geometryArgs=['rev-parse','--show-toplevel','--is-bare-repository','--path-format=absolute','--git-common-dir','--show-object-format'];
@@ -158,6 +161,61 @@ test('changed source configuration or cancellation refuses before prepared push 
 test('an absent destination attached to another unborn worktree is refused',async t=>{
  const f=await fixture(t),other=path.join(f.root,'other-worktree');await f.run(['worktree','add','--detach',other,'HEAD']);await f.run(['symbolic-ref','HEAD','refs/heads/unborn'],other);
  await assert.rejects(f.client.observeSourceBranchTarget({targetId:'unborn',path:f.source,destinationRef:'refs/heads/unborn'},f.target.environment),/unborn worktree/);
+ await f.run(['symbolic-ref','refs/heads/unborn',f.target.destinationRef]);
+ assert.equal(await f.run(['symbolic-ref','HEAD'],other),f.target.destinationRef);
+ await assert.rejects(f.client.observeSourceBranchTarget({targetId:'indirect',path:f.source,destinationRef:f.target.destinationRef},f.target.environment),/worktree/);
+ await f.run(['symbolic-ref','HEAD','refs/heads/Reviewed'],other);
+ const head=await fs.stat(path.join(f.source,'.git/HEAD')),folded=await fs.stat(path.join(f.source,'.git/head')).catch(e=>{if(e.code!=='ENOENT')throw e;});
+ const observation=f.client.observeSourceBranchTarget({targetId:'case',path:f.source,destinationRef:f.target.destinationRef},f.target.environment);
+ if(folded?.ino===head.ino&&folded.dev===head.dev){
+  await assert.rejects(observation,/worktree/);
+  await f.run(['branch','Other/current','HEAD']);
+  await assert.rejects(f.client.observeSourceBranchTarget({targetId:'case',path:f.source,destinationRef:'refs/heads/other/new'},f.target.environment),/spelling|literal/);
+ }else assert.equal((await observation).destinationRef,f.target.destinationRef);
+ await f.run(['symbolic-ref','HEAD','refs/heads/another'],other);
+ const unrelated=await f.client.observeSourceBranchTarget({targetId:'unrelated',path:f.source,destinationRef:f.target.destinationRef},f.target.environment);
+ assert.equal(unrelated.destinationRef,f.target.destinationRef);
+});
+
+test('a dangling symbolic branch is not an absent literal destination',async t=>{
+ const f=await fixture(t),{destinationRef}=f.target;
+ await f.run(['symbolic-ref',destinationRef,'refs/heads/other']);
+ await assert.rejects(f.client.observeSourceBranchTarget({targetId:'new',path:f.source,destinationRef},f.target.environment),/literal|symbolic/);
+});
+
+test('a symbolic destination appearing after preparation refuses before native handoff',async t=>{
+ const f=await fixture(t),{destinationRef}=f.target;
+ const prepared=await f.client.prepareSourceBranchCreate(f.input,new AbortController().signal);
+ await f.run(['symbolic-ref',destinationRef,'refs/heads/other']);
+ const receipt=await f.client.spawnPreparedSourceBranchCreate(prepared);
+ assert.equal(receipt.handoff,'not-started',JSON.stringify(receipt));
+ assert.equal(await f.run(['symbolic-ref',destinationRef]),'refs/heads/other');
+ await assert.rejects(f.run(['rev-parse','--verify','refs/heads/other']));
+});
+
+test('the Git supervisor refuses a symbolic destination introduced at launcher handoff',async t=>{
+ const f=await fixture(t),{destinationRef}=f.target;
+ const prepared=await f.client.prepareSourceBranchCreate(f.input,new AbortController().signal);
+ const receipt=await aliasAtHandoff(t,path.join(f.source,'.git',destinationRef),()=>f.client.spawnPreparedSourceBranchCreate(prepared));
+ assert.equal(receipt.handoff,'started');
+ assert.equal(receipt.outcome,'unknown');
+ assert.ok(!receipt.command.stderr.includes(f.source));
+ assert.equal(await f.run(['symbolic-ref',destinationRef]),'refs/heads/other');
+ await assert.rejects(f.run(['rev-parse','--verify','refs/heads/other']));
+});
+
+test('a symbolic alias with the originally created commit cannot confirm current literal branch identity',async t=>{
+ const f=await fixture(t),{destinationRef}=f.target;
+ const prepared=await f.client.prepareSourceBranchCreate(f.input,new AbortController().signal);
+ const receipt=await f.client.spawnPreparedSourceBranchCreate(prepared);
+ assert.equal(receipt.outcome,'created');
+ await f.run(['branch','other',f.input.integrationCommit]);
+ await f.run(['symbolic-ref',destinationRef,'refs/heads/other']);
+ assert.equal(await f.run(['rev-parse',destinationRef]),f.input.integrationCommit);
+ await f.reopen();
+ await assert.rejects(f.client.reconcileSourceBranchCreate(f.input,receipt),/literal|symbolic/);
+ await f.run(['update-ref','--no-deref',destinationRef,f.input.integrationCommit]);
+ assert.equal((await f.client.reconcileSourceBranchCreate(f.input,receipt)).kind,'confirmed-creation');
 });
 
 test('source environment captures explicit absence and refuses Git redirections instead of suppressing them',()=>{

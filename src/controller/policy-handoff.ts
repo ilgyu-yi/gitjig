@@ -1,4 +1,4 @@
-import { accountedCreatedResource } from './configuration-provenance.js';
+import { accountedCreatedResource, recordedRuleset, RulesetEvidenceError } from './configuration-provenance.js';
 import type { Store } from './store.js';
 interface RepositoryIdentity {
     repositoryId: number;
@@ -24,6 +24,11 @@ export function assertNoPendingRulesetWrite(store: Store, repository: Repository
         if (!Array.isArray(operation.steps))
             throw Error('Same-repository configuration journal unavailable');
         for (const step of operation.steps) {
+            // A legacy reconciliation may have matched a same-name replacement
+            // despite an original POST receipt identifying a different ruleset.
+            if (step.kind === 'create-ruleset' && step.state === 'CONFIRMED' && step.transportOutcome === 'uncertain' &&
+                (!step.creationHint || !recordedRuleset(store, row.id, target.target, step)))
+                throw new RulesetEvidenceError();
             if (!['create-ruleset', 'update-owned-ruleset'].includes(step.kind) || !['INVOKING', 'UNKNOWN'].includes(step.state) ||
                 step.intent == null || ['not-started', 'native-success'].includes(step.transportOutcome))
                 continue;

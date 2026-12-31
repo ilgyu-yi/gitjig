@@ -1,6 +1,20 @@
 import { parseUniqueJson } from '../workflow/json.js';
 import { policyCanonical } from './github-policy-schema.js';
-import type { ConfigurationProfile } from './github-configuration-types.js';
+import type { ConfigurationProfile, ConfigurationStep } from './github-configuration-types.js';
+
+export const githubMergeKeys = Object.freeze({ merge: 'allow_merge_commit', squash: 'allow_squash_merge', rebase: 'allow_rebase_merge' });
+export function githubMergePayload(methods: NonNullable<ConfigurationProfile['mergeMethods']>) {
+    return Object.fromEntries(Object.entries(methods).map(([key, value]) => [githubMergeKeys[key as keyof typeof githubMergeKeys], value]));
+}
+
+/** The journal lists changes only. Review and audit also need the rest of the recorded request. */
+export function unchangedGitHubFields(step: Pick<ConfigurationStep, 'fields' | 'payload'> & { kind: string }) {
+    const changed = new Set(step.fields.map(field => field.path));
+    const prefix = step.kind === 'patch-merge-methods' ? '' : 'ruleset.';
+    return Object.entries(step.payload).map(([key, intended]) => ({ path: prefix + key, intended }))
+        .filter(field => !changed.has(field.path));
+}
+
 const object = (value: unknown, keys: readonly string[], required: readonly string[] = keys): Record<string, unknown> => {
     if (!value || typeof value !== 'object' || Array.isArray(value))
         throw Error('Configuration object required');
