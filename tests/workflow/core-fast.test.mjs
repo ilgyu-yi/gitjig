@@ -127,7 +127,9 @@ test('declared reproduction consumer refuses truncated/missing native binding an
     const c = await openController({ installationHome: home });
     try {
         await c.registerProject({ id: 'P', sourceRoot: source });
-        const w = await c.beginChange({ projectId: 'P', request: 'Actual failure binding' }), core = c.changeCore, store = core.s, run = c.inspectWork(w.workId).runs[0], plan = { requirements: [{ id: 'R1' }], verification: { requiredPaths: ['check.cjs'] } }, p = core.newVersion(w.workId, 'plan', null, { plan }, 'fixture-plan'), v = core.newVersion(w.workId, 'verification', null, { verification: {} }, 'fixture-verification');
+        const w = await c.beginChange({ projectId: 'P', request: 'Actual failure binding' }), core = c.changeCore, store = core.s, run = {id: 'legacy-run'}, plan = { requirements: [{ id: 'R1' }], verification: { requiredPaths: ['check.cjs'] } }, p = core.newVersion(w.workId, 'plan', null, { plan }, 'fixture-plan'), v = core.newVersion(w.workId, 'verification', null, { verification: {} }, 'fixture-verification');
+        const legacy = {kind:'governed-role',role:'reviewer',launchId:'fixture-repro',runtimeProfile:{defaultTimeoutMs:60000}};
+        store.run('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)', run.id, w.workId, w.epoch, 0, 'SETTLED', '', 'consumed', JSON.stringify(legacy));
         store.run('INSERT INTO role_launches VALUES(?,?,?,?,?,?,?,?)', 'fixture-repro', w.workId, run.id, 'reviewer', w.epoch, 'COMPLETE', 'none', JSON.stringify({ inputVersions: { candidate: w.baseVersion, plan: p, verification: v }, cleanup: 'removed' }));
         const finding = { requirementId: 'R1', severity: 'optional', repair:'unknown',description:'Controlled original reproduction claim',evidence:['check.cjs'], reproduction: { toolCallId: 'T1', command: 'node check.cjs', assertions: ['once'] } }, events = [{ type: 'tool_execution_start', toolCallId: 'T1', toolName: 'bash', args: { command: 'node check.cjs' } }, { type: 'tool_execution_end', toolCallId: 'T1', toolName: 'bash', isError: false, result: { structuredContent: { exit_code: 0, output: '{"version":1,"assertions":[{"id":"once","passed":false}]}', truncated: true } } }];
         core.registerReproduction(w.workId, 'fixture-repro', 'occurrence-unknown', finding, { events });
@@ -153,6 +155,44 @@ test('declared reproduction consumer refuses truncated/missing native binding an
         core.registerReproduction(w.workId, 'fixture-repro', 'occurrence-nonzero', {...finding,reproduction:{...finding.reproduction,expectationPaths:[]}}, { events });
         assert.equal(store.all('SELECT * FROM check_runs WHERE work=?', w.workId).length, 2);
         assert.equal(core.pending(w.workId).filter(o => o.kind === 'check').length, 1);
+        // Old receipts keep their recorded allowance. Fresh commands use the
+        // tool's seconds or the original reviewer's captured runtime default.
+        const old = store.all('SELECT * FROM check_runs WHERE work=?', w.workId);
+        assert.ok(old.every(row => JSON.parse(row.data).check.timeoutMs === 30000));
+        const original = { kind: 'governed-role', role: 'reviewer', launchId: 'timed-review',
+            runtimeProfile: { defaultTimeoutMs: 125000 }, reviewerDefaultTimeoutMs: 125000 };
+        store.run('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)', 'timed-run', w.workId, w.epoch, 0, 'SETTLED', '', 'consumed', JSON.stringify(original));
+        store.run('INSERT INTO role_launches VALUES(?,?,?,?,?,?,?,?)', 'timed-review', w.workId, 'timed-run', 'reviewer', w.epoch, 'COMPLETE', 'none',
+            JSON.stringify({ inputVersions: { candidate: w.baseVersion, plan: p, verification: v }, cleanup: 'removed' }));
+        const timedFinding = { ...finding, reproduction: { ...finding.reproduction, expectationPaths: [] } };
+        const record = (id, seconds) => {
+            const copy = structuredClone(events);
+            if (seconds !== undefined) copy[0].args.timeout = seconds;
+            core.registerReproduction(w.workId, 'timed-review', id, timedFinding, { events: copy });
+        };
+        for (const [seconds, expected] of [[undefined, 125000], [4.125, 4125], [300, 300000], [0.0015, 1], [2147483.647, 2147483647]]) {
+            const id = 'timed-' + expected;
+            record(id, seconds);
+            const pending = core.pending(w.workId).find(o => o.occurrence === id);
+            assert.equal(pending?.check.timeoutMs, expected);
+            const saved = store.one('SELECT * FROM check_runs WHERE id=?', pending.receipt);
+            assert.deepEqual(JSON.parse(saved.data).check, pending.check);
+        }
+        assert.equal(new Set(core.pending(w.workId).filter(o => o.occurrence?.startsWith('timed-')).map(o => o.checkId)).size, 5);
+        const timedReceipts = store.all('SELECT * FROM check_runs WHERE work=?', w.workId);
+        for (const invalid of [0, -1, null, '6', false, 0.0005, 2147483.648]) record('invalid', invalid);
+        for (const reviewerDefaultTimeoutMs of [0, '5', null, 2147483648, 60000]) {
+            store.run('UPDATE runs SET data=? WHERE id=?',JSON.stringify({...original, reviewerDefaultTimeoutMs}), 'timed-run');
+            record('invalid-profile');
+        }
+        for (const data of ['{', '{}', '[]', JSON.stringify(legacy), JSON.stringify({...original, role:'implementer'}),
+            JSON.stringify({...original, runtimeProfile:{}, reviewerDefaultTimeoutMs:null})]) {
+            store.run('UPDATE runs SET data=? WHERE id=?', data, 'timed-run');
+            assert.doesNotThrow(() => record('invalid-run', 42));
+        }
+        store.run('UPDATE runs SET data=? WHERE id=?', JSON.stringify(original), 'timed-run');
+        assert.deepEqual(store.all('SELECT * FROM check_runs WHERE work=?', w.workId), timedReceipts);
+        assert.deepEqual(store.all('SELECT * FROM check_runs WHERE run=?', run.id), old);
         // Matched check premises are controlled, not actual engine proof. Invalid
         // original optional fields must survive collection without a DB rollback.
         const beforeReceipts=store.all('SELECT * FROM check_runs WHERE work=?',w.workId);

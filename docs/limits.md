@@ -83,7 +83,17 @@ roots.
 The default timeout for project commands is 2,147,483,647 milliseconds (about 24.8 days),
 the largest delay supported by the Node timer. Set `defaultTimeoutMs` in the
 runtime profile to use a shorter default. An explicit timeout on a Bash or direct execution request
-takes precedence over the profile.
+takes precedence over the profile. Bash uses seconds and direct execution uses
+milliseconds. With the bundled Claude bridge, omitting the Bash timeout uses the
+same project default. An explicit `timeout: 120` still selects two minutes.
+Supply a number from 0.001 through 2,147,483.647 seconds. A string or `null`
+is refused before the command runs. Omit the field to use the profile.
+
+When a reviewer reproduces a failure with Bash, the resulting required check
+uses that command's timeout in milliseconds. If the reviewer omitted the
+timeout, the check uses the default captured for that review. Reopening work
+with a different runtime profile does not change the recorded check. Older
+reviews without this capture retain their original 30-second rerun policy.
 
 Some bounds serve different purposes. Pi's native text renderer can truncate a
 large read even when the input byte limit permits it. Request valid partial line

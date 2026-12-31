@@ -9,7 +9,7 @@ import { captureProjectExecutionContext, type ProjectExecutionContext } from './
 import { dockerEnvironment } from './docker-environment.js';
 import { classifyCreateRejection, MissingDockerContextError, validCreateRejectionEvidence, type CreateRejectionEvidence } from './create-rejection.js';
 import {
-    runtimeDefaults, maximumRuntimeOutputBytes, finiteRuntimeNumber as finite, resolveRuntimeProfile, trustedDockerBinary,
+    runtimeDefaults, bashCommandTimeoutMs, maximumRuntimeOutputBytes, finiteRuntimeNumber as finite, resolveRuntimeProfile, trustedDockerBinary,
     trustedDockerConfiguration, type RuntimeProfile
 } from './runtime-profile.js';
 import { sha256, jsonSha256 } from '../shared/digest.js';
@@ -567,8 +567,7 @@ export class ContainerScope {
             signal?: AbortSignal;
             onData: (data: Buffer) => void;
         } = { cwd, onData: options.onData };
-        if (options.timeout !== undefined)
-            opts.timeoutMs = finite(options.timeout * 1000, 1, maximumTimerMs, 'bash timeout (seconds)');
+        opts.timeoutMs = bashCommandTimeoutMs(options.timeout, this.config.defaultTimeoutMs ?? runtimeDefaults.defaultTimeoutMs);
         if (options.signal)
             opts.signal = options.signal;
         return { exitCode: (await this.execute(command, opts)).exitCode };

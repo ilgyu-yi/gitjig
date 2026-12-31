@@ -82,7 +82,8 @@ const host = createClaudeBridgeHost({ cwd, pathToClaudeCodeExecutable: process.e
                         assert.equal(launch.listing.length, 1, 'Actual active role filter excludes forbidden tool');
                         launch.toolName = launch.listing[0].name;
                         let responseBeforeInit = false;
-                        launch.pending = call('tools/call', { name: launch.toolName, arguments: { value: 7 }, _meta: { 'claudecode/toolUseId': 'tool-' + ownerSessionId } });
+                        const { input, streamed } = sessions.find(item => item.session.sessionId === ownerSessionId);
+                        launch.pending = call('tools/call', { name: launch.toolName, arguments: input, _meta: { 'claudecode/toolUseId': 'tool-' + ownerSessionId } });
                         void launch.pending.then(() => { responseBeforeInit = true; });
                         await new Promise(resolve => setImmediate(resolve));
                         await new Promise(resolve => setImmediate(resolve));
@@ -92,9 +93,18 @@ const host = createClaudeBridgeHost({ cwd, pathToClaudeCodeExecutable: process.e
                         launch.ready = true;
                         if (launch.mode !== 'parked') {
                             init(launch.mode === 'denied' ? 'unselected' : launch.toolName);
+                            const block = { type: 'tool_use', id: 'tool-' + ownerSessionId, name: 'mcp__custom-tools__' + launch.toolName, input };
+                            if (streamed) {
+                                const sendEvent = event => send({ type: 'stream_event', session_id: 'native-' + ownerSessionId, parent_tool_use_id: null, event });
+                                sendEvent({ type: 'message_start', message: { id: 'assistant-' + ownerSessionId, role: 'assistant', model: 'claude-opus-5-5', content: [] } });
+                                sendEvent({ type: 'content_block_start', index: 0, content_block: { ...block, input: {} } });
+                                sendEvent({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) } });
+                                sendEvent({ type: 'content_block_stop', index: 0 });
+                                sendEvent({ type: 'message_stop' });
+                            }
                             send({ type: 'assistant', session_id: 'native-' + ownerSessionId, parent_tool_use_id: null,
                                 message: { id: 'assistant-' + ownerSessionId, type: 'message', role: 'assistant', model: 'claude-opus-5-5',
-                                    content: [{ type: 'tool_use', id: 'tool-' + ownerSessionId, name: 'mcp__custom-tools__' + launch.toolName, input: { value: 7 } }],
+                                    content: [block],
                                     stop_reason: 'tool_use', usage: { input_tokens: 1, output_tokens: 1 } } });
                             launch.toolResponse = await launch.pending;
                             if(launch.mode==='language'){
@@ -127,7 +137,7 @@ const unsupportedParameters=Type.Union([Type.Object({value:Type.Number()},{addit
 const tool = name => ({ name, label: name, description: 'Synthetic owned role probe', parameters: name==='role_probe'?roleParameters:name==='unsupported_probe'?unsupportedParameters:Type.Object({ value: Type.Number() }),
     async execute(id, input) { if(name==='role_probe')assert.deepEqual(input,{value:7});executions.push({ name, id, value: input.value });if(name==='language_probe'){const owner=id.slice('tool-'.length).replace(/-second$/,'');languages.set(owner,'ja');if(!id.endsWith('-second'))await sessions.find(item=>item.session.sessionId===owner).session.steer('HUMAN_EXPLICIT_LANGUAGE_REQUEST');} if (name === 'sibling_probe') await siblingGate; return { content: [{ type: 'text', text: 'OWNED_RESULT:' + name }], details: {} }; } });
 const sessions = [];
-async function sessionFor(name) {
+async function sessionFor(name, { definition = tool(name), input = { value: 7 }, streamed = false } = {}) {
     const runtime = await sdk.ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
     const settingsManager = sdk.SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false }, cacheWarming: 'off' }, { projectTrusted: false });
     const loader = new sdk.DefaultResourceLoader({ cwd, agentDir, settingsManager, extensionFactories: [{ name: 'full-bridge', factory: host.extension }],
@@ -135,7 +145,7 @@ async function sessionFor(name) {
         disabledBuiltinExtensions: ['mcp', 'codemode', 'tool_search'], systemPrompt: 'Synthetic role MCP ownership only.' });
     await loader.reload();
     const { session } = await sdk.createAgentSession({ cwd, agentDir, modelRuntime: runtime, settingsManager, resourceLoader: loader,
-        sessionManager: sdk.SessionManager.inMemory(cwd), thinkingLevel: 'off', noTools: 'builtin', tools: [name, 'forbidden'], customTools: [tool(name), tool('forbidden')] });
+        sessionManager: sdk.SessionManager.inMemory(cwd), thinkingLevel: 'off', noTools: 'builtin', tools: [name, 'forbidden'], customTools: [definition, tool('forbidden')] });
     const errors = [];
     await session.bindExtensions({ mode: 'json', onError: error => errors.push(error) });
     await session.setModel(runtime.getModel('claude-bridge', 'claude-opus-5-5'));
@@ -144,7 +154,7 @@ async function sessionFor(name) {
         languages.set(session.sessionId,'ko');const prepare=session.agent.prepareRequest;
         session.agent.prepareRequest=async(request,signal)=>{const update=await prepare?.call(session.agent,request,signal),context=update?.context??request.context;return {...update,context:{...context,messages:[...context.messages,{role:'system',content:'',sections:{'gitjig-language':'Host language state '+JSON.stringify({replyLanguage:languages.get(session.sessionId)})},timestamp:Date.now()}]}};};
     }
-    sessions.push({ session, errors });
+    sessions.push({ session, errors, input, streamed });
     return session;
 }
 
@@ -195,6 +205,44 @@ test('full public Pi/SDK metadata lowering, admission, denied executor and parke
         assert.equal(executions.filter(item => item.name === 'parent_probe').length, 0);
         assert.notEqual(parent.sessionId, sibling.sessionId);
         assert.equal(sibling.messages.at(-1).stopReason, 'stop');
+        await t.test('hosted project Bash retains omitted and explicit timeouts through MCP and Pi history', async () => {
+            const { createProjectTools } = await import('../../dist/pi/tools.js');
+            const { bashCommandTimeoutMs, runtimeDefaults } = await import('../../dist/execution/runtime-profile.js');
+            const defaults = runtimeDefaults.defaultTimeoutMs;
+            const observed = [];
+            for (const [profile, timeout, streamed] of [
+                [defaults, undefined, false], [4100, undefined, true], [defaults, null, false], [4100, '1.25', true],
+                [defaults, 1.25, true], [defaults, 120, false], [4100, 3600, false]
+            ]) {
+                const input = { command: 'printf owned', ...(timeout === undefined ? {} : { timeout }) };
+                const calls = [];
+                const definition = createProjectTools({
+                    workspaceRoot: cwd, validatePath(p) { assert.equal(p, cwd); return p; },
+                    async exec(command, directory, options) {
+                        assert.equal(directory, cwd);
+                        assert.equal(command, input.command);
+                        calls.push(bashCommandTimeoutMs(options.timeout, profile));
+                        options.onData(Buffer.from('OWNED_BASH_RESULT'));
+                        return { exitCode: 0 };
+                    }
+                }, { assertEnvironment(p) { assert.equal(p, cwd); } }, 1024).find(item => item.name === 'bash');
+                const session = await sessionFor('bash', { definition, input, streamed });
+                await session.prompt('Synthetic project Bash invocation.');
+                const launch = launches.at(-1);
+                assert.equal(launch.beforeInitHeld, true);
+                assert.equal(launch.listing[0].name, 'bash');
+                const response = launch.toolResponse.response.mcp_response.result;
+                const refused = timeout === null || typeof timeout === 'string';
+                assert.equal(Boolean(response.isError), refused);
+                assert.match(response.content[0].text, refused ? /timeout/i : /OWNED_BASH_RESULT/);
+                assert.equal(session.messages.at(-1).stopReason, 'stop');
+                const history = session.messages.filter(m => m.role === 'assistant').flatMap(m => m.content)
+                    .filter(item => item.type === 'toolCall').map(item => item.arguments);
+                observed.push({ calls, history, input });
+            }
+            assert.deepEqual(observed.map(item => item.calls), [[defaults], [4100], [], [], [1250], [120000], [3600000]]);
+            for (const { history, input } of observed) assert.deepEqual(history, [input]);
+        });
         for (const launch of launches) if (launch.error) throw launch.error;
         assert.equal(sessions.flatMap(item => item.errors).length, 0, 'Full extension lifecycle has no swallowed hook error');
         assert.equal(fs.readFileSync(debugTarget,'utf8'),'DEBUG_SENTINEL');

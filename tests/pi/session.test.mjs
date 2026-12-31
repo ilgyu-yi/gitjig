@@ -37,6 +37,25 @@ function definition(steps=[]){let turn=0;return {baseUrl:'http://unused.invalid'
 const options=(ops,steps=[])=>({host,operations:ops,model:{provider:'fixture',modelId:'fixture',definition:definition(steps)},systemPrompt:'Fixture: use only supplied project tools.',maxReadBytes:1024});
 
 test('P0 Pi adapter has explicit producers and no host project fallback',async t=>{
+ await t.test('project Bash rejects malformed seconds before Pi can change the recorded timeout', async () => {
+  const ops = executor();
+  const invalid = [null, '1.25', false, 0.0009, 2_147_483.648].map((timeout, i) => ({command: 'refuse-' + i, timeout}));
+  const valid = [{command: 'profile'}, {command: 'fraction', timeout: 1.25}, {command: 'maximum', timeout: 2_147_483.647}];
+  const original = [...invalid, ...valid];
+  const product = await createPiSession(options(ops, original.map(args => ({name: 'bash', args: structuredClone(args)}))));
+  try {
+   const starts = [];
+   product.session.subscribe(e => { if (e.type === 'tool_execution_start') starts.push(e.args); });
+   await product.session.prompt('Try invalid timeouts, then use the same project with valid commands.');
+   assert.deepEqual(starts, original);
+   const results = product.session.messages.filter(m => m.role === 'toolResult');
+   assert.deepEqual(results.map(r => r.isError), original.map((_, i) => i < invalid.length));
+   for (const result of results.slice(0, invalid.length)) assert.match(result.content[0].text, /timeout/i);
+   const calls = ops.calls.filter(c => c.kind === 'exec');
+   assert.deepEqual(calls.map(c => [c.command, c.options.timeout]), valid.map(v => [v.command, v.timeout]));
+   assert.equal(Object.hasOwn(calls[0].options, 'timeout'), false);
+  } finally { await product.closeOwned(); }
+ });
  await t.test('read-only reduction rejects native mutation dispatch and actual user-bash operations',async()=>{
   const ops=executor();ops.files.set(join(workspace,'known.txt'),Buffer.from('READ_ONLY_KNOWN'));
   const product=await createPiSession({...options(ops,[{name:'write',args:{path:'known.txt',content:'forbidden'}},{name:'edit',args:{path:'known.txt',edits:[{oldText:'READ_ONLY_KNOWN',newText:'forbidden'}]}},{name:'bash',args:{command:'forbidden'}},{name:'read',args:{path:'known.txt'}}]),readOnly:true});

@@ -136,7 +136,7 @@
     "@earendil-works/pi-ai": "1.6.1",
     "@earendil-works/pi-coding-agent": "1.6.1",
     "@earendil-works/pi-tui": "1.6.1",
-    "@gitjig/pi-claude-bridge-host": "file:vendor/gitjig-pi-claude-bridge-host-0.9.0-gitjig.35.tgz",
+    "@gitjig/pi-claude-bridge-host": "file:vendor/gitjig-pi-claude-bridge-host-0.9.0-gitjig.36.tgz",
     "typebox": "1.3.27"
   },
   "devDependencies": {

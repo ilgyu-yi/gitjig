@@ -107,6 +107,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { createScope, type ContainerScope } from '../execution/container-scope.js';
+import { bashCommandTimeoutMs, runtimeDefaults } from '../execution/runtime-profile.js';
 import { validateManifest, type Manifest } from './capture.js';
 import { privateDirectory, privateFile, inside } from './ownership.js';
 import { hash, effective, freeze, materialize, matchesRetained, sameEffectiveCapture, delta, sources, safePath } from './change-files.js';
@@ -4592,7 +4593,9 @@ export class ChangeCore {
             this.s.run('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)', runId, work, current.epoch, current.generation, 'CREATED', staging, 'reserved',
                 JSON.stringify({
                     kind: role ? 'governed-role' : 'governed-check', projectProtection: projectProtection(this.s, current.project),
-                    runtimeProfile, role, launchId, controllerPid: process.pid, ...(role
+                    runtimeProfile, role, launchId, controllerPid: process.pid,
+                    ...(role === 'reviewer' ? { reviewerDefaultTimeoutMs: runtimeProfile?.defaultTimeoutMs ?? runtimeDefaults.defaultTimeoutMs } : {}),
+                    ...(role
                         ? { modelIdentity: context.modelIdentity, modelMode: context.modelMode }
                         : {})
                 }));
@@ -4684,12 +4687,31 @@ export class ChangeCore {
             unverified('Declared reproduction lacks an exact untruncated command and assertion receipt');
             return;
         }
+        // Recovery can materialize a finding after the runtime profile or
+        // product default has changed. Read the producing run in both paths.
+        const original = this.s.one('SELECT data FROM runs WHERE id=? AND work=?', launch.run, work);
+        let captured: boolean, timeoutMs: number;
+        try {
+            const producer = original && JSON.parse(original.data), profile = producer?.runtimeProfile;
+            if (producer?.kind !== 'governed-role' || producer.role !== 'reviewer' || producer.launchId !== launchId ||
+                !profile || typeof profile !== 'object' || Array.isArray(profile))
+                throw Error('Original reviewer run unavailable');
+            captured = Object.hasOwn(producer, 'reviewerDefaultTimeoutMs');
+            if (captured && profile.defaultTimeoutMs !== undefined && profile.defaultTimeoutMs !== producer.reviewerDefaultTimeoutMs)
+                throw Error('Original reviewer runtime timeout changed');
+            // Historical runs without a captured default used a fixed rerun recipe.
+            timeoutMs = captured ? bashCommandTimeoutMs(args.timeout, producer.reviewerDefaultTimeoutMs) : 30000;
+        }
+        catch {
+            unverified('The original reviewer command timeout cannot be established');
+            return;
+        }
         const check = {
             id: `review-repro-${hash({
                 command: repro.command, guaranteeId: finding.requirementId, assertions: repro.assertions,
-                expectationPaths: repro.expectationPaths ?? null
+                expectationPaths: repro.expectationPaths ?? null, ...(captured ? { timeoutMs } : {})
             })}`,
-            command: repro.command, guaranteeIds: [finding.requirementId], assertions: repro.assertions, timeoutMs: 30000,
+            command: repro.command, guaranteeIds: [finding.requirementId], assertions: repro.assertions, timeoutMs,
             fixturePaths: plan.verification.requiredPaths, ...(repro.expectationPaths === undefined
                 ? {}
                 : { expectationPaths: repro.expectationPaths })
