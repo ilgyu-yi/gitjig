@@ -2,11 +2,23 @@ import { plainTerminalText } from './chrome.js';
 import { hasCleanCleanup, responseOutcome } from './conversation-activity.js';
 import { escapeJsonControls } from './inspection-text.js';
 import { recordedQuotaPresentation } from './planning-failure-presentation.js';
+import type { ApplicationModelRole } from '../app/model-roles.js';
 import { providerUsageLimitRole, validProviderReset } from '../workflow/provider-failure.js';
 import { uiText, type UiLocale } from './i18n.js';
 import type { ConversationTurnResult } from '../controller/interaction-types.js';
 import { changeBlockerText, changeNextAction } from '../controller/change-next-action.js';
 import { asRecord } from '../shared/values.js';
+
+export function roleNoticeText(id: string, role: ApplicationModelRole | undefined, locale: UiLocale) {
+    if (role) return uiText(locale, 'notice.roleLinked', { role: uiText(locale, `model.roleName.${role}`), id: id.slice(-6) });
+}
+
+/** Keep delivery order within each group. Routine links should not displace
+ * a result or a new owner direction in the unread chooser. */
+export function noticePriority(notice: { kind?: string; linkedRole?: ApplicationModelRole }) {
+    if (notice.kind === 'result-ready' || notice.kind === 'owner-direction-changed') return 0;
+    return notice.linkedRole ? 2 : 1;
+}
 
 interface PublishedNoticeResult {
     resultId: string;

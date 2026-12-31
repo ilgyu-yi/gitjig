@@ -1,10 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {initTheme} from '@earendil-works/pi-coding-agent';
+import {TuiAltScreen} from '@earendil-works/pi-tui';
+import {productInput} from '../../dist/ui/product-input.js';
 import {sourceSaveCommands} from '../../dist/ui/source-save-commands.js';
 import {changeCommands} from '../../dist/ui/change-commands.js';
 import {HostCommands} from '../../dist/ui/host-commands.js';
 import {registryWorld,workLedger} from '../controller/change-registry-fixture.mjs';
 import {uiText} from '../../dist/ui/i18n.js';
+import {ControllerError} from '../../dist/controller/types.js';
 
 for(const locale of ['en','ko'])test(locale+' result action targets the displayed older foreign-project work and preserves draft',async t=>{
  const f=await registryWorld(t),cid=f.c.createConversation({projectId:'B'}).conversationId,id=f.works[0].workId;
@@ -15,6 +21,96 @@ for(const locale of ['en','ko'])test(locale+' result action targets the displaye
 });
 
 function host(c,locale='en') {return{controller:c,locale:()=>locale,isCurrent:()=>true,choose:async()=>assert.fail('Stable values required'),chooseItems:async(_title,items)=>{assert.equal(items[0].value,'back');return'back';},show:async()=>{},input:async()=>assert.fail('Back does not input'),notice(){}};}
+
+async function savedCheckout(t){
+ const f=await registryWorld(t),cid=f.c.createConversation({projectId:'A'}).conversationId,h=host(f.c);
+ const original={state:'RETAINED',operationId:'saved',workId:f.works[0].workId,recordedPhase:'CONFIRMED',recordedOutcome:'confirmed',
+  nativeReads:[],binding:{projectId:'A',projectRoot:path.join(f.root,'A'),destinationRef:'refs/heads/new',projectedCommit:'a'.repeat(40)}};
+ f.c.inspectSourceSnapshotOperation=()=>structuredClone(original);
+ const actions=['followUp','back'];
+ h.chooseItems=async()=>actions.shift();
+ h.show=async(title,_text,primary)=>{assert.equal(title,uiText('en','save.followUp'));await primary.run();};
+ h.input=async()=>'/trusted/git';
+ return {f,cid,h,original,before:workLedger(f.c)};
+}
+
+for (const locale of ['en','ko']) test('trusted Git prompt fits after correcting a long checkout path · '+locale,async t=>{
+ const {f,h,original}=await savedCheckout(t);
+ const root=path.join(f.root,'registered-clone-'+'x'.repeat(196));
+ await fs.mkdir(root);
+ await f.c.registerProject({id:'clone',sourceRoot:root});
+ const selected=f.c.createConversation({projectId:'clone'}).conversationId;
+ h.locale=()=>locale;
+ h.inputSize=()=>({columns:40,rows:18});
+ initTheme('dark',false);
+ const screen=new TuiAltScreen(h.inputSize(),true),forms=[];
+ let guide;
+ h.show=async(_title,text,primary)=>{guide=text;await primary.run();};
+ h.input=async(title,value,description)=>{
+  assert.equal(title,uiText(locale,'local.gitInput'));
+  if(forms.length)assert.ok(description.includes(uiText(locale,'local.gitUnavailable')));
+  else{
+   assert.equal(value,'');
+   assert.ok(description.includes(uiText(locale,'common.suggestion',{value:'"/usr/bin/git"'})));
+  }
+  const field=productInput(title,value,()=>assert.fail('Rejected paste cannot confirm Git'),()=>{},screen,description,undefined,locale);
+  try{
+   forms.push(field.render(40).length);
+   field.handleInput('\x1b[200~bad\npath\x1b[201~');
+   field.handleInput('\r');
+   const warning=field.render(40);
+   assert.ok(warning.length<=18,warning.join('\n'));
+   assert.ok(warning.join('').replace(/\x1b\[[0-9;]*m|\s/gu,'').includes(uiText(locale,'common.singleLine').replace(/\s/gu,'')));
+  }finally{field.dispose();}
+  return forms.length===1?path.join(f.root,'unavailable-git'):undefined;
+ };
+ const ui=sourceSaveCommands(h);t.after(()=>ui.close());
+ await ui.commands[0].run('operation saved',selected);
+ assert.equal(forms.length,2);
+ assert.ok(forms.every(n=>n<=18),JSON.stringify(forms));
+ assert.ok(guide.includes(root));assert.ok(guide.includes(original.binding.projectRoot));
+});
+
+for(const change of ['checkout','record'])test('checkout comparison rechecks the '+change+' after Git input',async t=>{
+ const {f,cid,h,original,before}=await savedCheckout(t);
+ h.input=async()=>{
+  if(change==='record')original.nativeReads.push({});
+  else {
+   await fs.rename(original.binding.projectRoot,path.join(f.root,'before'));
+   await fs.mkdir(original.binding.projectRoot);
+  }
+  return '/trusted/git';
+ };
+ h.runPreparation=async()=>assert.fail('A changed selection cannot start Git');
+ const ui=sourceSaveCommands(h);t.after(()=>ui.close());
+ const reason=uiText('en',change==='checkout'?'save.compareUnavailable':'save.originalReviewChanged');
+ await assert.rejects(ui.commands[0].run('operation saved',cid),e=>e.message.includes(reason));
+ assert.deepEqual(workLedger(f.c),before);
+});
+
+for(const timing of ['already settled','during close','after a display failure'])test('checkout comparison retains unconfirmed native cleanup '+timing,async t=>{
+ const {f,cid,h,before}=await savedCheckout(t);
+ const held=new ControllerError('LOCAL_GIT_CLEANUP_UNKNOWN','Unconfirmed native cleanup','Inspect only the recorded native process group 9234.');
+ let closing;
+ h.runPreparation=async(_title,run)=>{
+  if(timing==='after a display failure'){
+   // Inject the diagnosis inside the owned read, then replace the outer presentation error.
+   const home=t.mock.method(f.c,'applicationHome',()=>{throw held;});
+   try{await assert.rejects(run(new AbortController().signal),e=>e===held);}
+   finally{home.mock.restore();}
+   throw Error('Progress display failed');
+  }
+  if(timing==='during close'){closing=ui.close();void closing.catch(()=>{});}
+  throw held;
+ };
+ const ui=sourceSaveCommands(h);
+ const error=await ui.commands[0].run('operation saved',cid).catch(e=>e);
+ const cleanup=await (closing??ui.close()).catch(e=>e);
+ if(timing==='after a display failure')assert.match(error.message,/Progress display failed/);
+ else assert.equal(error,held);
+ assert.equal(cleanup,held);
+ assert.deepEqual(workLedger(f.c),before);
+});
 
 for (const locale of ['en','ko']) test(locale+' Back from source save returns to the same result and scroll position',async t=>{
  const f=await registryWorld(t),cid=f.c.createConversation({projectId:'A'}).conversationId,id=f.works[0].workId;
@@ -442,7 +538,7 @@ test('exact source save distinguishes '+change,async t=>{
   return changedResult?{...original,nextAction:'source save holds one execution unit'}:original;
  };
  const binding={proposalId:'retained',destinationRef:'refs/heads/kept',projectedCommit:'a'.repeat(40)};
- const original={state:'RETAINED',workId:id,operationId:'original-save',recordedPhase:'CONFIRMED',recordedOutcome:'confirmed',binding};
+ const original={state:'RETAINED',workId:id,operationId:'original-save',recordedPhase:'CONFIRMED',recordedOutcome:'confirmed',nativeReads:[],binding};
  f.c.inspectSourceSnapshotProposalOperation=()=>null;
  f.c.openSourceSnapshotPublication=async()=>({review:{...binding,nativeProfile:{gitBinary:'/trusted/git'},sourceRoot:f.root,
   productCount:1,wholeFileAdditionCount:0,omissionCount:0},close:async()=>{closed++;}});

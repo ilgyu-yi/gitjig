@@ -6,6 +6,7 @@ import { isWorkSettlementUnconfirmed } from '../controller/work-recovery.js';
 import type { HostCommand, HostCommandOutcome, HostCommandExecutor } from './host-commands.js';
 import { showExactInspection, showExactReview, type ReviewPageHost } from './exact-review.js';
 import { reviewChangeResult } from './change-commands.js';
+import type { CopiedProjectEntry } from './copied-project.js';
 import { uiText, translator, type UiLocale } from './i18n.js';
 import { availableWorkAllowance, workAllowanceText } from './work-allowance-presentation.js';
 import { reviewCriteriaRefresh } from './criteria-refresh.js';
@@ -16,12 +17,13 @@ import { ownerActivationGuidance } from './startup-guidance.js';
 import { inspectWorkResumeEntry, workOriginLifecycle } from './work-resume-entry.js';
 import { escapeDisplayControls } from './inspection-text.js';
 import { chooseUiItem, type UiChoiceHost } from './choices.js';
+import { observeRecovery } from './recovery-navigation.js';
 import { developmentAllowanceSummary } from './development-allowance.js';
-type WorkRecoveryAction = 'back' | 'more' | 'overview' | 'browse' | 'result' | 'inspect' | 'resume' | 'replan' | 'cancel-change' | 'criteria' | 'details' | 'obligations' | 'findings' | 'open' | 'restore' | 'cancel-work' | 'startup' | 'ordinary' | 'context' | 'execution' | 'resolution' | 'activation' | 'shared-work' | 'allowance-hold' | 'development-policy';
+type WorkRecoveryAction = 'back' | 'more' | 'overview' | 'browse' | 'result' | 'inspect' | 'resume' | 'replan' | 'cancel-change' | 'criteria' | 'details' | 'obligations' | 'findings' | 'open' | 'restore' | 'cancel-work' | 'startup' | 'ordinary' | 'context' | 'change-source' | 'execution' | 'resolution' | 'activation' | 'shared-work' | 'allowance-hold' | 'development-policy' | 'local-check';
 /** Bind the choice to the displayed subject and action routing; detailed evidence has its own guards. */
 const workMenuSource = (work: ReturnType<Controller['inspectWorkRecovery']>) => [
     work.workId, work.epoch, work.generation, work.sourceId, work.projectId, work.lineageRoot,
-    work.state, work.recordedPhase, work.governed, work.kind, work.contextDerived,
+    work.state, work.recordedPhase, work.governed, work.kind, work.contextDerived, work.predecessorRecovery,
     work.sourceConversationId, work.conversationId, work.replanKind, work.activationPending, work.recoveryHold?.kind,
     work.recoveryHold?.workflowCriteriaBlocksResume, work.heldDirectionCount,
 ];
@@ -36,6 +38,7 @@ const developmentMenuSource = (view: ReturnType<Controller['inspectChangeDevelop
 };
 interface WorkHost extends ReviewPageHost, UiChoiceHost {
     controller: Controller;
+    copiedProject?: CopiedProjectEntry;
     isCurrent(target: string): boolean;
     input(title: string, value: string, description?: string): Promise<string | undefined>;
     notice(text: string): void;
@@ -161,6 +164,10 @@ export function workCommands(host: WorkHost): HostCommand[] {
                     const { origin, originOpen, originBlocked, originHeld, live, settlementHeld, allowanceHold, allowanceUnsettled, allowanceExtension, activationGuide, runtime, resumeAvailable,
                         developmentAllowance, developmentHold } = observed.entry;
                     const routes = new Map<WorkRecoveryAction, { label: string; command: string }>();
+                    const returnToProject = work.predecessorRecovery && origin && origin.projectId !== work.projectId && !!host.execute;
+                    const checkProject = !work.governed && work.kind === 'command-observation' ? work.projectId : null;
+                    if (host.execute && checkProject && checkProject === source.projectId)
+                        routes.set('local-check', { label: t('workRecovery.localCheck'), command: '/local' });
                     if (host.execute && work.governed) {
                         if (work.recoveryHold?.kind !== 'unavailable')
                             routes.set('inspect', { label: t('workRecovery.inspectRoute'), command: `/change inspect ${id}` });
@@ -213,6 +220,9 @@ export function workCommands(host: WorkHost): HostCommand[] {
                         ...(!originBlocked && work.kind === 'ordinary-conversation' && work.contextDerived
                             ? [['context', t('workRecovery.context')] as [WorkRecoveryAction, string]]
                             : []),
+                        ...(work.predecessorRecovery && !originHeld && !settlementHeld && !live
+                            ? [['change-source', returnToProject ? t('workRecovery.reviewProjectReturn', { project: work.projectId })
+                                : t('workRecovery.changeSource')] as [WorkRecoveryAction, string]] : []),
                         ...allowanceOptions.filter(([action]) => action !== allowanceHold),
                         ...(!fromRegistry ? [['browse', t('workRecovery.browseRegistry')] as [WorkRecoveryAction, string]] : []),
                     ];
@@ -222,6 +232,7 @@ export function workCommands(host: WorkHost): HostCommand[] {
                         : allowanceUnsettled && !relatedWork ? 'allowance-hold' : available.has('inspect') ? 'inspect' : 'details';
                     else if (live || work.recoveryHold?.kind === 'unavailable') primary = available.has('inspect') ? 'inspect' : 'details';
                     else if (originHeld) primary = available.has('restore') ? 'restore' : available.has('inspect') ? 'inspect' : 'details';
+                    else if (available.has('change-source')) primary = 'change-source';
                     else if (activationGuide && !runtime) primary = 'activation';
                     else if (work.recoveryHold?.workflowCriteriaBlocksResume) primary = available.has('criteria') ? 'criteria' : 'inspect';
                     else if (allowanceHold) primary = allowanceUnsettled ? relatedWork ? 'shared-work' : 'allowance-hold' : allowanceHold;
@@ -230,13 +241,14 @@ export function workCommands(host: WorkHost): HostCommand[] {
                         : available.has('inspect') ? 'inspect' : 'details';
                     else if (work.replanKind === 'verification' && available.has('replan')) primary = 'replan';
                     else if (resumeAvailable) primary = 'resume';
+                    else if (available.has('local-check')) primary = 'local-check';
                     else if (!work.governed && ['CANCELLED', 'INTERRUPTED'].includes(work.state) && !originBlocked)
                         primary = work.contextDerived ? 'context' : 'ordinary';
                     else primary = work.governed ? 'result' : originOpen ? 'open' : 'details';
                     if (!available.has(primary)) primary = 'details';
                     const main = [...new Set<WorkRecoveryAction>(['back', primary,
                         ...(work.replanKind && primary === 'resume' ? ['replan' as const] : []),
-                        'result', 'cancel-change', 'cancel-work'])].filter(action => available.has(action));
+                        'local-check', 'result', 'cancel-change', 'cancel-work'])].filter(action => available.has(action));
                     const visible: Array<[WorkRecoveryAction, string]> = moreOptions
                         ? [['overview', t('workRecovery.backToSummary')], [primary, available.get(primary)!],
                         ...options.filter(([action]) => action !== primary)]
@@ -248,6 +260,7 @@ export function workCommands(host: WorkHost): HostCommand[] {
                     const originGuidance = workOriginGuidance(work, origin, originBlocked, locale);
                     const picked = await choose([title, moreOptions ? t('workRecovery.more') : request, ...(refreshMessage ? [refreshMessage] : []),
                         ...guidance,
+                        ...(checkProject && checkProject !== source.projectId ? [t('workRecovery.localCheckProject', { project: checkProject, id })] : []),
                         ...(developmentAllowance
                             ? [developmentAllowanceSummary(developmentAllowance.allowance, locale)]
                             : developmentHold ? [developmentHold] : []),
@@ -304,13 +317,18 @@ export function workCommands(host: WorkHost): HostCommand[] {
                         const outcome = await reviewChangeResult({
                             ...host, controls: { activateSource: host.activate, notice: host.notice },
                         }, id, target, current, { context, fromWork: true });
-                        if (outcome === 'started' || outcome === 'completed' || !host.isCurrent(target))
+                        if (outcome && outcome !== 'cancelled' || !host.isCurrent(target))
                             return outcome ?? 'cancelled';
                         continue;
                     }
                     const route = routes.get(action);
                     if (route) {
-                        const outcome = await host.execute!(route.command, target, context);
+                        const outcome = await host.execute!(route.command, target, action === 'local-check'
+                            ? { localCheckFromWork: { workId: id, projectId: checkProject } } : context);
+                        if (action === 'local-check' && outcome === 'completed' && host.isCurrent(target)) {
+                            savedChange = true;
+                            continue;
+                        }
                         if (action === 'development-policy' && outcome === 'completed')
                             showSave(locale === 'ko'
                                 ? '원본 정책을 저장했습니다. 현재 복구 동작을 별도로 검토하세요.'
@@ -418,35 +436,45 @@ export function workCommands(host: WorkHost): HostCommand[] {
                         host.notice(t('workRecovery.startupRecovered', { run: result.runId, next }));
                         return 'completed';
                     }
-                    if (action === 'context') {
-                        const context = c.inspectContextWorkRecovery(id), fresh = () => {
+                    if (action === 'change-source' && returnToProject && host.execute)
+                        return host.execute('/change resume ' + id, target, context);
+                    if (action === 'context' || action === 'change-source') {
+                        const change = action === 'change-source';
+                        const inspectRecovery = () => change ? c.inspectChangeSourceRecovery(id) : c.inspectContextWorkRecovery(id);
+                        const context = inspectRecovery(), fresh = () => {
                             current();
-                            if (c.inspectContextWorkRecovery(id).fingerprint !== context.fingerprint)
+                            if (inspectRecovery().fingerprint !== context.fingerprint)
                                 throw Error(t('workRecovery.contextChanged'));
                         };
                         if (!context.eligible) {
-                            await showExactInspection(host, t('workRecovery.contextHeld'), context.review, fresh, t('workRecovery.noRecoveryDispatch'), locale);
+                            await showExactInspection(host, t(change ? 'workRecovery.changeSourceHeld' : 'workRecovery.contextHeld'),
+                                context.review, fresh, t('workRecovery.noRecoveryDispatch'), locale);
                             continue;
                         }
-                        const reason = await host.input(t('workRecovery.contextReason'), '');
+                        const reason = await host.input(t(change ? 'workRecovery.changeSourceReason' : 'workRecovery.contextReason'), '');
                         fresh();
                         if (reason === undefined)
                             continue;
                         if (!isOwnerRecoveryReason(reason))
                             throw Error(t('workRecovery.reasonInvalid'));
-                        if (!await reviewForConfirmation(t('workRecovery.reviewContext'),
-                            { scope: t('workRecovery.contextScope'), context: context.review, reason },
+                        if (!await reviewForConfirmation(t(change ? 'workRecovery.changeSource' : 'workRecovery.reviewContext'),
+                            { scope: t(change ? 'workRecovery.changeSourceScope' : 'workRecovery.contextScope'), context: context.review, reason },
                             fresh, t('workRecovery.noExecution'))) continue;
-                        const decision = await choose(t('workRecovery.confirmContext'), [t('workRecovery.backRecovery'), t('workRecovery.recoverContext')]);
+                        const decision = await choose(t(change ? 'workRecovery.confirmChangeSource' : 'workRecovery.confirmContext'),
+                            [t('workRecovery.backRecovery'), t(change ? 'workRecovery.restoreChangeSource' : 'workRecovery.recoverContext')]);
                         fresh();
                         if (!decision || decision === t('workRecovery.backRecovery'))
                             continue;
-                        const result = await c.recoverContextWorkAdmission({ workId: id, expectedContext: context.fingerprint, reason }, fresh);
+                        const request = { workId: id, expectedContext: context.fingerprint, reason };
+                        const result = change ? await c.recoverChangeSource(request, current) : await c.recoverContextWorkAdmission(request, fresh);
+                        const notice = 'pending' in result
+                            ? result.pending ? 'workRecovery.changeSourcePending' : 'workRecovery.changeSourceRestored'
+                            : 'workRecovery.contextRecovered';
                         try {
-                            host.notice(t('workRecovery.contextRecovered', { id: result.workId }));
+                            host.notice(t(notice, { id: result.workId }));
                         }
                         catch (error) {
-                            throw Error(t('workRecovery.contextRecoveredNoticeFailed', { id: result.workId }), { cause: error });
+                            throw Error(t(change ? notice : 'workRecovery.contextRecoveredNoticeFailed', { id: result.workId }), { cause: error });
                         }
                         return 'completed';
                     }
@@ -577,26 +605,32 @@ export function workCommands(host: WorkHost): HostCommand[] {
             let projectId = source.projectId ?? undefined, cursor: string | undefined;
             let focusedWork: string | undefined;
             const back: (string | undefined)[] = [];
+            const goalLinks = () => {
+                const goal = c.conversationGoal(target);
+                if (goal)
+                    return { goalId: goal.goalId, revision: goal.revision, ...c.inspectGoalWorkRecovery(goal.goalId, goal.state === 'BLOCKED') };
+            };
             while (true) {
                 current();
                 const page = c.listWorks({ limit: 50, ...(projectId ? { projectId } : {}), ...(cursor ? { before: cursor } : {}) });
-                let linked: string[] = [], linkFailure: string | undefined;
+                let links: ReturnType<typeof goalLinks>, linkFailure: string | undefined;
                 try {
-                    const goal = c.conversationGoal(target);
-                    if (goal)
-                        linked = c.goalRecoveryWorkIds(goal.goalId);
+                    links = goalLinks();
+                    linkFailure = links?.failure;
                 }
                 catch (error) {
                     linkFailure = String(error);
                 }
-                const preferred = [...new Set([...(source.workId ? [source.workId] : []), ...linked])];
+                const pending = new Set(links?.pending);
+                const preferred = [...new Set([...pending, ...(source.workId ? [source.workId] : []), ...(links?.linked ?? [])])];
                 const preview = (work: (typeof page.works)[number]) => typeof work.requestPreview === 'string'
                     ? truncateToWidth(plainTerminalText(work.requestPreview).replace(/\s+/gu, ' ').trim(), 48, '…')
                     : t('workRecovery.requestUnavailable');
                 const linkedRows = preferred.map(id => {
                     const listed = page.works.find(work => work.workId === id);
                     const relation = t(id === source.workId ? 'workRecovery.currentConversation' : 'workRecovery.goalRelation');
-                    return { id, label: t('workRecovery.linked', { id, relation }) + (listed ? ` · ${listed.state} · ${preview(listed)}` : '') };
+                    const label = t(pending.has(id) ? 'workRecovery.pendingLinked' : 'workRecovery.linked', { id, relation });
+                    return { id, label: label + (listed ? ` · ${listed.state} · ${preview(listed)}` : '') };
                 });
                 const rows = page.works.filter(w => !preferred.includes(w.workId)).map(w => ({
                     id: w.workId,
@@ -641,13 +675,13 @@ export function workCommands(host: WorkHost): HostCommand[] {
                     continue;
                 }
                 const row = records.find(record => record.value === selected);
-                if (!row)
+                if (!row || (pending.has(row.id) && !isDeepStrictEqual(observeRecovery(goalLinks), links)))
                     throw Error(t('workRecovery.selectionChanged'));
                 focusedWork = selected;
                 const outcome = await inspect(row.id, true);
                 // A reviewed resume may open its original owner. Cancelling that fresh
                 // review ends this old-source registry instead of reopening it as stale.
-                if (outcome === 'completed' || outcome === 'started' || outcome === 'cancelled' && !host.isCurrent(target))
+                if (outcome !== 'registry' && (outcome !== 'cancelled' || !host.isCurrent(target)))
                     return finish(outcome);
             }
         }

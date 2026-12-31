@@ -7,6 +7,7 @@ inspect accounts or configure a direct model before preparing a project runtime.
 | --- | --- | --- |
 | [Find the next step](#check-the-current-conversation) | `/ready` or Ctrl+G then T | Inspection keeps your draft and starts no work. |
 | [Prepare project execution](#set-up-project-execution) | `/setup runtime` for saved settings or `/setup runtime current` for active settings | **Save and apply runtime** affects subsequent operations. |
+| [Check the saved runtime](#check-the-saved-runtime-from-the-command-line) | `gitjig setup check-runtime` | Contacts the saved Docker endpoint and inspects the selected image. |
 | [Connect Claude Code](#connect-an-existing-claude-code-login) | `/bridge` | A bridge change requires a restart. |
 | [Compare saved and active settings](#inspect-or-replace-startup-settings) | `/setup inspect`, `gitjig setup inspect` | An explicit launch override can differ from the saved runtime. |
 
@@ -81,9 +82,10 @@ parent and sibling work, history, spent allowance and cleanup obligations. Then 
 again. If the parent itself still has an authorized continuation, child cancellation does not
 discard that waiting intent.
 
-Send a new owner instruction to replace it, review cancellation/recovery of the parent work, or open
-`/new root` for an independent context. To keep the old task, use `/new root` for an independent
-conversation and choose another project there. An unfinished managed task in the current
+Send a new owner instruction to replace it or review cancellation and recovery of the parent work.
+To keep the old task, use `/new project PROJECT_ID` for an independent conversation with the
+destination project's saved defaults, or use `/new root` for an unbound conversation.
+An unfinished managed task in the current
 conversation also holds project changes. The refusal links its original `/work` inspection and
 preserves the underlying reasons.
 
@@ -457,6 +459,27 @@ normal source/npm entry also selects that directory automatically; a low-level e
 establish it before loading a session. A running process cannot switch this context. An incompatible
 source entry reports a relaunch requirement. Explicit legacy `--model-profile` remains a separate
 execution route; it does not convert captured application work.
+
+## Check the saved runtime from the command line
+
+To verify the saved engine connection and image, run `gitjig setup check-runtime`. For a separate
+application home, add `--home /absolute/path`. Use `gitjig setup inspect` first if you want to
+review the saved settings without contacting Docker.
+
+The check uses the saved executable, configuration directory, context and immutable image. It
+requires an explicit configuration directory and ignores Docker settings from your shell. A
+runtime override in another session stays separate. The command starts no container, pulls no
+image, runs no model and leaves settings and work unchanged.
+
+Exit 0 returns the checked route in `runtime`, the engine's `engineVersion` and the local
+`imageId`. A repository digest and the local image ID can differ. Isolation, shared paths and
+project tools still need a real execution check.
+
+Exit 2 reports the failure on standard error. If the engine is unavailable, check that it is
+running and review the saved context. If the engine responds but the image is unavailable, open
+`/setup runtime` in a conversation to select or build an image for that context. You can also
+enter an existing image ID manually with `gitjig setup edit`. If settings changed during the check,
+inspect them again before retrying.
 
 ## Inspect or replace startup settings
 

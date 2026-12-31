@@ -48,6 +48,49 @@ for (const locale of ['en', 'ko']) test(`/work exposes localized exact workflow-
     assert.ok(h.choices.at(-1).title.includes(reviewed.currentHash)); assert.ok(h.choices.at(-1).title.length < 1000); f.pass();
 });
 
+test('cancelled work shows the exact stop at review and keeps it after confirmation', async t => {
+    const f = await criteriaWorld(t), {c, workId, target} = f, locale = 'ko', tUi = translator(locale);
+    await c.cancelWork({workId});
+    await f.change();
+    const stale = hostFor(f, locale, ['adopt', 'adopt'], {
+        async input() { await c.cancelWork({workId}); return 'Review the revised rules'; }
+    });
+    const initial = f.snapshot();
+    await assert.rejects(reviewCriteriaRefresh(stale.host, workId, target), /변경/);
+    const reviewed = f.snapshot(), before = f.ledger();
+    assert.equal(reviewed.epoch, initial.epoch);
+    assert.notEqual(reviewed.cancellationSourceId, initial.cancellationSourceId);
+    const h = hostFor(f, locale);
+    const command = workCommands({...h.host, locale: () => locale})[0];
+    assert.equal(await command.run(workId, target, {}), 'completed');
+    const warning = tUi('criteria.staysCancelled');
+    assert.ok(h.shown[0].text.includes(warning));
+    assert.ok(h.choices.at(-1).title.includes(warning));
+    assert.ok(h.notices[0].includes(warning));
+    assert.ok(h.workMenus.at(-1).includes(tUi('workRecovery.title', {id: workId, state: 'CANCELLED'})));
+    const saved = c.inspectChange(workId);
+    assert.equal(saved.state, 'CANCELLED');
+    assert.equal(saved.epoch, reviewed.epoch + 1);
+    assert.equal(saved.workflowCriteriaHold, undefined);
+    const after = f.ledger();
+    for (const table of ['runs', 'budgets', 'goals', 'obligations']) assert.deepEqual(after[table], before[table], table);
+    f.pass();
+});
+
+test('rule review explains the pending first capture without running it', async t => {
+    const f = await criteriaWorld(t), link = path.join(f.root, 'project', 'alias');
+    await fs.symlink('file.txt', link);
+    const {workId} = await f.c.beginChange({projectId: 'P', request: 'Keep the original task'});
+    await fs.unlink(link);
+    await f.change();
+    const h = hostFor(f, 'ko'), before = f.ledger();
+    assert.equal(await reviewCriteriaRefresh(h.host, workId, f.target), 'completed');
+    assert.match(h.notices[0], /원래 폴더.*재개.*원본/);
+    assert.equal(f.c.inspectChangeModelPrerequisites(workId).stage, 'capture');
+    assert.deepEqual(f.ledger().runs, before.runs);
+    f.pass();
+});
+
 test('default Back, cancelled reason and already-current inspection do not change criteria or spend', async t => {
     const f = await criteriaWorld(t), initial = f.ledger();
     const same = hostFor(f, 'en'); assert.equal(await reviewCriteriaRefresh(same.host, f.workId, f.target), 'cancelled'); assert.deepEqual(f.ledger(), initial);

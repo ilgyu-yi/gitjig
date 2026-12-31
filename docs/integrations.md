@@ -31,8 +31,14 @@ excluding files. An unknown roster remains unavailable. Eligible captured Git pr
 English or Korean interface language, with exact technical diagnostics in details. This shape check
 grants no current readiness.
 
-Enter one absent absolute folder path under an existing canonical parent, outside application
-storage and registered projects. Existing destinations are never replaced. Review every page of the
+Enter an absolute path for a new folder. Use the existing parent folder's full path with the
+exact capitalization on disk, even on a case-insensitive volume. Keep it separate from
+application storage, registered projects, registered local Git receivers and Docker or bridge
+paths, including saved paths that are currently missing. An unrelated offline folder is fine
+when its registered path is unambiguous. If a broken link has replaced a registered folder or
+one of its parents, restore the original path before retrying. If startup settings change during
+review, review the destination again.
+Existing destinations are never replaced. Review every page of the
 complete captured file roster, including hidden and binary files, and check its privacy before
 separately confirming the copy. The copy verifies every file against the reviewed capture before
 reporting completion.
@@ -51,6 +57,33 @@ attempts per work.
 Folder copy accepts up to 100,000 entries and 512 MiB in the complete capture, even when the project
 permits larger captures. Reaching the attempt bound refuses before another destination is created
 and never prunes old evidence automatically.
+
+### Continue development in a copied folder
+
+In an owner conversation, choose **Work in this folder…** on the copy completion screen to use
+that destination. Closing the screen keeps the copy without registering a project.
+
+To return later, open `/result WORK_ID` for the original work and choose **Work in a copied
+folder…** from the next actions. Only completed copies appear here. If there is more than one,
+choose the destination you want. Check the full path and the original candidate on the review
+screen. The copy record identifies a past delivery. Inspect the current files before using them,
+especially if the folder has since been edited or replaced.
+
+For a new project, type an ID or leave it blank to accept the suggestion, then choose
+**Register this folder**. Going
+back before confirmation leaves the folder unregistered. After registration, **Back · keep registration** keeps the
+project available for later. If the folder is already registered, gitjig reuses its registration
+and asks which project to use when several share the path.
+
+Choose **Open an independent conversation** to start with that project's defaults. The original
+conversation, draft and work stay in place. Use the displayed `/resume` command to return. No
+request is sent automatically. Start the next change with `/change start` and verify it against
+the current files. Earlier checks and review apply only to the original candidate.
+
+If you already wrote the next request in the original project editor, choose **Back · keep
+registration** after registering the folder. Press Ctrl+G N and choose
+[Copy draft to another project…](managed-changes.md#make-the-next-change). Select the registered
+copy and review the destination and text before opening it. Both drafts remain unsent.
 
 ## Save a result to a new branch
 
@@ -90,6 +123,12 @@ review both projects and the original source before continuing.
    branch, index and working files in place. It does not merge the result or complete another
    delivery endpoint.
 
+Choose a new branch name that is free in every worktree. An unborn branch is reserved even
+before its first commit. A symbolic reference to another branch cannot serve as the destination.
+Gitjig checks the name before starting Git and checks the literal branch again during readback.
+These checks do not lock the repository. Keep the destination and its references stable while
+Git runs. If the result is uncertain, check the original save before making another request.
+
 This finite profile requires the original registered repository root with a normal `.git` directory,
 a captured committed basis and supported stable Git policy. Linked worktrees, nested-project
 publication into an outer repository, applicable hooks, unsupported filters/policy and new or
@@ -113,8 +152,21 @@ opens history and eligible result checks. To start a new save, first resolve the
 inspection returns to its originating menu or result. Use `/save history WORK_ID` for that work’s
 original requests or `/save list` to find requests across work.
 
-The recorded outcome shows the branch, original work and save request ID. Open **Original scope,
-limits and details** for the full retained record. **Find a work and its prepared previews** also
+The recorded outcome shows the branch, original work and save request ID. On a confirmed save,
+**How to start the next change** shows the recorded folder and commit with
+[checkout and project selection steps](managed-changes.md#make-the-next-change). The guide shows the
+selected project's registered path without running Git. Open **Original scope, limits and details**
+for the full retained record.
+
+With a project selected, choose **Compare current checkout…** in that guide to compare the
+recorded commit with HEAD in the **selected project**, which can be a separate clone. Check the
+folder and enter a [trusted Git executable](local-development.md#use-the-terminal) to see its
+branch, local changes and recent history. Escape leaves the comparison and returns to the save.
+This local read consumes no work allowance and leaves the saved branch and checkout unchanged.
+A matching HEAD can still have local edits. The comparison skips ignored files and submodule
+contents and cannot tell whether the original branch moved. Use a separate result check for that.
+
+**Find a work and its prepared previews** also
 reaches private previews that have no save request yet. Pages retain original IDs, including
 unavailable records.
 
@@ -174,7 +226,18 @@ navigation.
 Choose **Register local bare receiver** for an existing dedicated bare repository outside the
 installation home and every registered project. Select its source project and enter the canonical
 receiver path, full existing branch ref, exact pinned basis object ID, publication inventory and
-authorized delta paths.
+authorized delta paths. Keep the suggested `refs/heads/main` or type a full ref such as
+`refs/heads/release`. Use the branch's own name. A symbolic reference that points to another
+branch is unavailable even when both names currently show the same commit.
+
+The bare repository's default branch can receive updates. If a contributor uses that branch in
+a linked worktree, you can still register the receiver and inspect or reconcile earlier sends.
+
+Keep the receiver and project folders separate in both directions. For example, put a receiver
+beside a project folder. Registering their shared parent as a project would include the receiver.
+Gitjig reserves the original paths even while a folder is offline. An unrelated missing project
+does not prevent registration when its path is unambiguous. If a link has replaced a project
+or an ancestor, restore the original path before retrying.
 
 If **Review registration** finds an incomplete field or mismatched path inventory, close the
 guidance and edit that field in the same form. Git verifies the receiver and pinned ancestry after
@@ -257,7 +320,9 @@ gitjig effect register-target --home /absolute/gitjig-home \
 ```
 
 Keep the returned target ID for inspection and delegation. Registration alone grants no permission
-to send changes.
+to send changes. If you interrupt registration with Ctrl+C, gitjig stops pending checks and waits
+for cleanup. A target already saved stays registered. Use `gitjig effect targets` to check the
+original installation before trying again.
 
 ### Inspect targets from the CLI
 
@@ -295,8 +360,10 @@ Read all review pages, including the registered account and native repository ID
 trusted Git executable when one is not configured, then a canonical private credential JSON file
 outside registered projects containing only a `token` field.
 
-These inputs apply to this attempt; cancellation writes no settings or registration. While
-registration is active, the waiting screen names the receiver check and branch. The native reader
+These inputs apply only to this attempt. Cancelling writes no settings or registration. Preparing,
+sending or checking a branch update in `/repo` also uses the credential you choose for that action
+without changing the agent's account. While registration is active, the waiting screen names the
+receiver check and branch. The native reader
 verifies the registered account and repository and reads pinned ancestry for a new target. Ctrl+D
 closes the application after the active request settles.
 
@@ -322,9 +389,10 @@ It lists that target project's retained governed work and roots holding an exist
 exact target, including unbound ordinary-conversation roots and held entries with their reasons. No
 work appears until one exists; opening the list does not create or resume work.
 
-Select an independent work root created by this owner. For a new grant, enter a finite limit from 1
-to 100. Read all review pages, including the original request, source/work/target IDs, work epoch
-and scope. Choose **Continue to confirmation** on the final page. **Esc** returns to the work
+Select an independent work root created by this owner. For a new grant, enter a limit from 1
+to 100 or leave the field blank for 4 operations. Read all review pages, including the original
+request, source/work/target IDs, work epoch and scope. Choose **Continue to confirmation** on
+the final page. **Esc** returns to the work
 selection. The default is **Back without delegation**.
 
 Confirm **Delegate ordinary integration to this work** to record the decision. This is an ordinary
@@ -599,7 +667,15 @@ unchanged.
 The existing sender still requires current procedure evidence, original delegation, source fit and
 native authority. Another original with uncertain or unavailable transmission on an overlapping
 receiver/ref holds sending and names both its operation and registered-target IDs. This is checked
-before native admission and again inside the final send-intent transaction.
+before native admission and again inside the final send-intent transaction. If a previously
+registered local receiver overlaps a project, you can still inspect and reconcile the original
+operation. For a new send, register a separate receiver and review its delegation.
+
+For a local receiver, wait for the contributor to release the branch in their linked worktree.
+A bisect or rebase can reserve it even while HEAD is detached. Then reopen the same original and
+review the send again. Gitjig rechecks before launching Git but does not lock other worktrees.
+If the hold arose during preflight, the unsent original may need fresh preparation. If transport
+might already have started, use read-only reconciliation.
 
 A hold discovered during preflight retains the charged attempt and receipts but creates no send
 intent. Read-only reconciliation remains available. Retained identities are classified through
@@ -681,11 +757,28 @@ separately after the result.
 
 ## Unavailable records and limits
 
+If the agent reports `HOSTED_GIT_DISABLED` before queuing a branch update, reopen the original
+conversation in the same application home with
+`gitjig conversation ui --conversation ID --git-binary PATH --credential-profile FILE`.
+Use a trusted Git executable and an absolute private credential file outside project folders.
+If the task needs delegated project work, include the original `--delegate-projects` and
+`--max-assignments` settings.
+The startup credential also enables [background contribution reads](repository-contributions.md).
+Ask the agent to integrate the same reviewed assignment. This keeps the existing grant and does
+not authorize a new receiver or increase its allowance.
+
 An agent retry uses the original refused integration and its settled child, rather than creating a
 replacement. If the coordinator, owner direction, reviewed assignment, receiver or grant changes
 while evidence loads, inspect the original before retrying. Cancelled or still-running children and
 contradictory dependencies remain held. A refused retry preserves its previous evidence, source-fit
 receipts and usage.
+
+After a restart, a refused operation that stopped before native send preparation can use a fresh
+credential session for the same account. The previous observation stays in the operation history.
+If you changed the request, complete planning, checks and independent review of the revised
+assignment before asking the agent to retry. The original receiver, grant and allowed paths still
+apply. If a send may have started, inspect the original operation and its reconciliation options
+before taking further action.
 
 This path supports at most 64 reentries, 64 KiB of assignment/dependency data each and 1 MiB of
 retained operation data. It does not renew authority after cancellation.
@@ -726,17 +819,24 @@ hosting authority.
 
 For the GitHub PR handoff profile, open `/repo` → **PR merge targets** → **Register existing PR
 merge target**. Select a registered public GitHub source branch receiver, its already tracked
-unmerged PR, and a literal destination branch such as `main`. Register the source receiver under
+unmerged PR, and a literal destination branch. Keep the suggested `main` or type a name such as
+`release/next` without the `refs/heads/` prefix. Register the source receiver under
 **Integration targets**, and track the existing PR under **Registered targets**, if either is
 missing.
 
-Source branch and PR must identify the same repository; arbitrary native IDs are not form inputs.
+The source branch and PR must identify the same repository. If the stored PR number or native
+identity disagrees with its original registration, Gitjig stops before contacting GitHub. Check
+the [retained contribution list](repository-contributions.md#open-the-retained-list).
 
 Review every page, then explicitly choose **Register this existing PR identity**. The default is
 **Back without registering**; returning to the fields preserves your staged choices. Supply the
 canonical private repository credential profile when prompted. This reads current account/PR
 identity and retains a target observation. It creates no work, grant or procedure standing and sends
 no branch update or merge.
+
+If a background refresh changes the PR record during review, Gitjig stops registration and keeps
+the fields in the form. Review the current details again and select the credential file again.
+The earlier confirmation cannot register a changed target.
 
 Candidate correspondence, native CI and approvals are evaluated later under a separate finite
 handoff grant.
@@ -760,6 +860,16 @@ source receiver and literal target branch. The handoff supports public nonfork G
 under a personal account or organization. Each maintainer uses their own registered account and
 supported credential with repository write access.
 
+Each PR credential you select in `/repo` applies only to that registration, handoff preparation or
+result check. You can inspect retained targets and handoffs without a credential.
+
+For a delegated handoff, [grant the specific PR target at first goal start](goals.md#start-a-landed-change).
+Use `--pr-handoff-credential-profile FILE` on `goal run`, `goal resume` or `conversation ui` to
+supply a canonical, owner-only JSON file outside registered projects containing only a `token`
+field. Select this credential separately from `--credential-profile` even when the account is
+the same. An interactive session can use an existing handoff grant. Without a handoff credential,
+preparation stops before creating an assignment or using the grant.
+
 The handoff checks the exact candidate’s gitjig checks and independent review, native strict CI and
 distinct-account approvals required by the observed rulesets. The repository must allow merge
 commits. GitHub evaluates classic protection and any additional restrictions when the maintainer
@@ -769,7 +879,7 @@ Register the target with **Register existing PR merge target**. Select its sourc
 tracked PR, then review the repository, account, base and head identities before supplying the
 private credential. Registration only retains identity. For an independent owner work, use
 **Delegate ordinary PR merge to owner work** on the selected target to set the finite handoff
-allowance.
+allowance. For a new grant, enter a limit from 1 to 100 or leave it blank for one handoff.
 
 Existing original grants retain their exact scope and usage. If a work epoch changes, use the
 separate original grant renewal and reauthorization actions where offered, then prepare the same

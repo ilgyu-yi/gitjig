@@ -3,7 +3,8 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { integrationReadWorld } from './integration-read-fixture.mjs';
 import { fixture, policyFixture } from '../controller/hosted-integration-fixture.mjs';
-import { configureOwnedNormalHostedIntegrationFixture } from '../../.qualification/controller-testing.js';
+import '../normal-hosted/no-external.mjs';
+import { HostedIntegrationSession } from '../../dist/controller/hostedintegration.js';
 
 // All hosted UI fixtures use the same local Git receiver and policy service.
 // The integration fixture joins both starts and closes both services before cleanup.
@@ -17,10 +18,11 @@ export async function hostedServices(t, f, policyOptions, nativeOptions = { fixt
     const { ref } = policyOptions;
     if (ref && ref !== native.target.ref) await native.command(['update-ref', ref, native.B], undefined, t.signal);
     const rest = await f.openService(() => policyFixture(native, policyOptions));
-    const configure = options => configureOwnedNormalHostedIntegrationFixture(f.c, {
-        ...options, origin: rest.origin,
-        https: { origin: native.origin, caFile: native.ca, execPath: native.execPath },
+    const https = { origin: native.origin, caFile: native.ca, execPath: native.execPath };
+    f.c.effects.openNormalHosted = credential => new HostedIntegrationSession({
+        normal: structuredClone(credential), owned: { origin: rest.origin, https }
     });
+    const configure = options => f.c.configureHostedIntegrationCredential(options);
     configure({ token: native.token });
     const finish = f.pass;
     return {
@@ -59,7 +61,6 @@ export async function hostedReadWorld(t, policyOptions = {}) {
     );
     const credential = path.join(f.root, 'hosted-credential.json');
     await fs.writeFile(credential, JSON.stringify({ token: native.token }), { mode: 0o600 });
-    f.c.configureHostedIntegrationCredential = configure;
     return {
         ...f,
         ...services,

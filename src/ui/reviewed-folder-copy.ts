@@ -4,7 +4,9 @@ import type { FolderCopyCompatibility } from '../controller/folder-copy-compatib
 import type { SourceSaveHost } from './source-save.js';
 import { uiText, type UiLocale } from './i18n.js';
 import { chooseUiItem } from './choices.js';
-import { showExactInspection, showExactReview } from './exact-review.js';
+import { showExactInspection, showExactReview, showReviewAction } from './exact-review.js';
+import { openCopiedProject, type CopiedProjectEntry } from './copied-project.js';
+import { projectDirectoryIdentity } from '../shared/project-directory.js';
 import { quoteIdentity } from './inspection-text.js';
 import { readSingleLineInput } from './product-input.js';
 
@@ -16,7 +18,8 @@ export function folderCopyLimitation(reason: Exclude<FolderCopyCompatibility, 's
 }
 
 /** Explicit owner action. Opening or reviewing a result cannot start a copy. */
-export async function copyReviewedResultFolder(host: SourceSaveHost, controller: Controller, workId: string, historyOnly = false) {
+export async function copyReviewedResultFolder(host: SourceSaveHost, controller: Controller, workId: string, historyOnly: boolean,
+    followUp?: { target: string; entry: CopiedProjectEntry }) {
     const t = (id: Parameters<typeof uiText>[1], values: Record<string, string | number> = {}) => uiText(host.locale, id, values);
     const fresh = () => { host.signal.throwIfAborted(); host.guard(); };
     const run = <T>(title: string, task: (signal: AbortSignal) => Promise<T>) => host.progress ? host.progress(title, task) : task(host.signal);
@@ -83,6 +86,11 @@ export async function copyReviewedResultFolder(host: SourceSaveHost, controller:
         try {
             result = await run(t('copy.running'), signal => prepared.copy(signal, fresh));
         } catch (error) {
+            if (!prepared.admitted) {
+                fresh();
+                await host.show(t('copy.notStarted'), t('copy.noEffect') + '\n\n' + t('copy.diagnostics') + '\n' + quoteIdentity(String(error)));
+                fresh(); continue;
+            }
             // A changed view receives no notice. Its receipt remains on the original work.
             try { fresh(); } catch {
                 throw new Error(t('copy.incompleteHelp') + '\n' + quoteIdentity(destination) + '\n' + String(error), { cause: error });
@@ -93,8 +101,23 @@ export async function copyReviewedResultFolder(host: SourceSaveHost, controller:
         try { fresh(); } catch (error) {
             throw new Error(t('copy.complete', { path: quoteIdentity(result.destination) }), { cause: error });
         }
-        host.notice(t('copy.complete', { path: quoteIdentity(result.destination) }));
-        await host.show(t('copy.completeTitle'), t('copy.complete', { path: quoteIdentity(result.destination) })); fresh();
+        const message = t('copy.complete', { path: quoteIdentity(result.destination) }) + '\n\n' + t('copy.continue', { work: workId });
+        const directory = followUp && projectDirectoryIdentity(result.destination);
+        if (followUp && directory) {
+            const proceed = await showReviewAction(host, t('copy.completeTitle'), message, t('copy.projectNow'));
+            fresh();
+            // Only this receipt is in scope. Leaving registration never cancels a completed copy.
+            if (proceed) {
+                const outcome = await openCopiedProject({ ...host, controller }, followUp.entry, followUp.target,
+                    workId, [result], host.locale, fresh, directory);
+                if (outcome === 'completed') return outcome;
+                fresh();
+            }
+        } else {
+            await host.show(t('copy.completeTitle'), message);
+            fresh();
+        }
+        host.notice(t('copy.receipt', { work: workId }));
         return 'completed' as const;
     }
 }

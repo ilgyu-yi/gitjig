@@ -25,11 +25,49 @@ for(const kind of ['cancelled','not-completed','stale','pending','newer','projec
  const before=ledger(c);assert.throws(()=>c.reopenGoal({goalId:g.goalId,expectedRevision:kind==='stale'?99:g.revision,reason:'Explicit owner request'}));assert.equal(ledger(c),before);
  if(kind==='active-runner')c.goalCore.signals.delete(g.goalId);f.pass();
 });
+test('restoring scope requires the latest completed goal and a stable conversation through reclaim', async t => {
+ const f=await world(t),{c,cid,g}=f;
+ const folder=path.join(f.root,'project');await fs.mkdir(folder);await c.registerProject({id:'P',sourceRoot:folder});
+ const picked=await c.changeConversationProject({conversationId:cid,projectId:'P',expectedGeneration:0});
+ const control={goalId:g.goalId,expectedRevision:g.revision,expectedGeneration:picked.generation};
+ const before=ledger(c);
+ await assert.rejects(c.restoreGoalScope({...control,expectedGeneration:0}),/generation/);
+ await assert.rejects(c.restoreGoalScope({...control,expectedRevision:0}),/Goal changed/);
+ assert.equal(ledger(c),before);
+ const reclaim=c.completed.reclaim.bind(c.completed);
+ c.completed.reclaim=async(...args)=>{
+  const result=await reclaim(...args);
+  c.store.run('UPDATE goals SET revision=revision+1 WHERE id=?',g.goalId);
+  return result;
+ };
+ try { await assert.rejects(c.restoreGoalScope(control),/Goal changed/); }
+ finally { c.completed.reclaim=reclaim; }
+ assert.equal(c.inspectConversation(cid).projectId,'P');
+ assert.equal(c.inspectConversation(cid).generation,picked.generation);
+ const current={...control,expectedRevision:c.inspectGoal(g.goalId).revision};
+ await c.queueConversationInput({conversationId:cid,expectedGeneration:picked.generation,text:'Keep queued in P',mode:'idle'});
+ const withInput=ledger(c);
+ await assert.rejects(c.restoreGoalScope(current),/input/);
+ assert.equal(ledger(c),withInput);
+ f.pass();
+});
+test('ordinary project selection cannot substitute an unbound destination after validation', async t => {
+ const f=await world(t),{c}=f;
+ const sourceRoot=path.join(f.root,'project');await fs.mkdir(sourceRoot);await c.registerProject({id:'P',sourceRoot});
+ for(const method of ['setConversationProject','changeConversationProject']){
+  const {conversationId}=c.createConversation({projectId:'P'});
+  let reads=0;
+  const selected=await c[method]({conversationId,expectedGeneration:0,get projectId(){return ++reads===1?'P':null;}});
+  assert.equal(selected.projectId,'P');assert.equal(selected.generation,0);
+  await assert.rejects(async()=>c[method]({conversationId,expectedGeneration:0,projectId:null}),/registered project/);
+ }
+ f.pass();
+});
 for(const mode of ['apply','back','stale-input'])test('actual goal UI reviews the original record before reopening · '+mode,async t=>{
  const f=await world(t),{c,cid,g}=f,shown=[],choices=[],messages=[],before=ledger(c);let reads=0;
  c.setDraft({conversationId:cid,expectedRevision:0,text:'Preserve this unsent draft'});
  const command=goalCommands({controller:c,isCurrent:()=>true,resolve:async()=>assert.fail('Reopening must not resolve a model'),
-  input:async()=>{reads++;return 'Owner continues the same completed goal';},notice:text=>messages.push(text),
+  input:async(_title,_value,description)=>{reads++;assert.match(description,/history.*\/goal revise/);return 'Owner continues the same completed goal';},notice:text=>messages.push(text),
   show:async(title,text,primary)=>{shown.push({title,text});if(mode==='stale-input')await c.queueConversationInput({conversationId:cid,expectedGeneration:0,text:'A newer owner request',mode:'idle'});await primary?.run();},
   choose:async(_title,rows)=>{choices.push(rows);assert.equal(rows[0],uiText('en','goal.back'));return rows[mode==='apply'?1:0];},
  })[0];

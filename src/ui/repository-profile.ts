@@ -1,15 +1,108 @@
-import { recommendedConfiguration } from '../platform/repository-recommendation.js';
+import { isAbsolute } from 'node:path';
+import { readOwnerJson } from '../app/owner-json.js';
+import { isRecommendationBranch, recommendedConfiguration } from '../platform/repository-recommendation.js';
 import { parseRepositoryConfigurationProfile, type RepositoryProfile } from '../platform/configuration-session.js';
+import { repositoryApiBase } from '../platform/repository-inspect-transport.js';
+import { validateGitHubInspectionOwner } from '../platform/github-read-client.js';
+import { validateGitHubConfigurationName, validateGitHubConfigurationPath, validateRepositoryIdentityPath, validateRepositoryNamespace } from '../platform/repository-identity.js';
+import { selectRepositoryInspection } from '../platform/repository-observation.js';
 import { giteaRepositorySettings, giteaProtectionSettings, gitlabRepositorySettings, gitlabProtectionSettings } from '../platform/repository-configuration-profile.js';
 import { readSingleLineInput } from './product-input.js';
-import { uiText, type UiLocale } from './i18n.js';
-interface Forms {
+import { chooseUiItem, type UiChoice, type UiChoiceHost } from './choices.js';
+import { translator, uiText, type UiLocale } from './i18n.js';
+interface Forms extends UiChoiceHost {
     locale?: UiLocale;
-    choose(title: string, labels: string[]): Promise<string | undefined>;
     input(title: string, value: string, description?: string): Promise<string | undefined>;
     guard(): void;
     show(title: string, text: string): Promise<void>;
     submit?(profile: RepositoryProfile): Promise<boolean>;
+}
+type Provider = 'github' | 'gitea' | 'gitlab';
+type ProfileInput = Pick<Forms, 'locale' | 'input' | 'guard'>;
+function readField(forms: ProfileInput, title: string, initial: string, validate?: (value: string) => string | undefined, failure?: string) {
+    return readSingleLineInput(async (value, issue) => {
+        forms.guard();
+        const entered = await forms.input(title, value, issue ?? failure);
+        forms.guard();
+        return entered;
+    }, initial, uiText(forms.locale ?? 'en', 'common.singleLine'), validate);
+}
+// The terminal appends keystrokes to initial text. Keep suggestions out of the editable buffer.
+async function readSuggestedField(forms: ProfileInput, title: string, suggestion: string | undefined, validate?: (value: string) => string | undefined) {
+    const t = translator(forms.locale ?? 'en');
+    const prompt = suggestion === undefined ? title : title + ' · ' + t('repository.profile.blank', { value: suggestion });
+    const resolve = (input: string) => input === '' && suggestion !== undefined ? suggestion : input;
+    const entered = await readField(forms, prompt, '', value => validate?.(resolve(value)));
+    return entered === undefined ? undefined : resolve(entered);
+}
+function addressField(forms: ProfileInput, title: string, check: (value: string) => void, invalid: string, hint?: string) {
+    return readField(forms, title, '', value => {
+        try { check(value); }
+        catch { return invalid; }
+    }, hint);
+}
+
+export type RepositoryAddress = Pick<ReturnType<typeof selectRepositoryInspection>, 'provider' | 'apiBase' | 'owner' | 'repository'>;
+export async function readRepositoryAddress(forms: ProfileInput, provider: Provider, purpose: 'register' | 'inspect'): Promise<RepositoryAddress | undefined> {
+    const t = translator(forms.locale ?? 'en');
+    let apiBase = 'https://api.github.com';
+    if (provider !== 'github') {
+        const suffix = provider === 'gitea' ? '/api/v1' : '/api/v4';
+        const entered = await addressField(forms, t('repository.registration.apiBase'), value => repositoryApiBase(provider, value),
+            t('repository.registration.invalidBase', { suffix }), t('repository.registration.baseHint', { suffix }));
+        if (entered === undefined) return;
+        apiBase = repositoryApiBase(provider, entered).href;
+    }
+    const githubRegistration = provider === 'github' && purpose === 'register';
+    const owner = await addressField(forms, t(provider === 'gitlab' ? 'repository.registration.namespace' : 'repository.registration.owner'),
+        value => {
+            if (provider !== 'github') validateRepositoryNamespace(provider, value);
+            else if (githubRegistration) validateGitHubConfigurationName(value);
+            else validateGitHubInspectionOwner(value);
+        }, t(provider === 'gitlab' ? 'repository.registration.invalidNamespace' :
+            githubRegistration ? 'repository.registration.invalidGitHubName' : 'repository.registration.invalidOwner'));
+    if (owner === undefined) return;
+    const repository = await addressField(forms, t('repository.registration.name'), value => {
+        if (provider !== 'github') validateRepositoryIdentityPath(provider, owner, value);
+        else if (githubRegistration) validateGitHubConfigurationPath(owner, value);
+        else selectRepositoryInspection(provider, owner, value);
+    }, t(githubRegistration ? 'repository.registration.invalidGitHubName' : 'repository.registration.invalidName'));
+    if (repository === undefined) return;
+    return { provider, apiBase, owner, repository };
+}
+export async function readInspectionTarget(forms: ProfileInput, address: RepositoryAddress) {
+    const t = translator(forms.locale ?? 'en');
+    const { provider, owner, repository, apiBase } = address;
+    const select = (branch: string) => selectRepositoryInspection(provider, owner, repository, provider === 'github' ? undefined : apiBase, branch || undefined);
+    const branch = await addressField(forms, t('repository.inspection.branch'), select, t('repository.inspection.invalidBranch'));
+    return branch === undefined ? undefined : select(branch);
+}
+
+export function readRecommendationBranch(forms: ProfileInput, provider: Provider) {
+    const t = translator(forms.locale ?? 'en');
+    return readSuggestedField(forms, t('repository.profile.branch'), 'main',
+        value => isRecommendationBranch(value, provider) ? undefined : t('repository.profile.invalidBranch', { provider }));
+}
+export async function importRepositoryProfile(forms: ProfileInput, provider: Provider, projectRoots: () => string[]) {
+    const t = translator(forms.locale ?? 'en');
+    let previous = '', failure: string | undefined;
+    while (true) {
+        const file = await readField(forms, t('repository.profile.file'), previous, undefined, failure);
+        if (file === undefined) return;
+        const roots = projectRoots();
+        let profile: RepositoryProfile;
+        try {
+            profile = parseRepositoryConfigurationProfile(await readOwnerJson(file, roots, 'Repository configuration profile', 32768));
+        } catch {
+            failure = t('repository.profile.invalidFile', { provider });
+            previous = isAbsolute(file) ? file : '';
+            continue;
+        }
+        forms.guard();
+        if (('provider' in profile ? profile.provider : 'github') === provider) return profile;
+        failure = t('repository.profile.wrongProvider', { provider });
+        previous = file;
+    }
 }
 type Field = {
     path: string;
@@ -31,7 +124,7 @@ function set(value: any, path: string, next: unknown) {
     else
         node[keys.at(-1)!] = next;
 }
-function fields(provider: 'github' | 'gitea' | 'gitlab'): Field[] {
+function fields(provider: Provider): Field[] {
     if (provider === 'github')
         return [
             { path: 'ruleset.name', kind: 'text', required: true },
@@ -60,16 +153,17 @@ function fields(provider: 'github' | 'gitea' | 'gitlab'): Field[] {
     }))];
 }
 /** Staged known fields only. Omission means unmanaged, never an inferred false/zero. */
-export async function editRepositoryProfile(forms: Forms, provider: 'github' | 'gitea' | 'gitlab', branch: string,
+export async function editRepositoryProfile(forms: Forms, provider: Provider, branch: string,
     mode: 'update' | 'create' = 'update'): Promise<RepositoryProfile | undefined> {
     const profile: any = structuredClone(recommendedConfiguration(branch, provider, mode)), available = fields(provider);
-    const readField = (title: string, initial: string, validate?: (value: string) => string | undefined) =>
-        readSingleLineInput(async (value, issue) => {
-            forms.guard();
-            const entered = await forms.input(title, value, issue);
-            forms.guard();
-            return entered;
-        }, initial, uiText(forms.locale ?? 'en', 'repository.fieldSingleLine'), validate);
+    const t = translator(forms.locale ?? 'en');
+    const option = (value: string, label: string): UiChoice => ({ value, label });
+    const select = async (title: string, options: UiChoice[]) => {
+        forms.guard();
+        const value = await chooseUiItem(forms, title, options);
+        forms.guard();
+        return value;
+    };
     if (mode === 'create') {
         if (provider === 'gitea') {
             available.push({ path: 'protection.initial.priority', kind: 'number', required: true, min: 1, max: 100 });
@@ -89,16 +183,13 @@ export async function editRepositoryProfile(forms: Forms, provider: 'github' | '
         }
     }
     while (true) {
-        forms.guard();
-        const labels = available.map(field => field.path + ' · ' + (read(profile, field.path) === undefined
-            ? 'unmanaged'
-            : JSON.stringify(read(profile, field.path)))),
-            picked = await forms.choose('Repository profile · staged only · ' + provider + ' · ' + branch,
-                [...labels, 'Use staged profile for preview', 'Cancel profile']);
-        forms.guard();
-        if (!picked || picked === 'Cancel profile')
+        const picked = await select(t('repository.profile.title', { provider, branch }), [
+            ...available.map(({ path }) => option(path, path + ' · ' + (JSON.stringify(read(profile, path)) ?? t('repository.profile.unmanaged')))),
+            option('preview', t('repository.profile.preview')), option('cancel', t('repository.profile.discard'))
+        ]);
+        if (!picked || picked === 'cancel')
             return;
-        if (picked === 'Use staged profile for preview') {
+        if (picked === 'preview') {
             const candidate = structuredClone(profile);
             if (candidate.repository && !Object.keys(candidate.repository).length)
                 delete candidate.repository;
@@ -111,7 +202,7 @@ export async function editRepositoryProfile(forms: Forms, provider: 'github' | '
                 validated = parseRepositoryConfigurationProfile(candidate);
             }
             catch (error) {
-                await forms.show('Profile not ready · staged values retained', error instanceof Error ? error.message : 'Invalid repository profile');
+                await forms.show(t('repository.profile.notReady'), error instanceof Error ? error.message : t('repository.profile.notReady'));
                 forms.guard();
                 continue;
             }
@@ -119,71 +210,65 @@ export async function editRepositoryProfile(forms: Forms, provider: 'github' | '
                 return validated;
             continue;
         }
-        const field = available[labels.indexOf(picked)];
+        const field = available.find(row => row.path === picked);
         if (!field)
             throw Error('Profile field selection changed');
-        const current = read(profile, field.path), omit = 'Leave unmanaged';
-        const choices = [...(field.kind === 'boolean'
-            ? ['true', 'false']
-            : field.kind === 'enum' ? field.values! : ['Edit value']),
-        ...(!field.required ? [omit] : []), 'Keep current value'];
-        const decision = await forms.choose(field.path + ' · staged value', choices);
-        forms.guard();
-        if (!decision || decision === 'Keep current value')
+        const current = read(profile, field.path);
+        const literals = field.kind === 'boolean' ? ['true', 'false'] : field.values;
+        const decision = await select(t('repository.profile.value', { field: field.path }), [
+            ...literals ? literals.map(value => option(value, value)) : [option('edit', t('repository.profile.editValue'))],
+            ...!field.required ? [option('omit', t('repository.profile.omit'))] : [],
+            option('keep', t('repository.profile.keep'))
+        ]);
+        if (!decision || decision === 'keep')
             continue;
-        if (decision === omit) {
+        if (decision === 'omit') {
             set(profile, field.path, undefined);
             continue;
         }
         if (field.kind === 'boolean') {
-            if (!['true', 'false'].includes(decision))
-                throw Error('Unknown boolean selection');
             set(profile, field.path, decision === 'true');
             continue;
         }
         if (field.kind === 'enum') {
-            if (!field.values!.includes(decision))
-                throw Error('Unknown enum selection');
             set(profile, field.path, field.numeric ? Number(decision) : decision);
             continue;
         }
-        if (decision !== 'Edit value')
-            throw Error('Unknown field action');
         if (field.kind === 'list') {
             const values: string[] = current === undefined ? [] : structuredClone(current as string[]);
             while (true) {
-                const selected = await forms.choose(field.path + ' · exact contexts',
-                    [...values.map((v, i) => 'Remove ' + i + ' · ' + v), 'Add context', 'Save list', 'Cancel list']);
-                forms.guard();
-                if (!selected || selected === 'Cancel list')
+                const selected = await select(t('repository.profile.contexts', { field: field.path }), [
+                    ...values.map((context, index) => option('remove:' + index, t('repository.profile.remove', { index, context }))),
+                    option('add', t('repository.profile.add')), option('save', t('repository.profile.saveList')),
+                    option('cancel', t('repository.profile.cancelList'))
+                ]);
+                if (!selected || selected === 'cancel')
                     break;
-                if (selected === 'Save list') {
+                if (selected === 'save') {
                     set(profile, field.path, values);
                     break;
                 }
-                if (selected === 'Add context') {
-                    const text = await readField('Exact status context · no JSON', '', value =>
+                if (selected === 'add') {
+                    const text = await readField(forms, t('repository.profile.context'), '', value =>
                         !value || Buffer.byteLength(value) > 256 || /[\uD800-\uDFFF]/u.test(value) || values.includes(value) || values.length >= 100
-                            ? 'Use a distinct printable context up to 256 bytes; maximum 100.' : undefined);
+                            ? t('repository.profile.invalidContext') : undefined);
                     if (text !== undefined)
                         values.push(text);
                 }
-                else {
-                    const index = values.findIndex((v, i) => selected === 'Remove ' + i + ' · ' + v);
-                    if (index < 0)
-                        throw Error('Context selection changed');
-                    values.splice(index, 1);
-                }
+                else values.splice(Number(selected.slice('remove:'.length)), 1);
             }
         }
+        else if (field.kind === 'text') {
+            const name = await readField(forms, field.path + ' · ' + t('repository.profile.plain'), '');
+            if (name) set(profile, field.path, name);
+        }
         else {
-            const bounds = 'whole number from ' + (field.min ?? 0) + ' to ' + (field.max ?? 100);
-            const numeric = field.kind === 'number';
-            const input = await readField(field.path + ' · ' + (numeric ? bounds : 'plain text'), current === undefined ? '' : String(current),
-                numeric ? value => /^(?:0|[1-9][0-9]?|100)$/u.test(value) && Number(value) >= (field.min ?? 0) && Number(value) <= (field.max ?? 100)
-                    ? undefined : 'Use a ' + bounds + '.' : undefined);
+            const bounds = t('repository.profile.bounds', { min: field.min ?? 0, max: field.max ?? 100 });
+            const input = await readSuggestedField(forms, field.path + ' · ' + bounds, current === undefined ? undefined : String(current),
+                value => /^(?:0|[1-9][0-9]?|100)$/u.test(value) && Number(value) >= (field.min ?? 0) && Number(value) <= (field.max ?? 100)
+                    ? undefined : t('repository.profile.invalidNumber', { range: bounds }));
             if (input !== undefined)
-                set(profile, field.path, numeric ? Number(input) : input);
+                set(profile, field.path, Number(input));
         }
     }
 }

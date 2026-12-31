@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { nativePreparationMs } from './integration-preparation-timeouts.mjs';
 import { integrationWorld, snapshot } from '../controller/integration-registry-fixture.mjs';
-import { readCommand as readRepositoryCommand } from './integration-command-fixture.mjs';
+import { readCommand as readRepositoryCommand, settleAtBarrier } from './integration-command-fixture.mjs';
 import { preparationWorld as world, candidateWorld, capturedSubject } from './integration-prepare-fixture.mjs';
 
 const readCommand = (f, choices, inputs = [], extra = {}) => readRepositoryCommand(f, choices, inputs, { acceptReviewPages: true, ...extra });
@@ -264,10 +264,7 @@ test('two reviewed preparations across asynchronous evidence admit only one orig
         expectedContext: context.contextFingerprint
     },
         tasks = [f.c.prepareRetainedIntegration(request), f.c.prepareRetainedIntegration(request)];
-    for (const task of tasks) void task.catch(() => {});
-    await entered;
-    release();
-    const results = await Promise.allSettled(tasks);
+    const results = await settleAtBarrier(tasks, entered, release);
     assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
     assert.equal(results.filter(result => result.status === 'rejected').length, 1);
     assert.equal(f.c.inspectEffect(f.op.operationId).phase, 'RESERVED');

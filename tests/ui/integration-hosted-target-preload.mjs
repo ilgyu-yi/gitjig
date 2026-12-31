@@ -1,5 +1,5 @@
 import net from 'node:net';
-import '../cli/normal-hosted-adapter.mjs';
+import './integration-hosted-transport.mjs';
 // Reuse the original native-launcher/model tripwire, allowing only this owned
 // REST fixture's loopback socket in the host. Native TLS is owned by Git.
 const connect=net.Socket.prototype.connect;

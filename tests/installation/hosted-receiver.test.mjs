@@ -1,7 +1,6 @@
 import { inventory, offlineSourceInstallation } from './offline-source-fixture.mjs';
 import { sourceTimeoutMs } from './source-timeouts.mjs';
 import { installedTerminal } from './installed-terminal.mjs';
-import { installedQualification } from './qualification-sidecar.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -42,10 +41,11 @@ const connect=net.Socket.prototype.connect;net.Socket.prototype.connect=function
 const request=http.request;http.request=(url,options,...args)=>{if(mode!=='native'||!(url instanceof URL)||url.origin!==origin.origin||options?.method!=='GET')return deny();return request(url,options,...args);};
 https.request=(url,options,...args)=>{if(mode!=='native'||!(url instanceof URL)||url.origin!=='https://api.github.com'||options?.method!=='GET')return deny();return request(new URL(url.pathname+url.search,origin),options,...args);};
 syncBuiltinESMExports();
-const {configureOwnedNormalHostedIntegrationFixture}=await import(${JSON.stringify(installedQualification(payload, root, path.join(source, '.qualification')).url('controller-testing.js'))});
 registerHooks({resolve(specifier,context,next){const result=next(specifier,context);if(result.url.startsWith('file:')){const file=fs.realpathSync(fileURLToPath(result.url));if(!file.startsWith(payload+path.sep))return deny();fs.appendFileSync(process.env.GITJIG_INSTALLED_TRACE,JSON.stringify(file)+'\\n',{mode:0o600});}return result;}});
 const {Controller}=await import(pathToFileURL(path.join(payload,'dist/controller/controller.js')).href);
-Controller.prototype.configureHostedIntegrationCredential=function(options){if(mode!=='native')return deny();return configureOwnedNormalHostedIntegrationFixture(this,{...options,origin:origin.origin,https:JSON.parse(process.env.GITJIG_OWNED_HTTPS)});};
+const {Effects}=await import(pathToFileURL(path.join(payload,'dist/controller/effects.js')).href);
+const {HostedIntegrationSession}=await import(pathToFileURL(path.join(payload,'dist/controller/hostedintegration.js')).href);
+Effects.prototype.openNormalHosted=function(credential){if(mode!=='native')return deny();return new HostedIntegrationSession({normal:structuredClone(credential),owned:{origin:origin.origin,https:JSON.parse(process.env.GITJIG_OWNED_HTTPS)}});};
 const install=Controller.prototype.installApplicationModelResolver;Controller.prototype.installApplicationModelResolver=function(resolver,options){return install.call(this,{resolveRole:deny,resolveConversation:deny,...resolver.resolveBaseline?{resolveBaseline:deny}:{}},options);};
 process.on('exit',()=>{if(forbidden)process.exitCode=1;});
 `, { mode: 0o600 });

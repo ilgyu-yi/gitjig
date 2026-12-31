@@ -2,6 +2,8 @@ import test from 'node:test';import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';import path from 'node:path';
 import {HostCommands} from '../../dist/ui/host-commands.js';import {changeCommands} from '../../dist/ui/change-commands.js';
 import {managedWorld} from './managed-change-fixture.mjs';
+import {projectCommands} from '../../dist/ui/project-commands.js';
+import {readinessCommands} from '../../dist/ui/readiness-commands.js';
 import {workLedger} from '../controller/change-registry-fixture.mjs';
 import {uiText} from '../../dist/ui/i18n.js';
 import {isRecordedChangeStageSelector} from '../../dist/controller/change-next-action.js';
@@ -230,10 +232,134 @@ test('explicit multiline draft use preserves literal draft and request; opening 
  assert.equal(await h.registry().execute('/change start',f.cid),'started');const view=await h.tasks[0].task;assert.equal(f.c.inspectWork(view.workId).source.raw,request);assert.equal(f.c.inspectConversation(f.cid).draft.text,request);
  const before=workLedger(f.c);await h.registry().execute('/change inspect '+view.workId,f.cid);assert.deepEqual(workLedger(f.c),before);assert.equal(h.tasks.length,1);f.pass();
 });
-test('the command itself is never offered as owner intent; cancellation and stale confirmation create no work',async t=>{
- const f=await managedWorld(t),h=host(f),before=workLedger(f.c);h.h.controls.draft=()=>'/change start';h.h.choose=async(title,rows)=>{assert.ok(!rows.includes('Use current draft as the owner request'));return undefined;};
- assert.equal(await h.registry().execute('/change start',f.cid),'cancelled');assert.deepEqual(workLedger(f.c),before);
+test('a literal slash in a draft reaches managed review and the work as text', async t => {
+ const f=await managedWorld(t),h=host(f);
+ const draft='  //change start needs clearer help\nKeep https://example.test/ in the example.';
+ const request='  /change start needs clearer help\nKeep https://example.test/ in the example.';
+ f.c.setDraft({conversationId:f.cid,expectedRevision:0,text:draft});
+ h.h.controls.draft=()=>draft;
+ const reviews=[];
+ h.h.show=async(_title,text,primary)=>{reviews.push(text);await primary?.run();};
+ assert.equal(await h.registry().execute('/change start',f.cid),'started');
+ assert.ok(reviews.some(text=>text.includes(JSON.stringify(request))));
+ const view=await h.tasks[0].task;
+ assert.equal(f.c.inspectWork(view.workId).source.raw,request);
+ assert.equal(f.c.inspectConversation(f.cid).draft.text,draft);
+ f.pass();
+});
+test('command drafts are excluded from owner intent and a stale confirmation creates no work',async t=>{
+ const f=await managedWorld(t),h=host(f),before=workLedger(f.c);
+ h.h.choose=async(title,rows)=>{assert.ok(!rows.includes('Use current draft as the owner request'));return undefined;};
+ for (const draft of ['/change start', '  !git status', '!!printf hello']) {
+  h.h.controls.draft=()=>draft;
+  assert.equal(await h.registry().execute('/change start',f.cid),'cancelled');assert.deepEqual(workLedger(f.c),before);
+ }
  h.h.choose=async(_title,rows)=>{h.setCurrent(false);return rows[0];};await assert.rejects(h.registry().execute('/change start Stale intent',f.cid),/target changed/);assert.deepEqual(workLedger(f.c),before);assert.equal(h.tasks.length,0);f.pass();
+});
+for (const held of ['goal', 'input']) test('managed start checks the original ' + held + ' before requesting separate text', async t => {
+    const f = await managedWorld(t), { c, cid } = f, h = host(f);
+    if (held === 'goal') c.createGoal({ conversationId: cid, endpoint: 'response', objective: 'Preserve the earlier goal', criteria: ['Keep it ready'] });
+    else await c.queueConversationInput({ conversationId: cid, expectedGeneration: 0, mode: 'idle', text: 'Earlier request' });
+    const before = workLedger(c);
+    const prompts = [];
+    const locale = held === 'goal' ? 'ko' : 'en';
+    h.h.locale = () => locale;
+    h.h.choose = async (title, items) => {
+        prompts.push(title);
+        return title.startsWith('Start managed work') ? items[1] : items[0];
+    };
+    h.h.controls.input = async title => { prompts.push(title); return 'Needs the whole carefully typed request.'; };
+    await assert.rejects(h.registry().execute('/change start', cid), error =>
+        error.message === uiText(locale, held === 'goal' ? 'change.startGoal' : 'change.startPending'));
+    assert.deepEqual(prompts, []);
+    assert.deepEqual(workLedger(c), before);
+    assert.equal(h.tasks.length, 0);
+    f.pass();
+});
+
+for (const cut of ['catalogue', 'review', 'draft changed', 'project switched'])
+test('separate request recovery is scoped to the original selection · ' + cut, async t => {
+    const f = await managedWorld(t), { c, cid } = f, h = host(f);
+    const draft = '/model managed-fixture/future', request = '  Preserve Korean labels 한국어  ';
+    c.setDraft({ conversationId: cid, expectedRevision: 0, text: draft });
+    const before = workLedger(c), entered = [];
+    h.h.controls.draft = () => c.inspectConversation(cid).draft.text;
+    h.h.controls.input = async (_title, previous) => {
+        entered.push(previous);
+        if (entered.length > 1) return;
+        if (cut === 'draft changed') c.setDraft({ conversationId: cid, expectedRevision: 1, text: '/model' });
+        return request;
+    };
+    const failure = Error('Before admission');
+    if (cut === 'catalogue') f.models.baseline = async () => { throw failure; };
+    if (cut === 'review' || cut === 'project switched') h.h.show = async () => { throw failure; };
+    const commands = h.registry(), run = () => commands.execute('/change start', cid);
+    await assert.rejects(run(), cut === 'draft changed' ? /target changed/ : error => error === failure);
+    assert.deepEqual(workLedger(c), before);
+    if (cut === 'project switched') {
+        const sourceRoot = path.join(f.root, 'other');
+        await fs.mkdir(sourceRoot);
+        await c.registerProject({ id: 'Q', sourceRoot });
+        for (const projectId of ['Q', 'P'])
+            c.setConversationProject({ conversationId: cid, expectedGeneration: c.inspectConversation(cid).generation, projectId });
+        const transitions = workLedger(c).sources;
+        assert.deepEqual(transitions.map(row => [JSON.parse(row.origin).kind, JSON.parse(row.raw).projectId]),
+            [['owner-scope-transition', 'Q'], ['owner-scope-transition', 'P']]);
+        assert.deepEqual(workLedger(c), { ...before, sources: transitions });
+    }
+    const beforeReopen = workLedger(c);
+    assert.equal(await run(), 'cancelled');
+    assert.equal(await run(), 'cancelled');
+    assert.deepEqual(entered, ['', cut === 'project switched' ? '' : request, '']);
+    assert.equal(c.inspectConversation(cid).draft.text, cut === 'draft changed' ? '/model' : draft);
+    assert.deepEqual(workLedger(c), beforeReopen);
+    assert.equal(h.tasks.length, 0);
+    f.pass();
+});
+
+for(const drift of ['missing','replaced','unchanged'])test('managed start checks the folder across model selection · '+drift,async t=>{
+ const f=await managedWorld(t),h=host(f),root=path.join(f.root,'project');
+ const draft='/model managed-fixture/future',request='  Keep this request 한글  ';
+ f.c.setDraft({conversationId:f.cid,expectedRevision:0,text:draft});
+ const before=workLedger(f.c);
+ h.h.controls.draft=()=>draft;
+ h.h.choose=async(_title,rows)=>{
+  const write=uiText('en','change.writeRequest');
+  assert.ok(rows.includes(write));
+  return write;
+ };
+ h.h.show=async()=>assert.fail('A failed or stale selection must not reach review');
+ let reads=0;
+ h.h.controls.input=async(_title,previous,issue)=>{
+  if(!reads++){
+   assert.equal(previous,'');
+   return request;
+  }
+  assert.equal(previous,request);
+  assert.equal(issue,uiText('en',drift==='missing'?'change.requestFolderUnavailable':'change.requestFolderReplaced'));
+  return undefined;
+ };
+ const select=f.models.baseline.bind(f.models),failure=Error('Model is no longer available');
+ f.models.baseline=async(...args)=>{
+  if(drift==='unchanged')throw failure;
+  if(drift==='missing'){
+   await fs.rename(root,root+'-moved');
+   return select(...args);
+  }
+  const selected=await select(...args);
+  await fs.rename(root,root+'-moved');
+  await fs.mkdir(root);
+  return selected;
+ };
+ const result=h.registry().execute('/change start',f.cid);
+ if(drift==='unchanged')await assert.rejects(result,error=>error===failure);
+ else assert.equal(await result,'cancelled');
+ assert.equal(reads,drift==='unchanged'?1:2);
+ assert.deepEqual(workLedger(f.c),before);
+ assert.equal(f.c.inspectConversation(f.cid).draft.text,draft);
+ assert.equal(h.tasks.length,0);
+ assert.equal(f.calls.length,0);
+ f.pass();
 });
 for(const sourceChange of ['missing at entry','replaced during confirmation'])test(`managed start keeps the draft when the registered folder is ${sourceChange}`,async t=>{
  const missingAtEntry=sourceChange==='missing at entry';
@@ -326,6 +452,122 @@ test('retained work opens its source resume review; cancelling it never dispatch
  h.h.choose=async(_title,rows)=>rows.find(row=>row==='Resume this original work');
  const before=workLedger(f.c);assert.equal(await h.registry().execute('/change resume '+first.workId,f.cid),'started');const second=await h.tasks[1].task;assert.equal(second.workId,first.workId);assert.equal(f.calls.length,2);assert.deepEqual(workLedger(f.c),before);f.pass();
 });
+
+for (const mode of ['back','owner','other','work','stale','held','later draft','assignment']) test('original project selection before managed resume · '+mode, async t => {
+ const f = await managedWorld(t), {c,cid,other} = f, {h,tasks,registry} = host(f);
+ await registry().execute('/change start Original project request',cid);
+ const {workId} = await tasks[0].task;
+ await c.cancelWork({workId});
+ await c.registerProject({id:'Q',sourceRoot:await fs.mkdtemp(path.join(f.root,'second-'))});
+ const generation = () => c.inspectConversation(cid).generation;
+ await c.changeConversationProject({conversationId:cid,expectedGeneration:generation(),projectId:'Q'});
+ const locale = mode === 'other' ? 'ko' : 'en', command = '/change resume '+workId;
+ const start = mode === 'other' ? other : cid;
+ let selected = start;
+ const drafts = new Map([[cid,'Owner draft'],[other,'Second draft']]);
+ for (const [conversationId,text] of drafts) c.setDraft({conversationId,expectedRevision:0,text});
+ const before = generation(), events = [];
+ if (mode === 'assignment') c.store.run("UPDATE sources SET origin=json_set(origin,'$.kind','agent-governed-assignment') WHERE id=?",c.inspectWork(workId).source.id);
+ if (mode === 'held') await c.queueConversationInput({conversationId:cid,expectedGeneration:before,text:'Pending message in Q',mode:'idle'});
+ const original = workLedger(c);
+ h.locale = () => locale;
+ h.isCurrent = id => selected === id;
+ h.controls.draft = id => c.inspectConversation(id).draft.text;
+ h.controls.activateSource = async id => {assert.equal(id,cid);events.push('open');selected = id;};
+ const projects = new HostCommands(projectCommands({controller:c, isCurrent:h.isCurrent, notice(){}, refresh:async()=>{},
+  input:async()=>assert.fail('No registration'),choose:async()=>assert.fail('Choose the exact project')}));
+ h.execute = async (action,target,context) => {
+  assert.equal(action,'/project P');
+  assert.equal(target,cid);
+  assert.equal(context,undefined);
+  events.push('project');
+  const outcome = await projects.execute(action,target);
+  if (mode === 'later draft') c.setDraft({conversationId:cid,expectedRevision:1,text:'New draft'});
+  return outcome;
+ };
+ h.show = async () => {assert.equal(c.inspectConversation(cid).projectId,'P');events.push('review');};
+ h.chooseItems = async (title,items) => {
+  assert.equal(items[0].value,'back');
+  if (selected === other) {
+   assert.ok(title.includes(cid));
+   return 'open';
+  }
+  if (c.inspectConversation(cid).projectId === 'P') {events.push('review');return 'back';}
+  events.push('selection');
+  assert.ok(title.includes(workId) && title.includes(cid) && title.includes('Q'),title);
+  assert.ok(items[1].label.includes('P'));
+  if (mode === 'stale') c.setDraft({conversationId:cid,expectedRevision:1,text:'New draft'});
+  return mode === 'back' ? 'back' : 'project';
+ };
+ const throughWork = () => {
+  const readiness = ['more-settings','work'];
+  const browser = new HostCommands([
+   ...readinessCommands({controller:c,isCurrent:h.isCurrent,choose:async()=>assert.fail(),
+    chooseItems:async()=>readiness.shift(),execute:(action,target)=>browser.execute(action,target)}),
+   ...workCommands({...h,input:async()=>undefined,notice(){},activate:async()=>assert.fail(),
+    choose:async(_title,labels)=>labels.find(label=>label === uiText('en','workRecovery.resumeRoute')),
+    chooseItems:async()=> 'work:'+workId,execute:(action,target,context)=>registry().execute(action,target,context)}),
+  ]);
+  return browser.execute('/ready',cid);
+ };
+ const attempt = mode === 'work' ? throughWork() : registry().execute(command,start,{submission:{conversationId:start,text:command,revision:1}});
+ const switched = ['owner','other','work','later draft'].includes(mode);
+ if (mode === 'held') await assert.rejects(attempt,error=>error.code === 'PROJECT_INPUT_PENDING');
+ else if (mode === 'stale') await assert.rejects(attempt,/target changed/);
+ else if (mode === 'assignment') await assert.rejects(attempt,/original conversation/i);
+ else assert.equal(await attempt,switched?'navigated':'cancelled');
+ assert.equal(generation(),before+Number(switched));
+ assert.equal(c.inspectConversation(cid).projectId,switched?'P':'Q');
+ assert.deepEqual(events,[...start === other?['open']:[],...mode === 'assignment'?[]:['selection'],
+  ...switched || mode === 'held'?['project']:[],...['owner','other','work'].includes(mode)?['review']:[]]);
+ if (mode === 'stale' || mode === 'later draft') drafts.set(cid,'New draft');
+ for (const [id,text] of drafts) assert.equal(c.inspectConversation(id).draft.text,text);
+ const after = workLedger(c);
+ if (switched) assert.equal(JSON.parse(after.sources.pop().origin).kind,'owner-scope-transition');
+ assert.deepEqual(after,original);
+ assert.equal(tasks.length,1);
+ f.pass();
+});
+test('a direct work review can return from a restored project-free goal without reopening it',async t=>{
+ const f = await managedWorld(t), {c,models} = f, {h,tasks,registry} = host(f);
+ const {conversationId:cid} = await models.newConversation({choice:await models.choice('managed-fixture','original')});
+ const goal = c.createGoal({endpoint:'response',conversationId:cid,objective:'Independent response',criteria:['Answer'],turnLimit:2});
+ // Only the prior goal completion is synthetic. Exercise both scope changes through the controller.
+ c.store.run("UPDATE goals SET state='COMPLETED' WHERE id=?",goal.goalId);
+ const generation = () => c.inspectConversation(cid).generation;
+ await c.changeConversationProject({conversationId:cid,projectId:'P',expectedGeneration:generation()});
+ await registry().execute('/change start Original project request',cid);
+ const {workId} = await tasks[0].task;
+ await c.cancelWork({workId});
+ await c.restoreGoalScope({goalId:goal.goalId,expectedRevision:goal.revision,expectedGeneration:generation()});
+ assert.equal(c.inspectConversation(cid).projectId,null);
+ const original = c.inspectGoal(goal.goalId), work = c.inspectChange(workId);
+ const projects = new HostCommands(projectCommands({controller:c,isCurrent:h.isCurrent,notice(){},refresh:async()=>{},
+  input:async()=>assert.fail('No registration'),choose:async()=>assert.fail('Use the exact registered project')}));
+ h.execute = (action,target) => {
+  assert.equal(action,'/project P');
+  assert.equal(target,cid);
+  return projects.execute(action,target);
+ };
+ let select = false, reviews = 0;
+ h.chooseItems = async (title,items) => {
+  assert.ok(title.includes(workId) && title.includes(uiText('en','value.none')));
+  assert.deepEqual(items.map(item=>item.value),['back','project']);
+  return select ? 'project' : 'back';
+ };
+ h.show = async () => {reviews++;assert.equal(c.inspectConversation(cid).projectId,'P');};
+ const command = '/change resume '+workId;
+ assert.equal(await registry().execute(command,cid),'cancelled');
+ assert.equal(c.inspectConversation(cid).projectId,null);
+ select = true;
+ assert.equal(await registry().execute(command,cid),'navigated');
+ assert.equal(reviews,1);
+ assert.equal(tasks.length,1);
+ assert.deepEqual(c.inspectChange(workId),work);
+ assert.deepEqual(c.inspectGoal(goal.goalId),original);
+ f.pass();
+});
+
 test('a different start on a retained conversation guides new work without changing the original',async t=>{
  const f=await managedWorld(t),h=host(f);
  await h.registry().execute('/change start Original intent',f.cid);
@@ -352,6 +594,29 @@ test('a different start on a retained conversation guides new work without chang
  assert.equal(h.tasks.length,1);
  f.pass();
 });
+test('a new cancellation during managed resume confirmation invalidates that review only',async t=>{
+ const f=await managedWorld(t),h=host(f);
+ await h.registry().execute('/change start Original managed request',f.cid);
+ const {workId}=await h.tasks[0].task,command='/change resume '+workId;
+ await f.c.cancelWork({workId});
+ const accept=uiText('en','change.recoverAccept');
+ let stopped;
+ h.h.choose=async(_title,rows)=>{
+  assert.ok(rows.includes(accept));
+  await f.c.cancelWork({workId});
+  stopped=workLedger(f.c);
+  return accept;
+ };
+ await assert.rejects(h.registry().execute(command,f.cid),/Original work changed/);
+ assert.deepEqual(workLedger(f.c),stopped);
+ assert.equal(f.c.inspectWork(workId).state,'CANCELLED');
+ assert.equal(h.tasks.length,1);
+ h.h.choose=async(_title,rows)=>rows.find(label=>label===accept);
+ assert.equal(await h.registry().execute(command,f.cid),'started');
+ assert.equal((await h.tasks[1].task).workId,workId);
+ f.pass();
+});
+
 test('resume refuses an allowance change during runtime recovery before opening a review',async t=>{
  const f=await managedWorld(t),h=host(f);
  await h.registry().execute('/change start Original resume request',f.cid);
@@ -502,6 +767,89 @@ test('depleted '+kind+' allowance offers guarded original work recovery without 
  await assert.rejects(h.registry().execute('/change resume '+workId,f.cid,context),/Original work changed/);
  assert.equal(routes.length,1);
  assert.equal(h.tasks.length,1);
+ f.pass();
+});
+
+for (const at of ['review','confirmation','admission']) test('resume without a baseline refuses project replacement during '+at,async t=>{
+ const f = await managedWorld(t), {c,cid} = f, {h,tasks,registry} = host(f);
+ const root = path.join(f.root,'project'), original = path.join(f.root,'original');
+ const link = path.join(root,'unsupported-link');
+ await fs.symlink('file.txt',link);
+ await registry().execute('/change start Recover the original files',cid);
+ const first = await tasks[0].task, {workId} = first;
+ assert.equal(first.baseVersion,null);
+ await fs.unlink(link);
+ const locale = at === 'confirmation' ? 'ko' : 'en';
+ h.locale = () => locale;
+ const command = '/change resume '+workId, before = workLedger(c);
+ const replace = async () => {
+  await fs.rename(root,original);
+  await fs.mkdir(root);
+  await fs.writeFile(path.join(root,'replacement.txt'),'Different project');
+ };
+ h.show = async (_title,text,primary) => {
+  assert.ok(text.includes(uiText(locale,'change.resumeCapture',{source:JSON.stringify(root)})));
+  if (at === 'review') await replace();
+  await primary.run();
+ };
+ h.chooseItems = async (_title,items) => {
+  assert.notEqual(at,'review');
+  assert.equal(items[0].value,'back');
+  if (at === 'confirmation') await replace();
+  return 'confirm';
+ };
+ if (at === 'admission') {
+  const resume = c.resumeConversationChange.bind(c);
+  t.mock.method(c,'resumeConversationChange',async (...args) => {
+   await replace();
+   return resume(...args);
+  });
+  assert.equal(await registry().execute(command,cid),'started');
+  await assert.rejects(tasks[1].task,/Project directory was replaced/);
+ } else {
+  await assert.rejects(registry().execute(command,cid),error=>error.code==='PROJECT_SOURCE_UNAVAILABLE' && error.reason==='replaced');
+  assert.equal(tasks.length,1);
+ }
+ assert.equal(c.inspectChange(workId).baseVersion,null);
+ assert.deepEqual(workLedger(c),before);
+ assert.equal(f.calls.length,0);
+ f.pass();
+});
+
+test('resume captures the restored folder once, then works from that baseline offline',async t=>{
+ const f = await managedWorld(t), {c,cid} = f, {h,tasks,registry} = host(f);
+ const root = path.join(f.root,'project'), link = path.join(root,'unsupported-link');
+ await fs.symlink('file.txt',link);
+ await registry().execute('/change start Restore this checkout',cid);
+ const initial = await tasks[0].task, {workId} = initial;
+ assert.equal(initial.baseVersion,null);
+ await fs.unlink(link);
+ const command = '/change resume '+workId;
+ await fs.rename(root,root+'-offline');
+ await assert.rejects(registry().execute(command,cid),error=>error.code==='PROJECT_SOURCE_UNAVAILABLE' && error.reason==='unavailable');
+ await fs.rename(root+'-offline',root);
+ h.chooseItems = async () => 'confirm';
+ // Run only the real recapture step, then restore the fixture's model-free continuation.
+ const simulated = c.changes.drive, resume = c.resumeConversationChange.bind(c);
+ delete c.changes.drive;
+ t.mock.method(c,'resumeConversationChange',(input,reviewed)=>resume({...input,maximumSteps:1},reviewed),{times:1});
+ assert.equal(await registry().execute(command,cid),'started');
+ const restored = await tasks[1].task;
+ c.changes.drive = simulated;
+ assert.equal(restored.workId,workId);
+ assert.ok(restored.baseVersion);
+ assert.equal(restored.execution.consumed,initial.execution.consumed+1);
+ const base = c.changes.version(restored.baseVersion);
+ assert.equal(await fs.readFile(path.join(base.artifact,'file.txt'),'utf8'),'Owned source');
+ await fs.rename(root,root+'-offline');
+ h.show = async (_title,text,primary) => {
+  assert.ok(!text.includes(root));
+  await primary.run();
+ };
+ assert.equal(await registry().execute(command,cid),'started');
+ const offline = await tasks[2].task;
+ assert.equal(offline.baseVersion,restored.baseVersion);
+ assert.deepEqual(offline.execution,restored.execution);
  f.pass();
 });
 

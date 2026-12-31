@@ -22,6 +22,20 @@ test('only the exact source-fit selector becomes guidance for the original task'
     assert.match(changeNextAction('original', 'CANCELLED', 'BLOCKED', 'source-fit'), /^Work is cancelled/);
 });
 
+test('blocked operation names point to the original work without replacing written instructions', () => {
+    const next = action => changeNextAction('original', 'ACTIVE', 'BLOCKED', action);
+    for (const stage of ['plan', 'implement', 'repair', 'checks', 'review', 'resolve', 'confirm', 'recover', 'raw-assessment', 'source-fit-ready']) {
+        assert.ok(isRecordedChangeStageSelector(stage), stage);
+        assert.match(next(stage), /(?:\/work |change inspect --work )original/, stage);
+        const instruction = stage + ' the original evidence before continuing';
+        assert.equal(isRecordedChangeStageSelector(instruction), false);
+        assert.equal(next(instruction), instruction);
+    }
+    assert.match(next('recover'), /restore.*original.*history/i);
+    assert.match(next('recover'), /change resume --work original/);
+    assert.match(changeNextAction('original', 'INTERRUPTED', 'BLOCKED', 'recover'), /^Work is interrupted/);
+});
+
 test('public prepared and cancelled work advertise supported original-work recovery', { timeout: managementCaseMs.nextAction }, async t => {
     const root = await temporaryDirectory('cli-change-next-action'),
         project = path.join(root, 'project');

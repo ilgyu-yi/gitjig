@@ -42,8 +42,8 @@ export function commandExitCode(command: string, result: unknown, context: Comma
         case 'repo refresh':
             return refreshComplete(result, context.resourceIds) ? 0 : 2;
         case 'repo inspect':
-            // GitHub returns its own observation on a successful read. Other providers report partial reads.
-            return context.repositoryProvider === 'github' || entry?.status === 'OBSERVED' ? 0 : 1;
+            // Keep the successful GitHub read result for older observers without status.
+            return entry?.status === 'OBSERVED' || context.repositoryProvider === 'github' && entry?.status === undefined ? 0 : 1;
         case 'repo preview':
             return cleared('PREVIEWED') ? 0 : 2;
         case 'publication prepare':

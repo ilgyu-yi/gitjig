@@ -125,6 +125,11 @@ for (const [locale, columns, observeGit] of [['en', 40, true], ['ko', 80, true],
             ...(!observeGit ? [needProject('\r'), ...open] : []),
             needProject(select + '\r'),
             modal(picker, 'P ·\r', false, [picker, 'P · ']),
+            tools(tr('local.rules') + '\r', [tr('local.rules')]),
+            modal(tr('localRules.scope').split(' · ')[0], '\x1b', true, [
+                tr('localRules.setup').split(' · ')[0], tr('localRules.scope').split(' · ')[0],
+                tr('localRules.unconfigured'), '/work', '/scratch',
+            ]),
             ...(observeGit ? [
                 tools(tr('local.git') + '\r', [tr('local.git')]),
                 modal(tr('local.gitInput').slice(0, 18), '\x15' + world.git + '\r', true),

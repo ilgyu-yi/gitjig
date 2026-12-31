@@ -1,6 +1,8 @@
 export interface UiChoice<Value extends string = string> {
     readonly value: Value;
     readonly label: string;
+    /** Bounded details for the focused row. Search still uses the full label. */
+    readonly selectedContext?: string;
 }
 export interface UiChoiceHost<Value extends string = string> {
     chooseItems?(title: string, items: readonly UiChoice<Value>[], initialValue?: Value): Promise<string | undefined>;

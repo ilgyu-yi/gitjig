@@ -1,5 +1,6 @@
 import type { AutocompleteItem, AutocompleteProvider } from '@earendil-works/pi-tui';
 import type { Controller } from '../controller/controller.js';
+import { isCommandDraft, isPlainRequest } from './entry-guidance.js';
 import { uiText, type UiLocale } from './i18n.js';
 function fileToken(line: string, column: number, force?: boolean) {
     for (let start = 0; start < line.length;) {
@@ -8,12 +9,14 @@ function fileToken(line: string, column: number, force?: boolean) {
             continue;
         }
         const explicit = line[start] === '@', quote = explicit ? start + 1 : start;
-        let end = quote, quoted = line[quote] === '"';
+        const quoted = line[quote] === '"';
+        let end = quote, closed = false;
         if (quoted) {
             end++;
             let escaped = false;
             for (; end < line.length; end++) {
                 if (line[end] === '"' && !escaped) {
+                    closed = true;
                     end++;
                     break;
                 }
@@ -32,7 +35,8 @@ function fileToken(line: string, column: number, force?: boolean) {
             let prefix = explicit ? token.slice(1) : token;
             if (quoted) {
                 try {
-                    prefix = JSON.parse(prefix + (prefix.endsWith('"') && prefix.length > 1 ? '' : '"'));
+                    prefix = JSON.parse(prefix + (closed && column === end ? '' : '"'));
+                    if (!explicit) prefix = prefix.replace(/(\s)@@/gu, '$1@');
                 }
                 catch {
                     return undefined;
@@ -46,17 +50,27 @@ function fileToken(line: string, column: number, force?: boolean) {
     }
     return undefined;
 }
+/** Keep the mode chosen in the editor. Only an explicit reference attaches a file.
+ * Ordinary quoted text still uses @@ for a literal @ after whitespace. */
+function completedPath(path: string, explicit: boolean) {
+    if (explicit) return '@' + (/^@|[\s"\\]/u.test(path) ? JSON.stringify(path) : path);
+    if (!/^!|[@\s"\\]/u.test(path)) return path;
+    return JSON.stringify(path).replace(/(\s)@/gu, '$1@@');
+}
 /** Original editor handles popup/cancellation. This resolver never calls Pi's filesystem branch. */
 export function projectAutocomplete(host: {
     controller: Controller;
     conversationId: string;
     slash: AutocompleteProvider;
+    getExpandedText?(): string;
     locale(): UiLocale;
     isCurrent(): boolean;
     revision(): number;
     captureNotice(): (message: string) => void;
 }): AutocompleteProvider {
     let pending: AbortController | undefined, serial = 0;
+    // Pi collapses large pastes. Classify the submitted text but edit the displayed token.
+    const draft = (lines: string[]) => host.getExpandedText?.() ?? lines.join('\n');
     const owned = new WeakMap<AutocompleteItem, {
         text: string;
         line: number;
@@ -74,10 +88,10 @@ export function projectAutocomplete(host: {
                 return null;
             pending?.abort();
             const request = ++serial;
-            const before = lines[line]?.slice(0, column) ?? '';
-            if (before.trimStart().startsWith('/') || before.trimStart().startsWith('!'))
-                return host.slash.getSuggestions(lines, line, column, options);
-            if (!host.isCurrent())
+            const expanded = draft(lines);
+            if (isCommandDraft(expanded))
+                return line === lines.findIndex(part => part.trimStart()) ? host.slash.getSuggestions(lines, line, column, options) : null;
+            if (!isPlainRequest(expanded) || !host.isCurrent())
                 return null;
             const span = fileToken(lines[line] ?? '', column, options.force);
             if (!span)
@@ -108,10 +122,10 @@ export function projectAutocomplete(host: {
                 else if (explicitCompletion && !result.paths.length)
                     notice(uiText(locale, 'input.filesNoMatch'));
                 const items = result.paths.map(file => {
-                    const value = file.path + (file.directory ? '/' : ''), quoted = /[\s"\\]/u.test(value) ? JSON.stringify(value) : value;
+                    const value = file.path + (file.directory ? '/' : '');
                     const item = {
-                        value: (explicit ? '@' : '') + quoted + (file.directory ? '' : ' '), label: value,
-                        description: uiText(locale, file.directory ? 'input.filesDirectory' : 'input.filesReference')
+                        value: completedPath(value, explicit) + (file.directory ? '' : ' '), label: value,
+                        description: uiText(locale, file.directory ? 'input.filesDirectory' : explicit ? 'input.filesReference' : 'input.filesPath')
                     };
                     owned.set(item, { text, line, column, revision, serial: request, start: span.start, end: span.end, directory: file.directory });
                     return item;
@@ -143,6 +157,6 @@ export function projectAutocomplete(host: {
                 cursorCol: captured.start + item.value.length - (captured.directory && item.value.endsWith('"') ? 1 : 0)
             };
         },
-        shouldTriggerFileCompletion: (lines, line, column) => !/^\s*[\/!]/u.test(lines[line]?.slice(0, column) ?? ''),
+        shouldTriggerFileCompletion: lines => isPlainRequest(draft(lines)),
     };
 }

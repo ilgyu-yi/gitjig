@@ -17,6 +17,22 @@ test('public /repo records only separate finite merge authority and keeps exact 
  f.c.store.run('INSERT INTO effect_operations VALUES(?,?,?,?,?,?)','retained-merge-use',f.workId,f.targetId,g.id,'REFUSED',JSON.stringify({kind:'github-merge'}));const existing=f.c.inspectMergeDelegation(f.workId,f.targetId);assert.equal(existing.existing.used,1);assert.equal(existing.existing.remaining,1);
  const frozen=snapshot(f.c),again=readCommand(f,choices(f,'Keep this original merge grant'));await again.run();await again.ui.close();assert.equal(snapshot(f.c),frozen);assert.equal(f.native.requests.length,requests);assert.equal(f.native.puts(),0);assert.ok(h.shown.some(row=>row.text.includes('Export three, publish and merge this exact PR')));f.native.pass();
 });
+test('handoff limit correction retains the owner selection and blank uses the one-handoff default',async t=>{
+ const f=await world(t),before=snapshot(f.c),requests=f.native.requests.length;
+ const inputs=['101','0',' 2','01',''],entries=[];
+ const h=readCommand(f,choices(f),[],{input:async(title,value,issue)=>{
+  assert.match(title,/PR handoff limit/);
+  assert.match(issue,entries.length?/without spaces or leading zeros/:/Leave empty to use 1,/);
+  assert.equal(snapshot(f.c),before);
+  entries.push(value);
+  return inputs.shift();
+ }});
+ assert.equal(await h.run(),'completed');await h.ui.close();
+ assert.deepEqual(entries,['','101','0',' 2','01']);
+ assert.equal(f.c.inspectMergeDelegation(f.workId,f.targetId).existing.operationLimit,1);
+ assert.equal(f.native.requests.length,requests);f.native.pass();
+});
+
 test('default Back and cancelled finite limit record no grant, credentials, native requests or producer',async t=>{
  const f=await world(t),before=snapshot(f.c),requests=f.native.requests.length;
  for(const cancel of [false,true]){const picks=choices(f,'Back without delegation');if(cancel)picks.splice(4,1);const h=readCommand(f,picks,cancel?[]:['1']);await h.run();await h.ui.close();assert.equal(snapshot(f.c),before);}

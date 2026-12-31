@@ -54,5 +54,42 @@ export async function qualifySourceSaveUi({c,root,workId,git,setup,source,head,i
  assert.equal((await setup(['rev-parse','HEAD'])).stdout,head);assert.deepEqual(await fs.readFile(path.join(source,'.git/index')),index);assert.deepEqual(await fs.readFile(path.join(source,'consumer.cjs')),sourceBytes);assert.equal((await setup(['--no-optional-locks','status','--porcelain=v1'])).stdout,status);
  assert.ok(progress.some(n=>n.includes(locale==='ko'?'미리보기 준비 중':'Preparing the save preview')));assert.ok(progress.some(n=>n.includes(locale==='ko'?'스냅샷 저장 중':'Saving the reviewed snapshot')));
  if(lost)assert.ok(progress.some(n=>n.includes(locale==='ko'?'저장 결과 확인 중':'Checking the original save result')));
+ if(!lost){
+  const branch='owner-ui-'+locale, saved=outcome.binding.projectedCommit;
+  const clone=path.join(root,'follow-up');
+  const ledger=()=>c.store.all('SELECT * FROM budgets WHERE lineage=? ORDER BY kind',workId);
+  const spent=ledger();
+  async function compare(projectId,folder,expected) {
+   const actions=['followUp','back'], views=[];
+   const retained=await inspectSourceSave({...host,conversationProject:projectId,
+    async chooseItems(_title,items){const next=actions.shift();assert.ok(items.some(i=>i.value===next));return next;},
+    async input(title,_value,description){
+     assert.equal(title,uiText(locale,'local.gitInput'));assert.ok(description.includes(folder));return git;
+    },
+    async show(title,text,primary){views.push({title,text});await primary?.run();},
+   },c,outcome.operationId);
+   assert.deepEqual(retained,outcome);
+   assert.deepEqual(ledger(),spent);
+   assert.equal(sends,1);
+   assert.equal(views.length,2);
+   const result=views.at(-1);
+   assert.equal(result.title,uiText(locale,'save.compare'));
+   assert.ok(result.text.startsWith(uiText(locale,expected)),result.text);
+   for(const value of [saved,source,folder,uiText(locale,'save.compareScope')])assert.ok(result.text.includes(value),value);
+   return result.text;
+  }
+  assert.ok((await compare('P',source,'save.compareDifferent')).includes(head.trim()));
+  await setup(['clone','--local','--no-hardlinks','--branch',branch,source,clone]);
+  await c.registerProject({id:'follow-up',sourceRoot:clone});
+  assert.ok((await compare('follow-up',clone,'save.compareSame')).includes(uiText(locale,'localGit.noChanges')));
+  await fs.writeFile(path.join(clone,'new-local.txt'),'keep this draft');
+  const next=(await setup(['commit-tree',saved+'^{tree}','-p',saved,'-m','Another contributor advances the saved branch'])).stdout.trim();
+  await setup(['update-ref','refs/heads/'+branch,next,saved]);
+  const dirty=await compare('follow-up',clone,'save.compareSame');
+  assert.ok(dirty.includes('new-local.txt'));
+  assert.ok(!dirty.includes(next));
+  assert.equal((await setup(['rev-parse','refs/heads/'+branch])).stdout.trim(),next);
+  assert.equal(await fs.readFile(path.join(clone,'new-local.txt'),'utf8'),'keep this draft');
+ }
  await fs.writeFile(path.join(root,'source-owner-ui-result.json'),JSON.stringify({scope:'Actual owner UI module with scripted choices, normal procedure and Native; no terminal/installed claim',locale,lost,workId,before,spend,outcome,sends,shown,notices,progress,choices},null,2));
 }

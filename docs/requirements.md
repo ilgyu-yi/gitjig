@@ -18,8 +18,10 @@ PATH and the surrounding Docker configuration/environment.
 
 This probe does not load saved runtime setup or verify its trusted client, image or isolation. Its
 `projectExecutionReady` field reports application prerequisites plus daemon reachability, not
-managed-work eligibility or repository authority. Use `/setup inspect` and `/ready` for the
-application's selected setup.
+managed-work eligibility or repository authority. Use
+[`gitjig setup check-runtime`](startup.md#check-the-saved-runtime-from-the-command-line) to contact
+the saved engine and inspect the image. Use `/setup inspect` and `/ready` for the active application
+settings.
 
 ## Hosts and architectures
 

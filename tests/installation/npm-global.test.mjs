@@ -84,7 +84,18 @@ test('one-command installer activates a private snapshot, refuses bound state an
     const identity = JSON.parse((await run(command, ['--version'])).stdout);
     assert.equal(identity.application, 'gitjig');
     assert.equal(identity.piSdkVersion, installed.pkg.dependencies['@earendil-works/pi-coding-agent']);
-    assert.match((await run(command, ['--help'], { env: { ...env, GITJIG_HOME: 'invalid-relative-home' } })).stdout, /gitjig/);
+    const noHome = { env: { ...env, GITJIG_HOME: 'invalid-relative-home' } };
+    const help = (await run(command, ['--help'], noHome)).stdout;
+    assert.ok(help.includes('gitjig ' + identity.version) && help.includes('Pi SDK ' + identity.piSdkVersion));
+    const guide = (await run(command, ['guide'], noHome)).stdout;
+    assert.equal(guide, await fs.readFile(path.join(checkout, 'docs/README.md'), 'utf8'));
+    const chapters = (await fs.readdir(path.join(checkout, 'docs'))).filter(f => f.endsWith('.md') && f !== 'README.md');
+    for (const chapter of chapters) {
+        assert.ok(guide.includes('(' + chapter), 'unreachable chapter ' + chapter);
+        const args = ['guide', '--topic', path.basename(chapter, '.md')];
+        const markdown = (await run(command, args, noHome)).stdout;
+        assert.equal(markdown, await fs.readFile(path.join(checkout, 'docs', chapter), 'utf8'), chapter);
+    }
     const diagnosis = JSON.parse((await run(command, ['doctor'])).stdout);
     assert.equal(diagnosis.node.compatible, true);
     assert.equal(diagnosis.applicationReady, true);

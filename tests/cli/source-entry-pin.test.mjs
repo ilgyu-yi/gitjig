@@ -2,11 +2,59 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {pathToFileURL} from 'node:url';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
 const execute=promisify(execFile);
 const entry=path.resolve('dist/cli/entry.js');
+
+test('guide refuses linked, invalid and oversized chapters before displaying any text', async t => {
+ const root = await temporaryDirectory('guide-assets');
+ t.after(() => fs.rm(root, { recursive: true, force: true }));
+ const module = path.join(root, 'dist/app/guide.js'), chapter = path.join(root, 'docs/usage.md');
+ await fs.mkdir(path.dirname(module), {recursive: true});
+ await fs.mkdir(path.dirname(chapter));
+ await fs.writeFile(path.join(root, 'package.json'), '{"type":"module"}');
+ await fs.copyFile('dist/app/guide.js', module);
+ const { readGuide } = await import(pathToFileURL(module).href);
+ const other = path.join(root, 'other.md');
+ await fs.writeFile(other, '# Private\n');
+ for (const link of [fs.symlink, fs.link]) {
+  await link(other, chapter);
+  await assert.rejects(readGuide('usage'), /guide unavailable/);
+  await fs.unlink(chapter);
+ }
+ for (const text of [Buffer.from([35, 32, 255]), '# Title\n\x1b[2J', '# ' + 'x'.repeat(1024 * 1024)]) {
+  await fs.writeFile(chapter, text);
+  await assert.rejects(readGuide('usage'), /guide unavailable/);
+ }
+ await fs.writeFile(chapter, '# Ordinary guide\n');
+ assert.equal(await readGuide('usage'), '# Ordinary guide\n');
+});
+
+test('CLI help shows both resolved versions and the offline guide follows its pinned payload without a valid home', async t => {
+ const root = await temporaryDirectory('cli-guide');
+ t.after(() => fs.rm(root, { recursive: true, force: true }));
+ const alias = path.join(root, 'gitjig');
+ await fs.symlink(entry, alias);
+ await fs.mkdir(path.join(root, 'docs'));
+ await fs.writeFile(path.join(root, 'docs/work-recovery.md'), 'PRIVATE_CWD_FILE');
+ const options = { cwd: root, env: { HOME: root, GITJIG_HOME: 'invalid-relative-home', PATH: path.dirname(process.execPath) }, timeout: 5000 };
+ const run = (...args) => execute(process.execPath, ['--preserve-symlinks-main', alias, ...args], options);
+ const { version, piSdkVersion } = JSON.parse((await run('--version')).stdout);
+ const help = (await run('--help')).stdout;
+ assert.ok(help.includes('gitjig ' + version));
+ assert.ok(help.includes('Pi SDK ' + piSdkVersion));
+ assert.match(help, /gitjig guide/);
+ const plain = (...args) => execute(process.execPath, ['--import', path.resolve('tests/cli/no-sdk-loader.mjs'), alias, 'guide', ...args], options);
+ assert.equal((await plain()).stdout, await fs.readFile('docs/README.md', 'utf8'));
+ assert.equal((await plain('--topic', 'work-recovery')).stdout, await fs.readFile('docs/work-recovery.md', 'utf8'));
+ for (const args of [['--topic', '../docs/work-recovery'], ['--topic', 'constructor'], ['--topic', 'https://invalid.example'], ['--home', root]]) {
+  await assert.rejects(plain(...args), e => e.code === 2 && !e.stdout && JSON.parse(e.stderr).error === 'USAGE');
+ }
+ assert.deepEqual((await fs.readdir(root)).sort(), ['docs', 'gitjig']);
+});
 
 for(const aliasName of ['gitjig','실행 alias.js']) for(const flags of [[],['--preserve-symlinks-main'],['--preserve-symlinks-main','--preserve-symlinks']])test('public source entry resolves '+aliasName+' with Node flags '+flags.join(' '),async t=>{
  const root=await temporaryDirectory('source-entry-pin');t.after(()=>fs.rm(root,{recursive:true,force:true}));

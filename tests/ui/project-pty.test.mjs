@@ -390,17 +390,52 @@ for(const locale of ['en','ko']) test('cancelling staged registration returns to
     assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);passed=true;
 });
 
+test('a narrow terminal reviews a long launch folder before accepting a blank project path', {timeout:18000},async t=>{
+    const root=await temporaryDirectory('project-long-launch'),home=path.join(root,'home');
+    const launch=path.join(root,...Array(9).fill('x'.repeat(50)),'last-folder');
+    await fs.mkdir(launch,{recursive:true});
+    const file=path.join(root,'pty.json'),observation=file+'.frame',database=path.join(home,'state/controller.sqlite');
+    let passed=false;
+    t.after(async()=>{if(passed)await fs.rm(root,{recursive:true,force:true});else t.diagnostic('Retained long project terminal '+root);});
+    const empty=[{sql:'SELECT COUNT(*) FROM projects',rows:[[0]]}];
+    const menu={wait:'Project for this conversation',send:'\r'};
+    const steps=[
+        {wait:'Model: not selected',send:'/project\x1b\r'},
+        menu,
+        {wait:'Leave blank to review',frame:{contains:['Project directory','Leave blank to review']},queries:empty,send:'\r'},
+        {wait:'Use this value',queries:empty,send:'\x1b'},
+        menu,
+        {wait:'Leave blank to review',queries:empty,send:'\r'},
+        {wait:'Use this value',queries:empty,send:'\x1b[6~'.repeat(6)+'\r'},
+        {wait:'Project ID',queries:empty,send:'demo\r'},
+        {wait:'Project selected:',queries:[{sql:'SELECT id,root FROM projects',rows:[['demo',launch]]}],send:'\x07q'},
+    ];
+    const command=[process.execPath,'--import',path.resolve('tests/ui/inspection-pty-observer.mjs'),
+        '--import',path.resolve('tests/ui/readiness-no-execution.mjs'),path.resolve(process.env.GITJIG_TEST_CLI_ENTRY??'dist/cli/entry.js')];
+    const env={PATH:path.dirname(process.execPath)+':/usr/bin:/bin',HOME:root,GITJIG_HOME:home,TMPDIR:root,
+        GITJIG_RESULT_OBSERVATION:observation,TERM:'xterm-256color',LANG:'C.UTF-8',LC_ALL:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:''};
+    await fs.writeFile(file, JSON.stringify({command,cwd:launch,columns:40,rows:18,observation,env,steps,
+        timeoutSeconds:12,expectedInputs:0,database,output:file+'.terminal'}));
+    const result=JSON.parse((await promisify(execFile)('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:15000,maxBuffer:2**20})).stdout);
+    assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);
+    passed=true;
+});
+
 test('fresh UI registers/selects a project with Korean command keys and retains cancelled slash input without a model',{timeout:12000},async t=>{
     const root=await temporaryDirectory('project-pty'),home=path.join(root,'home'),source=path.join(root,'한글 project');
-    await fs.mkdir(source);const file=path.join(root,'pty.json');let passed=false;
+    const launch=path.join(root,'launch');
+    await fs.mkdir(source);
+    // A prefixed paste would select a real but different project.
+    await fs.mkdir(launch+source,{recursive:true});
+    const file=path.join(root,'pty.json');let passed=false;
     t.after(async()=>{if(passed)await fs.rm(root,{recursive:true,force:true});else t.diagnostic('Retained project PTY '+root);});
     const rows=[['demo',source]];
     const steps=[
         {wait:'Model: not selected',send:'\x07'},
         {wait:'Project: select or register',send:'ㅓ'},
         {wait:'Project for this conversation',send:'\r'},
-        {wait:'Project directory',send:'\x15'+source+'\r'},
-        {wait:'Project ID',send:'\x15demo\r'},
+        {wait:'Project directory',send:'\x1b[200~'+source+'\x1b[201~\r'},
+        {wait:'Project ID',send:'demo\r'},
         {wait:'Project selected: demo',queries:[{sql:'SELECT id,root FROM projects',rows}],send:'\x07'},
         {wait:'Project: select or register',send:'ㅓ'},
         {wait:'Project for this conversation',send:'\r'},
@@ -410,7 +445,7 @@ test('fresh UI registers/selects a project with Korean command keys and retains 
         {wait:'Commands · Ctrl+G, then a letter',assertDraft:'/project',send:'q'},
     ];
     const env={...process.env,HOME:root,GITJIG_HOME:home,TMPDIR:root,PATH:path.dirname(process.execPath),TERM:'xterm-256color',LANG:'C.UTF-8',LC_ALL:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:''};
-    await fs.writeFile(file,JSON.stringify({command:[process.execPath,'--import','./tests/cli/account-ui-no-network.mjs',process.env.GITJIG_TEST_CLI_ENTRY??'dist/cli/entry.js'],env,steps,timeoutSeconds:8,expectedInputs:0,database:path.join(home,'state/controller.sqlite'),output:file+'.terminal'}));
+    await fs.writeFile(file,JSON.stringify({command:[process.execPath,'--import',path.resolve('tests/cli/account-ui-no-network.mjs'),path.resolve(process.env.GITJIG_TEST_CLI_ENTRY??'dist/cli/entry.js')],cwd:launch,env,steps,timeoutSeconds:8,expectedInputs:0,database:path.join(home,'state/controller.sqlite'),output:file+'.terminal'}));
     const result=JSON.parse((await promisify(execFile)('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:10000,maxBuffer:2**20})).stdout);
     assert.equal(result.exitCode,0);assert.equal(result.stages,steps.length);assert.equal(result.terminalRestored,true);passed=true;
 });

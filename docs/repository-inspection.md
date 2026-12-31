@@ -1,13 +1,27 @@
 # Inspect repository requirements
 
-Use `repo inspect` for current native repository observations before developing or administering a
-project. It needs no agent plan, model or execution engine. Inspection changes no settings and
-grants no approval or merge authority.
+Use `/repo inspect` in the app or `gitjig repo inspect` in a shell to check repository rules before
+developing or administering a project. You need a read credential. You can inspect a repository
+without registering it, selecting a project, setting up a model or running an execution engine.
+Inspection changes no settings and grants no approval or merge authority.
 
 [Choose a provider](#select-the-provider-and-credential) · [Interpret the result](#read-the-result)
 · [Limits and recovery](#bounds-and-recovery)
 
 ## Select the provider and credential
+
+In a running app, choose **Inspect rules without registration** in `/repo` or type
+`/repo inspect`. To keep a draft, press Ctrl+G then `/` and search for `/repo inspect`.
+Select the provider, enter the repository details and either name an existing branch or leave
+the branch blank for the current default. Use a literal name such as `feature/search`. The app and
+CLI reject patterns such as `release/*` and revisions such as `main~1` before credential entry.
+Check the exact API destination before selecting the
+credential file. Escape cancels selection or stops a read in progress. The result shows the
+observed account, repository, branch and head, then the available policy and request records.
+Use **Next page** to continue through long results.
+
+This read leaves existing registrations and their credentials alone. To check the exact account
+and repository of a saved target, use **Inspect current branch policy** on that target.
 
 `repo inspect` defaults to GitHub.com. Gitea and GitLab require an explicit HTTPS API base,
 including its API suffix. A self-hosted installation prefix is supported. Use the canonical URL
@@ -40,7 +54,8 @@ gitjig repo inspect --home /absolute/gitjig-home --provider gitlab \
 ```
 
 Add `--branch feature/name` to inspect an explicit existing branch. Otherwise the observed default
-branch is selected. Empty repositories or missing branches have unavailable branch observations. The
+branch is selected. A missing or unusable default leaves the branch unavailable. You can still
+read the visible repository rules and select a branch by name. The
 Gitea owner is one namespace segment; GitLab supports nested group paths. GitHub remains fixed to
 GitHub.com and rejects a custom API base.
 
@@ -51,8 +66,8 @@ their separately documented GitHub support scope.
 TLS certificates must be trusted by Node. Configure an appropriate trusted CA for a self-hosted
 service when necessary; disabling TLS verification is not accepted. Requests use the selected origin
 and installation prefix. Redirects and server-supplied alternate origins are not followed. There is
-no automatic retry or credential fallback. Invalid saved model/runtime setup does not prevent
-inspection.
+no automatic retry or credential fallback. If saved setup prevents the app from opening, the
+standalone `gitjig repo inspect` command still works. Use one process per application home.
 
 Registered targets also expose **Inspect current branch policy** in `/repo`. Enter the exact branch
 name you want to inspect, then the private credential-file path. The branch field starts empty. This
@@ -63,27 +78,75 @@ remains pending.
 Registration and inspection do not require observed administration; applying configuration has its
 own stricter preconditions.
 
+For a registered GitHub target, the signed-in account and repository must match the registration
+even when the branch is missing. If either changed, verify the account and repository, then register
+the intended identity. A developer can see the repository's visible merge settings even when
+branch policy is unavailable. Those settings alone do not establish permission to merge.
+
+Use the same read from the CLI with an existing target.
+
+```sh
+gitjig repo guide --home /absolute/gitjig-home --target TARGET_ID \
+  --branch feature/name --credential-profile /absolute/private/token.json
+```
+
+On GitHub, check `observation.branchRules` for the selected commit and visible branch rules. A
+developer on a shared repository can read these even when the complete rule-set inventory is
+unavailable. This includes administrators who cannot read the full rule-set list, its details
+or classic protection. A partial or conflicting branch read still leaves the rules unavailable.
+Each rule identifies its source and rule-set ID. Check each source for approvals,
+required checks and any restrictions on merge methods. A rule with `supported: false` needs
+inspection in GitHub.
+
+An `OBSERVED` empty list says only that this read returned no branch rules. An `UNAVAILABLE`
+result can mean a denied read, an incomplete collection or a branch that moved during the read.
+Check the reported reason and the current branch before continuing. Inspect classic protection,
+push rules and the individual pull request separately. These observations cannot authorize a
+bypass or replace the checks required for integration.
+
 ## Read the result
 
-Gitea and GitLab return selected actor/repository identity, branch and head, allowlisted native
-observations, request status/body digests, limitations and a next action. Raw user/repository/error
-bodies and clone tokens are not returned. Each field or endpoint is OBSERVED with a value, or
-UNAVAILABLE with a reason. False, zero, explicit null access selectors and empty lists retain their
-native values; a missing or malformed field receives no default.
+Check the provider, API base, account, repository, selected branch and head before relying on a
+result. The output includes selected native fields, request status and body digests, visibility
+limits and a next action. Raw response bodies and credential headers stay out of the result.
+A missing or malformed field receives no default. False, zero and observed empty lists retain
+their native meanings.
 
 | Provider | Observations | Interpretation limits |
 | --- | --- | --- |
-| GitHub.com | Existing repository/ruleset/effective branch/classic observations | Its existing observer has its own result shape and coverage limits. Configuration and governed effects use their separate native profiles. |
+| GitHub.com | Merge settings, selected branch and head, visible rule-set summaries, effective branch rules, classic protection and visible classic matches | The rule-set inventory includes rules that may not apply to this branch. Classic protection can be unavailable independently. |
 | Gitea | Merge settings, branch protection summary, visible protection inventory and the rule named effective by the native branch response | Older versions may omit effective-rule fields. Gitjig does not guess wildcard precedence. A missing, ambiguous or contradictory selected rule is unavailable. |
 | GitLab | Project merge/pipeline/discussion settings, branch summary, visible protected-branch inventory, project approval rules and approval configuration | Inherited flags and hidden-group indicators are retained when present. Project inventories do not establish complete group, CODEOWNERS, request-specific or external-check coverage. Licensing and permissions can make individual endpoints unavailable. |
 
-For Gitea/GitLab, exit 0 and OBSERVED mean the selected endpoints were observed, not that all fields
-or policies are known. Exit 1 and PARTIAL mean a requested endpoint or applicable Gitea
-effective-rule selection is unavailable; inspect the supplied reasons. Exit 2 means invalid input,
-mandatory identity/drift failure, exhausted operation bounds or cancellation.
+For Gitea and GitLab, `repo inspect` exits with 0 and OBSERVED when it observes the selected
+endpoints. Individual fields and policies can still be unknown. Exit 1 and PARTIAL mean a
+requested endpoint or applicable Gitea effective rule is unavailable. Inspect the supplied
+reasons. Exit 2 means invalid input, mandatory identity or drift failure, exhausted operation
+bounds or cancellation. For a registered target, read `observation.status` in the `repo guide`
+result. The guide command can exit successfully with a PARTIAL observation.
 
-GitHub retains its existing successful-read result and exit behavior. HTTP 401/403/404 never means
-that a rule does not exist. Missing approval information is not zero required approvals.
+For Gitea, check the branch protection flag and the rule named by the server together. If the
+server names a rule on a branch it marks unprotected, or the selected rule disagrees with the
+branch summary, the read is PARTIAL. You can still inspect both observations. Check the branch
+in Gitea before relying on those requirements. A missing protection flag leaves protection
+unknown even when the named rule is visible.
+
+For GitHub, read `observations.branch.value.head` and `observations.effectiveBranchRules.items`
+together. Exit 0 and OBSERVED cover the branch, rule-set inventory and effective branch rules.
+Individual fields, unsupported rules and the two optional classic reads still need attention.
+Exit 1 and PARTIAL preserve the available observations when the branch or either rule collection
+is unavailable. Check `state`, `reason` and the HTTP statuses in `receipts`. An unavailable
+collection has no `items`. HTTP 401, 403 and 404 cannot prove a rule is absent. For a rule
+marked `supported: false`, inspect the named source in GitHub.
+
+The terminal shows classic protection separately. Check code owner review and last-push
+approval even when the required approval count is zero. Read the required status check names
+(`contexts`) alongside the app-specific entries (`checks`). An empty or unavailable app list
+does not clear an observed check name. Confirm any differences in the pull request.
+
+Exit 2 means input, identity, transport, cancellation or limits prevented a usable read. A change
+in the account, repository or observed branch head also stops the read. Recheck the intended
+target before requesting a new observation.
 
 Native can-push/can-merge booleans and access-level values are observations. They are not effective
 action permissions or agent standing. Ask the repository administrator about unavailable or
@@ -99,16 +162,13 @@ inherited requirements. The full native observations follow the summary.
 
 ### Request limits
 
-GitHub `repo inspect` shares one [operation deadline](limits.md) across identity, rulesets,
-effective branch rules and classic protection reads. A missing classic inventory is shown as
-unavailable. Cancellation or exhaustion of the full operation stops inspection with exit 2, even
-during the optional inventory.
-
 GitHub, Gitea and GitLab use the same [operation deadline](limits.md#repository-requests). The
-defaults allow one hour overall and two minutes per HTTP request. Gitea and GitLab default to 1 MiB
+defaults allow one hour overall and two minutes per HTTP request. Inspection defaults to 1 MiB
 per response, with up to 100 requests, 8 MiB of response bytes and 10,000 collection items across
-all reads and rechecks. Response-byte accounting includes error and invalid-JSON bodies. Aggregate
-exhaustion stops further dispatch and produces no complete view.
+all reads and rechecks. GitHub includes nested list entries, error responses and the fixed GraphQL
+queries for classic protection. If a transport failure prevents complete byte accounting, the
+GitHub read stops. Cancellation or exhaustion of the full operation stops inspection even during
+an optional read.
 
 Gitea protection inventory follows its native unpaginated contract: one bounded GET without `page`
 or `limit`, returning the complete visible array. Duplicate or malformed rule identities, unexpected
@@ -121,9 +181,10 @@ This matches the
 
 GitLab pagination validates the selected origin, exact endpoint, query scope and consecutive page.
 Where its offset endpoints omit continuation headers or cap page sizes, it probes the next fixed
-page until an empty page. Contradictory terminal metadata, repeated identities, ignored pagination
-or later-page failure make the inventory unavailable; a successful prefix is not an empty or
-complete list. This can add one read beyond the last populated page.
+page until an empty page. This can add one read beyond the last populated page. If an advertised
+page is empty, the last page changes or more entries follow an explicit end, gitjig reports the
+inventory as unavailable. The same applies to repeated identities, ignored pagination and failed
+reads. A partial list cannot establish that a protection rule is absent.
 
 Repository, actor and branch rechecks detect known identity drift. They do not make separate rule
 reads atomic. If a target changes, refresh deliberately after checking its current identity. For

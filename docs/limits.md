@@ -169,6 +169,9 @@ application is distinct from Native delivery: its original `QUEUED` row is retai
 Only authenticated, independently applied directions leave the pending projection;
 missing or changed evidence stays pending. This classification authorizes no retry,
 workflow acceptance, source exposure or Goal continuation.
+When you cancel an assigned task, `/inputs` also lets you review and explicitly
+withdraw its undelivered feedback before restoring the assignment. This leaves
+the original direction and any independent decision intact.
 
 The Native decode cache holds immutable wire facts. Its resource budget is separate
 from the 32 MiB Native history format limit. Every read still authenticates the

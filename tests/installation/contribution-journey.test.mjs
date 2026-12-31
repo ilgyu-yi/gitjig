@@ -29,7 +29,8 @@ test('fresh installed contribution journey registers, tracks, refreshes, summari
     await fs.writeFile(credential, '{"token":"fixture-only"}', { mode: 0o600 });
 
     const required = [
-        'dist/cli/entry.js', 'dist/controller/contributions.js', 'dist/platform/github-contributions.js',
+        'dist/cli/entry.js', 'dist/controller/contributions.js', 'dist/controller/contribution-registration.js',
+        'dist/platform/github-contributions.js',
         'dist/ui/contribution-browser.js', 'dist/ui/repository-commands.js', 'MISSION.md', 'PRINCIPLES.md',
         'DESIGN.md', 'CONTRACTS.md', 'docs/repository-contributions.md', 'LICENSE',
     ];
@@ -159,6 +160,18 @@ registerHooks({resolve(specifier,context,next){const result=next(specifier,conte
     await cli(['setup', 'clear']);
     assert.equal(server.calls, 18);
     assert.equal(snapshot(), initial);
+    const profile = path.join(root, 'repository.json');
+    await fs.writeFile(profile, JSON.stringify({
+        repositoryId: 9, repositoryNodeId: 'R9', owner: 'owner', repository: 'repo'
+    }), { mode: 0o600 });
+    const retracked = await cli(['repo', 'track', '--repository-profile', profile, '--kind', 'pull-request',
+        '--number', '1', '--credential-profile', credential]);
+    assert.equal(retracked.observation, 'observed');
+    assert.equal(retracked.resourceId, id);
+    assert.equal(retracked.registrationSourceId, original.registrationSourceId);
+    assert.deepEqual(retracked.observations, original.observations);
+    assert.deepEqual((await cli(['repo', 'resources'])).resources, listed.resources);
+    assert.equal((await cli(['repo', 'summary', '--resource', id])).revisionId, summary.revisionId);
     server.replace();
     const refresh = await cli(['repo', 'refresh', '--resources', id, '--credential-profile', credential], 2);
     assert.equal(refresh[0].state, 'unavailable');
@@ -206,7 +219,8 @@ registerHooks({resolve(specifier,context,next){const result=next(specifier,conte
     const files = (await fs.readFile(trace, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     assert.ok(files.every(file => file.startsWith(payload + path.sep)));
     for (const file of [
-        'dist/cli/entry.js', 'dist/controller/contributions.js', 'dist/ui/contribution-browser.js',
+        'dist/cli/entry.js', 'dist/controller/contributions.js', 'dist/controller/contribution-registration.js',
+        'dist/ui/contribution-browser.js',
         'dist/platform/github-contributions.js'
     ]) assert.ok(files.includes(path.join(payload, file)), file + ' actually imported');
     assert.ok(server.requests.every(req => req.method === 'GET' && req.authorization === 'Bearer fixture-only'));

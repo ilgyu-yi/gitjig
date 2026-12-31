@@ -20,7 +20,7 @@ import { readProjectSource } from './project-source.js';
 import { observeRecovery } from './recovery-navigation.js';
 import { hasCleanCleanup, preparationLabel } from './conversation-activity.js';
 import { isProviderAuthenticationFailure } from './failure-details.js';
-import { inspectQueuedTaskRecovery, recoverQueuedTask, type QueuedTaskRecovery } from './queued-assignment-recovery.js';
+import { inspectQueuedTaskRecovery, recoverQueuedTask, type PrepareQueuedInvestigation, type QueuedTaskRecovery } from './queued-assignment-recovery.js';
 import { interruptedOriginalInput, type RetainedInput, type ReviewRetainedInput } from './input-commands.js';
 import { inspectAccountSetupHold, accountSetupHoldGuidance, type AccountSetupHold } from './account-setup-hold.js';
 type QueueRecovery = { kind: 'review'; entry: QueuedTaskRecovery } | { kind: 'lookup-unavailable' } |
@@ -39,6 +39,7 @@ interface ReadinessHost extends UiChoiceHost {
     show?(title: string, text: string): Promise<void>;
     notice?(text: string): void;
     reviewInput?: ReviewRetainedInput;
+    prepareInvestigation?: PrepareQueuedInvestigation;
     localRequest?(view: ConversationView, locale: UiLocale): { owner: object; label: string } | undefined;
     execute(command: string, target: string, context?: HostCommandContext): Promise<HostCommandOutcome | 'not-command'>;
 }
@@ -706,6 +707,7 @@ export function readinessCommands(host: ReadinessHost): HostCommand[] {
                         continue;
                     const outcome = await recoverQueuedTask({
                         controller: host.controller, locale: interfaceLanguage.locale, choose: host.choose,
+                        ...(host.prepareInvestigation ? { prepareInvestigation: host.prepareInvestigation } : {}),
                         ...(host.chooseItems ? { chooseItems: host.chooseItems } : {}),
                         show: host.show, notice: host.notice,
                         guard: afterCommit => {
@@ -713,7 +715,7 @@ export function readinessCommands(host: ReadinessHost): HostCommand[] {
                             if (!afterCommit && !workflowCurrent(now)) throw Error(t('queuedTask.changed'));
                         },
                     }, entry);
-                    if (outcome === 'completed') return outcome;
+                    if (outcome !== 'cancelled') return outcome;
                     continue;
                 }
                 if (row.id === 'more-settings' || row.id === 'back-current') {
@@ -837,8 +839,8 @@ export function readinessCommands(host: ReadinessHost): HostCommand[] {
                 if (command === '/goal' && goalSetupCurrent)
                     return completedAction ? 'completed' : 'cancelled';
                 const outcome = await host.execute(command, target, accountSetupReview ? { ...context, accountSetupReview: true } : context);
-                if (outcome === 'started')
-                    return 'started';
+                if (outcome === 'started' || outcome === 'navigated')
+                    return outcome;
                 if (outcome === 'cancelled')
                     continue;
                 if (outcome !== 'completed')

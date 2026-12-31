@@ -9,6 +9,22 @@ project that already has a CSV exporter, you could write the following.
 
 > Preserve Korean names in exported CSV files. Keep the current column order and CLI flags. Exercise the existing export command and check that a name containing a comma and a Korean name both round-trip.
 
+You can ask a question first and request a change later in the same conversation.
+When the coordinator delegates that change, the team receives your exact request and
+any steering or follow-up messages the coordinator has read during that turn, in order.
+If the coordinator waits for its own investigations or review-ready changes before
+assigning the next change, that task can still receive your request. All the results
+must come from the same project as the new task, even if the coordinator started
+them on earlier turns. The task receives the messages from the turn that waited.
+It uses your wording to check constraints within its assigned scope.
+
+This applies when the conversation has no project or uses the target project. Within
+the same project the team also receives the [files you submitted](file-context.md#attach-a-file)
+with those messages. For a different project, the coordinator must include the applicable
+constraints in its instructions. Attachments stay in the original project.
+If the messages are too large to pass on together, you can still receive the earlier
+results. Start a fresh conversation with a narrower request to delegate the change.
+
 | Step | Entry |
 | --- | --- |
 | [Review a new request](#review-a-new-request) | `/change start` or `/change start REQUEST` |
@@ -16,7 +32,7 @@ project that already has a CSV exporter, you could write the following.
 | [Inspect the candidate](#inspect-the-candidate) | `/result` or `/result WORK_ID` |
 | [Resume or cancel](#resume-or-cancel) | `/change resume WORK_ID` or `/change cancel WORK_ID` |
 | [Choose a destination](#choose-a-destination) | **Open result actions** in `/result` |
-| [Make the next change](#make-the-next-change) | `/new project` and a separate `/change start` |
+| [Make the next change](#make-the-next-change) | Choose the delivered folder or checkout before a new `/change start` |
 | [Use the shell](#command-line) | `gitjig change list`, `gitjig change inspect` |
 
 ## Review a new request
@@ -30,13 +46,21 @@ project that already has a CSV exporter, you could write the following.
 3. Review the exact project folder, request, model, Docker context, image and endpoint. Choose
    **Open start confirmation**. The default is **Back without changes**. Choose Start to begin.
 
-Backing out of confirmation returns to the entered request. Esc in the request field leaves the
-form. Menu actions preserve your conversation draft. A submitted command clears after admission if
-unchanged.
+Backing out of confirmation returns to the entered request. Esc in the request field discards that
+separate text. Menu actions preserve your conversation draft. A submitted command clears after
+admission if unchanged.
 
-If the folder changes during review, the form keeps your request. Restore the original folder or use
-**Select or register a project** in `/error` to select the intended folder. Submit again for a fresh
-review. Confirmation captures the selected folder's current files.
+If starting fails before gitjig records the work, reopen `/change start` in the same conversation
+and select **Write a request** to recover your last submitted form text. Review it and confirm
+again. The form keeps that text in this terminal until the conversation advances or changes
+project. For a request you want to keep across terminal restarts, write it in the conversation
+editor and choose **Use current draft as the owner request**.
+
+If the folder disappears or is replaced while you write or review a separate request, the form
+reopens with your text. Restore the folder if needed, then submit again for a fresh review.
+For a command or editor draft, the request stays in the editor. You can use **Select or register
+a project** in `/error` to choose a different folder. Confirmation captures the selected folder's
+current files.
 
 The work runs in the background. You can navigate while the original view shows progress and the
 settled result. Errors stay with that conversation and appear in `/error`.
@@ -44,6 +68,17 @@ settled result. Errors stay with that conversation and appear in `/error`.
 After you confirm a managed start, the composer shows **Reading workflow rules**, followed by
 **Capturing project snapshot**, with one elapsed clock. The snapshot step uses the work’s execution
 allowance. When capture settles, follow the current task status or open `/work` for details.
+
+If the folder disappears or is replaced during capture, gitjig stops before planning. A failed
+capture uses one attempt. Restore the intended folder and resume the same task. When no baseline
+was saved, the resume review shows the folder whose current files will be captured. If the folder
+changes identity during review, open a fresh review before confirming. A task that already has
+a baseline keeps that snapshot when you resume, even if the working folder is offline.
+If gitjig's workflow rules changed after a failed capture, review the updated rules on the same
+task. Accepting the update leaves capture pending. Resume to save the baseline before planning.
+The task keeps its model selection. While the folder is absent, new sessions use the application's
+[message queue settings](session-preferences.md) unless the operation already captured its own.
+An unsafe folder or a replacement symlink still requires inspection.
 
 A conversation started with `/change start` can be found by the first line-sized preview of its
 original request. An earlier conversation request or a name you set remains the title.
@@ -65,8 +100,11 @@ can open the same original work recovery before you choose what to do next. Use 
 review the actions available now.
 
 When a pane shows unread notices, press **F5** or use `/notifications`. Terminals that report F-key
-presses and releases separately open notifications on the initial press. Select a notice to open its
-original conversation and inspect the recorded result. The first screen shows the recorded outcome
+presses and releases separately open notifications on the initial press. Results and changes in
+owner direction appear before routine conversation links. A role name on a link identifies the
+attached conversation. Check the result for the outcome of that work.
+
+Select a notice to open its original conversation and inspect the recorded result. The first screen shows the recorded outcome
 and where to inspect the original work or repository operation. Scroll down for details.
 
 Press **Enter** to inspect the exact original work or operation when that choice is shown. Press
@@ -162,15 +200,67 @@ conversation. Enter on Back keeps you where you are. Choose **Open original conv
 resume** to move there and inspect its captured model, original request and remaining allowances. A
 separate confirmation starts the work. Both conversations keep their unsent drafts.
 
+If the original conversation now uses another project or has no project selected, gitjig shows
+the current selection and the original project. Open the original conversation first if needed.
+Choose **Switch this conversation to** the original project to open a fresh work review.
+Switching runs the usual project checks. It does not resume the work or reopen a completed goal.
+
 If the original conversation is archived, open its original work and choose **Review restore of
 original conversation**. Confirm **Restore and open original conversation**, then review Resume or
 Replan separately. Work from a permanently deleted conversation remains available for evidence
 inspection.
 
-A coordinator can accept explicit corrective feedback on its reviewed result and continue the same
-assigned task. Its status guidance supplies the original assignment identity so the correction is
-distinct from starting a new task in that conversation. Earlier results, checks and used allowance
-remain recorded.
+For work you started with `/change start`, send corrections in the original conversation with the
+original project selected. Each new message puts delivery on hold, even after an ordinary reply.
+If delivery stops, open `/inputs` and review each queued message. This also works when you
+received an answer to the first question and restarted before receiving the next one.
+**Withdraw conversation delivery only** stops delivery without starting a reply. The change still
+needs to account for that message, even if you switch projects or restart gitjig. A message
+submitted after switching to another project stays separate from the earlier change.
+
+If the change advanced since your last conversation reply, that reply may no longer support
+another turn. Review the project, original work ID and message. Choose **Save as feedback on
+the original change** to keep the correction for independent assessment. Saving starts no
+model or task. **Back without changes** keeps the draft here. For a separate question, use
+`/new project` to open another conversation in this project.
+
+If an independent assessment already applied a queued instruction to your change, gitjig keeps
+the original record in the change history. The next conversation reply addresses a pending
+request. It does not send the applied instruction again. If gitjig cannot verify the assessment,
+inspect the original work and its retained inputs before continuing.
+
+In the original conversation and project, open `/result WORK_ID` and choose **Open result actions**
+→ **Read my pending instructions**. You can read your original messages, including those you
+withdrew from conversation delivery, without spending work allowance. File references appear as
+you typed them. Reading the messages does not reopen files or release the hold.
+
+Use `/change resume WORK_ID` to have the instructions assessed. New assessments, planning,
+implementation and review receive the [files captured with your messages](file-context.md),
+including the project's `AGENTS.md` if present at submission. Editing a file later does not change
+what you submitted. If gitjig cannot verify a stored file, the change stays on hold. Preserve the
+original input and its stored files for investigation.
+
+An explanation can keep the reviewed candidate. A changed requirement calls for a new plan, checks
+and review. Files you already copied stay as they were.
+
+For a delegated change, ask the original coordinator to continue the same assignment. When that
+coordinator gives the task fresh instructions, the team can check them against your exact messages
+from that turn. The same project and file boundaries apply as for the initial assignment. Resuming
+with unchanged instructions does not add a request.
+
+You can also send feedback in the idle task conversation with its original project selected. Gitjig records your
+message and files on the task without starting a model or replacing the assignment. Choose **Open
+original coordinator** in the receipt or later in `/inputs` when the coordinator is available. Your
+draft there stays intact. Send a separate request such as “Continue this same assignment and assess
+the feedback I left on the task.” Earlier results, checks and used allowance remain recorded.
+
+If you edit [project protection](local-development.md#protect-project-paths) after a task was
+reviewed, ask the original coordinator to use the same assignment ID and give fresh instructions
+under the current protection. If feedback is waiting, you can reach the coordinator through
+`/inputs` in that task. If gitjig cannot verify the interrupted assignment, inspect the
+original work from the receipt. The earlier result stays in history. Check `/work WORK_ID` for
+the new assessment before delivery. A candidate that already changes a protected path still
+blocks planning.
 
 The new instructions require independent assessment before current completion can be reported. They
 do not extend the budget. If allowance is insufficient, inspect `/work WORK_ID` and review a
@@ -188,7 +278,9 @@ For a current review-ready capture without Git administration or dependency link
 files to a new folder…** opens an owner-reviewed file copy. See
 [Reviewed folder copy](integrations.md#copy-reviewed-files-to-a-new-folder) for destination
 requirements, complete disclosure, confirmation and partial-output history. Folder copying does not
-start or verify the application.
+start or verify the application. Choose [Work in this folder…](integrations.md#continue-development-in-a-copied-folder)
+on the completion screen to open a separate conversation while keeping the original project and
+work in place.
 
 ### Save a branch in the original project
 
@@ -216,11 +308,16 @@ source changes while the history is open, reopen the history to review the curre
 If a selected save record cannot open, close its diagnostic to return to the same history page. When
 the work has a previous save, choose **Review original branch saves for this work** directly in the
 result actions to inspect prior outcomes and eligible result checks. When you close the save result,
-the editor shows whether the original save was confirmed or still needs attention.
+the editor shows whether the original save was confirmed or still needs attention. If you checked
+the result, the menu and closing notice also show the last recorded check. A different commit means
+the branch pointed elsewhere at that check. The original save record is preserved. Reopening it
+does not query Git or spend another execution unit.
 
 The save result shows the branch and full recorded commit after confirmation. For an uncertain or
 stopped save it shows the intended branch and commit. The save leaves current working files and the
 selected branch in place. Whole-file additions require complete disclosure and explicit consent.
+In the file viewer, `\t` denotes a tab, `\\` a literal backslash and `\u202e` a right-to-left
+override. These display escapes leave the saved bytes unchanged.
 Choose **Open save options** with Enter. Escape closes the review.
 
 During whole-file review, Enter advances or completes the file on the content screen. Escape returns
@@ -264,11 +361,45 @@ records separately from branch delivery, including when the current candidate ne
 
 ## Make the next change
 
-If this conversation already holds managed work, inspect it with `/result`. To build on a delivered
-change, confirm the destination and synchronize your registered project folder with the intended Git
-basis first. A branch save leaves the current working files and selected branch in place. Use
-`/new project` and submit `/change start` in the new conversation. Check its project path before you
-confirm.
+If the current conversation already has work, leave your next request in the editor. Press your
+command key (Ctrl+G by default), then N. Choose the action that matches your draft.
+
+- For `/change start REQUEST`, choose **Copy change draft**. Submit the copied command to open
+  the usual start review.
+- For a plain request, choose **Copy request draft**. Press your command key, then `/`, search
+  for `/change` and choose **Start a new managed change** → **Use current draft as the owner
+  request**. Submitting the plain draft directly sends a conversation message.
+
+Both actions open a separate conversation in the same project with its saved defaults. Check the
+project and model before starting. Both editors keep the full text. Copying starts no work and
+attaches no files. A plain draft starting with \`//\` keeps both slashes in the editor. The review
+shows the single literal slash that the managed request will use. Shell commands and other slash
+commands are excluded from the request picker.
+
+To continue in a **different registered project**, choose **Copy draft to another project…**
+from the same menu. Select the destination, review its full folder and the exact draft text,
+then choose **Copy text and open**. Esc before confirmation leaves only the original draft.
+The new conversation uses the destination's saved defaults. If you later send an ordinary
+message, [file references and project instructions](file-context.md) come from the destination.
+Check them there before submitting. **Another registered project…** opens an empty editor.
+
+To return to a [previous copy](integrations.md#continue-development-in-a-copied-folder), open
+`/result WORK_ID` and choose **Work in a copied folder…**. Review the current files at that destination.
+
+For a **saved branch**, open `/save history WORK_ID`, select the saved request and choose **How to
+start the next change**. Choose [**Compare current checkout…**](integrations.md#find-an-original-preview-or-save-request)
+to check the selected project's HEAD against the saved commit and inspect local edits. Saving
+leaves the selected branch, index and working files unchanged. Protect local edits
+and select the intended commit using Git. For parallel development, a separate full clone with its
+own `.git` directory supports another branch save. A linked worktree supports local inspection but
+cannot serve as the source for that save.
+
+If the current conversation already uses that project, `/new project` opens a separate conversation
+there. From another conversation, use `/new project PROJECT_ID` with the recorded project ID
+to start with its saved model defaults. To register a new clone, use `/new root` and then
+`/project`. Open `/local` → **Inspect Git changes and history** to check the folder, branch,
+HEAD and local changes. Submit `/change start` in the new conversation and verify the new candidate
+against its own requirements.
 
 ## Command line
 

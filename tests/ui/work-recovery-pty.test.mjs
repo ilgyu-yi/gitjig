@@ -2,7 +2,6 @@ import os from 'node:os';
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs/promises';import path from 'node:path';import {execFile} from 'node:child_process';import {promisify} from 'node:util';
 import {registryWorld,workLedger} from '../controller/change-registry-fixture.mjs';import {openController} from '../../dist/controller/index.js';
 import {translator} from '../../dist/ui/i18n.js';
-import {stripTerminalSequences} from '@earendil-works/pi-tui';
 const execute=promisify(execFile);
 const moduleGuard=process.env.GITJIG_UI_MODULE_GUARD?['--import',process.env.GITJIG_UI_MODULE_GUARD]:[];
 for (const locale of ['en', 'ko']) test(`owner activation without a runtime has an original recovery path in ${locale}`, {timeout: 16000}, async t => {
@@ -24,24 +23,31 @@ for (const locale of ['en', 'ko']) test(`owner activation without a runtime has 
  const entry=locale==='ko'?'원래 작업 활성화 방법':'How to activate the original work';
  const tr=translator(locale), workTitle=tr('workRecovery.title',{id,state:work.state});
  const file=path.join(f.root,'owner-activation.json'),output=file+'.terminal';
- const step=(wait,send,assertDraft)=>({wait,send,assertDraft,queries,expectedSelected:cid});
+ const observation=file+'.frame';
+ const step=(wait,send,assertDraft)=>({wait,send,assertDraft,queries,expectedSelected:cid,
+  ...(wait===heading?{frame:{selected:cid,editorFocused:false,contains:[heading,'--work']}}:{})});
  const steps=[
   step('/ready',resume+'\r',''), step(heading,'\x1b',resume),
   step(resume,'\x15'+view+'\r',resume), step(workTitle,entry+'\r',''),
   step(heading,'\x1b',''), step(workTitle,'\x1b',''), step('/ready','\x07q',''),
  ];
  await fs.writeFile(file,JSON.stringify({
-  command:[process.execPath,...moduleGuard,'--import','./tests/ui/reopen-no-dispatch.mjs',process.env.GITJIG_TEST_CLI_ENTRY??'dist/cli/entry.js','conversation','ui','--home',f.home,'--conversation',cid],
-  env:{HOME:f.root,GITJIG_HOME:f.home,PATH:path.dirname(process.execPath)+':/usr/bin:/bin',TERM:'xterm-256color',LANG:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:''},
-  steps,timeoutSeconds:9,noForceKill:true,expectedInputs:0,database:path.join(f.home,'state/controller.sqlite'),output,columns:240,rows:40,
+  command:[process.execPath,...moduleGuard,'--import','./tests/ui/reopen-no-dispatch.mjs','--import','./tests/ui/inspection-pty-observer.mjs',
+   process.env.GITJIG_TEST_CLI_ENTRY??'dist/cli/entry.js','conversation','ui','--home',f.home,'--conversation',cid],
+  env:{HOME:f.root,GITJIG_HOME:f.home,PATH:path.dirname(process.execPath)+':/usr/bin:/bin',TERM:'xterm-256color',LANG:'C.UTF-8',NODE_OPTIONS:'',NODE_PATH:'',GITJIG_RESULT_OBSERVATION:observation},
+  steps,timeoutSeconds:9,noForceKill:true,expectedInputs:0,database:path.join(f.home,'state/controller.sqlite'),output,observation,columns:cancelled?80:240,rows:40,
  }));
  const result=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:12500,maxBuffer:2**20})).stdout);
  assert.deepEqual([result.exitCode,result.stages,result.terminalRestored],[0,steps.length,true]);
  const terminal=await fs.readFile(output,'utf8');
- const commandText=stripTerminalSequences(terminal).replace(/\s+/gu,' ');
- assert.ok(commandText.includes('change activate --home'));
- assert.ok(commandText.includes("--work '"+id+"' --epoch "+work.epoch));
- assert.equal(commandText.includes('--resume-cancelled true'),cancelled);
+ // Inspect each open guidance page. Terminal repaint sequences can move to the next row without emitting a space.
+ for(const [index,entry] of steps.entries()) if(entry.wait===heading){
+  const {frame}=JSON.parse(await fs.readFile(output+'.frame-'+index+'.json','utf8'));
+  const commandText=frame.map(line=>line.trim()).join(' ');
+  assert.ok(commandText.includes('change activate --home'),commandText);
+  assert.ok(commandText.includes("--work '"+id+"' --epoch "+work.epoch),commandText);
+  assert.equal(commandText.includes('--resume-cancelled true'),cancelled);
+ }
  assert.ok(!terminal.includes(tr('workRecovery.resumeRoute',{id})));
  assert.ok(!terminal.includes(tr('change.resumeAccept')));
  const command=[process.execPath,...moduleGuard,'--import','./tests/ui/reopen-no-dispatch.mjs',

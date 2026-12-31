@@ -5,10 +5,12 @@ to search. The entries below keep a separate history and draft for each conversa
 
 | Task | Entry |
 | --- | --- |
+| [Read the offline guide](usage.md#find-or-correct-a-command) | `/guide` |
 | [Switch conversations](#navigate-conversations) | `/resume`, Shift+Up, Shift+Down, Ctrl+G then S |
 | [Name, inspect or branch a conversation](#work-with-history) | `/name`, `/session`, `/fork`, `/clone`, `/copy` |
 | [Understand preparation and interruption](#follow-a-request) | Activity row and Escape |
 | [Inspect original requests](#review-a-retained-request) | `/inputs` |
+| [Run a shell command](#run-a-shell-command) | `!command`, `!!command` |
 | [Find assigned work](#follow-delegated-work) | [Work recovery](work-recovery.md) and `/work` |
 | Inspect a managed change | [Managed changes](managed-changes.md) and `/result` |
 
@@ -92,6 +94,22 @@ These commands do not check out Git or create procedure standing. See
 arbitrary plugins, prompt-template expansion and Pi RPC/JSONL compatibility are not provided; see
 [Usage](usage.md#noninteractive-input-limits).
 
+### Run a shell command
+
+In an idle project conversation, enter `!pwd` to run a command in the isolated project copy.
+The command and its output can appear in later model context. Use `!!pwd` to exclude that entry
+from model context. Both forms leave local records, so keep secrets out of commands and output.
+
+Send a first message in the selected project before using the shell, including after switching
+projects. For a standalone check, use [`/local`](local-development.md).
+
+If a shell command or history action stays pending before it obtains a run, repeat the exact
+action after fixing the reported issue or withdraw it in `/inputs`. After an unexpected exit,
+withdrawal is available when gitjig can verify that the action never started. Earlier attempts
+stay recorded. If delivery is uncertain, inspect the original work before doing anything else.
+Requests recorded as shell actions have no model retry. For older requests shown as plain text,
+check the original text before choosing Retry.
+
 ### Models after restart
 
 Application conversations and assigned work use saved target model choices. A newly assigned child
@@ -114,6 +132,21 @@ before model history was created. Select a request to read the original text, th
 diagnostic and the available next step in your UI language. If an unstarted request needs its first
 model, choose one from the request review. Your draft and earlier request stay unsent. Open the
 request again to retry it.
+
+In a shell, `gitjig conversation inputs --conversation ID` lists pending requests in order.
+Check the original `text`, `inputId` and delivery `state` before choosing a request. An empty
+list means there are no pending requests. Inspection leaves the queue unchanged.
+
+When you change projects and queue several messages before the first reply, `workId` can still
+identify the work that was selected when you wrote them. After the first reply creates work for
+the new project, `replyWorkId` identifies where the next message will go. The terminal shows that
+work in the request review. Sending uses its remaining allowance and the files you submitted.
+
+If a delegated task finishes while one of your messages is still queued, the conversation may
+wait for your choice. Open `/inputs` and review your latest unsent message. **Send message and
+end wait** sends it in the current conversation using one available attempt. This replaces the
+automatic reply about the task. The delegated result remains in `/result --delegated`.
+Going back keeps the message, the wait and your draft in place.
 
 Retry or withdraw is available for an undispatched request or a cleanly interrupted request that was
 requeued. Retrying can send the original text again with retained history and uses the original work

@@ -1224,6 +1224,13 @@ fs.lstat=async function(directory,...args){
 syncBuiltinESMExports();
 const resolve=ApplicationModels.prototype.resolve;
 ApplicationModels.prototype.resolve=async function(...args){
+    if (held && await present(${JSON.stringify(releaseModel)})) {
+        held = false;
+        const project = ${JSON.stringify(project)};
+        await fs.rename(project, project + '-original');
+        await fs.mkdir(project);
+        await fs.writeFile(project + '/AGENTS.md', 'Replacement project instructions');
+    }
     await fs.writeFile(${JSON.stringify(model)},'checking');
     await until(${JSON.stringify(releaseModel)});
     return resolve.apply(this,args);
@@ -1236,7 +1243,8 @@ ApplicationModels.prototype.resolve=async function(...args){
         {wait:'Checking project folder',frame:{editorFocused:true,contains:['Checking project folder']},queries:empty,assertDraft:draft,releaseFile:releaseSource,send:''},
         {wait:'Checking selected model · 12s',waitFiles:[{path:model,value:'checking'}],queries:empty,assertDraft:draft,send:'\x1b'},
         {wait:'Cancelling preparation',releaseFile:releaseModel,send:''},
-        {wait:'Request preparation cancelled',queries:empty,assertDraft:draft,send:'\x07q'},
+        {wait:'Request preparation cancelled',queries:empty,assertDraft:draft,send:'\x1b\r'},
+        {wait:'The registered project folder changed',queries:empty,assertDraft:draft,send:'\x07q'},
     ],['--import',guard]);
     f.pass();
 });

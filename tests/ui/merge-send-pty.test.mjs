@@ -17,7 +17,7 @@ test('actual terminal prepares and displays the exact read-only GitHub handoff w
   if(req.method==='GET'&&req.url==='/repos/owner/repo/pulls/12')await delay(150);
   return false;
  }});const grant=f.grant(),original=await f.c.prepareOwnerMerge(f.workId,f.targetId,f.branchOperationId),conversation=f.c.createConversation().conversationId,file=path.join(f.native.root,'merge-send-terminal.json'),credential=path.join(f.native.root,'credential.json'),standing=path.join(f.native.root,'controlled-standing.json'),tables=['works','sources','effect_delegations'],before=JSON.stringify(tables.map(table=>f.c.store.all('SELECT * FROM '+table+' ORDER BY rowid'))),spent=f.c.store.one("SELECT consumed FROM budgets WHERE lineage=? AND kind='execution'",f.workId).consumed;await fs.writeFile(credential,JSON.stringify({token:'owned-native-merge-only'}),{mode:0o600});await fs.writeFile(standing,JSON.stringify({operationId:original.operationId,workId:f.workId,evidence:await f.c.changes.currentEvidence(f.workId)}),{mode:0o600});await f.c.close();
- const draft='KEEP 한국어',list='Retained PR merges · opening does not resume or send';
+ const draft='KEEP 한국어',list='Retained PR merges · no resume or send';
  const spend=amount=>({sql:"SELECT consumed FROM budgets WHERE lineage=? AND kind='execution'",params:[f.workId],rows:[[spent+amount]]});
  const phase=state=>({sql:'SELECT phase FROM effect_operations WHERE id=?',params:[original.operationId],rows:[[state]]});
  const prepareAction='Review original merge preparation',handoffAction='Review exact GitHub PR handoff';

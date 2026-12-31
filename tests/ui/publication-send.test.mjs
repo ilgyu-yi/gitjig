@@ -1,10 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {repositoryCommands} from '../../dist/ui/repository-commands.js';
-import {resource} from '../contributions/fixture.mjs';
+import {command, prepareCompetingRefresh, snapshot} from './publication-command-fixture.mjs';
 import {preparedPublicationFixture} from './publication-send-fixture.mjs';
-const snapshot=c=>JSON.stringify(c.store.all("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").map(({name})=>[name,c.store.all('SELECT * FROM "'+name+'" ORDER BY rowid')]));
-function command(f,choices,inputs=[f.credential],extra={}){const shown=[],ui=repositoryCommands({controller:f.c,isCurrent:()=>true,choose:async(title,rows)=>{const next=choices.shift();if(typeof next==='function')return next(title,rows);if(next===undefined)return;const pick=rows.find(row=>row.startsWith(next));assert.ok(pick,'Missing '+next+' in '+JSON.stringify(rows));return pick;},input:async()=>{const next=inputs.shift();return typeof next==='function'?next():next;},show:async(title,text,primary)=>{shown.push({title,text});await primary?.run();},notice(){},...extra});return {ui,shown,run:()=>ui.commands[0].run('',f.source)};}
 const choices=['Retained publications','owner/repo','Review and send original prepared publication','Send this original prepared publication','Back without action','Back','Close'];
 test('Escape on a carrier page returns to the original publication before confirmation or native work',async t=>{
  const f=await preparedPublicationFixture(t,'long '.repeat(16000)),before=snapshot(f.c),calls=f.requests.length;
@@ -41,8 +38,8 @@ test('lost POST response retains UNKNOWN original and offers reconciliation with
  const h=command(f,choices.slice(0,4).concat([(title,rows)=>{assert.ok(title.includes(f.op.operationId));checked=true;assert.ok(rows.some(row=>row.startsWith('Reconcile original')));assert.ok(rows.every(row=>!row.includes('send original')));return 'Back without action';},'Back','Close'])),task=h.run();await held.entered;held.release();await task;await h.ui.close();assert.ok(checked);assert.equal(f.posts.length,1);assert.equal(f.c.inspectPublication(f.op.operationId).phase,'UNKNOWN');await assert.rejects(async()=>f.c.inspectPublicationDispatch(f.op.operationId),/uncertain/);f.pass();
 });
 for(const handoff of [false,true])test('joined UI close '+(handoff?'after POST preserves uncertain original':'during preflight sends no POST'),async t=>{
- const f=await preparedPublicationFixture(t);await f.c.trackRepositoryResource(resource(1));const held=handoff?f.holdDrop():f.holdPreflight(),before=f.c.inspectPublicationDispatch(f.op.operationId),h=command(f,[...choices]),task=h.run();void task.catch(()=>{});await held.entered;
- const competing=command(f,['Tracked issues','github','Refresh selected']);await assert.rejects(competing.run(),/owns the credential session/);await competing.ui.close();
+ const f=await preparedPublicationFixture(t);const assertRefreshExcluded=await prepareCompetingRefresh(f);const held=handoff?f.holdDrop():f.holdPreflight(),before=f.c.inspectPublicationDispatch(f.op.operationId),h=command(f,[...choices]),task=h.run();void task.catch(()=>{});await held.entered;
+ await assertRefreshExcluded();
  await h.ui.close();await Promise.allSettled([task]);held.release();const after=f.c.inspectPublicationReconciliation(f.op.operationId);assert.equal(after.execution.consumed,before.context.execution.consumed+1);assert.equal(after.execution.reserved,0);assert.equal(f.posts.length,handoff?1:0);assert.equal(f.c.inspectPublication(f.op.operationId).phase,handoff?'UNKNOWN':'REFUSED');f.pass();
 });
 test('late navigation preserves the original accepted send and identifies it without presenting elsewhere',async t=>{

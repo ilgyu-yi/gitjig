@@ -1,7 +1,8 @@
 /** Validate command operands before the controller takes the installation writer lock. */
 import { isDelegationLimit } from '../shared/delegation.js';
 import { isAbsolute } from 'node:path';
-import { isPageSize } from '../shared/values.js';
+import { isPageSize, isUuidV4 } from '../shared/values.js';
+import { isSha256 } from '../shared/digest.js';
 import {
     defaultTransferTimeoutMs, maximumAllowance, maximumGitOutputBytes, maximumNativeGitCommandTimeoutMs,
 } from '../app/operational-limits.js';
@@ -70,21 +71,23 @@ function effectsProfile(options: Options): EffectsProfile | undefined {
     return { gitBinary, commandTimeoutMs, maxOutputBytes };
 }
 
-function integrationGrants(value: string | undefined): readonly EffectDelegationConfig[] | undefined {
+function targetGrants(options: Options, key: 'delegate-integrations' | 'delegate-pr-handoffs'): readonly EffectDelegationConfig[] | undefined {
+    const value = options.get(key);
     if (value === undefined)
         return undefined;
+    const label = key === 'delegate-integrations' ? 'Integration' : 'PR handoff';
     const grants = value.split(',').map(part => {
         const pieces = part.split(':');
         if (pieces.length !== 3 || !/^[A-Za-z0-9_-]{1,100}$/.test(pieces[0]!) || !/^[A-Za-z0-9_-]{1,100}$/.test(pieces[1]!)) {
-            throw new UsageError('--delegate-integrations requires PROJECT:TARGET:LIMIT triples');
+            throw new UsageError('--' + key + ' requires PROJECT:TARGET:LIMIT triples');
         }
-        const operationLimit = nonnegativeInteger(pieces[2]!, 'delegate-integrations');
+        const operationLimit = nonnegativeInteger(pieces[2]!, key);
         if (!isDelegationLimit(operationLimit))
-            throw new UsageError('Integration limits must be between 1 and 100');
+            throw new UsageError(label + ' limits must be between 1 and 100');
         return { projectId: pieces[0]!, targetId: pieces[1]!, operationLimit };
     });
     if (grants.length > 100 || new Set(grants.map(grant => `${grant.projectId}:${grant.targetId}`)).size !== grants.length) {
-        throw new UsageError('Integration grants require at most 100 distinct project/target pairs');
+        throw new UsageError(label + ' grants require at most 100 distinct project/target pairs');
     }
     return grants;
 }
@@ -140,8 +143,16 @@ export async function validateSetup({ command, options }: Invocation) {
 export async function goalOptions({ command, options }: Invocation) {
     if (command.startsWith('goal ') && !['goal create', 'goal list'].includes(command))
         required(options, 'goal');
-    if (['goal run', 'goal resume', 'goal pause', 'goal cancel', 'goal revise', 'goal extend', 'goal reopen'].includes(command))
+    if (['goal run', 'goal resume', 'goal answer', 'goal pause', 'goal cancel', 'goal skip-retry', 'goal revise', 'goal extend', 'goal reopen', 'goal restore-scope'].includes(command))
         integer(options, 'revision');
+    if (command === 'goal restore-scope')
+        integer(options, 'generation');
+    if ((command === 'goal answer' || command === 'goal skip-retry') && !isSha256(required(options, 'fingerprint'))) {
+        const field = command === 'goal answer' ? 'ownerQuestion' : 'skippableRetry';
+        throw new UsageError('--fingerprint must be the exact ' + field + ' fingerprint from goal inspect');
+    }
+    if (command === 'goal answer')
+        required(options, 'message');
     if (['goal pause', 'goal cancel', 'goal revise', 'goal extend', 'goal reopen'].includes(command))
         required(options, 'reason');
     if (command === 'goal create')
@@ -170,27 +181,17 @@ export async function goalOptions({ command, options }: Invocation) {
 }
 
 async function validateInspection(options: Options, repositoryProvider: string) {
-    required(options, 'owner');
-    required(options, 'repo');
+    const owner = required(options, 'owner'), repository = required(options, 'repo');
     required(options, 'credential-profile');
     if (repositoryProvider !== 'github' && repositoryProvider !== 'gitea' && repositoryProvider !== 'gitlab')
         throw new UsageError('--provider must be github, gitea or gitlab');
-    if (repositoryProvider === 'github') {
-        if (options.has('api-base'))
-            throw new UsageError('GitHub inspection uses fixed GitHub.com; --api-base belongs to Gitea/GitLab only');
+    const base = repositoryProvider === 'github' ? options.get('api-base') : required(options, 'api-base');
+    const { selectRepositoryInspection } = await import('../platform/repository-observation.js');
+    try {
+        return selectRepositoryInspection(repositoryProvider, owner, repository, base, options.get('branch'));
     }
-    else {
-        const base = required(options, 'api-base'),
-            { repositoryApiBase } = await import('../platform/repository-inspect-transport.js'),
-            { validateRepositoryInspectionTarget } = await import('../platform/repository-inspect.js');
-        try {
-            repositoryApiBase(repositoryProvider, base);
-            validateRepositoryInspectionTarget(repositoryProvider, required(options, 'owner'), required(options, 'repo'),
-                options.get('branch'));
-        }
-        catch (error) {
-            throw new UsageError(error instanceof Error ? error.message : 'Invalid repository inspection target');
-        }
+    catch (error) {
+        throw new UsageError(error instanceof Error ? error.message : 'Invalid repository inspection target');
     }
 }
 
@@ -235,9 +236,9 @@ async function mergeTarget(options: Options) {
 
 export async function repositoryOptions({ command, options }: Invocation) {
     const repositoryProvider = options.get('provider') ?? 'github';
-    if (command === 'repo inspect')
-        await validateInspection(options, repositoryProvider);
+    const inspection = command === 'repo inspect' ? await validateInspection(options, repositoryProvider) : undefined;
     const configurationNetwork = ['repo preview', 'repo apply', 'repo reconcile', 'repo audit', 'repo guide'].includes(command);
+    const applyRevision = command === 'repo apply' ? positiveInteger(options, 'revision') : undefined;
     const mergeRegistrationRequest = command === 'merge register-target' ? await mergeTarget(options) : undefined;
     const contributionNetwork = ['repo track', 'repo parent', 'repo refresh'].includes(command);
     if (contributionNetwork)
@@ -282,7 +283,7 @@ export async function repositoryOptions({ command, options }: Invocation) {
         required(options, 'branch');
     }
     return {
-        repositoryProvider, configurationNetwork, mergeRegistrationRequest, contributionNetwork,
+        repositoryProvider, inspection, configurationNetwork, applyRevision, mergeRegistrationRequest, contributionNetwork,
         contributionNumber, contributionRevision, resourceIds, observedRegistration,
     } as const;
 }
@@ -312,9 +313,17 @@ export function deliveryOptions({ command, options }: Invocation) {
     const effectProfile = nativeLocal ? undefined : effectsProfile(options);
     if (nativeLocal && !isAbsolute(required(options, 'git-binary')))
         throw new UsageError('--git-binary must be an absolute trusted executable');
-    const effectDelegations = integrationGrants(options.get('delegate-integrations'));
+    const effectDelegations = targetGrants(options, 'delegate-integrations');
     if (effectDelegations && !effectProfile)
         throw new UsageError('Integration grants require an explicit Git profile');
+    if ((command === 'goal run' || command === 'goal resume') && options.has('credential-profile') && !effectProfile)
+        throw new UsageError('Hosted branch credentials require an explicit Git profile');
+    // Same retained acknowledgement as owner PR handoff preparation. A handoff cannot send a merge.
+    const mergeDelegations = targetGrants(options, 'delegate-pr-handoffs')?.map(grant => ({
+        ...grant, notifications: 'allow-merge-notifications' as const
+    }));
+    if (mergeDelegations)
+        required(options, 'pr-handoff-credential-profile');
     if (command === 'effect register-target')
         required(options, 'target-profile');
     if (['effect delegate-integration', 'effect prepare-integration'].includes(command)) {
@@ -336,7 +345,7 @@ export function deliveryOptions({ command, options }: Invocation) {
     const effectMode = options.get('mode') ?? 'ordinary';
     if (effectMode !== 'ordinary' && effectMode !== 'owner-override')
         throw new UsageError('--mode must be ordinary or owner-override');
-    return { effectProfile, effectDelegations, effectLimit, effectScope, effectMode } as const;
+    return { effectProfile, effectDelegations, mergeDelegations, effectLimit, effectScope, effectMode } as const;
 }
 
 export function changeOptions({ command, options }: Invocation) {
@@ -369,8 +378,11 @@ export function changeOptions({ command, options }: Invocation) {
         if (options.has('resume-cancelled') && !['true', 'false'].includes(required(options, 'resume-cancelled')))
             throw new UsageError('--resume-cancelled must be true or false');
     }
-    if (command === 'change refresh-criteria')
+    if (command === 'change refresh-criteria') {
         required(options, 'reason');
+        if (options.has('fingerprint') && !/^[a-f0-9]{64}$/u.test(required(options, 'fingerprint')))
+            throw new UsageError('--fingerprint must match the workflow review from change inspect --rules');
+    }
     const resolutionLimit = positiveInteger(options, 'resolution-limit');
     const executionLimit = positiveInteger(options, 'execution-limit');
     const maximumSteps = positiveInteger(options, 'maximum-steps');
@@ -389,6 +401,11 @@ export function localOptions({ command, options }: Invocation) {
         required(options, 'work');
     if (['local audit', 'local candidate-check'].includes(command))
         required(options, 'candidate');
+    if (command === 'local candidates' && options.has('before')) {
+        const cursor = required(options, 'before');
+        if (!isUuidV4(cursor.slice(0, 36)) || cursor[36] !== '.' || !isSha256(cursor.slice(37)))
+            throw new UsageError('--before must be the value returned as nextCursor');
+    }
     if (command === 'local audit')
         required(options, 'commit');
     const localRevision = command === 'local configure' ? integer(options, 'revision') : undefined;
@@ -407,7 +424,7 @@ export function conversationOptions({ command, options }: Invocation) {
         required(options, 'project');
         required(options, 'message');
     }
-    if (['conversation inspect', 'conversation parent', 'conversation project', 'conversation archive', 'conversation restore',
+    if (['conversation inspect', 'conversation inputs', 'conversation parent', 'conversation project', 'conversation archive', 'conversation restore',
         'conversation reclaim', 'conversation delete'].includes(command))
         required(options, 'conversation');
     const relationRevision = command === 'conversation parent' ? integer(options, 'revision') : undefined;

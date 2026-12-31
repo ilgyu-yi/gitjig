@@ -323,9 +323,12 @@ for (const explicit of [false, true]) test('project registration default uses on
     const host = {controller: f.c, isCurrent: () => true, notice() {}, refresh: async () => {},
         ...(explicit ? {initialDirectory: f.source} : {}),
         chooseItems: async () => ++menus===1?'register':undefined, choose: async () => assert.fail('Stable choices required'),
-        input: async (_title, value) => { defaults.push(value); return undefined; }};
+        input: async (_title, value, help) => { defaults.push({value,help}); return undefined; }};
     assert.equal(await new HostCommands(projectCommands(host)).execute('/project', f.a.conversationId), 'cancelled');
-    assert.deepEqual(defaults, [explicit ? f.source : '']);
+    assert.equal(defaults.length,1);
+    assert.equal(defaults[0].value,'');
+    assert.equal(defaults[0].help.includes(JSON.stringify(f.source)),explicit);
+    assert.equal(defaults[0].help.includes(JSON.stringify(process.cwd())),false);
     assert.equal(menus,2);
     assert.equal(f.c.listProjects().length, 0);
 });

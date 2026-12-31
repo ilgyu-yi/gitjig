@@ -5,14 +5,14 @@ import {uiText} from '../../dist/ui/i18n.js';
 import {isSourceSaveBranchName} from '../../dist/controller/source-save-basis.js';
 import {HostPicker} from '../../dist/ui/host-picker.js';
 import {initTheme} from '@earendil-works/pi-coding-agent';
-import {stripTerminalSequences} from '@earendil-works/pi-tui';
+import {stripTerminalSequences,TuiAltScreen} from '@earendil-works/pi-tui';
 initTheme('dark',false);
 
 function world(locale='en') {
  const calls=[],shown=[],choices=[],signal=new AbortController();let closed=0;
  const review={sourceRoot:'/source',projectId:'P',nativeProfile:{gitBinary:'/trusted/git'},artifact:{hash:'original'},destinationRef:'refs/heads/new',projectedCommit:'a'.repeat(40),productCount:1,wholeFileAdditionCount:1,omissionCount:1};
  const publication={review,readPage({section}){return{entries:section==='whole-file'?[{path:'existing-untracked.txt'}]:[],nextCursor:null};},async readFile({path,offset=0}){return{path,offset,totalBytes:4,sha256:'a'.repeat(64),text:'all\n',nextOffset:null};},async close(){closed++;}};
- const original={state:'RETAINED',workId:'W',operationId:'original-operation',recordedPhase:'PREPARED',recordedOutcome:null,nativeAttempt:null,binding:{projectRoot:'/source',proposalId:'P',destinationRef:'refs/heads/new',projectedCommit:review.projectedCommit}};
+ const original={state:'RETAINED',workId:'W',operationId:'original-operation',recordedPhase:'PREPARED',recordedOutcome:null,nativeAttempt:null,nativeReads:[],binding:{projectId:'P',projectRoot:'/source',proposalId:'P',destinationRef:'refs/heads/new',projectedCommit:review.projectedCommit}};
  const c={inspectSourceSnapshotProposalOperation(){return null;},async inspectSourceSnapshotProposal(){return review;},async openSourceSnapshotPublication(){return publication;},async reviewSourceSnapshotSave(){return{kind:'review',binding:{projectRoot:'/source'},fingerprint:'review',canAdopt:true,holds:[],execution:{lim:9,consumed:8,reserved:0}};},async adoptSourceSnapshotSave(input,controls){controls.validate();calls.push('adopt');controls.onAllocated?.(original.operationId);return original;},async sendSourceSnapshotSave(id,controls){controls.validate();calls.push('send');return{...original,recordedPhase:'CONFIRMED'};},inspectSourceSnapshotOperation(){return original;}};
  const host={locale,signal:signal.signal,guard(){},notice(message){calls.push(message);},input:async()=>assert.fail('No extra input'),show:async(title,text,primary)=>{shown.push({title,text,action:primary?.label});await primary?.run();},choose:async()=>assert.fail('Stable values required'),async chooseItems(title,items){choices.push({title,items});return items[0].value;}};
  return{host,c,publication,original,review,calls,shown,choices,signal,get closed(){return closed;}};
@@ -21,8 +21,46 @@ function world(locale='en') {
 test('source file windows split after escaping and preserve Unicode without raw control injection',()=>{
  const input=('\x1b\x00\r\u009b🙂\t\n').repeat(8192),parts=sourceFileDisplayParts(input);
  assert.ok(parts.length>2);assert.ok(parts.every(part=>part.length<=32000&&!/[\uD800-\uDBFF]$/.test(part)));
- assert.equal(parts.join(''),input.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0')));
+ assert.equal(parts.join(''),'\\u001b\\u0000\\u000d\\u009b🙂\\t\n'.repeat(8192));
+ assert.deepEqual(sourceFileDisplayParts('\ufeff\\t\t\u2028\u2029','"a\\\\b"'),['"a\\\\b"\n\n\\ufeff\\\\t\\t\\u2028\\u2029']);
  assert.ok(!parts.some(part=>part.includes('\x1b')));assert.deepEqual(sourceFileDisplayParts(''),['']);
+});
+
+test('whole-file consent shows Makefile tabs, literal escapes and directional marks through the terminal viewer',async()=>{
+ const {InspectionDetails}=await import('../../dist/ui/inspection-details.js');
+ const f=world(),path='build/Makefile',seen=[];
+ const recipe='all:\n\techo OK\n echo OK\n\\techo OK\n';
+ const windows=[recipe+'#'.repeat(65536-Buffer.byteLength(recipe)),'# a\u202eb\u2069c\n# a\\u202eb\\u2069c\n'];
+ f.publication.readPage=()=>({entries:[{path}],nextCursor:null});
+ f.publication.readFile=async input=>{
+  assert.equal(input.path,path);assert.equal(input.offset,seen.length*65536);seen.push(input.offset);
+  return{...input,totalBytes:65536+Buffer.byteLength(windows[1]),sha256:'a'.repeat(64),
+   text:windows[seen.length-1],nextOffset:seen.length===1?65536:null};
+ };
+ f.host.chooseItems=async(_title,items)=>items.some(i=>i.value==='whole')?'whole':'back';
+ await saveSourceProposal(f.host,f.c,{workId:'W',proposalId:'P'});
+ assert.deepEqual(seen,[0,65536]);
+ const parts=f.shown.filter(row=>row.title.startsWith('File content'));
+ const render=async part=>{
+  const viewer=new InspectionDetails(part.title,part.text,()=>{},'en',{label:part.action,confirm(){}});
+  const terminal={columns:120,rows:20,kittyProtocolActive:false,start(){},stop(){},async drainInput(){},write(){},
+   moveBy(){},clearLine(){},clearFromCursor(){},clearScreen(){},hideCursor(){},showCursor(){},setTitle(){},setProgress(){},setProgramStatus(){}};
+  const screen=new TuiAltScreen(terminal,true);
+  screen.setLayoutRoot(viewer);
+  try{
+   screen.start();
+   const until=Date.now()+1000;
+   while(!screen.getScreenLines().length&&Date.now()<until)await new Promise(resolve=>setTimeout(resolve,5));
+   return screen.getScreenLines().map(stripTerminalSequences).map(line=>line.trimEnd());
+  }finally{screen.stop();viewer.dispose();}
+ };
+ const first=await render(parts[0]),last=await render(parts.at(-1));
+ for(const line of ['\\techo OK',' echo OK','\\\\techo OK'])assert.ok(first.includes(line),JSON.stringify(first.slice(0,12)));
+ for(const line of ['# a\\u202eb\\u2069c','# a\\\\u202eb\\\\u2069c'])assert.ok(last.includes(line),JSON.stringify(last));
+ assert.ok(parts.every(part=>!/[\p{Bidi_Control}\t]/u.test(part.text)));
+ assert.ok(parts.slice(0,-1).every(part=>part.action===uiText('en','save.nextPart')));
+ assert.equal(parts.at(-1).action,uiText('en','save.fileComplete'));
+ assert.deepEqual(f.calls,[]);
 });
 
 for(const action of ['send','read'])test('scoped original '+action+' refuses replacement during final progress handoff',async()=>{
@@ -218,6 +256,56 @@ test('UNKNOWN original offers a separately reviewed check and never a resend',as
   '\n'+uiText('en','save.reopenRoute',{id:f.original.operationId})]);
 });
 
+for (const locale of ['en','ko']) test(locale+' a later check reports branch movement separately from the original save',async()=>{
+ const f=world(locale),menus=[],next='b'.repeat(40);
+ Object.assign(f.original,{recordedPhase:'CONFIRMED',recordedOutcome:'confirmed',nativeAttempt:{intent:{}},nativeReads:[]});
+ const actions=['read','followUp','back','back'];
+ let checks=0;
+ f.c.reviewSourceSnapshotResult=async()=>({canRead:true,fingerprint:'original',holds:[]});
+ f.c.checkSourceSnapshotResult=async(input,controls)=>{
+  controls.validate();assert.equal(input.expectedReviewFingerprint,'original');checks++;
+  f.original.nativeReads.push({settlement:{classification:'unknown',readback:{kind:'unknown',currentCommit:next}}});
+  return f.original;
+ };
+ f.host.chooseItems=async title=>{
+  if(title===uiText(locale,'save.checkScope'))return 'read';
+  menus.push(title);return actions.shift();
+ };
+ const inspect=()=>inspectSourceSave(f.host,f.c,f.original.operationId,false,{workId:'W'});
+ assert.equal((await inspect()).recordedPhase,'CONFIRMED');
+ assert.equal((await inspect()).recordedPhase,'CONFIRMED');
+ assert.equal(checks,1);
+ assert.equal(f.calls.length,1);
+ assert.ok(!menus[0].includes(next));
+ for(const view of [...menus.slice(1),f.shown.at(-1).text,f.calls[0]]){
+  assert.ok(view.includes(next),view);
+  assert.ok(view.includes(uiText(locale,'save.lastCheckDifferent',{commit:next})),view);
+ }
+ assert.ok(menus.at(-1).includes(f.original.binding.projectedCommit));
+ assert.ok(menus.at(-1).includes(uiText(locale,'save.confirmed')));
+});
+
+test('historical checks distinguish observation, confirmation and an unavailable read without querying Git',async()=>{
+ const f=world(),currentCommit=f.original.binding.projectedCommit;
+ const attempted={classification:'unknown',readback:{kind:'observed-desired-state',currentCommit}};
+ const confirmed={classification:'confirmed',readback:{kind:'confirmed-creation',currentCommit}};
+ Object.assign(f.original,{recordedPhase:'CONFIRMED',recordedOutcome:'confirmed',nativeAttempt:{intent:{}},nativeReads:[]});
+ f.c.reviewSourceSnapshotResult=async()=>assert.fail('Browsing history cannot start a new check');
+ for(const [settlement,label] of [
+  [confirmed,'save.lastCheckConfirmed'],[attempted,'save.lastCheckObserved'],
+  [{...confirmed,classification:'unknown',cleanup:'quarantined'},'save.lastCheckObserved'],
+  [{classification:'unknown',readback:{kind:'unknown',currentCommit:null}},'save.lastCheckUnavailable'],
+  [{classification:'unknown',readback:null},'save.lastCheckUnavailable'],[null,'save.lastCheckPending'],
+ ]){
+  f.original.nativeReads.push({settlement});
+  await inspectSourceSave(f.host,f.c,f.original.operationId);
+  const title=f.choices.at(-1).title;
+  assert.ok(title.includes(uiText('en',label)),title);
+  if(settlement!==confirmed)assert.ok(!title.includes(uiText('en','save.lastCheckConfirmed')));
+ }
+ assert.deepEqual(f.calls,[]);
+});
+
 for(const stage of ['opening','reviewing'])test('Escape during retained result '+stage+' returns to the original menu without checking',async()=>{
  const f=world(),phase=new AbortController(),menus=[];
  Object.assign(f.original,{recordedPhase:'UNKNOWN',nativeAttempt:{intent:{}}});
@@ -302,6 +390,7 @@ for(const locale of ['en','ko'])for(const [phase,recordedOutcome] of [
     assert.ok(title.includes(target));
     assert.equal(title.startsWith(uiText(locale,'save.confirmed')),confirmed);
     assert.equal(items[0].value,'back');
+    assert.equal(items.some(item=>item.value==='followUp'),confirmed);
     const picker=new HostPicker(title,items,()=>{},()=>{},()=>16,locale);
     try {
         const frame=picker.render(80).map(stripTerminalSequences).join('\n');
@@ -309,6 +398,37 @@ for(const locale of ['en','ko'])for(const [phase,recordedOutcome] of [
         assert.ok(frame.includes(uiText(locale,'save.back')));
         assert.ok(frame.includes(uiText(locale,'save.details')));
     } finally {picker.dispose();}
+    assert.deepEqual(f.calls,[]);
+});
+
+for(const locale of ['en','ko'])for(const project of ['P','other'])test(
+    `saved branch follow-up uses the original checkout · ${locale} · ${project}`,async()=>{
+    const f=world(locale),root='/original/한글\u202e/checkout';
+    f.host.conversationProject=project;
+    f.c.listProjects=()=>[{id:project,sourceRoot:project==='P'?root:'/selected/clone'}];
+    f.host.show=async(title,text,primary)=>{
+        assert.equal(primary?.label,uiText(locale,'save.compare'));
+        f.shown.push({title,text}); // Leave the guide without requesting a local read.
+    };
+    Object.assign(f.original,{recordedPhase:'CONFIRMED',recordedOutcome:'confirmed'});
+    Object.assign(f.original.binding,{projectId:'P',projectRoot:root});
+    const before=structuredClone(f.original),menus=[];
+    f.host.chooseItems=async(title,items)=>{
+        menus.push(title);
+        assert.equal(items[0].value,'back');
+        return menus.length===1?items.find(item=>item.value==='followUp')?.value:'back';
+    };
+    f.c.inspectSourceSnapshotProposal=async()=>assert.fail('Guidance cannot open a native profile');
+    await inspectSourceSave(f.host,f.c,f.original.operationId);
+    assert.deepEqual(f.original,before);
+    assert.equal(menus.length,2);
+    assert.equal(menus[1],menus[0]);
+    const body=f.shown[0].text;
+    for(const value of ['"P"','/original/한글\\u202e/checkout','refs/heads/new',f.review.projectedCommit,
+        '/local','HEAD','/new root','/project','/change start'])assert.ok(body.includes(value),body);
+    assert.equal(body.includes(uiText(locale,'save.followUpHere')),project==='P');
+    assert.equal(body.includes('/new project P'),project!=='P');
+    assert.doesNotMatch(body,/\u202e/);
     assert.deepEqual(f.calls,[]);
 });
 
@@ -416,10 +536,10 @@ test('invalid source-save fields reopen with exact values before any proposal pr
  const f=world('ko'),expected=[
   ['save.branch','',undefined,'bad branch'],
   ['save.branch','bad branch','save.branchInvalid','topic/\u2028bad'],
-  ['save.branch','bad branch','save.fieldSingleLine','topic/한국어'],
+  ['save.branch','bad branch','common.singleLine','topic/한국어'],
   ['save.git','/trusted/git',undefined,'git'],
   ['save.git','git','save.gitInvalid','/trusted/\u0085git'],
-  ['save.git','git','save.fieldSingleLine',undefined],
+  ['save.git','git','common.singleLine',undefined],
  ];
  f.c.sourceSnapshotProfileSuggestion=()=>({gitBinary:'/trusted/git'});
  f.c.prepareSourceSnapshot=()=>assert.fail('Invalid or cancelled field cannot prepare');

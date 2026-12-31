@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { nativePreparationMs } from './integration-preparation-timeouts.mjs';
 import { firstWorld, firstChoices, remoteContext } from './integration-start-fixture.mjs';
-import { readCommand as readRepositoryCommand } from './integration-command-fixture.mjs';
+import { readCommand as readRepositoryCommand, waitForStep, settleAtBarrier } from './integration-command-fixture.mjs';
 import { snapshot } from '../controller/integration-registry-fixture.mjs';
 import { receiverSnapshot } from './integration-read-fixture.mjs';
 
@@ -130,10 +130,7 @@ test('two first preparations reserve exactly one original and one native attempt
     };
     const before = f.c.store.one("SELECT consumed FROM budgets WHERE lineage=? AND kind='execution'", f.workId).consumed,
         tasks = [f.c.prepareFirstIntegration(input), f.c.prepareFirstIntegration(input)];
-    for (const task of tasks) void task.catch(() => {});
-    await entered;
-    release();
-    const results = await Promise.allSettled(tasks);
+    const results = await settleAtBarrier(tasks, entered, release);
     assert.equal(results.filter(row => row.status === 'fulfilled').length, 1);
     assert.equal(f.c.store.one('SELECT COUNT(*) n FROM effect_operations').n, 1);
     assert.equal(f.c.store.one("SELECT consumed FROM budgets WHERE lineage=? AND kind='execution'", f.workId).consumed, before + 1);
@@ -171,14 +168,18 @@ for (const stage of ['trust', 'evidence']) {
             return f.evidence;
         };
         const task = f.c.prepareFirstIntegration(input);
-        void task.catch(() => {});
-        await entered;
+        await waitForStep(task, entered);
         let settled = false;
         const closing = f.c.close().then(() => settled = true);
-        await new Promise(resolve => setImmediate(resolve));
-        assert.equal(settled, false, 'Close must join the actual admitted pure-read continuation');
-        assert.equal(f.c.store.one('SELECT COUNT(*) n FROM effect_operations').n, 0);
-        release();
+        const joined = Promise.allSettled([task, closing]);
+        try {
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(settled, false, 'Close must join the actual admitted pure-read continuation');
+            assert.equal(f.c.store.one('SELECT COUNT(*) n FROM effect_operations').n, 0);
+        } finally {
+            release();
+            await joined;
+        }
         await assert.rejects(task);
         await closing;
         assert.equal(settled, true);

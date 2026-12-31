@@ -4,7 +4,7 @@ import {scripted} from '../controller/effect-fixture.mjs';
 import fs from 'node:fs/promises';import path from 'node:path';
 import {projectCommands} from '../../dist/ui/project-commands.js';
 import {workLedger} from '../controller/change-registry-fixture.mjs';
-import {newConversationAction} from '../../dist/ui/new-conversation.js';import {commandDiscovery} from '../../dist/ui/command-discovery.js';import {HostCommands} from '../../dist/ui/host-commands.js';import {CommandMenu} from '../../dist/ui/command-menu.js';
+import {newConversationAction} from '../../dist/ui/new-conversation.js';import {commandDiscovery, guideCommand} from '../../dist/ui/command-discovery.js';import {HostCommands} from '../../dist/ui/host-commands.js';import {CommandMenu} from '../../dist/ui/command-menu.js';
 function newHost(f,overrides={}){const activated=[],notices=[];let current=true;return{activated,notices,setCurrent:v=>current=v,host:{controller:f.c,hostLanguage:'en',isCurrent:()=>current,ready:()=>true,choose:async(_title,rows)=>rows[0],create:(projectId,validate)=>f.models.newConversation({projectId},validate),activate:async id=>{activated.push(id);},notice:t=>notices.push(t),...overrides}};}
 test('independent root survives an unrelated ordinary generation change during saved-default preparation',async t=>{
  const f=await managedWorld(t),source=f.c.createConversation(),choice=f.c.getConversationModelChoice(source.conversationId),catalogue=f.models.catalogue.bind(f.models);let advanced=false;
@@ -64,6 +64,47 @@ test('cancel and stale source during async default preparation create no convers
 test('postcreation activation failure retains the allocated identity in recovery rather than duplicate creation',async t=>{
  const f=await managedWorld(t),before=f.c.listConversations().length;
  await assert.rejects(newConversationAction(newHost(f,{activate:async()=>{throw Error('Controlled activation failure');}}).host,'root',f.cid),e=>e.code==='CONVERSATION_CREATED'&&e.recovery.includes('/resume ')&&e.message.includes('Controlled activation failure'));assert.equal(f.c.listConversations().length,before+1);f.pass();
+});
+test('reading the offline guide preserves the exact chapter, original draft and selection across pages', async t => {
+ const f = await managedWorld(t), before = f.c.inspectConversation(f.cid);
+ const chapters = (await fs.readdir('docs')).filter(name => name.endsWith('.md'));
+ let topic = 'index', current = true, shown = '', selection, stale = false;
+ const command = guideCommand({
+  controller: f.c, hostLanguage: 'en', isCurrent: () => current,
+  choose: async () => assert.fail('Expected stable topics'),
+  chooseItems: async (_title, items, initial) => {
+   assert.equal(items[0].value, 'close');
+   assert.equal(items.length, chapters.length + 1);
+   assert.equal(initial ?? 'close', selection ?? 'close');
+   if (stale) current = false;
+   if (topic === 'close') return 'close';
+   selection = topic;
+   topic = 'close';
+   return selection;
+  },
+  show: async (_title, text, next) => {
+   assert.ok(text.length <= 65536);
+   shown += text;
+   await next?.run();
+  },
+ });
+ for (const name of chapters) {
+  topic = name === 'README.md' ? 'index' : path.basename(name, '.md');
+  selection = undefined;
+  shown = '';
+  assert.equal(await command.run('', f.cid), 'completed');
+  assert.equal(shown, await fs.readFile(path.join('docs', name), 'utf8'));
+ }
+ selection = undefined;
+ shown = '';
+ assert.equal(await command.run('', f.cid), 'cancelled');
+ topic = 'usage';
+ stale = true;
+ await assert.rejects(command.run('', f.cid), /changed/);
+ assert.equal(shown, '');
+ assert.deepEqual(f.c.inspectConversation(f.cid), before);
+ assert.deepEqual(f.calls, []);
+ f.pass();
 });
 test('searchable help reuses exact registry outcomes and real submission context, and cancellation/stale views do not dispatch',async t=>{
  const f=await managedWorld(t),calls=[];let selected='/action',current=true,registry,changeLanguage=false,openedIn='en';

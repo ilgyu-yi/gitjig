@@ -1,13 +1,114 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { waitForStep } from './integration-command-fixture.mjs';
 import fs from 'node:fs/promises';
+import { renameSync, symlinkSync } from 'node:fs';
 import path from 'node:path';
 import {integrationSendWorld,sendChoices,holdPreflight,readSendCommand as readCommand} from './integration-send-fixture.mjs';
 import {snapshot} from '../controller/integration-registry-fixture.mjs';
+import {execute} from './integration-read-fixture.mjs';
 import {uiText} from '../../dist/ui/i18n.js';
 import {browseIntegrations} from '../../dist/ui/integration-browser.js';
 
 const shellQuote=value=>"'"+value.replaceAll("'","'\\''")+"'";
+
+test('an occupied receiver branch holds owner review and a checkout during preflight leaves the same original unsent', async t => {
+    const f = await integrationSendWorld(t), { operationId } = f.op;
+    const linked = path.join(f.root, 'contributor');
+    const git = (...args) => execute(f.git, args, { env: f.env, signal: t.signal });
+    const review = () => f.c.inspectIntegrationDispatch(operationId);
+    const send = inspected => f.c.dispatchRetainedIntegration({ operationId, expectedContext: inspected.contextFingerprint });
+    const original = review(), before = snapshot(f.c);
+    await git('--git-dir=' + f.receiver, 'worktree', 'add', linked, 'main');
+    await fs.writeFile(path.join(linked, 'note'), 'Independent edit\n');
+    const held = review();
+    assert.match(held.context.holds.join(' '), /checked out in a linked worktree/);
+    await assert.rejects(send(original), /context changed/);
+    await assert.rejects(send(held), /linked worktree/);
+    const label = key => uiText('ko', key);
+    const choices = [label('repository.menu.integrations'), sendChoices[1], label('integration.choice.sendReview'),
+        label('integration.choice.back'), label('integration.choice.listBack'), label('repository.menu.close')];
+    let inspected = false;
+    const h = readCommand(f, choices, [], {
+        uiLocale: () => 'ko',
+        show: async (_title, body, action) => {
+            assert.ok(body.includes(label('integration.receiverCheckedOut')));
+            assert.equal(action.label, label('integration.returnToOriginal'));
+            inspected = true;
+            await action.run();
+        }
+    });
+    try { await h.run(); } finally { await h.ui.close(); }
+    assert.ok(inspected);
+    assert.deepEqual(choices, []);
+    assert.equal(snapshot(f.c), before);
+
+    await git('-C', linked, 'switch', '--detach', f.basis);
+    const metadata = (await git('-C', linked, 'rev-parse', '--absolute-git-dir')).stdout.trim();
+    const head = path.join(metadata, 'HEAD');
+    await fs.rename(head, head + '.held');
+    try {
+        const unavailable = review();
+        assert.equal(unavailable.checkout.kind, 'unavailable');
+        await assert.rejects(send(unavailable), /Cannot verify linked worktrees/);
+        assert.equal(snapshot(f.c), before);
+    } finally { await fs.rename(head + '.held', head); }
+    const clear = review();
+    assert.deepEqual(clear.context.holds, []);
+    await holdPreflight(f, () => git('-C', linked, 'switch', 'main'));
+    const result = await send(clear);
+    assert.equal(result.phase, 'REFUSED');
+    assert.match(result.blocked.join(' '), /linked worktree/);
+    assert.equal(f.c.store.one("SELECT COUNT(*) n FROM effect_receipts WHERE kind='send'").n, 0);
+    assert.equal(Object.hasOwn(JSON.parse(f.c.store.one('SELECT data FROM effect_operations WHERE id=?', operationId).data), 'dispatchRun'), false);
+    assert.equal(f.c.inspectIntegrationPreparation(operationId).context.phase, 'REFUSED');
+    assert.equal(await f.head(), f.basis);
+    assert.equal(await fs.readFile(path.join(linked, 'note'), 'utf8'), 'Independent edit\n');
+    f.pass();
+});
+
+test('a legacy project overlap found at native preflight blocks send and keeps the original inspectable', async t => {
+    const f = await integrationSendWorld(t);
+    const { operationId } = f.op;
+    const before = f.c.inspectIntegrationDispatch(operationId);
+    assert.deepEqual(before.context.holds, []);
+    await holdPreflight(f, () => {
+        // Earlier versions allowed a receiver to be registered as another project.
+        f.c.store.run('INSERT INTO projects(id,root,profile) VALUES(?,?,?)', 'Q', f.receiver, '{}');
+    });
+    const result = await f.c.dispatchRetainedIntegration({ operationId, expectedContext: before.contextFingerprint });
+    assert.equal(result.phase, 'REFUSED');
+    assert.match(result.blocked.join(' '), /project scope/);
+    assert.equal(f.c.inspectEffect(operationId).phase, 'REFUSED');
+    assert.equal(f.c.inspectIntegrationTarget(f.target).state, 'RETAINED');
+    assert.equal(f.c.store.one("SELECT COUNT(*) n FROM effect_receipts WHERE kind='send'").n, 0);
+    assert.equal(await f.head(), f.basis);
+    f.pass();
+});
+
+test('the final owner check cannot redirect a project into a preflighted receiver', async t => {
+    const f = await integrationSendWorld(t), other = path.join(f.root, 'other');
+    await fs.mkdir(other);
+    await f.c.registerProject({ id: 'Q', sourceRoot: other });
+    const { operationId } = f.op;
+    const { contextFingerprint } = f.c.inspectIntegrationDispatch(operationId);
+    let ready = false, moved = false;
+    await holdPreflight(f, () => { ready = true; });
+    const result = await f.c.dispatchRetainedIntegration({ operationId, expectedContext: contextFingerprint }, () => {
+        if (ready && !moved) {
+            renameSync(other, other + '-moved');
+            symlinkSync(f.receiver, other);
+            moved = true;
+        }
+    });
+    assert.equal(moved, true);
+    assert.equal(result.phase, 'REFUSED');
+    assert.match(result.blocked.join(' '), /project scope/);
+    assert.equal(f.c.store.one("SELECT COUNT(*) n FROM effect_receipts WHERE kind='send'").n, 0);
+    assert.equal(Object.hasOwn(JSON.parse(f.c.store.one('SELECT data FROM effect_operations WHERE id=?', operationId).data), 'dispatchRun'), false);
+    assert.equal(await f.head(), f.basis);
+    f.pass();
+});
 
 test('cancelling local send setup releases the native client before reserving the operation', async t => {
     const stop = new AbortController();
@@ -251,7 +352,7 @@ test('original holds and exhausted allowance reject before any native producer a
 test('accepted native send interrupted by host close stays uncertain and reconciles without replay',{timeout:15000},async t=>{
  const {waitFile}=await import('./integration-send-fixture.mjs');let marker,counter,pids;const quote=value=>"'"+value.replaceAll("'","'\\''")+"'",f=await integrationSendWorld(t,{binary:async world=>{marker=path.join(world.root,'accepted');counter=path.join(world.root,'pushes');pids=path.join(world.root,'held-pids');const binary=path.join(world.root,'owned-held-send');await fs.writeFile(binary,'#!/bin/sh\nfor arg do\n if [ "$arg" = push ]; then\n  printf "%s\\n" push >> '+quote(counter)+'\n  '+quote(world.git)+' "$@"\n  status=$?\n  if [ "$status" = 0 ]; then\n   '+quote(process.execPath)+' -e '+quote('setInterval(()=>{},1000)')+' &\n   child=$!\n   printf "%s %s\\n" "$$" "$child" > '+quote(pids)+'\n   printf accepted > '+quote(marker)+'\n   wait\n  fi\n  exit "$status"\n fi\ndone\nexec '+quote(world.git)+' "$@"\n',{mode:0o700});return binary;}}),context=f.c.inspectIntegrationDispatch(f.op.operationId),h=readCommand(f,[...sendChoices]),task=h.run();void task.catch(()=>{});await waitFile(marker);assert.equal(await f.head(),f.integration);await h.ui.close();await Promise.allSettled([task]);assert.equal(f.c.inspectEffect(f.op.operationId).phase,'UNKNOWN');const held=/^([1-9][0-9]*) ([1-9][0-9]*)\n$/.exec(await fs.readFile(pids,'utf8'));assert.ok(held);for(const pid of held.slice(1))assert.throws(()=>process.kill(Number(pid),0),error=>error.code==='ESRCH');const pushes=await fs.readFile(counter,'utf8');assert.equal(pushes,'push\n');const read=f.c.inspectIntegrationReconciliation(f.op.operationId),result=await f.c.reconcileRetainedIntegration({operationId:f.op.operationId,expectedContext:read.fingerprint});assert.equal(result.phase,'CONFIRMED');assert.equal(result.transportOutcome,'uncertain');assert.equal(await fs.readFile(counter,'utf8'),pushes);assert.equal(f.c.store.one("SELECT COUNT(*) n FROM effect_receipts WHERE kind='send'").n,1);assert.equal(f.c.store.one("SELECT consumed FROM budgets WHERE lineage=? AND kind='execution'",f.op.workId).consumed,context.context.execution.consumed+2);assert.equal(f.c.store.one("SELECT COUNT(*) n FROM runs WHERE reservation='reserved'").n,0);f.pass();
 });
-test('legacy preparation awaiting current evidence keeps reviewed sending blocked before native admission',{timeout:10000},async t=>{const f=await integrationSendWorld(t),{scripted}=await import('../controller/effect-fixture.mjs');let enter,release;const entered=new Promise(resolve=>enter=resolve),held=new Promise((resolve,reject)=>release=()=>reject(Error('Owned deferred preparation stop')));f.c.changeCore.currentEvidence=async()=>{enter();return held;};const pending=f.c.prepareIntegration({workId:f.op.workId,targetId:f.op.targetId,operationId:f.op.operationId,model:scripted()});void pending.catch(()=>{});await entered;const context=f.c.inspectIntegrationDispatch(f.op.operationId),before=snapshot(f.c);try{await assert.rejects(f.c.dispatchRetainedIntegration({operationId:f.op.operationId,expectedContext:context.contextFingerprint}),/producer is active/);assert.equal(snapshot(f.c),before);assert.equal(await f.head(),f.basis);}finally{release();await Promise.allSettled([pending]);}f.pass();});
+test('legacy preparation awaiting current evidence keeps reviewed sending blocked before native admission',{timeout:10000},async t=>{const f=await integrationSendWorld(t),{scripted}=await import('../controller/effect-fixture.mjs');let enter,release;const entered=new Promise(resolve=>enter=resolve),held=new Promise((resolve,reject)=>release=()=>reject(Error('Owned deferred preparation stop')));f.c.changeCore.currentEvidence=async()=>{enter();return held;};const pending=f.c.prepareIntegration({workId:f.op.workId,targetId:f.op.targetId,operationId:f.op.operationId,model:scripted()});await waitForStep(pending, entered);const context=f.c.inspectIntegrationDispatch(f.op.operationId),before=snapshot(f.c);try{await assert.rejects(f.c.dispatchRetainedIntegration({operationId:f.op.operationId,expectedContext:context.contextFingerprint}),/producer is active/);assert.equal(snapshot(f.c),before);assert.equal(await f.head(),f.basis);}finally{release();await Promise.allSettled([pending]);}f.pass();});
 
 test('another work becoming uncertain during native preflight prevents original send intent',async t=>{const f=await integrationSendWorld(t),other=await f.prepare(),foreign=f.c.store.one('SELECT * FROM effect_operations WHERE id=?',other.operationId);await holdPreflight(f,()=>f.c.store.run("UPDATE effect_operations SET phase='UNKNOWN',data=json_set(data,'$.dispatchRun',1) WHERE id=?",other.operationId));const context=f.c.inspectIntegrationDispatch(f.op.operationId),result=await f.c.dispatchRetainedIntegration({operationId:f.op.operationId,expectedContext:context.contextFingerprint});assert.equal(result.phase,'REFUSED');assert.match(result.blocked.join(' '),new RegExp(other.operationId));assert.equal(await f.head(),f.basis);assert.equal(Object.hasOwn(JSON.parse(f.c.store.one('SELECT data FROM effect_operations WHERE id=?',f.op.operationId).data),'dispatchRun'),false);assert.equal(f.c.store.one("SELECT COUNT(*) n FROM effect_receipts WHERE operation=? AND kind='send'",f.op.operationId).n,0);assert.equal(f.c.store.one("SELECT consumed FROM budgets WHERE lineage=? AND kind='execution'",f.op.workId).consumed,context.context.execution.consumed+1);assert.equal(f.c.store.one('SELECT COUNT(*) n FROM effect_operations').n,2);assert.equal(f.c.store.one('SELECT grant_id FROM effect_operations WHERE id=?',other.operationId).grant_id,foreign.grant_id);f.pass();});
 

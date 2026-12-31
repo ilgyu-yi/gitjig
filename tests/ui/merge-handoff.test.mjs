@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {subject} from '../controller/merge-controller-fixture.mjs';
-import {configureOwnedMergeFixture} from '../../.qualification/controller-testing.js';
 import {readCommand} from './integration-command-fixture.mjs';
 import {HostCommands} from '../../dist/ui/host-commands.js';
 import {changeCommands} from '../../dist/ui/change-commands.js';
@@ -16,7 +15,7 @@ for(const locale of ['en','ko'])test('successful first PR preparation opens its 
     const f=await subject(t);f.grant();
     const credential=path.join(f.native.root,'credential.json');
     await fs.writeFile(credential,JSON.stringify({token:'owned-native-merge-only'}),{mode:0o600});
-    f.c.configureMergeCredential=options=>configureOwnedMergeFixture(f.c,{...options,origin:f.native.origin});
+
     f.conversation=f.c.createConversation().conversationId;
     const text=key=>uiText(locale,key);let h,original,before,requests,reviewed=0;
     const choices=[text('repository.menu.mergeTargets'),'P · owner/repo','Prepare first PR merge',

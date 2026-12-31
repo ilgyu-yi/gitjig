@@ -10,11 +10,12 @@ import { showExactInspection, showExactReview, type ReviewPageHost } from './exa
 import { translator, uiText, type UiLocale } from './i18n.js';
 import { chooseUiItem, type UiChoiceHost } from './choices.js';
 import { quoteIdentity } from './inspection-text.js';
+import { readSuggestedInput } from './product-input.js';
 import { sameJson } from '../shared/values.js';
 interface Host extends RecoveryNavigation, UiChoiceHost, ReviewPageHost {
     locale?: UiLocale;
     guard(): void;
-    input(title: string, value: string): Promise<string | undefined>;
+    input(title: string, value: string, description?: string): Promise<string | undefined>;
     register(request: RegisterLocalTarget, fresh: () => void): Promise<{
         targetId: string;
     } | undefined>;
@@ -54,8 +55,9 @@ export async function browseIntegrationTargets(host: Host, c: Controller, projec
     const t = translator(locale);
     const newer: (string | undefined)[] = [];
     const register = async () => {
+        const defaultRef = 'refs/heads/main';
         const staged: RegisterLocalTarget = {
-            projectId: projectId ?? '', path: '', ref: 'refs/heads/main', basisCommit: '',
+            projectId: projectId ?? '', path: '', ref: defaultRef, basisCommit: '',
             publicationInventory: [], authorizedDeltaPaths: []
         };
         const fields = [
@@ -112,7 +114,9 @@ export async function browseIntegrationTargets(host: Host, c: Controller, projec
                     staged[key] = await editIntegrationPaths(host, staged[key], t(title));
                     continue;
                 }
-                const value = await host.input(t(title), staged[key]);
+                const value = key === 'ref' && staged.ref === defaultRef
+                    ? await readSuggestedInput(host, locale, t(title), defaultRef)
+                    : await host.input(t(title), staged[key]);
                 host.guard();
                 if (value !== undefined)
                     staged[key] = value;

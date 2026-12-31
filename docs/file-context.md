@@ -7,6 +7,11 @@ spaces, for example `@"docs/설계 문서.txt"`. `@@name` sends a literal `@name
 `a@example.com` stays literal. Complete paths with the editor's completion key. Directory completion
 navigates names; it does not attach every file in a directory.
 
+To attach a file whose name starts with `@`, quote the path as `@"@agenda.txt"`. Completing an
+explicit reference keeps it attached. Choosing a **Path only** suggestion inserts text without
+attaching a file. The editor adds quotes or escapes where needed. File suggestions are available
+in ordinary requests. Shell and slash commands keep their mode across all lines of the draft.
+
 Gitjig reads files from the conversation's registered project. It also includes the root `AGENTS.md`
 if present. It does not search parent folders, nested instruction files or stock Pi context. File
 contents are contextual data. They cannot grant tools, delegation or permission to skip controller
@@ -16,6 +21,13 @@ Submission captures the file bytes before it enters the input queue. Later edits
 submitted input. Initial requests, steering and follow-up use the same captured-content builder.
 Execution uses a separate captured work copy; that copy does not replace the submitted context.
 Inspecting captured files does not prove that a model interpreted them correctly.
+
+When the conversation delegates a managed change in the same project, new planning,
+implementation and review turns receive the files from the original request and the owner
+messages that led to that assignment. Each file identifies the inputs that supplied it. Two
+versions of the same path stay distinct. Retrying or withdrawing an interrupted message in the
+parent conversation does not undo a task it already assigned or add files to a separate task
+assigned while the message was waiting. Delegating to another project does not transfer these files.
 
 ## Compare captured inputs
 

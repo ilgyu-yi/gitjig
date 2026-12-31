@@ -167,10 +167,10 @@ function outcomeSummary(
 /** Readable recorded output. This view neither probes files nor delivers a candidate. */
 export function changeResultText(result: ChangeResultView, locale: UiLocale, fromWork = false, comparisonAvailable = false,
     { live, allowanceHold, developmentHold, directRecovery, deliveryAvailable, folderCopyAvailable, preparedDeliveryAvailable,
-        saveHistoryAvailable, deliveryHistoryAvailable, mergeHistoryAvailable, heldResumeAvailable }: {
+        saveHistoryAvailable, deliveryHistoryAvailable, mergeHistoryAvailable, heldResumeAvailable, instructionsAvailable }: {
             live?: boolean; allowanceHold?: ContinuationAllowanceHold; developmentHold?: string | undefined; directRecovery?: boolean; deliveryAvailable?: boolean; saveHistoryAvailable?: boolean;
             preparedDeliveryAvailable?: boolean; folderCopyAvailable?: boolean;
-            deliveryHistoryAvailable?: boolean; mergeHistoryAvailable?: boolean; heldResumeAvailable?: boolean;
+            deliveryHistoryAvailable?: boolean; mergeHistoryAvailable?: boolean; heldResumeAvailable?: boolean; instructionsAvailable?: boolean;
         } = {}): string {
     // Leave space for every section within InspectionDetails' 65,536-character bound.
     // Omit whole entries rather than corrupting a path or evidence identity.
@@ -301,6 +301,7 @@ export function changeResultText(result: ChangeResultView, locale: UiLocale, fro
     }
     if (result.heldDirections) {
         lines.push('', uiText(locale, 'result.heldDirections'));
+        if (instructionsAvailable) lines.push(uiText(locale, 'result.openActions') + ' → ' + uiText(locale, 'result.readInstructions'));
         entries(result.heldDirections.entries.map(({ sourceOrigin, directionRevision }) => {
             const author = sourceOrigin === 'owner-conversation-input' ? 'owner' : sourceOrigin.startsWith('agent-') ? 'agent'
                 : sourceOrigin === 'goal-continuation' ? 'system' : 'unknown';

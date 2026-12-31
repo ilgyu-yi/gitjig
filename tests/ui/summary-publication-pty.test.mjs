@@ -19,6 +19,7 @@ for(const closing of [false,true])test('actual retained host-summary terminal '+
   const request=http.request(new URL(req.url,f.origin),{method:req.method,headers:req.headers},response=>{res.writeHead(response.statusCode,response.headers);response.pipe(res);});res.once('close',()=>request.destroy());request.once('error',()=>{if(!res.destroyed){res.writeHead(502);res.end();}});req.pipe(request);
  });await new Promise(resolve=>proxy.listen(0,'127.0.0.1',resolve));t.after(async()=>{held?.release();proxy.closeAllConnections();await new Promise(resolve=>proxy.close(resolve));});
  const empty=['works','runs','effect_operations','conversation_inputs'].map(table=>({sql:'SELECT COUNT(*) FROM '+table,rows:[[0]]}));
+ empty.push({sql:"SELECT COUNT(*) FROM effect_targets WHERE json_extract(data,'$.kind')='github-publication'",rows:[[closing?1:0]]});
  const recorded=(phase,consumed)=>[
   {sql:'SELECT phase FROM effect_operations',rows:[[phase]]},
   {sql:"SELECT consumed,reserved FROM budgets WHERE kind='execution'",rows:[[consumed,0]]},
@@ -44,7 +45,11 @@ for(const closing of [false,true])test('actual retained host-summary terminal '+
   ...chooseTarget,
   {wait:'Review host summary publication preparation',queries:empty,send:'\r'},
   {wait:'Explicit summary publication preparation',send:'Prepare this exact summary publication\r'},
-  {wait:'Private repository credential JSON file',send:f.credential+'\r'},
+  ...closing ? [{wait:'Private repository credential JSON file',send:f.credential+'\r'}] : [
+   {wait:'Private repository credential JSON file',send:f.credential+'.missing\r'},
+   {wait:'Choose another credential file',queries:empty,send:'\r'},
+   {wait:'Private repository credential JSON file',queries:empty,send:'\x15'+f.credential+'\r'},
+  ],
   ...closing?[{wait:'Working · Preparing the summary publication',waitFiles:[{path:marker,value:'entered'}],terminate:true,send:''}]:[
    {wait:'Summary publication preparation retained',queries:recorded('RESERVED',1),send:'Review this original publication\r'},
    prepared,{wait:'Continue to confirmation',queries:recorded('RESERVED',1),send:'\x1b'},

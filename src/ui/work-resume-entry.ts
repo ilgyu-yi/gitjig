@@ -29,15 +29,17 @@ export function inspectWorkResumeEntry(controller: Controller, work: ReturnType<
     }
     const settlementHeld = isWorkSettlementUnconfirmed(work.state) || work.recoveryHold?.kind === 'settlement' ||
         developmentAllowance?.allowance.activity === 'unconfirmed';
-    const eligible = canExecute && work.governed && work.recoveryHold?.kind !== 'unavailable' &&
+    const eligible = canExecute && work.governed && !work.predecessorRecovery && work.recoveryHold?.kind !== 'unavailable' &&
         !work.recoveryHold?.workflowCriteriaBlocksResume &&
         (['ACTIVE', 'BLOCKED', 'INTERRUPTED', 'CANCELLED'].includes(work.state) ||
             work.state === 'DELIVERED' && work.heldDirectionCount > 0);
-    // Fresh managed work shares its active ordinary source's execution balance.
-    const ordinaryStartHeld = !work.governed && work.kind === 'ordinary-conversation' && work.state === 'ACTIVE' &&
-        !settlementHeld && availableWorkAllowance(work.execution) === 0;
+    // A fresh managed start uses its ordinary source's balance. A local retry uses its original work's balance.
+    const executionHeld = !work.governed && !settlementHeld &&
+        (work.kind === 'ordinary-conversation' && work.state === 'ACTIVE' ||
+            work.kind === 'command-observation' && ['DELIVERED', 'BLOCKED', 'CANCELLED', 'INTERRUPTED'].includes(work.state)) &&
+        availableWorkAllowance(work.execution) === 0;
     const allowanceHold = eligible && !live ? inspectDepletedContinuationAllowance(controller, work.workId, work)
-        : ordinaryStartHeld ? 'execution' as const : undefined;
+        : executionHeld ? 'execution' as const : undefined;
     const allowanceExtension = allowanceHold ? controller.inspectWorkAllowanceExtension(work.workId) : undefined;
     const allowanceUnsettled = !!allowanceExtension?.unsettled;
     const activationGuide = !live && !settlementHeld && work.activationPending && ['ACTIVE', 'INTERRUPTED', 'CANCELLED'].includes(work.state);

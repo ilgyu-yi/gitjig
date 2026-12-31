@@ -5,7 +5,7 @@ import { ControllerError } from '../controller/types.js';
 import type { UiLocale } from './i18n.js';
 import { currentOrdinaryWaitFailures, ordinaryDelegatedFailureText } from './recorded-delegated-result.js';
 import { observeRecovery } from './recovery-navigation.js';
-import { activeOrdinaryWaitBranches, isActiveTaskConversation, taskPresentation, type TaskPresentation } from './task-presentation.js';
+import { activeOrdinaryWaitBranches, isActiveTaskConversation, resumedWork, taskPresentation, type ManagedResume, type TaskPresentation } from './task-presentation.js';
 
 type TaskReader = Pick<Controller,
     'listConversations' | 'conversationGoal' | 'getNativeHandle' | 'hasLiveChangeOperation' |
@@ -23,13 +23,29 @@ interface TaskDisplay {
     localeFor(id: string): UiLocale;
     isSelected(id: string): boolean;
     managed(id: string): boolean;
-    standaloneManagedWork(view: ConversationView): string | undefined;
+    resume(id: string): ManagedResume | undefined;
     inputState(id: string): {
         manualPending: boolean;
         startingInputId?: string | undefined;
         recentAcceptedInputId?: string;
     } | undefined;
     navigatorRequestLabel(view: ConversationView, locale: UiLocale, progress: () => ConversationProgress | undefined): string | undefined;
+}
+
+/** Capture once while the controller owns the submitted resume. An unrelated
+ * linked resource must never acquire progress or a result from another work. */
+export function captureManagedResume(controller: Pick<Controller, 'inspectConversationChangeOperation' |
+    'isOrdinaryOwnerWork' | 'conversationChange' | 'inspectWork'>, view: ConversationView, changeId: string): ManagedResume | undefined {
+    const { conversationId, workId, projectId, generation, directionRevision } = view;
+    if (workId === changeId || controller.inspectConversationChangeOperation(conversationId)?.workId !== changeId) return;
+    if (workId !== null) {
+        if (!controller.isOrdinaryOwnerWork(conversationId, workId) || controller.conversationChange(conversationId).workId !== changeId) return;
+        const work = controller.inspectWork(changeId);
+        const source = work.source as { conversation: string; origin: { kind: string; conversationId: string } };
+        if (work.projectId !== projectId || source.conversation !== conversationId ||
+            source.origin.kind !== 'owner-conversation-change' || source.origin.conversationId !== conversationId) return;
+    }
+    return { conversationId, workId, projectId, generation, directionRevision, changeId };
 }
 
 export function readConversationGoal(controller: Pick<Controller, 'conversationGoal'>, id: string) {
@@ -106,6 +122,11 @@ export function observeConversationTasks(controller: TaskReader, display: TaskDi
         return live;
     }
 
+    // A recorded stage remains visible after its last operation has settled.
+    function hasLiveChange(view: ConversationView) {
+        return !!view.workId && liveWork(view.workId) || activeChildWorks(view).size > 0;
+    }
+
     function progress(view: ConversationView) {
         if (view.state !== 'QUEUED' && view.state !== 'RUNNING' || display.inputState(view.conversationId)?.manualPending) return;
         return stages(view.conversationId);
@@ -129,8 +150,8 @@ export function observeConversationTasks(controller: TaskReader, display: TaskDi
         const prior = summaries.get(key);
         if (prior) return prior;
 
-        const standaloneWork = id !== settledConversation ? display.standaloneManagedWork(view) : undefined;
-        const workId = view.workId ?? standaloneWork ?? null;
+        const resume = id !== settledConversation ? display.resume(id) : undefined;
+        const workId = resumedWork(view, resume) ?? view.workId;
         const related = new Map<string, ConversationView>();
         for (const child of children.get(id) ?? []) related.set(child.conversationId, child);
         for (const role of roles.get(workId ?? '') ?? []) related.set(role.conversationId, role);
@@ -156,7 +177,7 @@ export function observeConversationTasks(controller: TaskReader, display: TaskDi
         const result = taskPresentation({
             view, roster: [...related.values()], changeActivity: change(workId), goal,
             pendingGoalInput: goal?.state === 'WAITING_INPUT' && view.state === 'IDLE' ? inputs(view).pending : undefined,
-            wait, standaloneManagedWork: standaloneWork, waitActivities, activeChildWorks: activeRelated,
+            wait, resume, waitActivities, activeChildWorks: activeRelated,
             managedPending: id !== settledConversation && display.managed(id),
             managedPreparation, showResultShortcut: display.isSelected(id), navigatorRequestLabel,
             ordinaryWaitFailureLabel: failure ? ordinaryDelegatedFailureText(failure, locale) : undefined,
@@ -167,7 +188,7 @@ export function observeConversationTasks(controller: TaskReader, display: TaskDi
     }
 
     return {
-        roster, change, goalStatus, progress, inputs, summary, activeChildWorks, recorded,
+        roster, change, goalStatus, progress, inputs, summary, hasLiveChange, recorded,
         wait: (view: ConversationView) => waits.get(view.conversationId),
     };
 }

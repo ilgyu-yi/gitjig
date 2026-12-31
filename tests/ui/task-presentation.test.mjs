@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {activeOrdinaryWaitBranches,managedChangeCompletionNotice,taskPresentation} from '../../dist/ui/task-presentation.js';
 import {delegatedWaitStatus} from '../../dist/ui/recorded-delegated-result.js';
 import { ControllerError } from '../../dist/controller/types.js';
-import { observeConversationTasks } from '../../dist/ui/task-observation.js';
+import { captureManagedResume, observeConversationTasks } from '../../dist/ui/task-observation.js';
 import { presentInputs } from '../../dist/ui/input-presentation.js';
 import { stripTerminalSequences, visibleWidth } from '@earendil-works/pi-tui';
 
@@ -16,7 +16,7 @@ function conversation(extra = {}) {
 function display(overrides = {}) {
     return {
         localeFor: () => 'en', isSelected: () => false, managed: () => false,
-        standaloneManagedWork: () => undefined, inputState: () => undefined, navigatorRequestLabel: () => undefined,
+        resume: () => undefined, inputState: () => undefined, navigatorRequestLabel: () => undefined,
         ...overrides,
     };
 }
@@ -311,6 +311,28 @@ test('multiple awaited tasks summarize live, returned, stopped and unverified wo
     assert.deepEqual({owner,roster,wait},before);
 });
 
+test('a retained stage survives settlement without keeping the owner or parent progress timer active', () => {
+    const parent = conversation({workId: 'owner-work'});
+    const child = conversation({conversationId: 'child', parentId: 'owner', workId: 'child-work'});
+    const record = {workId: child.workId, state: 'ACTIVE', recordedPhase: 'REVIEW_READY'};
+    const live = new Set([child.workId]);
+    const observe = () => observeConversationTasks({
+        listConversations: () => [parent, child],
+        inspectChangeActivity: id => id === child.workId ? record : undefined,
+        hasLiveChangeOperation: id => live.has(id),
+    }, display());
+    const running = observe();
+    assert.equal(running.hasLiveChange(child), true);
+    assert.equal(running.hasLiveChange(parent), true);
+    live.clear();
+    const settled = observe();
+    assert.equal(settled.hasLiveChange(child), false);
+    assert.equal(settled.hasLiveChange(parent), false);
+    assert.equal(settled.change(child.workId), record);
+    live.add(parent.workId);
+    assert.equal(observe().hasLiveChange(parent), true);
+});
+
 test('running roles keep related progress visible while their direct owner conversation is idle', () => {
     const owner = conversation({workId: 'parent-work'});
     const child = conversation({conversationId: 'child', parentId: 'owner', workId: 'child-work'});
@@ -443,16 +465,60 @@ for (const [locale, blocked, repair] of [
 test('standalone operations project only their original progress and settled result', () => {
     const owner = conversation({workId:null});
     const running = {workId:'W', state:'ACTIVE', recordedPhase:'IMPLEMENTING', activationPending:false};
-    const preferences = {changeActivity:running, managedPending:true, standaloneManagedWork:'W'};
+    const resume = captureManagedResume({inspectConversationChangeOperation: () => ({workId:'W'})}, owner, 'W');
+    const foreign = {...resume,changeId:'foreign'};
+    const preferences = {changeActivity:running, managedPending:true, resume};
     const role = conversation({conversationId:'role', workId:'W', role:'implementer',state:'RUNNING'});
     assert.match(present(owner,{...preferences,roster:[owner,role]}).idleStatus,/Implementing/);
-    assert.equal(present(owner,{...preferences,standaloneManagedWork:'foreign'}).idleStatus,undefined);
+    assert.equal(present(owner,{...preferences,resume:foreign}).idleStatus,undefined);
     assert.equal(present({...owner,workId:'linked'},preferences).idleStatus,undefined);
     const done = {workId:'W',epoch:1,phase:'REVIEW_READY',reviewReady:true};
     const activity = {...running,recordedPhase:done.phase};
-    assert.match(managedChangeCompletionNotice(done,done,activity,owner,'en','W'),/Recorded checks and review passed/);
-    assert.equal(managedChangeCompletionNotice(done,done,activity,owner,'en','foreign'),undefined);
-    assert.equal(managedChangeCompletionNotice(done,done,activity,{...owner,workId:'linked'},'en','W'),undefined);
+    assert.match(managedChangeCompletionNotice(done,done,activity,owner,'en',resume),/Recorded checks and review passed/);
+    assert.equal(managedChangeCompletionNotice(done,done,activity,owner,'en',foreign),undefined);
+    assert.equal(managedChangeCompletionNotice(done,done,activity,{...owner,workId:'linked'},'en',resume),undefined);
+});
+
+test('an ordinary owner cursor displays just its submitted managed resume in both panes and the navigator', () => {
+    const owner = conversation({workId:'dialogue', directionRevision:2});
+    const role = conversation({conversationId:'role', workId:'W', role:'implementer', state:'RUNNING'});
+    const running = {workId:'W', state:'ACTIVE', recordedPhase:'IMPLEMENTING', activationPending:false};
+    const done = {workId:'W',epoch:1,phase:'REVIEW_READY',reviewReady:true};
+    const activity = {...running, recordedPhase:done.phase, state:'DELIVERED'};
+    const controller = {
+        inspectConversationChangeOperation: () => ({workId:'W'}),
+        conversationChange: () => ({workId:'W'}),
+        isOrdinaryOwnerWork: (cid, cursor) => cid === 'owner' && cursor === 'dialogue',
+        inspectWork: () => ({projectId:'project', source:{conversation:'owner', origin:{kind:'owner-conversation-change', conversationId:'owner'}}}),
+        listConversations: () => [owner,role], conversationGoal: () => null, inspectConversationChangePreparation() {},
+        getNativeHandle() {}, inspectChangeActivity: work => work === 'W' ? running : undefined,
+    };
+    const resume = captureManagedResume(controller,owner,'W');
+    assert.equal(resume.changeId,'W');
+    for (const overrides of [
+        {inspectConversationChangeOperation:()=>({workId:'different'})}, {conversationChange:()=>({workId:'different'})},
+        {isOrdinaryOwnerWork:()=>false}, {inspectWork:()=>({projectId:'project',source:{conversation:'owner',origin:{kind:'agent-assignment'}}})},
+    ]) assert.equal(captureManagedResume({...controller,...overrides},owner,'W'),undefined);
+    const pass = observeConversationTasks(controller,display({resume:()=>resume,managed:()=>true}));
+    for (const locale of ['en','ko']) {
+        const linked = {...owner,workId:'W'};
+        const regular = present(linked,{roster:[role],changeActivity:running,managedPending:true,locale});
+        const observed = pass.summary(owner,locale);
+        assert.ok(observed.idleStatus);
+        assert.equal(observed.idleStatus,regular.idleStatus);
+        assert.equal(observed.navigatorSummary,regular.navigatorSummary);
+        const notice = managedChangeCompletionNotice(done,done,activity,owner,locale,resume);
+        assert.ok(notice);
+        assert.equal(notice,managedChangeCompletionNotice(done,done,activity,linked,locale));
+        for (const drift of [{workId:'different'}, {projectId:'Q'}, {conversationId:'other'}, {generation:2},
+            {directionRevision:3}, {role:'reviewer'}, {inputNeeded:true}, {state:'WAITING'}, {state:'UNKNOWN'},
+            {state:'RUNNING'}, {state:'SETTLING'}, {archived:true}, {deleted:true}]) {
+            const changed = {...owner,...drift};
+            assert.equal(managedChangeCompletionNotice(done,done,activity,changed,locale,resume),undefined);
+            assert.deepEqual(present(changed,{changeActivity:running,resume,locale}),present(changed,{locale}));
+        }
+    }
+    assert.equal(owner.workId,'dialogue');
 });
 
 test('a strict role keeps its resource state when the shared work has a recorded result', () => {
@@ -486,12 +552,16 @@ test('goal waits and exhaustion remain distinct from conversation activity and w
     const waiting = present(view, {goal: goal(view, 'WAITING_DEPENDENCY')});
     assert.equal(waiting.idleStatus, 'Goal waiting · /goal to inspect why and what comes next');
     assert.ok(waiting.lines.includes('Goal turns 2/8 · Next: Wait for the owner to provide the deployment result'));
-    const exhausted = present(view, {goal: goal(view, 'BUDGET_EXHAUSTED')});
+    const exhausted = present(view, {goal: {...goal(view, 'BUDGET_EXHAUSTED'),startedAttempts:8}});
     assert.equal(exhausted.idleStatus, 'Goal turn allowance exhausted · /goal to inspect');
     assert.equal(exhausted.attention, true);
     assert.doesNotMatch(exhausted.idleStatus, /execution allowance|resolution allowance/i);
     for (const state of ['BLOCKED', 'BUDGET_EXHAUSTED']) {
         const held = present(view, {goal: goal(view, state)});
+        if (state === 'BUDGET_EXHAUSTED') {
+            assert.match(held.idleStatus, /turns added.*\/goal/i);
+            assert.ok(!held.lines.some(line => /exhausted/i.test(line)));
+        }
         assert.ok(held.lines.includes('Goal turns 2/8 · /goal for recovery options'));
         assert.equal(held.lines.includes('Recorded blocker · Original work execution allowance exhausted'), state === 'BLOCKED');
         assert.ok(!held.lines.some(line => line.includes('Next:')));

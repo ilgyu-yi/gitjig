@@ -4,11 +4,12 @@ import type { Controller } from '../controller/controller.js';
 import { runtimeRepairAction, type FailurePresentation } from './failure-details.js';
 import type { HostCommand, HostCommandExecutor, HostCommandOutcome } from './host-commands.js';
 import { interruptedOriginalInput, type RetainedInput, type ReviewRetainedInput } from './input-commands.js';
-import { inspectQueuedTaskRecovery, recoverQueuedTask } from './queued-assignment-recovery.js';
+import { inspectQueuedTaskRecovery, recoverQueuedTask, type PrepareQueuedInvestigation } from './queued-assignment-recovery.js';
 import { hostUiLanguage, resolveUiLanguage, translator } from './i18n.js';
 import { captureProjectDependencies, isProjectChangeHold, projectAssignmentReasons, ProjectChangeHeld, sameProjectDependency } from './project-commands.js';
 import type { IndependentProjectTarget } from './new-conversation.js';
 import { conversationDisplayIdentity } from './chrome.js';
+import { projectRecoveryVisit } from './conversation-navigator.js';
 import { retainedOperationCommand } from './repository-commands.js';
 import { quoteIdentity } from './inspection-text.js';
 import { projectSourceUnavailableCode } from './project-source.js';
@@ -28,8 +29,9 @@ interface ErrorHost {
     notice(text: string, wrap?: boolean): void;
     execute: HostCommandExecutor;
     openProject(target: string, project: IndependentProjectTarget, validateSource: () => void): Promise<'completed' | 'cancelled'>;
-    openConversation?(target: string): Promise<void>;
+    openConversation?(target: string, visit?: ReturnType<typeof projectRecoveryVisit>): Promise<void>;
     reviewInput?: ReviewRetainedInput;
+    prepareInvestigation?: PrepareQueuedInvestigation;
     /** Whether /login can renew this provider: a stored sign-in with a sign-in method, as readiness requires. */
     renewableSignIn?(provider: string): Promise<boolean>;
 }
@@ -100,7 +102,9 @@ export function errorCommands(host: ErrorHost): HostCommand[] {
                     const details = t('error.details'), back = t('error.back');
                     const retryDraft = t('error.draftRetry');
                     const reviewOriginal = t('error.originalInput');
-                    const queuedRoutes = new Map(queued?.map(entry => [t(entry.review ? 'queuedTask.entry' : 'queuedTask.unavailable',
+                    const queuedRoutes = new Map(queued?.map(entry => [t(!entry.review ? 'queuedTask.unavailable'
+                        : entry.review.directoryUnavailableAtLaunch && entry.review.targetConversationId === target && host.prepareInvestigation
+                            ? 'queuedTask.investigation' : 'queuedTask.entry',
                         { id: entry.assignmentId }),
                         entry]));
                     current();
@@ -344,6 +348,7 @@ export function errorCommands(host: ErrorHost): HostCommand[] {
                             assertQueuedEntry();
                             const outcome = await recoverQueuedTask({
                                 controller: host.controller, locale, guard: current, choose: host.choose,
+                                ...(host.prepareInvestigation ? { prepareInvestigation: host.prepareInvestigation } : {}),
                                 show: host.showReview, notice: host.notice
                             }, queuedEntry);
                             if (!returnToChoices(outcome)) return outcome;
@@ -424,7 +429,7 @@ export function errorCommands(host: ErrorHost): HostCommand[] {
                             projectRecoveryUpdate = 'relationship';
                             continue recovery;
                         }
-                        await openConversation(selected.conversationId);
+                        await openConversation(selected.conversationId, projectRecoveryVisit(view, selected));
                         if (!host.isCurrent(selected.conversationId))
                             return 'cancelled';
                         host.notice(t('error.returnToProjectSource', { key: host.commandKeyLabel ?? 'Ctrl+G', conversation: target }), true);

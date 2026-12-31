@@ -27,7 +27,7 @@ const noGoal = [definitionRows(), events()];
 const separateDraft = 'Keep the separate draft · 한글';
 const clearField = '\x01\x0b';
 
-async function setup(t, locale, {draft = '', retained, legacy = false} = {}) {
+async function setup(t, locale, {draft = '', retained, legacy = false, externalModel = false} = {}) {
     const root = await temporaryDirectory('goal-definition-ui');
     const home = path.join(root, 'home');
     const file = path.join(root, 'terminal.json');
@@ -53,13 +53,21 @@ async function setup(t, locale, {draft = '', retained, legacy = false} = {}) {
         }
     } finally { await controller.close(); }
 
-    async function run(columns, steps) {
+    async function run(columns, steps, rows = 22) {
+        const args = [];
+        if (externalModel) {
+            const authPath = path.join(root, 'auth.json'), profile = path.join(root, 'model.json');
+            await fs.writeFile(authPath, JSON.stringify({openrouter: {type: 'api_key', key: 'DUMMY-GOAL-MENU'}}), {mode: 0o600});
+            await fs.writeFile(profile, JSON.stringify({provider: 'openrouter', modelId: 'openai/gpt-4.1-mini',
+                native: {kind: 'pi-stored', credentialType: 'api_key', authPath}}), {mode: 0o600});
+            args.push('conversation', 'ui', '--home', home, '--conversation', conversation, '--model-profile', profile);
+        }
         await fs.writeFile(file, JSON.stringify({
             command: [process.execPath, ...moduleGuard, '--import', './tests/ui/readiness-no-execution.mjs',
-                '--import', './tests/ui/inspection-pty-observer.mjs', cli],
+                '--import', './tests/ui/inspection-pty-observer.mjs', cli, ...args],
             env: {HOME: root, GITJIG_HOME: home, TMPDIR: root, PATH: path.dirname(process.execPath) + ':/usr/bin:/bin',
                 TERM: 'xterm-256color', LANG: 'C.UTF-8', NODE_OPTIONS: '', NODE_PATH: '', GITJIG_RESULT_OBSERVATION: observation},
-            database: path.join(home, 'state/controller.sqlite'), output, observation, columns, rows: 22,
+            database: path.join(home, 'state/controller.sqlite'), output, observation, columns, rows,
             timeoutSeconds: 8, noForceKill: true,
             steps: steps.map(step => ({...step, queries: [...noExecution, ...step.queries], frame: {selected: conversation, ...step.frame}})),
         }));
@@ -78,6 +86,23 @@ function step(wait, send, queries, draft, editorFocused, contains = wait ? [wait
 function palette(tr, send, queries, draft) {
     return step(tr('command.discovery.title').split(' · ')[0], send, queries, draft, false);
 }
+
+for (const locale of ['en', 'ko']) test('first Start explains software requirements before spending · '+locale, {timeout:14000}, async t=>{
+    const tr=translator(locale),draft=separateDraft;
+    const retained={endpoint:'landed-change',objective:'Deliver this change',criteria:['Confirmed result'],turnLimit:4};
+    const fixture=await setup(t,locale,{draft,retained,externalModel:true});
+    const before=[definitionRows([1,retained.objective,retained.criteria,4,retained.endpoint]),events(createdEvent)];
+    await fixture.run(40,[
+        step('','\x07/',before,draft,true,[]),
+        palette(tr,'/goal\r',before,draft),
+        step(tr('goal.start'),tr('goal.start')+'\r',before,draft,false),
+        step(tr('goal.endpoint.limited'),'\r',before,draft,false,[tr('goal.endpoint.limited'),'--delegate-projects PROJECT_ID',
+            tr('goal.endpoint.startup').slice(0,12),'/setup runtime','→ '+tr('input.recoveryBackUnchanged'),
+            tr('goal.endpoint.select'),tr('goal.endpoint.proceed')]),
+        step(tr('goal.start'),'\r',before,draft,false),
+        step('','\x07q',before,draft,true,[]),
+    ],18);
+});
 
 for (const locale of ['en', 'ko']) for (const columns of [40, 80]) test(
     `correct objective and criteria in the same goal form · ${locale} · ${columns}`, {timeout: 14000}, async t => {
@@ -187,6 +212,31 @@ for (const locale of ['en', 'ko']) test(`pasting multiline or tabbed text leaves
     ]);
 });
 
+for (const locale of ['en', 'ko']) test('remove a selected criterion from a revision at 40 columns · ' + locale, {timeout: 14000}, async t => {
+    const draft = separateDraft, tr = translator(locale);
+    const retained = {objective: 'Retained goal', criteria: ['Keep outcome', 'Remove outcome'], turnLimit: 4};
+    const fixture = await setup(t, locale, {draft, retained});
+    const reason = 'A single outcome is sufficient';
+    const before = [definitionRows([1, retained.objective, retained.criteria, 4]), events(createdEvent)];
+    const after = [definitionRows([2, retained.objective, ['Keep outcome'], 4]),
+        events(createdEvent, ['state', reason, null], ['owner-definition', reason, null])];
+    const field = (wait, send, contains) => step(wait, send, before, draft, false, contains);
+    await fixture.run(40, [
+        step('/ready', '\x07/', before, draft, true),
+        palette(tr, '/goal\r', before, draft),
+        field(tr('goal.more'), tr('goal.more') + '\r'),
+        field(tr('goal.backToOverview'), tr('goal.revise') + '\r'),
+        field(tr('goal.objectiveInput'), '\r'),
+        field(tr('goal.criteriaInput'), '2.\r', ['1. "Keep outcome"', '2. "Remove outcome"']),
+        field(tr('goal.criteriaBack'), tr('goal.criterionRemove') + '\r'),
+        field(tr('goal.criterionRemoval', {index: 2}), '\r', ['Remove outcome']),
+        field(tr('goal.criteriaInput'), tr('goal.criteriaUse') + '\r', ['1. "Keep outcome"']),
+        field(tr('goal.endpoint.choose').slice(0,16), tr('goal.endpoint.response') + '\r'),
+        field(tr('goal.revisionReason'), reason + '\r'),
+        step(tr('goal.revisedNotice', {count: 0}).split(' · ')[0], '\x07q', after, draft, true),
+    ]);
+});
+
 for (const locale of ['en', 'ko']) test(`correct revision and extension reasons without re-entering accepted fields · ${locale}`, {timeout: 14000}, async t => {
     const draft = separateDraft, tr = translator(locale);
     const retained = {objective: 'Original goal objective', criteria: ['Original criterion'], turnLimit: 4};
@@ -213,9 +263,9 @@ for (const locale of ['en', 'ko']) test(`correct revision and extension reasons 
         field(tr('goal.criterionInput', {index: 1}), clearField + criteria[0] + '\r', before, [retained.criteria[0]]),
         field(tr('goal.criteriaInput'), tr('goal.criteriaUse') + '\r', before),
         field(tr('goal.endpoint.choose').slice(0,16), tr('goal.endpoint.response') + '\r', before),
-        field(reviseReasonTitle, '\r', before),
+        field(reviseReasonTitle, '\r', before, [reviseReasonTitle, tr('goal.revisionImpact').slice(0,18)]),
         field(required, revisionReason + '\r', before, [reviseReasonTitle, required]),
-        step(tr('goal.revisedNotice').split(' · ')[0], '\x07/', afterRevision, draft, true),
+        step(tr('goal.revisedNotice',{count:0}), '\x07/', afterRevision, draft, true),
         ...openAction('goal.extend', afterRevision),
         field(tr('goal.additionalTurnsInput').split(' · ')[0], '2\r', afterRevision),
         field(extendReasonTitle, '  \r', afterRevision),

@@ -5,7 +5,8 @@ import type { Controller } from '../controller/controller.js';
 import type { RegisterMergeTarget } from '../controller/merge-types.js';
 import { showExactInspection, showExactReview, type ReviewPageHost } from './exact-review.js';
 import type { UiChoiceHost } from './choices.js';
-import type { UiLocale } from './i18n.js';
+import { translator, uiText, type UiLocale } from './i18n.js';
+import { readSuggestedInput } from './product-input.js';
 import { mergeBranchName } from '../platform/github-merge-protocol.js';
 import { sameJson } from '../shared/values.js';
 interface Host extends RecoveryNavigation, ReviewPageHost, UiChoiceHost {
@@ -13,11 +14,52 @@ interface Host extends RecoveryNavigation, ReviewPageHost, UiChoiceHost {
     prepare?: Parameters<typeof browseFirstOwnerMerge>[0]['prepare'];
     guard(): void;
     choose(title: string, labels: string[]): Promise<string | undefined>;
-    input(title: string, value: string): Promise<string | undefined>;
+    input(title: string, value: string, description?: string): Promise<string | undefined>;
     register(request: RegisterMergeTarget, fresh: () => void): Promise<{
         targetId: string;
     } | undefined>;
 }
+async function reviewRegistration(host: Host, controller: Controller, request: RegisterMergeTarget) {
+    const source = controller.inspectIntegrationTarget(request.sourceBranchTargetId),
+        resource = controller.listTrackedResources('merge-registration').resources.find(row => row.resourceId === request.resourceId);
+    if (source.state !== 'RETAINED' || !resource || resource.state !== 'RETAINED')
+        throw Error('Original registration identities unavailable; select them again');
+    const context = controller.inspectMergeRegistration(request);
+    const t = translator(host.locale ?? 'en');
+    const changed = Error(t('merge.registrationChangedDetail'));
+    const fresh = () => {
+        host.guard();
+        if (controller.inspectMergeRegistration(request).fingerprint !== context.fingerprint)
+            throw changed;
+    };
+    try {
+        if (!await showExactReview(host, 'Review existing PR merge target', {
+            project: context.project,
+            sourceBranch: { targetId: request.sourceBranchTargetId, branch: context.identity.headRef },
+            pullRequest: {
+                resourceId: request.resourceId, repository: context.identity.target, number: context.identity.pullNumber,
+                id: context.identity.pullId, nodeId: context.identity.pullNodeId
+            },
+            destinationBranch: context.identity.baseRef,
+            expectedNativeAccountId: context.identity.expectedUserId,
+            scope: 'Read current native PR/account identity and retain its target observation only. No work, grant, procedure standing, merge eligibility, branch write or merge send. Current CI, approvals and exact candidate are checked during a separate read-only handoff review. Exact duplicate registration retains its original target ID; changed identity/ref scope cannot replace it.',
+        }, fresh, 'identity reads only', host.locale ?? 'en'))
+            return;
+        const decision = await host.choose('Confirm PR merge target registration', ['Back without registering', 'Register this existing PR identity']);
+        fresh();
+        if (!decision || decision === 'Back without registering')
+            return;
+        if (decision !== 'Register this existing PR identity')
+            throw Error('Unknown PR target registration decision');
+        return await host.register(request, fresh);
+    } catch (error) {
+        // Only this review can be restarted. Navigation, closure and failures after commit keep their own outcomes.
+        if (error !== changed) throw error;
+        host.guard();
+        await host.show(t('merge.registrationChanged'), changed.message);
+    }
+}
+
 /** Identity observations only. Grants, procedure standing and sends are separate. */
 export async function browseMergeTargets(host: Host, controller: Controller) {
     let completed = false, before: string | undefined;
@@ -61,7 +103,8 @@ export async function browseMergeTargets(host: Host, controller: Controller) {
         }
     }
     async function register() {
-        const staged: RegisterMergeTarget = { sourceBranchTargetId: '', resourceId: '', baseRef: 'main' };
+        const defaultBase = 'main';
+        const staged: RegisterMergeTarget = { sourceBranchTargetId: '', resourceId: '', baseRef: defaultBase };
         while (true) {
             host.guard();
             const picked = await host.choose('Existing PR merge target · staged fields; no grant', [
@@ -99,7 +142,7 @@ export async function browseMergeTargets(host: Host, controller: Controller) {
                 if (source.state !== 'RETAINED' || source.family !== 'github-existing-ref')
                     throw Error('Original supported source branch unavailable');
                 const repository = source.configuration.repository;
-                const rows = controller.listTrackedResources().resources.filter(row => row.state === 'RETAINED' &&
+                const rows = controller.listTrackedResources('merge-registration').resources.filter(row => row.state === 'RETAINED' &&
                     row.input.kind === 'pull-request' && row.merged === false && row.input.repository.owner === repository.owner &&
                     row.input.repository.repository === repository.repository && row.input.repository.repositoryId === repository.repositoryId &&
                     row.input.repository.repositoryNodeId === repository.repositoryNodeId);
@@ -124,13 +167,16 @@ export async function browseMergeTargets(host: Host, controller: Controller) {
                     continue;
                 }
                 const row = rows[labels.indexOf(selected)];
-                if (!row || !sameJson(controller.listTrackedResources().resources.find(current => current.resourceId === row.resourceId), row))
+                if (!row || !sameJson(controller.listTrackedResources('merge-registration').resources.find(current => current.resourceId === row.resourceId), row))
                     throw Error('Original tracked PR changed; select it again');
                 staged.resourceId = row.resourceId;
                 continue;
             }
             if (picked.startsWith('Destination branch ·')) {
-                const value = await host.input('Literal destination branch · for example main, without refs/heads/', staged.baseRef);
+                const locale = host.locale ?? 'en', title = uiText(locale, 'merge.destinationBranch');
+                const value = staged.baseRef === defaultBase
+                    ? await readSuggestedInput(host, locale, title, defaultBase)
+                    : await host.input(title, staged.baseRef);
                 host.guard();
                 if (value !== undefined)
                     staged.baseRef = value;
@@ -153,36 +199,7 @@ export async function browseMergeTargets(host: Host, controller: Controller) {
                 host.guard();
                 continue;
             }
-            const request = structuredClone(staged),
-                source = controller.inspectIntegrationTarget(request.sourceBranchTargetId),
-                resource = controller.listTrackedResources().resources.find(row => row.resourceId === request.resourceId);
-            if (source.state !== 'RETAINED' || !resource || resource.state !== 'RETAINED')
-                throw Error('Original registration identities unavailable; select them again');
-            const context = controller.inspectMergeRegistration(request);
-            const fresh = () => {
-                host.guard();
-                if (controller.inspectMergeRegistration(request).fingerprint !== context.fingerprint)
-                    throw Error('Original PR, source target or project changed; review the registration again');
-            };
-            if (!await showExactReview(host, 'Review existing PR merge target', {
-                project: context.project,
-                sourceBranch: { targetId: request.sourceBranchTargetId, branch: context.identity.headRef },
-                pullRequest: {
-                    resourceId: request.resourceId, repository: context.identity.target, number: context.identity.pullNumber,
-                    id: context.identity.pullId, nodeId: context.identity.pullNodeId
-                },
-                destinationBranch: context.identity.baseRef,
-                expectedNativeAccountId: context.identity.expectedUserId,
-                scope: 'Read current native PR/account identity and retain its target observation only. No work, grant, procedure standing, merge eligibility, branch write or merge send. Current CI, approvals and exact candidate are checked during a separate read-only handoff review. Exact duplicate registration retains its original target ID; changed identity/ref scope cannot replace it.',
-            }, fresh, 'identity reads only', host.locale ?? 'en'))
-                continue;
-            const decision = await host.choose('Confirm PR merge target registration', ['Back without registering', 'Register this existing PR identity']);
-            fresh();
-            if (!decision || decision === 'Back without registering')
-                continue;
-            if (decision !== 'Register this existing PR identity')
-                throw Error('Unknown PR target registration decision');
-            const result = await host.register(request, fresh);
+            const result = await reviewRegistration(host, controller, structuredClone(staged));
             host.guard();
             if (!result)
                 continue;

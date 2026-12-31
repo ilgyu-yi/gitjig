@@ -2,8 +2,11 @@ import { commandNameKeys } from './command-input.js';
 import { CombinedAutocompleteProvider, fuzzyFilter, type AutocompleteItem, type AutocompleteProvider, type SlashCommand } from '@earendil-works/pi-tui';
 import { uiText, type MessageId, type UiLocale } from './i18n.js';
 import type { DelegatedRecovery } from './recorded-delegated-result.js';
-export type HostCommandOutcome = 'completed' | 'cancelled' | 'started';
+/** Navigation ends menus bound to an earlier scope without acknowledging the submitted draft. */
+export type HostCommandOutcome = 'completed' | 'cancelled' | 'started' | 'navigated';
 export interface HostCommandContext {
+    /** A direct /work selection identifies a retained check. It grants no execution. */
+    localCheckFromWork?: Readonly<{ workId: string; projectId: string }>;
     delegatedRecovery?: { record: DelegatedRecovery; isCurrent(): boolean };
     delegatedSetupGuard?: () => void;
     acknowledgeSubmission?: () => void;

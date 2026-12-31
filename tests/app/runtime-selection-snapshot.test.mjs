@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
 import path from 'node:path';
 import {existsSync,readFileSync} from 'node:fs';
 import {discoverRuntimeCandidates} from '../../dist/execution/runtime-discovery.js';
@@ -11,11 +13,12 @@ import {openController} from '../../dist/controller/index.js';
 import {ApplicationStartup} from '../../dist/app/startup.js';
 import {uiText} from '../../dist/ui/i18n.js';
 const A='sha256:'+'a'.repeat(64),B='sha256:'+'b'.repeat(64);
-async function world(t){
+async function world(t, beforeProbe = ''){
     const root=await temporaryDirectory('runtime-selection'),config=path.join(root,'docker-A'),other=path.join(root,'docker-B'),calls=path.join(root,'calls.jsonl'),binary=path.join(root,'docker-client'),colima=path.join(root,'colima-client');
     await fs.mkdir(config,{mode:0o700});await fs.mkdir(other,{mode:0o700});
     const contexts=await dockerContextInspection(config,'A')+'\n'+await dockerContextInspection(other,'B');
     const source='#!'+process.execPath+'\n'+`import fs from 'node:fs';const args=process.argv.slice(2);fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify(args)+'\\n');${contexts}
+${beforeProbe}
 if(args.includes('version'))console.log(JSON.stringify('owned-engine'));
 else if(args.includes('image')&&args.includes('inspect')){if(fs.existsSync(${JSON.stringify(path.join(root,'fail-next'))})){fs.rmSync(${JSON.stringify(path.join(root,'fail-next'))});process.exit(2);}console.log(JSON.stringify(args.at(-1)));}
 else if(args.includes('image')&&args.includes('ls')){
@@ -30,6 +33,78 @@ else throw Error('Unapproved fixture command');`;
         async observe(data){await fs.writeFile(path.join(root,'observation.json'),JSON.stringify(data,null,2));},
         async pass(){if(process.env.GITJIG_RUNTIME_SELECTION_EVIDENCE_ROOT){const destination=path.join(process.env.GITJIG_RUNTIME_SELECTION_EVIDENCE_ROOT,t.name.replace(/[^a-zA-Z0-9-]/g,'_'));await fs.mkdir(destination,{recursive:true,mode:0o700});await fs.cp(root,path.join(destination,'closed-fixture'),{recursive:true,errorOnExist:true,force:false});}passed=true;}};
 }
+test('setup check-runtime probes only the saved route and preserves retained work through failure, cancellation and drift', async t => {
+    const f = await world(t, `
+        if (process.env.DOCKER_CONFIG || process.env.DOCKER_HOST) process.exit(4);
+        const stage = process.env.CHECK_STAGE;
+        if (stage === 'server' || stage === 'missing' && args.includes('image')) {
+            console.error('private-client-diagnostic');
+            process.exit(3);
+        }
+        if (stage === 'drift') fs.appendFileSync('config/startup.json', '\\n');
+        if (stage === 'interrupt') {
+            process.kill(process.ppid, 'SIGINT');
+            setInterval(() => {}, 1000);
+        }
+    `);
+    const home = path.join(f.root, 'home'), saved = path.join(home, 'config/startup.json');
+    const c = await openController({ installationHome: home });
+    let original;
+    try {
+        const conversationId = c.createConversation({ initialDraft: 'Keep this request' }).conversationId;
+        original = c.createGoal({ conversationId, endpoint: 'response', objective: 'Continue later', criteria: ['Retain work'] });
+        const { dockerConfigDirectory, ...incomplete } = f.input;
+        const edit = await ApplicationStartup.open(c).prepareEdit();
+        await edit.save({ version: 1, runtime: incomplete });
+    } finally { await c.close(); }
+    const calls = path.join(f.root, 'calls.jsonl');
+    const run = async (stage, code = 2) => {
+        await fs.writeFile(calls, '');
+        const result = await promisify(execFile)(process.execPath, ['--import', './tests/cli/no-sdk-loader.mjs',
+            'dist/cli/entry.js', 'setup', 'check-runtime', '--home', home], {
+            env: { HOME: f.root, PATH: f.root, DOCKER_CONFIG: f.other, DOCKER_HOST: 'unix:///unexpected.sock', CHECK_STAGE: stage },
+            timeout: 15000, signal: t.signal,
+        }).then(value => ({ ...value, code: 0 }), error => error);
+        assert.equal(result.code, code, result.stdout + result.stderr);
+        assert.equal(code ? result.stdout : result.stderr, '');
+        assert.doesNotMatch(result.stdout + result.stderr, /private-client-diagnostic/);
+        return JSON.parse(code ? result.stderr : result.stdout);
+    };
+    const unconfigured = await run('unconfigured');
+    assert.equal(unconfigured.error, 'SAVED_RUNTIME_REQUIRED');
+    assert.match(unconfigured.message, /explicit Docker configuration directory/);
+    assert.equal(await fs.readFile(calls, 'utf8'), '');
+    const bytes = JSON.stringify({ version: 1, runtime: f.input });
+    await fs.writeFile(saved, bytes);
+    const ok = await run('available', 0);
+    assert.deepEqual(ok.runtime, f.input);
+    assert.equal(ok.source, 'saved');
+    assert.equal(ok.engineVersion, 'owned-engine');
+    assert.equal(ok.imageId, A);
+    assert.match(ok.scope, /Isolation.*unchecked/);
+    const operations = async () => (await fs.readFile(calls, 'utf8')).trim().split('\n').map(row => JSON.parse(row))
+        .filter(args => args[2] !== 'context');
+    const prefix = ['--config', f.config, '--context', 'A'];
+    assert.deepEqual(await operations(), [[...prefix, 'version', '--format', '{{json .Server.Version}}'],
+        [...prefix, 'image', 'inspect', '--format', '{{json .Id}}', A]]);
+    const missing = await run('missing'), server = await run('server');
+    assert.equal(missing.error, 'RUNTIME_DOCKER_IMAGE_UNAVAILABLE');
+    assert.match(missing.recovery, /\/setup runtime/);
+    assert.equal(server.error, 'RUNTIME_DOCKER_SERVER_UNAVAILABLE');
+    assert.match(server.recovery, /setup inspect/);
+    assert.equal((await operations()).length, 1);
+    assert.equal((await run('interrupt')).error, 'RUNTIME_PREPARATION_CANCELLED');
+    assert.equal(await fs.readFile(saved, 'utf8'), bytes);
+    assert.match((await run('drift')).message, /Saved startup changed/);
+    assert.equal((await operations()).length, 1);
+    assert.equal(await fs.readFile(saved, 'utf8'), bytes + '\n');
+    const reopened = await openController({ installationHome: home });
+    try {
+        assert.deepEqual(reopened.inspectGoal(original.goalId), original);
+        assert.equal(reopened.inspectConversation(original.conversationId).draft.text, 'Keep this request');
+    } finally { await reopened.close(); }
+    await f.pass();
+});
 for(const boundary of ['version','final-context'])test(`runtime image check keeps original selection during ${boundary}`,async t=>{
     const f=await world(t),input={...f.input},inspected=[];let contexts=0;
     const execute=async(file,args,options)=>{

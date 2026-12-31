@@ -22,6 +22,8 @@ test('original no-execution terminal discovers retained GitHub PR, inspects, exp
   {wait:'Setup and next actions',send:'More settings\r'}, {wait:'More settings and details · current',send:'Repository management\r'},
   {wait:'Repository management · owner actions',send:'Tracked issues and pull requests\r'},
   {wait:'Tracked issues and pull requests · retained GitHub',queries:[...queries,{sql:'SELECT COUNT(*) FROM summary_revisions',rows:[[0]]}],send:'pull-request #1\r'},
+  {wait:'Retained pull-request #1',send:'Refresh selected native observations\r'},
+  {wait:'https://api.github.com',queries,send:'\x1b'},
   {wait:'Retained pull-request #1',send:'Inspect retained observations\r'},
   {wait:'Retained contribution observations · not current remote state or approval',queries:[...queries,{sql:'SELECT COUNT(*) FROM summary_revisions',rows:[[0]]}],send:'\x1b'},
   {wait:'Retained pull-request #1',send:'Prepare local summary revision\r'},
@@ -32,6 +34,8 @@ test('original no-execution terminal discovers retained GitHub PR, inspects, exp
   {wait:'More settings and details',assertDraft:'KEEP 한국어',send:'Return to request\r'},
   {wait:'KEEP 한국어',assertDraft:'KEEP 한국어',send:'\x15/quit'+dismissThenSubmit},
  ]);assert.match(output,new RegExp(pr.resourceId));
+ const credential=output.slice(output.indexOf('Private repository credential JSON file'),output.indexOf('https://api.github.com'));
+ for(const value of ['pull-request #1','owner/repo','Repository ID 9'])assert.ok(credential.includes(value),value);
  const db=new DatabaseSync(dbfile,{readOnly:true});let summaries,members;try{summaries=db.prepare('SELECT * FROM summary_revisions').all();members=db.prepare('SELECT * FROM summary_members').all();assert.equal(summaries.length,1);assert.ok(members.length>0);}finally{db.close();}
  await run('reopen',[
   {wait:'Model: not selected',send:'\x15/repo'+dismissThenSubmit},

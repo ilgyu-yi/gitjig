@@ -53,9 +53,10 @@ export function workRecoveryGuidance(work: ReturnType<Controller['inspectWorkRec
     surface: 'work' | 'delegated-result' = 'work', allowanceUnsettled = false) {
     const hold = work.recoveryHold, t = translator(locale);
     const settlementUnconfirmed = isWorkSettlementUnconfirmed(work.state);
-    if (!hold && !allowanceHold && !live && !settlementUnconfirmed && !work.heldDirectionCount) return [];
+    if (!hold && !allowanceHold && !live && !settlementUnconfirmed && !work.heldDirectionCount && !work.predecessorRecovery) return [];
     const continuationGuidance = [
         ...(live ? [t('workRecovery.live')] : []),
+        ...(work.predecessorRecovery ? [t('workRecovery.changeSourceHint')] : []),
         ...(work.heldDirectionCount ? [t('workRecovery.heldDirections', { count: work.heldDirectionCount })] : []),
         ...(allowanceHold && allowanceUnsettled ? [t('workRecovery.allowanceWaiting')]
             : allowanceHold && work.governed ? [t('workRecovery.allowanceNeeded', { action: t(`workRecovery.${allowanceHold}`) })] : []),

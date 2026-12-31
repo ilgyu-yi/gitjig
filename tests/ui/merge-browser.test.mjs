@@ -3,17 +3,26 @@ import assert from 'node:assert/strict';
 import {subject,prepareHistoricalMerge} from '../controller/merge-controller-fixture.mjs';
 import {browseMerges} from '../../dist/ui/merge-browser.js';
 import {uiText} from '../../dist/ui/i18n.js';
+import {initTheme} from '@earendil-works/pi-coding-agent';
+import {stripTerminalSequences} from '@earendil-works/pi-tui';
+import {createNativeEditorFactory} from '../../dist/ui/native-editor.js';
+import {HostPicker} from '../../dist/ui/host-picker.js';
 test('owner PR merge browser preserves pending original and all authority while opening recorded facts',async t=>{
  const f=await subject(t);f.grant();const original=await f.c.prepareOwnerMerge(f.workId,f.targetId,f.branchOperationId),tables=['effect_operations','effect_delegations','effect_receipts','budgets','runs'],snapshot=()=>JSON.stringify(Object.fromEntries(tables.map(table=>[table,f.c.store.all('SELECT * FROM '+table+' ORDER BY rowid')]))),before=snapshot();let choices=0,shown=0;
  await browseMerges({guard(){},async choose(title,labels){
-  if(choices++===0){assert.match(title,/does not resume or send/);return labels[0];}
+  if(choices++===0){assert.match(title,/no resume or send/);return labels[0];}
   if(shown)return 'Back';
-  assert.match(title,/PR merge record.*owner\/repo #12/);
+  assert.ok(title.startsWith('PR merge record · #12\n'));
+  assert.ok(title.includes('owner/repo → "main"'));
   assert.ok(title.includes(original.operationId));
-  assert.ok(title.includes('Original send · No dispatch outcome recorded'));
-  assert.ok(title.includes('Recorded receiver observation · No PR observation recorded'));
+  assert.ok(title.includes('Original send · No result recorded'));
+  assert.ok(title.includes('No PR observation recorded'));
   assert.equal(labels[0],'Back');return 'Inspect recorded details';
- },async show(title,text){shown++;assert.match(title,/recorded details/);const record=JSON.parse(text);assert.equal(record.operationId,original.operationId);assert.equal(record.view.phase,'RESERVED');}},f.c);
+ },async show(title,text){
+  shown++;assert.match(title,/recorded details/);
+  assert.ok(text.includes(uiText('en','merge.record.awaitOwner')));
+  assert.deepEqual(JSON.parse(text.slice(text.indexOf('\n\n')+2)),f.c.inspectRetainedMerge(original.operationId));
+ }},f.c);
  assert.equal(shown,1);assert.equal(snapshot(),before);assert.equal(f.native.puts(),0);f.native.pass();
 });
 
@@ -24,12 +33,19 @@ for(const locale of ['en','ko'])test(`a refused source update has readable recov
  const row=f.c.store.one("SELECT id FROM effect_operations WHERE work=? AND json_extract(data,'$.kind')='github-merge'",f.workId);
  const original=f.c.inspectMerge(row.id);assert.equal(original.phase,'REFUSED');assert.ok(original.sourceAdvanceRequired);
  const requests=f.native.requests.length,before=JSON.stringify(f.c.store.all('SELECT * FROM effect_operations'));
- let shown=false;
- await browseMerges({locale,guard(){},show:async()=>assert.fail('Opening recorded guidance needs no extra detail page'),
+ let shown=false,detailsRequested=false;
+ await browseMerges({locale,guard(){},show:async(title,body)=>{
+   assert.ok(detailsRequested);
+   assert.equal(title,uiText(locale,'merge.record.details'));
+   assert.ok(body.includes(uiText(locale,'merge.record.sourceAdvanceGuide')));
+   shown=true;
+  },
   chooseItems:async(title,rows)=>{
    assert.ok(title.includes(uiText(locale,'merge.record.sourceAdvance')));
    assert.ok(title.includes(uiText(locale,'merge.record.sourceAdvanceGuide')));
-   assert.equal(rows[0].value,'back');shown=true;return 'back';
+   assert.equal(rows[0].value,'back');
+   if(detailsRequested)return 'back';
+   detailsRequested=true;return 'details';
   },choose:async()=>assert.fail('Use exact choices'),
  },f.c,row.id,true);
  assert.equal(shown,true);assert.equal(f.native.requests.length,requests);
@@ -91,7 +107,7 @@ for(const locale of ['en','ko'])test(locale+' confirmed-record guidance is a pur
  assert.equal(shown.length,1);assert.equal(shown[0].title,tr('merge.record.nextTitle'));
  for(const line of [tr('merge.record.confirmed',{commit:recordedCommit}),tr('result.project',{id:'"P"'}),tr('merge.record.nextGuide')])
   assert.ok(shown[0].text.includes(line));
- assert.match(shown[0].text,/owner\/repo #12/);
+ assert.match(shown[0].text,/#12\nowner\/repo → "main"/);
  assert.match(shown[0].text,locale==='en'?/preserve local changes/:/로컬 변경을 보존/);
  assert.ok(guards>=5,'Original source guards still surround choices and inspection');
  assert.equal(snapshot(),before);assert.equal(f.native.requests.length,requests);assert.equal(f.native.puts(),0);
@@ -101,7 +117,7 @@ for(const locale of ['en','ko'])test(locale+' confirmed-record guidance is a pur
 test('Korean merge catalogue keeps unknown transport separate from PR observation and uses exact choices',async t=>{
  const f=await subject(t,{dropAcceptance:true});f.grant();
  const prepared=await f.c.prepareOwnerMerge(f.workId,f.targetId,f.branchOperationId);
- await prepareHistoricalMerge(f,prepared,{received:false});
+ const {commit}=await prepareHistoricalMerge(f,prepared,{received:false});
  const sent=f.c.inspectMerge(prepared.operationId);
  assert.equal(sent.phase,'UNKNOWN');
  assert.equal(sent.transportOutcome,'uncertain');
@@ -113,9 +129,9 @@ test('Korean merge catalogue keeps unknown transport separate from PR observatio
    const action=choices.shift();
    assert.ok(items.some(item=>item.value===action));
    if(title.startsWith(tr('merge.record.list'))){
-    assert.ok(items.some(item=>item.label.includes(tr('integration.phase.unknown'))&&item.label.includes('owner/repo #12')));
+    assert.ok(items.some(item=>item.label.startsWith('PR #12 · ')&&item.label.includes(tr('integration.phase.unknown'))&&item.label.includes('owner/repo')));
    }else{
-    assert.ok(title.includes(tr('integration.transport.uncertain')));
+    assert.ok(title.includes(tr('merge.record.send.uncertain')));
     assert.ok(title.includes(tr('merge.record.unobserved')));
     assert.equal(items[0].value,'back');
     assert.ok(items.some(item=>item.value==='read'));
@@ -131,6 +147,25 @@ test('Korean merge catalogue keeps unknown transport separate from PR observatio
  assert.equal(choices.length,0);
  assert.equal(f.native.requests.length,before);
  assert.deepEqual(f.c.store.all('SELECT * FROM effect_operations ORDER BY rowid'),rows);
+ const read=await f.c.reconcileMerge(prepared.operationId,commit);
+ assert.equal(read.phase,'UNKNOWN');
+ assert.equal(read.observedOutcome,'merged-candidate-matches');
+ const count=f.native.requests.length;
+ initTheme('dark',false);createNativeEditorFactory();
+ for(const locale of ['en','ko'])await browseMerges({
+  locale,guard(){},choose:()=>assert.fail(),show:()=>assert.fail(),navigate:()=>assert.fail(),reconcile:()=>assert.fail(),
+  chooseItems:async(title,items)=>{
+   const picker=new HostPicker(title,items,()=>assert.fail(),()=>assert.fail(),()=>18-8,locale);
+   const frame=picker.render(40).map(stripTerminalSequences).join('\n');
+   picker.dispose();
+   const send=uiText(locale,'merge.record.send.uncertain'), observed=uiText(locale,'merge.record.observedMatch');
+   assert.ok(frame.includes(send+'\n'+observed),frame);
+   for(const field of ['#12',prepared.operationId,'owner/repo → "main"','→ '+uiText(locale,'merge.record.back')])
+    assert.ok(frame.includes(field),frame);
+   return 'back';
+  },
+ },f.c,prepared.operationId,true);
+ assert.equal(f.native.requests.length,count);
  f.native.pass();
 });
 

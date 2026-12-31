@@ -7,7 +7,7 @@ export async function hostedPreparedSendWorld(t, options = {}) {
     const f = await hostedReadWorld(t, { normalNative: true, ...options }),
         clientRoot = path.join(f.home, 'effects', f.op.operationId, 'client'),
         target = JSON.parse(f.c.store.one('SELECT data FROM effect_targets WHERE id=?', f.op.targetId).data),
-        client = await f.c.effects.client(clientRoot, false, true, f.c.effects.hostedSession, undefined, t.signal);
+        client = await f.c.effects.client(clientRoot, false, true, f.c.effects.captureHosted(), undefined, t.signal);
     try {
         await client.fetchHttpsBasis(target.target, f.native.B, t.signal);
     } finally {
