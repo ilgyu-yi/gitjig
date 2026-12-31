@@ -1,8 +1,10 @@
 # Contributor documentation
 
-This directory explains how contributors develop and maintain gitjig. Users applying gitjig to another project should start with the [User guide](../docs/README.md).
+This directory explains how contributors develop and maintain gitjig. Users applying gitjig to
+another project should start with the [User guide](../docs/README.md).
 
-Read [CONTRIBUTING.md](../CONTRIBUTING.md) for setup, engineering practice and recordkeeping. [AGENTS.md](../AGENTS.md) directs coding agents working on this repository.
+Read [CONTRIBUTING.md](../CONTRIBUTING.md) for setup, engineering practice and recordkeeping.
+[AGENTS.md](../AGENTS.md) directs coding agents working on this repository.
 
 | Document | Responsibility |
 | --- | --- |
@@ -19,20 +21,30 @@ Read [CONTRIBUTING.md](../CONTRIBUTING.md) for setup, engineering practice and r
 | [Assignment recovery](assignment-recovery.md) | Cancelled governed-assignment recovery and later owner-direction propagation boundary |
 | [Bridge build](../third_party/pi-claude-bridge/BUILD.md) | Maintaining the derivative dependency |
 
-The four normative documents stay at the repository root because the controller also loads them as versioned runtime criteria. Their presence in an installation does not turn them into setup instructions for adopting projects.
+The four normative documents stay at the repository root because the controller also loads them as
+versioned runtime criteria. Their presence in an installation does not turn them into setup
+instructions for adopting projects.
 
 ## Source entry points
 
 | Area | Start here |
 | --- | --- |
-| Command-line routing and setup | [CLI entry](../src/cli/entry.ts), [route and option definitions](../src/cli/arguments.ts), [command execution](../src/cli/main.ts), and [application configuration](../src/app/startup.ts) |
+| Command-line routing and setup | [CLI entry](../src/cli/entry.ts), [route definitions](../src/cli/arguments.ts), [option validation](../src/cli/command-options.ts), [command execution](../src/cli/main.ts), and [application configuration](../src/app/startup.ts) |
 | Terminal input and copy | [Conversation UI](../src/ui/index.ts), [command discovery and execution](../src/ui/host-commands.ts), and [English and Korean catalogue selection](../src/ui/i18n.ts) |
 | Work and model sessions | [Controller](../src/controller/controller.ts), [role framing](../src/workflow/role-framing.ts), and [Pi session boundary](../src/pi/session.ts) |
-| Verification and packaging | [Verification selection](verification.md), [installed payload and offline distribution](distribution.md) |
+| Candidate verification | [Change procedure](../src/controller/change-core.ts), [check receipts](../src/controller/check-receipts.ts), [planning checks](verification/planning.md) |
+| Execution limits | [Startup settings](../src/app/operational-limits.ts), [user guidance](../docs/limits.md), [runtime checks](verification/runtime.md) |
+| Repository reads | [Shared transport](../src/platform/github-transport.ts), [repository checks](verification/repository.md) |
+| Source save and recovery | [Owner decisions and process settlement](../src/controller/source-snapshot-actions.ts), [retained records](../src/controller/source-snapshot-records.ts) |
+| Authority after recovery | [Integration grants](../src/controller/integration-grant-history.ts), [PR merge grants](../src/controller/merge-grant-history.ts), [renewal history](../src/controller/grant-renewals.ts) |
+| Developer feedback | [Command runner](../tools/verify-changed.mjs), [path owners](../tools/feedback-owners.mjs), [groups and aliases](../tools/feedback-groups.mjs), [bundle comparison](../tools/feedback-bundle.mjs) |
+| Packaging | [Distribution](distribution.md), [offline bundle](../src/installation/bundle.ts) |
 
 ## Runtime control and model inputs
 
-Gitjig CLI uses the official Pi SDK, not the stock Pi CLI UI. The controller owns workflow state and action admission. Role sessions propose plans, changes and judgments; they do not grant themselves completion or account authority.
+The CLI uses the official Pi SDK. Gitjig owns the terminal interface. The controller owns workflow
+state and permission to advance. Role sessions propose plans, changes and judgments. They cannot
+grant themselves completion or account authority.
 
 ```mermaid
 flowchart TD
@@ -50,7 +62,9 @@ flowchart TD
     Guards -->|Missing prerequisite or uncertain result| Hold["Hold or reconcile; retain evidence"]
 ```
 
-The diagram combines the ordinary conversation and managed-role paths. Only the managed-role path receives the selected product criteria automatically. A model judgment remains fallible; passing controller checks does not prove its semantic correctness.
+The diagram combines the ordinary conversation and managed-role paths. Only the managed-role path
+receives the selected product criteria automatically. A model judgment remains fallible; passing
+controller checks does not prove its semantic correctness.
 
 | Input or control | Implementation |
 | --- | --- |
@@ -65,14 +79,35 @@ The diagram combines the ordinary conversation and managed-role paths. Only the 
 | Session and tool boundary | [session.ts](../src/pi/session.ts): explicit resources; ambient context files, skills and prompt templates are disabled |
 | Workflow transitions and evidence checks | [change-core.ts](../src/controller/change-core.ts); external publication has further checks in [publication.ts](../src/controller/publication.ts) |
 
-A reference in a document does not cause recursive loading of linked documents. Contributor instructions remain source-only; they are not runtime role prompts.
+A reference in a document does not cause recursive loading of linked documents. Contributor
+instructions remain source-only; they are not runtime role prompts.
+
+### Captured role input
+
+Managed role inputs capture their presentation recipe with the original launch. Narrow operating
+views and compact response selectors do not remove required claim bodies, current duties or access
+to complete current/prior criteria. Deferred rules must be read when the judgment depends on them.
+
+Dispatch, effect and historical readers validate the captured source and identities; retained inputs
+keep their original interpretation instead of inheriting the latest factory default. See
+[Provider maintenance](providers.md) for the supported codecs and compatibility boundaries.
+
+Focused codec feedback uses
+`tests/workflow/{disposition-history,historical-plans,finding-body-presentation}.test.mjs`,
+`tests/controller/criteria-delivery.test.mjs` and `tests/workflow/adapter-native-format.test.mjs`;
+select related controller checks from the [verification reference](verification.md). These
+controlled checks do not establish live model comprehension, semantic correctness or final-stage
+capacity.
 
 ## Audience and record boundaries
 
-`docs/` contains maintained product usage, operation and support limits for developers and repository administrators using gitjig. Do not put gitjig contributor test plans, SDK internals, release decisions or development histories there. Source installation is a user task and belongs in the user guide; constructing a release bundle is a contributor task.
+`docs/` contains maintained product usage, operation and support limits for developers and
+repository administrators using gitjig. Do not put gitjig contributor test plans, SDK internals,
+release decisions or development histories there. Source installation is a user task and belongs in
+the user guide; constructing a release bundle is a contributor task.
 
-Use this directory and CONTRIBUTING for implementation rationale and maintenance procedures. Keep third-party-specific instructions beside that dependency. Legal notices serve users and distributors, so their source/license attribution remains in THIRD_PARTY_NOTICES even when maintenance procedures move here. Keep issue/PR summaries concise; do not add review-round or execution logs to either document tree.
-
-Managed role inputs capture their presentation recipe with the original launch. Narrow operating views and compact response selectors do not remove required claim bodies, current duties or access to complete current/prior criteria. Deferred rules must be read when the judgment depends on them. Dispatch, effect and historical readers validate the captured source and identities; retained inputs keep their original interpretation instead of inheriting the latest factory default. See [Provider maintenance](providers.md) for the supported codecs and compatibility boundaries.
-
-Focused codec feedback uses `tests/workflow/{disposition-history,historical-plans,finding-body-presentation}.test.mjs`, `tests/controller/criteria-delivery.test.mjs` and `tests/workflow/adapter-native-format.test.mjs`; select related controller checks from the [verification reference](verification.md). These controlled checks do not establish live model comprehension, semantic correctness or final-stage capacity.
+Use this directory and CONTRIBUTING for implementation rationale and maintenance procedures. Keep
+third-party-specific instructions beside that dependency. Legal notices serve users and
+distributors, so their source/license attribution remains in THIRD_PARTY_NOTICES even when
+maintenance procedures move here. Keep issue/PR summaries concise; do not add review-round or
+execution logs to either document tree.
