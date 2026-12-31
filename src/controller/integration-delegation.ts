@@ -1,4 +1,4 @@
-import { isDelegationLimit } from '../shared/delegation.js';
+import { parseUniqueJson } from '../workflow/json.js';
 import { runCensus, settledMergeHttpRun, settledRun, standardRunCleanup } from './run-census.js';
 import { isPageSize } from '../shared/values.js';
 import type { Store } from './store.js';
@@ -22,16 +22,7 @@ export function integrationDelegation(store: Store, workId: string, targetId: st
             workId, targetId),
         runs = runCensus(store, workId, (run, data) => settledRun(run) && (standardRunCleanup(data) || settledMergeHttpRun(store, run, data))),
         capacities = store.all('SELECT id,state FROM capacity_leases WHERE work=? AND state NOT IN (\'RELEASED\',\'CANCELLED\') LIMIT 129', workId),
-        budgets = store.all("SELECT * FROM budgets WHERE lineage=? AND kind IN ('execution','resolution') ORDER BY kind", work.lineage),
-        grantSources = grants.map(row => {
-            try {
-                return store.one(`SELECT id,conversation,${boundedSqlText('origin', 65536)} AS origin,${boundedSqlText('raw', 65536)} AS raw FROM sources WHERE id=?`,
-                    JSON.parse(row.data).source);
-            }
-            catch {
-                return null;
-            }
-        });
+        budgets = store.all("SELECT * FROM budgets WHERE lineage=? AND kind IN ('execution','resolution') ORDER BY kind", work.lineage);
     let grantHistory: ReturnType<typeof integrationGrantHistory> | null = null;
     const transmission = purpose === 'renewal'
         ? integrationTransmissionHolds(store, targetId, null, 1)
@@ -41,7 +32,7 @@ export function integrationDelegation(store: Store, workId: string, targetId: st
                 workId, targetId)
             : null;
     let ordinaryContext: unknown = null;
-    const snapshot = { target, work, change, source, grants, grantSources, runs, capacities, budgets, busy, purpose, transmission, priorSend },
+    const snapshot = { target, work, change, source, grants, runs, capacities, budgets, busy, purpose, transmission, priorSend },
         holds: string[] = [];
     let existing: {
         delegationId: string;
@@ -56,7 +47,7 @@ export function integrationDelegation(store: Store, workId: string, targetId: st
     try {
         if (target.state !== 'RETAINED')
             throw Error('Original target identity is unavailable');
-        const data = JSON.parse(work.data), origin = JSON.parse(source?.origin);
+        const data = JSON.parse(work.data), origin = parseUniqueJson(source?.origin) as any;
         if (work.project !== target.projectId && !(grants.length === 1 && JSON.parse(grants[0].data).scope === 'delegation-lineage'))
             throw Error('Original work belongs to another project without an original lineage grant');
         if (!source?.raw?.trim())
@@ -108,19 +99,10 @@ export function integrationDelegation(store: Store, workId: string, targetId: st
         if (grants.length > 1)
             throw Error('Ambiguous original grants; retain their identities for recovery');
         if (grants.length) {
-            const row = grants[0]!,
-                grant = JSON.parse(row.data),
-                grantSource = grantSources[0],
-                issuer = JSON.parse(grantSource?.origin),
-                request = JSON.parse(grantSource?.raw);
-            if ((grant.kind ?? 'local-git') !== target.family || grant.mode !== 'ordinary' ||
-                !['work', 'delegation-lineage'].includes(grant.scope) || !isDelegationLimit(grant.operationLimit) ||
-                grant.projectId !== target.projectId || grantSource.conversation !== null ||
-                issuer.kind !== 'owner-effect-grant' || issuer.uid !== process.getuid?.() || issuer.root !== workId || request.workId !== workId ||
-                request.targetId !== targetId || request.mode !== 'ordinary' || request.operationLimit !== grant.operationLimit ||
-                (request.scope ?? 'work') !== grant.scope)
+            const row = grants[0]!, grant = JSON.parse(row.data);
+            if ((grant.kind ?? 'local-git') !== target.family || grant.mode !== 'ordinary' || grant.projectId !== target.projectId)
                 throw Error('Original grant scope or owner source is unavailable; no replacement grant is permitted');
-            grantHistory = integrationGrantHistory(store, row);
+            grantHistory = integrationGrantHistory(store, row, 'issuer');
             if (purpose === 'renewal') {
                 if (!Number.isSafeInteger(grant.rootEpoch) || grant.rootEpoch < 1 || grant.rootEpoch >= work.epoch || !Number.isSafeInteger(row.epoch + 1))
                     throw Error('Grant renewal requires an older original root epoch and a finite next grant epoch');

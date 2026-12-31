@@ -7,7 +7,7 @@ import {promisify} from 'node:util';
 import {openController} from '../../dist/controller/index.js';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
 
-for (const scenario of ['original','missing-history','final-abort','direction-drift','metadata-adverse','concurrent','ui','close-during-read','root-cancel-during-read']) test('actual original context admission recovery: '+scenario,{timeout:25000},async t=>{
+for (const scenario of ['original','missing-history','final-abort','direction-drift','metadata-adverse','concurrent','ui','close-during-read','root-cancel-during-read','clone-recancel-during-read']) test('actual original context admission recovery: '+scenario,{timeout:25000},async t=>{
     const root=await temporaryDirectory('context-recovery'),home=path.join(root,'app');
     await fs.mkdir(path.join(root,'user'),{mode:0o700});
     const c=await openController({installationHome:home});await c.close();let passed=false;

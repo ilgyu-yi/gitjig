@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {createAssistantMessageEventStream} from '@earendil-works/pi-ai/compat';
+import {createAssistantMessageEventStream,getCurrentSystemPrompt} from '@earendil-works/pi-ai/compat';
 import {openController} from '../../dist/controller/index.js';
 
 // Actual unbound Pi SDK admissions; recorded target descriptors isolate startup
@@ -61,5 +61,24 @@ await f.reopen(['a','b']);const cid=f.c.createConversation().conversationId;awai
  // Reopen explicitly; this check concerns durable rollback, not resetting the
  // publication helper's conservative in-memory admission latch.
  await f.reopen(['a','b']);const result=await f.run(cid);assert.deepEqual(grants(f.c,result.workId).map(row=>row.target),['a','b']);assert.equal(f.calls,priorCalls+7);
+ }
+ {
+ // A damaged record in one conversation must not stop another using the same receiver.
+ const prior=await f.turn(f.c.createConversation().conversationId);
+ const unrelated=grants(f.c,prior.workId);
+ f.c.store.run('UPDATE effect_delegations SET data=? WHERE id=?','{',unrelated[0].id);
+ const stream=f.model.definition.streamSimple;
+ let prompt;
+ f.model.definition.streamSimple=function(model,context,options){
+  prompt=getCurrentSystemPrompt(context.messages);
+  return stream.call(this,model,context,options);
+ };
+ const next=await f.turn(f.c.createConversation().conversationId);
+ const current=grants(f.c,next.workId);
+ assert.deepEqual(current.map(row=>row.target),['a','b']);
+ assert.ok(prompt.includes(current[0].id)&&prompt.indexOf(current[0].id)<prompt.indexOf(current[1].id));
+ for(const row of unrelated)assert.equal(prompt.includes(row.id),false);
+ assert.throws(()=>f.c.effects.grantContext(prior.workId),/Invalid strict JSON/);
+ assert.equal(f.calls,priorCalls+9);
  }
 });

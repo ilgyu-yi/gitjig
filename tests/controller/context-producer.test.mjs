@@ -5,6 +5,9 @@ import path from 'node:path';
 import { temporaryDirectory } from '../helpers/temporary-directory.mjs';
 import { SessionManager, CURRENT_SESSION_VERSION } from '@earendil-works/pi-coding-agent';
 import { openController } from '../../dist/controller/index.js';
+import { hash } from '../../dist/controller/change-files.js';
+import { loadCriteriaSync } from '../../dist/controller/criteria.js';
+import { initializeWorkAllowances } from '../../dist/controller/work-recovery.js';
 import { prepareNativeSeed } from '../../dist/controller/native-seed.js';
 import { nativeCheckpoint } from '../../dist/controller/history.js';
 
@@ -277,10 +280,16 @@ test('settled governed obligations remain forkable, strict role gets none/zero a
     const unrelated = c.createConversation();
     store.run('INSERT INTO works VALUES(?,?,?,?,?,?,?,?,?,?)', 'U', null, 'control', null, 'U', 'ACTIVE', 1, 1, null,
         JSON.stringify({ kind: 'governed-change', conversation: unrelated.conversationId }));
-    // An unrelated operation still needs its own checkpoint to resolve its development policy.
-    store.run('INSERT INTO change_state VALUES(?,?,NULL,NULL,NULL,NULL,?,?)', 'U', 'PLAN_PENDING', 1, '{}');
+    // Exercise plan admission on an independent checkpoint. The controlled
+    // BASE is a binding only. No capture, planning role or review is credited.
+    initializeWorkAllowances(store, 'U');
+    const { text, assets, hash: criteriaHash } = loadCriteriaSync();
+    const contractsVersion = c.changes.newVersion('U', 'contracts', null, { text, assets }, criteriaHash);
+    const fixtureBase = { fixture: 'unexecuted independent planning input' };
+    const base = c.changes.newVersion('U', 'base', null, fixtureBase, hash(fixtureBase));
+    store.run('INSERT INTO change_state VALUES(?,?,?,NULL,NULL,NULL,?,?)', 'U', 'BASE_CAPTURED', base, 1, JSON.stringify({ contractsVersion }));
     const fullRows = () => Object.fromEntries([
-        'sources', 'works', 'runs', 'budgets', 'change_state', 'role_launches',
+        'sources', 'works', 'runs', 'budgets', 'change_state', 'change_versions', 'role_launches',
         'conversation_assignments', 'conversation_inputs', 'conversation_state'
     ].map(table => [table, store.all('SELECT * FROM ' + table + ' ORDER BY rowid').map(row => ({ ...row }))]));
     for (const held of [source.cid, role.cid]) {
@@ -309,21 +318,14 @@ test('settled governed obligations remain forkable, strict role gets none/zero a
         assert.equal(forbiddenBody, 0);
         assert.equal(c.active.has('G'), false);
         assert.deepEqual(fullRows(), beforeHeld);
-        // Real operation/register/unregister with controlled stage prerequisites
-        // proves scope; the callback is not a generated or accepted plan.
-        const core = c.changes,
-            saved = Object.fromEntries(['coverageHoldReason', 'workflowCriteriaHold', 'pending', 'bindings'].map(key => [key, core[key]]));
-        core.coverageHoldReason = core.workflowCriteriaHold = () => null;
-        core.pending = () => [];
-        core.bindings = () => 'controlled-unexecuted-bindings';
         let unrelatedBody = 0;
-        await core.operation({ workId: 'U' }, 'plan', async () => {
+        await c.changes.operation({ workId: 'U' }, 'plan', async () => {
             assert.equal(c.active.has('U'), true);
             unrelatedBody++;
             return { fixture: 'unexecuted stage callback' };
         });
-        Object.assign(core, saved);
         assert.equal(unrelatedBody, 1);
+        assert.equal(c.active.has('U'), false);
         assert.deepEqual(fullRows(), beforeHeld);
         release();
         await copying;

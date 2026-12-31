@@ -22,8 +22,9 @@ export function goalText(value: unknown, limit: number = goalTextLimits.reason):
     return (value as string).trim();
 }
 
+export const maximumGoalCriteria = 16;
 export function goalCriteria(value: unknown): string[] {
-    if (!Array.isArray(value) || !value.length || value.length > 16)
+    if (!Array.isArray(value) || !value.length || value.length > maximumGoalCriteria)
         throw Error('Provide one to sixteen explicit completion criteria');
     return value.map(item => goalText(item, goalTextLimits.criterion));
 }

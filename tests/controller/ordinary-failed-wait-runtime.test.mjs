@@ -12,7 +12,8 @@ const human = '조사 결과는 사용자에게 남지만 작업 보고가 제�
 let sharedRoot;
 const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 
-async function world(t, { resultDependency = false, goalTurnLimit, paused = false, inspect, late, followup = false, ownerBatch = false, ownerContext = false } = {}) {
+async function world(t, { resultDependency = false, goalTurnLimit, paused = false, inspect, late, followup = false, ownerBatch = false,
+    ownerContext = false, atDelivery } = {}) {
     const parentDirectory = process.env.GITJIG_RUNTIME_FIXTURE_ROOT;
     assert.ok(parentDirectory && path.isAbsolute(parentDirectory), 'Explicit existing backend-shared fixture parent required');
     assert.equal(await fs.realpath(parentDirectory), parentDirectory);
@@ -197,6 +198,7 @@ async function world(t, { resultDependency = false, goalTurnLimit, paused = fals
         }
         return observe();
     };
+    if (atDelivery) return atDelivery({c, s, release, parent, project, goal, model, continuations});
     release();
     await c.ordinary.drain();
     assert.equal(checked, true);
@@ -457,3 +459,104 @@ test('new canonical owner input supersedes a refused queued diagnostic without d
 test('repeated canonical owner queue preserves first selection after diagnostic refusal', { timeout: 60000 }, t => world(t, { late: 'child-input', followup: true, ownerBatch: true }));
 
 test('captured file context can supersede a refused diagnostic through public owner entry', { timeout: 60000 }, t => world(t, { late: 'child-input', followup: true, ownerContext: true }));
+
+test('owner cancellation before diagnostic delivery permits the next direct request', {timeout: 60000}, t => world(t, {
+    async atDelivery({c, s, release, parent, model, continuations}) {
+        const original = c.completed.beforeFresh.bind(c.completed);
+        let cancelled;
+        c.completed.beforeFresh = async conversation => {
+            await original(conversation);
+            if (conversation !== parent || cancelled) return;
+            const receipt = JSON.parse(s.one('SELECT data FROM conversation_state WHERE conversation=?', parent).data).explicitContinuation;
+            cancelled = receipt.inputId;
+            await c.cancelAssignment({assignmentId: receipt.waitHandles[0], reason: 'Cancel the investigation before delivery'});
+        };
+        release();
+        try { await c.ordinary.drain(); }
+        finally { c.completed.beforeFresh = original; }
+        assert.equal(s.one('SELECT state FROM conversation_inputs WHERE id=?', cancelled).state, 'CANCELLED');
+        const fresh = await c.queueConversationInput({conversationId: parent, expectedGeneration: c.inspectConversation(parent).generation,
+            mode: 'idle', text: 'Inspect the same conversation after diagnostic settlement.'});
+        assert.equal((await c.runConversation({conversationId: parent, initialInputId: fresh.inputId, model})).status, 'delivered');
+        assert.equal(continuations.length, 0);
+    }
+}));
+
+test('ending the goal after a clean pause leaves a fresh owner request usable', {timeout: 60000}, t => world(t, {
+    goalTurnLimit: 4,
+    async atDelivery({c, s, release, parent, goal: {goalId}, model, continuations}) {
+        const capacity = c.ordinary.h.capacity, acquire = capacity.acquire.bind(capacity);
+        let stopped, inputId;
+        capacity.acquire = async request => {
+            const lease = await acquire(request);
+            const receipt = JSON.parse(s.one('SELECT data FROM conversation_state WHERE conversation=?', parent).data).explicitContinuation;
+            if (receipt?.newRunId === request.runId) {
+                inputId = receipt.inputId;
+                stopped = c.pauseGoal({goalId, expectedRevision: c.inspectGoal(goalId).revision, reason: 'Pause before dispatch'});
+            }
+            return lease;
+        };
+        release();
+        try { await c.ordinary.drain(); }
+        finally { capacity.acquire = acquire; }
+        const paused = await stopped;
+        assert.equal(paused.state, 'PAUSED');
+        const cancelled = await c.pauseGoal({goalId, expectedRevision: paused.revision, cancel: true, reason: 'End this goal only'});
+        assert.equal(cancelled.state, 'CANCELLED');
+        const recovered = s.one('SELECT * FROM conversation_inputs WHERE id=?', inputId);
+        assert.equal(recovered.state, 'CANCELLED');
+        assert.equal(JSON.parse(recovered.data).cancelledGoal, goalId);
+        const fresh = await c.queueConversationInput({conversationId: parent, expectedGeneration: c.inspectConversation(parent).generation,
+            mode: 'idle', text: 'Inspect the same conversation after diagnostic settlement.'});
+        const response = await c.runConversation({conversationId: parent, initialInputId: fresh.inputId, model});
+        assert.equal(response.status, 'delivered');
+        assert.deepEqual(s.one('SELECT * FROM conversation_inputs WHERE id=?', inputId), recovered);
+        assert.equal(c.inspectGoal(goalId).startedAttempts, 2);
+        assert.equal(continuations.length, 0);
+    }
+}));
+
+test('pause after a large project capture retries only the undelivered goal diagnostic', {timeout: 60000}, t => world(t, {
+    goalTurnLimit: 4, ownerContext: true,
+    async atDelivery({c, s, release, parent, project, goal: {goalId}, model, continuations}) {
+        const directory = path.join(project, 'inventory');
+        await fs.mkdir(directory);
+        for (let n = 0; n < 256; n++) await fs.writeFile(path.join(directory, n + '-' + 'x'.repeat(160) + '.txt'), '');
+        const host = c.ordinary.h.interactions, notices = host.deliverNotices.bind(host);
+        let receipt, paused;
+        host.deliverNotices = async conversation => {
+            await notices(conversation);
+            if (conversation !== parent || paused) return;
+            receipt = JSON.parse(s.one('SELECT data FROM conversation_state WHERE conversation=?', parent).data).explicitContinuation;
+            if (receipt?.newRunId) paused = c.pauseGoal({
+                goalId, expectedRevision: c.inspectGoal(goalId).revision, reason: 'Stop after capture and before the prompt'
+            });
+        };
+        release();
+        try { await c.ordinary.drain(); }
+        finally { host.deliverNotices = notices; }
+        const stop = await paused;
+        assert.equal(stop.state, 'PAUSED');
+        assert.equal(stop.startedAttempts, 2);
+        const run = s.one('SELECT * FROM runs WHERE id=?', receipt.newRunId);
+        assert.ok(Buffer.byteLength(run.data) > 65536);
+        assert.equal(JSON.parse(run.data).cleanup, 'removed');
+        assert.equal(JSON.parse(run.data).nativePromptAttempted, undefined);
+        assert.equal(s.one('SELECT state FROM conversation_inputs WHERE id=?', receipt.inputId).state, 'QUEUED');
+        assert.equal(continuations.length, 0);
+        const task = s.one('SELECT data FROM conversation_assignments WHERE id=?', receipt.waitHandles[0]);
+        const child = s.one('SELECT id,data FROM runs WHERE id=?', JSON.parse(task.data).result.runId);
+        s.run("UPDATE runs SET data=json_set(data,'$.modelIdentity',?) WHERE id=?", 'a'.repeat(64), child.id);
+        assert.throws(() => c.startGoal({goalId, expectedRevision: stop.revision, model}), /continuation is no longer authorized/);
+        assert.equal(c.inspectGoal(goalId).startedAttempts, 2);
+        s.run('UPDATE runs SET data=? WHERE id=?', child.data, child.id);
+        c.startGoal({goalId, expectedRevision: stop.revision, model});
+        const result = await c.waitGoal(goalId);
+        assert.equal(result.state, 'WAITING_INPUT', result.reason);
+        assert.equal(result.startedAttempts, 3);
+        assert.equal(continuations.length, 1);
+        assert.deepEqual(s.one('SELECT * FROM runs WHERE id=?', receipt.newRunId), run);
+        assert.equal(s.one('SELECT state FROM conversation_inputs WHERE id=?', receipt.inputId).state, 'CONSUMED');
+        assertOrdinaryWaitDiagnosticCurrent(s, parent);
+    }
+}));

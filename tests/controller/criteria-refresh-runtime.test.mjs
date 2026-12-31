@@ -77,3 +77,85 @@ test('explicit owner criteria refresh retains old/new actual owned definitions a
  const ready=await c.driveChange({workId,model});assert.equal(ready.reviewReady,true,JSON.stringify(ready.blocked));assert.equal(c.changeCore.version(ready.planVersion).data.plan.requirements[0].text,'Consumer exports3');assert.ok(ready.execution.consumed>before.allowance.consumed);assert.equal(ready.execution.reserved,0);assert.ok(observedRefreshCalls>=1);assert.ok(observedRefreshStages.has('planning-adjudication'),'The fresh adopting judge observes actual supplied definitions; retained P/C are verified from their original custody above');passed=true;
  }finally{await c.close();if(passed)await fs.rm(root,{recursive:true,force:true});else console.error('Preserved '+root);}
 });
+
+test('rule review keeps the cancelled generation’s planning failure in history across explicit resume', async t => {
+    const parent = process.env.GITJIG_RUNTIME_FIXTURE_ROOT;
+    assert.ok(parent && path.isAbsolute(parent) && await fs.realpath(parent) === parent);
+    assert.ok(!parent.startsWith(await fs.realpath('.') + path.sep) && parent !== await fs.realpath('.'));
+    const root = await fs.mkdtemp(path.join(parent, 'cancelled-criteria-'));
+    const payload = path.join(root, 'payload'), home = path.join(root, 'home'), source = path.join(root, 'source');
+    await copyCriteriaPayload(payload);
+    await fs.mkdir(source);
+    await fs.writeFile(path.join(source, 'consumer.cjs'), 'module.exports=2;\n');
+    await fs.writeFile(path.join(source, 'check.cjs'), correct);
+    const {openController} = await import(pathToFileURL(path.join(payload, 'dist/controller/index.js')).href);
+    const open = () => openController({installationHome: home, runtimeProfile});
+    const tmp = process.env.TMPDIR;
+    let c = await open();
+    t.after(async () => {
+        if (tmp === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = tmp;
+        await c.close();
+        if (t.passed) await fs.rm(root, {recursive: true, force: true});
+        else t.diagnostic('Retained cancelled review ' + root);
+    });
+    process.env.TMPDIR = path.join(home, 'artifacts');
+    await c.registerProject({id: 'P', sourceRoot: source});
+    const {conversationId} = c.createConversation({projectId: 'P'});
+    const target = () => ({conversationId, expectedGeneration: c.inspectConversation(conversationId).generation,
+        expectedModelRevision: c.getConversationModelChoice(conversationId).revision});
+    const failed = await c.startConversationChange({...target(), projectId: 'P', request: 'Consumer exports3',
+        model: amendmentModel({withoutCases: true}), maximumSteps: 1});
+    assert.equal(failed.phase, 'BLOCKED');
+    assert.match(failed.blocked.join(), /missing.*cases/);
+    const {workId} = failed;
+    await c.cancelWork({workId, expectedEpoch: failed.epoch});
+    await fs.appendFile(path.join(payload, 'PRINCIPLES.md'), '\nIsolated review of the original planning obligations.\n');
+    const review = c.inspectChangeCriteriaRefresh(workId);
+    const ledger = () => ({
+        work: c.store.one('SELECT * FROM works WHERE id=?', workId),
+        runs: c.store.all('SELECT * FROM runs WHERE work=? ORDER BY rowid', workId),
+        budgets: c.store.all('SELECT * FROM budgets ORDER BY rowid')
+    });
+    const stopped = ledger();
+    const held = await c.resumeConversationChange({...target(), workId, expectedEpoch: review.epoch,
+        resumeCancelled: true, model: amendmentModel(), maximumSteps: 1});
+    assert.equal(held.state, 'CANCELLED');
+    assert.equal(held.epoch, review.epoch);
+    assert.deepEqual(held, c.inspectChange(workId));
+    assert.deepEqual(ledger(), stopped);
+    assert.equal(c.inspectChangeCriteriaRefresh(workId).fingerprint, review.fingerprint);
+    const saved = await c.refreshChangeCriteria({workId, expectedEpoch: review.epoch, expectedFingerprint: review.fingerprint,
+        reason: 'Apply the reviewed rules while the task remains cancelled'});
+    assert.equal(saved.state, 'CANCELLED');
+    assert.deepEqual(saved.execution, failed.execution);
+    assert.deepEqual(saved.launches, failed.launches);
+    const refresh = c.changeCore.row(workId).data.criteriaRefresh;
+    const event = () => c.store.one('SELECT * FROM sources WHERE id=?', refresh.sourceId);
+    const retained = event(), {priorPlanningFailure, cancelledOwner} = JSON.parse(retained.origin);
+    assert.equal(priorPlanningFailure.workId, workId);
+    assert.equal(priorPlanningFailure.epoch, review.epoch);
+    assert.ok(priorPlanningFailure.messages.some(message => /missing.*cases/.test(message)));
+    assert.equal(cancelledOwner.sourceId, review.cancellationSourceId);
+    await c.close();
+    c = await open();
+    const observations = new Map();
+    const model = amendmentModel({presentRole({context}) {
+        if (context.stage.startsWith('planning')) observations.set(context.stage, context);
+    }});
+    const resume = {...target(), workId, expectedEpoch: saved.epoch, model, maximumSteps: 1};
+    await assert.rejects(c.resumeConversationChange(resume), /resumeCancelled/);
+    assert.equal(c.inspectChange(workId).state, 'CANCELLED');
+    assert.equal(observations.size, 0);
+    const plan = await c.resumeConversationChange({...resume, resumeCancelled: true});
+    assert.equal(plan.phase, 'PLAN_READY', plan.blocked.join());
+    const decision = c.changeCore.version(plan.planVersion).data.criteriaDecision;
+    assert.equal(decision.verdict, 'adopt');
+    assert.equal(decision.sourceId, refresh.sourceId);
+    assert.deepEqual(event(), retained);
+    for (const stage of ['planning', 'planning-challenge', 'planning-adjudication']) {
+        const context = observations.get(stage);
+        assert.equal(context.criteriaRefresh.sourceId, decision.sourceId);
+        assert.equal(context.priorPlanningFailure, undefined, 'Explicit resume starts a new generation');
+    }
+});

@@ -1,4 +1,5 @@
 import { isOwnerRecoveryReason } from '../shared/delegation.js';
+import { parseUniqueJson } from '../workflow/json.js';
 import { isDeepStrictEqual as same } from 'node:util';
 import type { Store } from './store.js';
 import { hash } from './change-files.js';
@@ -22,8 +23,18 @@ interface RenewalRules {
 }
 
 export const grantBytes = 64 * 1024;
+export const grantCandidateLimit = 128;
 const renewalBytes = 128 * 1024;
 const historyBytes = 1024 * 1024;
+
+/** Bound the caller's original lineage before reading grant payloads. The extra row signals overflow. */
+export function grantCandidates(store: Store, ancestors: readonly string[], target: string, grantId?: string) {
+    return store.all(`SELECT id,root,target,epoch,${boundedSqlText('data', grantBytes)} AS data
+        FROM effect_delegations WHERE target=? AND root IN (SELECT value FROM json_each(?))
+        ${grantId === undefined ? '' : 'AND id=?'} ORDER BY rowid LIMIT ${grantCandidateLimit + 1}`,
+        target, JSON.stringify(ancestors), ...grantId === undefined ? [] : [grantId]);
+}
+
 export function validCount(value: unknown): value is number {
     return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
@@ -64,7 +75,7 @@ export function readGrantRenewals(store: Store, grant: GrantRow, current: GrantD
             fail();
         seen.add(pointer.sourceId);
         const source = readSource(pointer.sourceId, renewalBytes);
-        const origin = object(JSON.parse(source.origin)), event = object(JSON.parse(source.raw)), previous = object(event.previous);
+        const origin = object(parseUniqueJson(source.origin)), event = object(parseUniqueJson(source.raw)), previous = object(event.previous);
         const expected = {
             kind: sourceKind + '-renewal', uid: process.getuid?.(), root: grant.root, grantId: grant.id, targetId: grant.target
         };
@@ -78,7 +89,7 @@ export function readGrantRenewals(store: Store, grant: GrantRow, current: GrantD
             previous.root !== grant.root || previous.target !== grant.target || !validCount(grantEpoch) || grantEpoch < 2 ||
             previous.epoch !== grantEpoch - 1 || typeof previous.data !== 'string' || Buffer.byteLength(previous.data) > grantBytes)
             fail();
-        const prior = object(JSON.parse(previous.data));
+        const prior = object(parseUniqueJson(previous.data));
         if (!validCount(data.rootEpoch) || !validCount(prior.rootEpoch) || prior.rootEpoch < 1 || data.rootEpoch <= prior.rootEpoch ||
             event.fromRootEpoch !== prior.rootEpoch || event.toRootEpoch !== data.rootEpoch || !same(immutableTerms(data), immutableTerms(prior)))
             fail();
@@ -91,7 +102,7 @@ export function readGrantRenewals(store: Store, grant: GrantRow, current: GrantD
     if (grantEpoch !== 1 || typeof data.source !== 'string' || seen.has(data.source))
         fail();
     const initial = readSource(data.source, grantBytes);
-    const origin = object(JSON.parse(initial.origin)), request = object(JSON.parse(initial.raw));
+    const origin = object(parseUniqueJson(initial.origin)), request = object(parseUniqueJson(initial.raw));
     if (origin.kind !== sourceKind || origin.uid !== process.getuid?.() || origin.root !== grant.root ||
         request.workId !== grant.root || request.targetId !== grant.target || request.operationLimit !== data.operationLimit ||
         (request.scope ?? 'work') !== data.scope || !rules.matchesRequest(request, data))

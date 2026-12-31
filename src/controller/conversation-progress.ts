@@ -5,7 +5,9 @@ import { isWorkSettlementUnconfirmed, workCleanupUnconfirmed } from './work-reco
 import { currentAssignmentResultId } from './assignment-result-attempt.js';
 import type { NativeIdentity } from './interaction-types.js';
 import { createHash } from 'node:crypto';
+import { jsonSha256 } from '../shared/digest.js';
 import { acceptedWaitDirection } from './wait-direction.js';
+import { hasPendingOwnerInput } from './input-queue.js';
 import { conversationWaitRun } from './run-census.js';
 
 const continuationFailureReasons = ['explicit-profile', 'model-binding', 'startup'] as const;
@@ -43,11 +45,22 @@ export function inspectConversationWait(store: Store, conversationId: string): C
 }
 
 export function captureWaitContinuationFailure(store: Store, conversationId: string, reason: WaitContinuationFailure) {
-    const proof = inspectWait(store, conversationId, true)?.proof;
+    const proof = inspectWait(store, conversationId, 'failure')?.proof;
     return proof ? { version: 1, reason, proof } : undefined;
 }
 
-function inspectWait(store: Store, conversationId: string, captureFailure = false): { wait: ConversationWait; proof?: string } | undefined {
+/** A newer owner direction can supersede a settled wait but cannot resume it.
+ * Keep this review separate from the current WAIT and all continuation readers. */
+export function inspectReplaceableWait(store: Store, conversationId: string) {
+    const wait = inspectWait(store, conversationId, 'replace')?.wait;
+    if (!wait || wait.settlementUnconfirmed) return;
+    return { runId: wait.runId, directionRevision: wait.directionRevision, digest: jsonSha256(wait) };
+}
+
+function inspectWait(store: Store, conversationId: string, purpose: 'current' | 'failure' | 'replace' = 'current'): {
+    wait: ConversationWait; proof?: string;
+} | undefined {
+    const captureFailure = purpose === 'failure';
     const id = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && Buffer.byteLength(value) <= 512;
     try {
         if (!id(conversationId)) return;
@@ -59,9 +72,11 @@ function inspectWait(store: Store, conversationId: string, captureFailure = fals
             row.direction < 0)
             return;
         const data = parseUniqueJson(row.data) as any, actor = data?.sourceIdentity, handles = data?.waitHandles;
+        const accepted = actor && acceptedWaitDirection(store, actor, data);
         if (!data || typeof data !== 'object' || Array.isArray(data) || data.lifecycle?.deleted || data.continuationAuthorized !== true ||
             !actor || actor.conversationId !== conversationId || actor.workId !== row.work || actor.runId !== data.runId ||
-            actor.generation !== row.generation || acceptedWaitDirection(store, actor, data) !== row.direction || !id(actor.runId) ||
+            actor.generation !== row.generation || !Number.isSafeInteger(accepted) || accepted < 0 ||
+            (purpose === 'replace' ? accepted > row.direction : accepted !== row.direction) || !id(actor.runId) ||
             !id(actor.initialInputId) ||
             !Array.isArray(handles) || !handles.length || handles.length > 64 || handles.some(value => !id(value)) || new Set(handles).size !== handles.length)
             return;
@@ -75,7 +90,9 @@ function inspectWait(store: Store, conversationId: string, captureFailure = fals
             runData.initialInputId !== actor.initialInputId || !initial || initial.conversation !== conversationId || initial.work !== row.work ||
             initial.generation !== actor.generation)
             return;
-        const identity = { conversationId, workId: row.work, runId: actor.runId, generation: row.generation, directionRevision: row.direction };
+        if (purpose === 'replace' && (run.phase !== 'SETTLED' || run.reservation !== 'consumed' ||
+            runData.outcome !== 'waiting' || initial.state !== 'CONSUMED')) return;
+        const identity = { conversationId, workId: row.work, runId: actor.runId, generation: row.generation, directionRevision: accepted };
         if (isWorkSettlementUnconfirmed(run.workState))
             return initial.state === 'CONSUMED' ? { wait: { ...identity, targets: [], omitted: 0, settlementUnconfirmed: true } } : undefined;
         const targets = store.all(`SELECT a.id AS assignmentId,
@@ -105,9 +122,7 @@ function inspectWait(store: Store, conversationId: string, captureFailure = fals
         }
         let proof: string | undefined;
         if ((captureFailure || data.continuationFailure) && run.phase === 'SETTLED' && run.reservation === 'consumed' &&
-            runData.outcome === 'waiting' && initial.state === 'CONSUMED' && !store.one(
-                "SELECT 1 FROM conversation_inputs WHERE conversation=? AND state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING','RECONCILIATION_REQUIRED') LIMIT 1",
-                conversationId)) {
+            runData.outcome === 'waiting' && initial.state === 'CONSUMED' && !hasPendingOwnerInput(store, conversationId)) {
             proof = continuationFailureProof(store,
                 [actor, run.epoch, run.generation, ...(data.acceptedWaitDirection ? [data.acceptedWaitDirection] : [])], targets);
         }

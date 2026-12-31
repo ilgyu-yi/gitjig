@@ -2,7 +2,19 @@
 import test from 'node:test';import assert from 'node:assert/strict';import{randomUUID}from'node:crypto';
 import{structuredAssignmentWorld}from'./structured-assignment-fixture.mjs';import{scripted}from'./effect-fixture.mjs';
 const snapshot=c=>JSON.stringify(Object.fromEntries(['works','sources','runs','budgets','conversation_inputs','conversation_assignments','conversation_dependencies','observations','effect_operations'].map(table=>[table,c.store.all('SELECT * FROM '+table+' ORDER BY rowid')])));
-async function fixture(t){const f=await structuredAssignmentWorld(t,{maxProviderRequests:16});f.onGoverned(()=>{throw Error('CONTROLLED_STOP_BEFORE_GOVERNED_MODELS');});await f.assign();f.c.store.run('UPDATE budgets SET consumed=lim WHERE lineage=? AND kind=?',f.child.workId,'execution');return f;}
+async function fixture(t, { publishBlocked = false } = {}) {
+    const f = await structuredAssignmentWorld(t, { maxProviderRequests: 16 });
+    f.onGoverned((_child, result) => {
+        if (!publishBlocked) throw Error('CONTROLLED_STOP_BEFORE_GOVERNED_MODELS');
+        // The controlled procedure stops before models. Publish its blocked outcome
+        // through normal assignment settlement so a clone can refer to this result.
+        result.reviewReady = false;
+        result.phase = 'BLOCKED';
+    });
+    await f.assign();
+    f.c.store.run('UPDATE budgets SET consumed=lim WHERE lineage=? AND kind=?', f.child.workId, 'execution');
+    return f;
+}
 async function capped(f,cid=f.parent){
  const c=f.c,request={conversationId:f.child.conversationId,observedDirectionRevision:c.inspectConversation(f.child.conversationId).directionRevision,projectId:'P',operation:'change',instructions:'Inspect and continue the same original task after allowance recovery.'};
  await c.queueConversationInput({conversationId:cid,expectedGeneration:c.inspectConversation(cid).generation,text:'Continue the original assigned task without replacing it.',mode:'idle'});let requests=0;
@@ -14,10 +26,25 @@ test('a deliberately unaccepted same-task receipt links the actual retained chil
  assert.deepEqual(f.c.store.one('SELECT * FROM conversation_assignments WHERE id=?',f.child.assignmentId),before);
  const state=snapshot(f.c),view=f.c.inspectConversationRequestFailure(f.parent);assert.ok(view);assert.deepEqual(view.relatedWorkIds,[f.child.workId],JSON.stringify(view));assert.equal(view.relatedWorkIncomplete,false);assert.equal(snapshot(f.c),state);assert.equal(view.runId,result.runId);f.pass();
 });
-test('context reentry references the original child even when its original creator is another conversation',async t=>{
- const f=await fixture(t),source=f.c.inspectConversation(f.parent),clone=await f.c.forkConversation({conversationId:f.parent,expectedGeneration:source.generation,expectedModelRevision:f.c.getConversationModelChoice(f.parent).revision,kind:'clone'});
- const result=await capped(f,clone.conversationId),view=f.c.inspectConversationRequestFailure(clone.conversationId);assert.ok(view);assert.notEqual(f.c.store.one('SELECT source_conversation FROM conversation_assignments WHERE id=?',f.child.assignmentId).source_conversation,clone.conversationId);
- assert.deepEqual(view.relatedWorkIds,[f.child.workId],JSON.stringify(view));assert.equal(view.relatedWorkIncomplete,false);assert.equal(view.runId,result.runId);f.pass();
+for (const published of [true, false]) test('cloned context links only an original child with a recorded outcome · published=' + published, async t => {
+    const f = await fixture(t, { publishBlocked: published }), source = f.c.inspectConversation(f.parent);
+    const clone = await f.c.forkConversation({ conversationId: f.parent, expectedGeneration: source.generation,
+        expectedModelRevision: f.c.getConversationModelChoice(f.parent).revision, kind: 'clone' });
+    const original = () => f.c.store.one('SELECT * FROM conversation_assignments WHERE id=?', f.child.assignmentId);
+    const before = original();
+    assert.notEqual(before.source_conversation, clone.conversationId);
+    assert.equal(Boolean(JSON.parse(before.data).resultId), published);
+    const result = await capped(f, clone.conversationId), view = f.c.inspectConversationRequestFailure(clone.conversationId);
+    assert.ok(view);
+    assert.deepEqual(original(), before);
+    assert.deepEqual(view.relatedWorkIds, published ? [f.child.workId] : [], JSON.stringify(view));
+    assert.equal(view.relatedWorkIncomplete, false);
+    assert.equal(view.runId, result.runId);
+    const observation = f.c.store.one("SELECT data FROM observations WHERE run=? AND json_extract(data,'$.toolName')='conversation_assign'", result.runId);
+    const response = JSON.parse(observation.data).result.content[0].text;
+    if (published) assert.equal(JSON.parse(response).workId, f.child.workId);
+    else assert.match(response, /Original assignment source or coordinator unavailable/);
+    f.pass();
 });
 test('changed or unsupported receipt/source tuples omit only links and retain the original cap diagnostic',async t=>{
  const f=await fixture(t),{runId}=await capped(f),s=f.c.store;

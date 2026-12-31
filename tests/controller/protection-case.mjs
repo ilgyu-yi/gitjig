@@ -154,6 +154,12 @@ export async function exerciseProtection(t, { home: installedHome, projectId = '
         assert.equal(interrupted.cleanup, 'removed');
         assert.equal(c.inspectWork(live.work).state, 'INTERRUPTED');
         assert.equal(c.inspectWork(live.work).epoch, liveBefore.epoch + 1);
+        const held = c.inspectLocalCheck(live.work);
+        assert.equal(held.protectionChange.previous, 2);
+        assert.equal(held.protectionChange.current, 3);
+        assert.equal(held.result.runId, live.id);
+        assert.equal(c.inspectWork(live.work).currentResult, null);
+        assert.deepEqual(c.inspectLocalCheckOutput(live.work).result, interrupted);
         assert.equal(c.changeCore.assertCurrentEvidence(bEvidence), undefined);
         const resumed = await c.resumeWork({ workId: live.work, command: 'printf healthy-policy-rebind' });
         assert.equal(resumed.status, 'succeeded');

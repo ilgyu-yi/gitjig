@@ -1,13 +1,14 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readLocalGitProcess } from './local-git-process.js';
+import { isObservationCancellation, NativeObservationFailure } from '../execution/native-observation.js';
 import { ControllerError, type Project } from './types.js';
 import { inside } from './ownership.js';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { jsonSha256, sha256 } from '../shared/digest.js';
 import { sameJson } from '../shared/values.js';
-interface LocalGitIndex {
+export interface LocalGitIndex {
     objectFormat: 'sha1' | 'sha256';
     entries: {
         mode: string;
@@ -62,11 +63,67 @@ const decode = (value: Buffer) => {
 };
 const refuse = (message: string,
     recovery = 'Inspect the registered repository with trusted Git; repair the reported prerequisite and retry local git.') => new ControllerError('LOCAL_GIT_UNAVAILABLE', message, recovery);
+export class LocalGitExecutableUnavailable extends ControllerError {
+    constructor() {
+        super('LOCAL_GIT_UNAVAILABLE', 'Select a trusted executable outside application storage and registered projects.',
+            'Check the absolute Git path, file type and execute permission before retrying.');
+    }
+}
+export const maximumLocalCommitRefLength = 1024;
+export class LocalCommitReferenceUnavailable extends ControllerError {
+    constructor(readonly ambiguous = false) {
+        super('LOCAL_GIT_UNAVAILABLE', ambiguous ? 'Git reported an ambiguous commit reference.'
+            : 'Git inspection failed while resolving the selected commit reference.',
+            ambiguous ? 'Use the full commit ID or a qualified reference such as refs/heads/topic or refs/tags/topic.'
+                : 'Check the reference with trusted Git in the original worktree. Select a locally available commit and review it again.');
+    }
+}
+
 function records(value: Buffer) {
     const text = decode(value);
     if (text && !text.endsWith('\0'))
         throw refuse('Incomplete Git output');
     return text ? text.slice(0, -1).split('\0') : [];
+}
+const treeType: Record<string, string> = { '040000': 'tree', '100644': 'blob', '100755': 'blob', '120000': 'blob', '160000': 'commit' };
+async function verifiedCommitRoster(tree: string, format: LocalGitCommit['objectFormat'], run: (args: string[]) => Promise<Buffer>) {
+    const entries: LocalGitEntry[] = [], blobs = new Set<string>();
+    const directories = new Map<string, { oid: string; parts: Buffer[]; previous?: Buffer }>();
+    directories.set('', { oid: tree, parts: [] });
+    for (const record of records(await run(['ls-tree', '-r', '-t', '-z', '--full-tree', tree]))) {
+        const match = /^([0-7]{6}) (blob|tree|commit) ([a-f0-9]+)\t([\s\S]+)$/u.exec(record);
+        if (!match || treeType[match[1]!] !== match[2] || match[3]!.length !== tree.length || /^0+$/.test(match[3]!))
+            throw refuse('Invalid commit tree record');
+        const mode = match[1]!, oid = match[3]!, file = match[4]!, slash = file.lastIndexOf('/');
+        const parent = directories.get(slash < 0 ? '' : file.slice(0, slash)), name = file.slice(slash + 1);
+        const directory = mode === '040000', key = Buffer.from(directory ? name + '/' : name);
+        if (!parent || name.toLowerCase() === '.git' || parent.previous && Buffer.compare(parent.previous, key) >= 0)
+            throw refuse('Invalid or unordered commit tree entry');
+        parent.previous = key;
+        parent.parts.push(Buffer.from((directory ? '40000' : mode) + ' ' + name + '\0'), Buffer.from(oid, 'hex'));
+        if (directory)
+            directories.set(file, { oid, parts: [] });
+        if (match[2] === 'blob')
+            blobs.add(oid);
+        entries.push({ mode, oid, path: file });
+    }
+    // ls-tree normalizes some malformed modes. Rebuild each directory's canonical bytes, including empty trees.
+    for (const { oid, parts } of directories.values()) {
+        const raw = Buffer.concat(parts);
+        if (createHash(format).update(`tree ${raw.length}\0`).update(raw).digest('hex') !== oid)
+            throw refuse('Commit tree object identity is invalid');
+    }
+    const roster = localRoster(entries), ids = [...blobs];
+    // Git checks content hashes for explicit objects. A tree walk alone can miss a blob stored under the wrong ID.
+    // Bound argv even for SHA-256. Only IDs cross stdout, including for files larger than the native output limit.
+    const batchSize = 1024;
+    for (let start = 0; start < ids.length; start += batchSize) {
+        const batch = ids.slice(start, start + batchSize);
+        const output = decode(await run(['rev-list', '--verify-objects', '--no-object-names', ...batch.map(id => id + '^{blob}'), '--']));
+        if (!output.endsWith('\n') || !sameJson(output.slice(0, -1).split('\n').sort(), batch.sort()))
+            throw refuse('Incomplete commit blob verification');
+    }
+    return roster;
 }
 function status(value: Buffer) {
     const entries = records(value), headers: Record<string, string> = {}, changes: {
@@ -117,8 +174,7 @@ function status(value: Buffer) {
         throw refuse('Git branch identity unavailable');
     return { head: headers['branch.oid']!, branch: headers['branch.head']!, upstream: headers['branch.upstream'] ?? null, changes };
 }
-/** Trusted native Git observation, not a sandbox. Repository configuration must remain stable. */
-export async function inspectLocalGit(input: {
+interface LocalGitInput {
     project: Project;
     gitBinary: string;
     projectRoots: readonly string[];
@@ -126,11 +182,41 @@ export async function inspectLocalGit(input: {
     signal: AbortSignal;
     includeIndex?: boolean;
     commitRef?: string;
-}) {
-    const root = input.project.sourceRoot, binary = await fs.realpath(input.gitBinary), binaryStat = await fs.stat(binary);
-    if (!path.isAbsolute(input.gitBinary) || !binaryStat.isFile() || (binaryStat.mode & 0o111) === 0 || inside(input.installationHome, binary) ||
-        input.projectRoots.some(p => inside(p, binary)))
-        throw refuse('Select a trusted executable outside application storage and registered projects');
+}
+
+/** Keep the same trusted Git selection for every read in one operation, including across source capture. */
+export async function prepareLocalGit(input: LocalGitInput) {
+    const selected = input.gitBinary;
+    const resolve = () => fs.realpath(selected).catch(() => undefined);
+    const binary = path.isAbsolute(selected) ? await resolve() : undefined;
+    const identify = (file: string) => fs.lstat(file, { bigint: true }).catch(() => undefined);
+    const info = binary && await identify(binary);
+    const available = binary && info && info.isFile() && (info.mode & 0o111n) !== 0n &&
+        !inside(input.installationHome, binary) && !input.projectRoots.some(p => inside(p, binary)) &&
+        await fs.access(binary, fs.constants.X_OK).then(() => true, () => false);
+    if (input.signal.aborted) {
+        if (input.signal.reason instanceof ControllerError) throw input.signal.reason;
+        throw refuse('Git inspection was cancelled before the first read. No complete observation is available.');
+    }
+    if (!available) throw new LocalGitExecutableUnavailable();
+    const assertExecutable = async () => {
+        const [current, file] = await Promise.all([resolve(), identify(binary)]);
+        if (current !== binary)
+            throw refuse('The trusted Git path changed during inspection. Review the original evidence again.');
+        if (!file || file.dev !== info.dev || file.ino !== info.ino || file.size !== info.size || file.ctimeNs !== info.ctimeNs)
+            throw refuse('The trusted Git executable changed during inspection. Review the original evidence again.');
+    };
+    return () => observeLocalGit(input, binary, assertExecutable);
+}
+
+export async function inspectLocalGit(input: LocalGitInput) {
+    const read = await prepareLocalGit(input);
+    return read();
+}
+
+/** Trusted native Git observation, not a sandbox. Repository configuration must remain stable. */
+async function observeLocalGit(input: LocalGitInput, binary: string, assertExecutable: () => Promise<void>) {
+    const root = input.project.sourceRoot;
     const rootStat = await fs.stat(root);
     const assertRoot = async () => {
         const now = await fs.stat(root);
@@ -155,22 +241,53 @@ export async function inspectLocalGit(input: {
     const fixed = ['--no-pager', '--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-c',
         'submodule.recurse=false', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0', '-c', 'log.showSignature=false', '-c', 'core.quotePath=false'];
     const run = async (args: string[]) => {
-        await assertRoot();
+        await Promise.all([assertRoot(), assertExecutable()]);
+        // Git can resolve a branch/tag collision to the tag and still exit 0.
+        // Enable that warning in the fixed C locale even if the repository
+        // suppresses it. Unrelated configuration notices can accompany a valid ID.
+        const resolveCommit = args[0] === 'rev-parse' && args[1] === '--verify';
+        const command = resolveCommit ? [...fixed, '-c', 'core.warnAmbiguousRefs=true', ...args] : [...fixed, ...args];
         try {
-            const output = await readLocalGitProcess(binary, [...fixed, ...args], { cwd: root, env, signal: input.signal });
-            await assertRoot();
+            const output = await readLocalGitProcess(binary, command, {
+                cwd: root, env, signal: input.signal, ...(resolveCommit && { rejectStderrContaining: "' is ambiguous." })
+            });
+            await Promise.all([assertRoot(), assertExecutable()]);
+            input.signal.throwIfAborted();
             return output;
         }
         catch (error) {
             if (error instanceof ControllerError)
                 throw error;
-            // Git itself exited unsuccessfully (not cancellation, a limit or source drift) with no .git entry here or above.
-            if (!input.signal.aborted && error instanceof Error && error.message === 'Native Git observation failed' && await missingGitEntry() &&
-                !await enclosingGitEntry())
-                throw refuse('Registered project must be the exact Git worktree root; this folder has no .git entry, so it is not a Git working tree.',
-                    'To start a repository here, run git init in this folder and retry. Bare repositories are not supported by local git; register a working tree instead.');
-            throw refuse('Git inspection failed, was cancelled, exceeded its 5-second command limit or exceeded 16 MiB of output. No complete observation is available.',
-                'Inspect the trusted executable and repository configuration, including possible helper effects. Failure does not prove that no helper ran. Stop configuration-changing tools and retry only with stable trusted configuration.');
+            // Only the fixed subcommand name belongs in a diagnostic. Refs,
+            // file paths, configuration and subprocess output can be private.
+            const operation = 'git ' + args[0];
+            const incomplete = 'No complete observation is available.';
+            if (isObservationCancellation(error, input.signal))
+                throw refuse(`Git inspection was cancelled during ${operation}. ${incomplete}`,
+                    'Repeat the inspection when ready, with stable repository configuration.');
+            if (error instanceof NativeObservationFailure && error.failure === 'timeout')
+                throw refuse(`${error.message} during ${operation}. ${incomplete}`,
+                    'Check local repository performance with trusted Git. Stop competing operations before retrying.');
+            if (error instanceof NativeObservationFailure && error.failure === 'output')
+                throw refuse(`${error.message} of combined output during ${operation}. ${incomplete}`,
+                    'Use trusted Git directly to inspect the repository in smaller parts. A partial result cannot establish correspondence.');
+            if (resolveCommit && error instanceof NativeObservationFailure && (error.failure === 'exit' || error.failure === 'diagnostic')) {
+                await Promise.all([assertRoot(), assertExecutable()]);
+                input.signal.throwIfAborted();
+                throw new LocalCommitReferenceUnavailable(error.failure === 'diagnostic');
+            }
+            if (error instanceof NativeObservationFailure && error.failure === 'exit') {
+                if (await missingGitEntry() && !await enclosingGitEntry())
+                    throw refuse('Registered project must be the exact Git worktree root; this folder has no .git entry, so it is not a Git working tree.',
+                        'To start a repository here, run git init in this folder and retry. Bare repositories are not supported by local git; register a working tree instead.');
+                if (args[0] === 'rev-list')
+                    throw refuse('Git could not verify the file objects in the selected commit.',
+                        'Check the local repository for missing or damaged objects using trusted Git. Retry the audit with a complete copy and stable configuration.');
+            }
+            const cause = error instanceof NativeObservationFailure && error.failure === 'group'
+                ? ' Git exited before its process group could be confirmed stopped.' : '';
+            throw refuse(`Git inspection failed during ${operation}.${cause} ${incomplete}`,
+                'Inspect the trusted executable and repository configuration, including possible helper effects. Stop configuration-changing tools and retry only with stable trusted configuration.');
         }
     };
     // Read effective includes before content comparison. Values may be private; never echo them.
@@ -207,8 +324,9 @@ export async function inspectLocalGit(input: {
                 throw refuse('Invalid Git index record');
             return { mode: match[1]!, oid: match[2]!, stage: Number(match[3]), path: match[4]! };
         });
-        // These two native interpretations distinguish intent-to-add, including empty files and hidden flags.
-        const base = ['diff', '--cached', '--name-only', '-z', '--no-ext-diff', '--no-textconv', '--no-renames'];
+        // Re-adding a tracked deletion with -N can list the same path twice:
+        // modified in the visible view, deleted in the commit view.
+        const base = ['diff', '--cached', '--name-status', '-z', '--no-ext-diff', '--no-textconv', '--no-renames'];
         const visible = await run([...base, '--ita-visible-in-index']), invisible = await run([...base, '--ita-invisible-in-index']);
         const intentToAdd = !visible.equals(invisible),
             fingerprint = createHash('sha256').update(objectFormat).update(raw).update(visible).update(invisible).digest('hex');
@@ -217,7 +335,7 @@ export async function inspectLocalGit(input: {
     let commit: LocalGitCommit | undefined;
     if (input.commitRef !== undefined) {
         const ref = input.commitRef;
-        if (!ref || ref.length > 1024 || /[\u0000-\u001f\u007f]/u.test(ref))
+        if (!ref || ref.length > maximumLocalCommitRefLength || /[\u0000-\u001f\u007f]/u.test(ref))
             throw refuse('Select one bounded commit reference without control characters');
         const objectFormat = decode(await run(['rev-parse', '--show-object-format'])).trim();
         if (objectFormat !== 'sha1' && objectFormat !== 'sha256')
@@ -235,18 +353,10 @@ export async function inspectLocalGit(input: {
         const trees = field('tree'), authors = field('author'), committers = field('committer'), parents = field('parent');
         if (trees.length !== 1 || !validOid(trees[0]!) || authors.length !== 1 || committers.length !== 1 || parents.some(p => !validOid(p)))
             throw refuse('Raw commit headers are incomplete or ambiguous');
-        const tree = trees[0]!,
-            entries = records(await run(['ls-tree', '-r', '-t', '-z', '--full-tree', tree])).map(record => {
-                const match = /^([0-7]{6}) (blob|tree|commit) ([a-f0-9]+)\t([\s\S]+)$/u.exec(record);
-                if (!match || !validOid(match[3]!) ||
-                    !({ '040000': 'tree', '100644': 'blob', '100755': 'blob', '120000': 'blob', '160000': 'commit' } as Record<string, string>)[match[1]!] ||
-                    ({ '040000': 'tree', '100644': 'blob', '100755': 'blob', '120000': 'blob', '160000': 'commit' } as Record<string, string>)[match[1]!] !== match[2])
-                    throw refuse('Invalid commit tree record');
-                return { mode: match[1]!, oid: match[3]!, path: match[4]! };
-            });
+        const tree = trees[0]!;
         commit = {
             oid, tree, parents, messageSha256: sha256(raw.subarray(separator + 2)), author: authors[0]!, committer: committers[0]!,
-            objectFormat, roster: localRoster(entries)
+            objectFormat, roster: await verifiedCommitRoster(tree, objectFormat, run)
         };
     }
     const index = input.includeIndex ? await readIndex() : null;
@@ -284,9 +394,23 @@ export async function inspectLocalGit(input: {
             'Stop configuration-changing tools and inspect any configured helpers and their possible effects. This drift refusal does not prove that no helper ran. Retry only with stable trusted configuration.');
     if (index && index.fingerprint !== (await readIndex()).fingerprint)
         throw refuse('Git index changed during inspection; retry with stable source and index');
+    // Resolved conflicts disappear from porcelain while the next commit still
+    // has merge parents. Linked worktrees keep this marker outside the source.
+    let mergePending = false;
+    if (index) {
+        const marker = decode(await run(['rev-parse', '--git-path', 'MERGE_HEAD'])).replace(/\n$/u, '');
+        if (path.basename(marker) !== 'MERGE_HEAD') throw refuse('Cannot identify the current worktree merge state.');
+        try {
+            await fs.lstat(path.resolve(root, marker));
+            mergePending = true;
+        }
+        catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw refuse('Cannot inspect the current worktree merge state.');
+        }
+    }
     return {
         projectId: input.project.id, sourceRoot: root, gitBinary: binary, observedAt: new Date().toISOString(), ...before, commits,
-        ...(index ? { index } : {}), ...(commit ? { commit } : {}),
+        ...(index ? { index, mergePending } : {}), ...(commit ? { commit } : {}),
         observation: 'Read-oriented, non-atomic local observation; not verification, review or commit approval',
         limitations: ['Native Git is not an execution sandbox. Keep repository configuration stable and stop configuration-changing tools during inspection; preflight cannot prevent a concurrently added helper from running.',
             'A drift refusal does not prove that no helper or external action occurred.', 'Submodule contents and ignored files are not inspected.',

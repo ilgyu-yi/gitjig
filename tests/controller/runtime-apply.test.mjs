@@ -53,8 +53,31 @@ test('local admission keeps its route and retired interrupted cleanup protects a
     assert.equal(next.runtimeProfile.dockerConfigDirectory, b);
     c.store.run("UPDATE runs SET phase='INTERRUPTED',data=? WHERE id=?", JSON.stringify({profile: snapshot, cleanup: 'quarantined'}), admitted.runId);
     await assert.rejects(c.registerProject({id: 'OLD', sourceRoot: a}), /disjoint/);
+    const moved = a + '-moved';
+    await fs.rename(a,moved);
+    await fs.symlink(moved,a);
+    await assert.rejects(c.registerProject({id: 'MOVED', sourceRoot: moved}), /disjoint/);
+    await fs.unlink(a);
+    await fs.rename(moved,a);
     c.store.run("UPDATE runs SET data=? WHERE id=?", JSON.stringify({profile: snapshot, cleanup: 'removed'}), admitted.runId);
     await c.registerProject({id: 'OLD', sourceRoot: a});
+});
+
+test('an absent retired client must have an unambiguous location during registration', async t => {
+    const {c, a, b, root, profile} = await fixture(t);
+    const client = path.join(a, 'docker'), next = path.join(root, 'next');
+    await fs.mkdir(next);
+    await fs.writeFile(client, '#!/bin/sh\nexit 99\n', {mode: 0o700});
+    await c.applyRuntimeProfile({...profile(a), dockerBinary: client});
+    const run = c.admit('P', 'command-observation', 'Retain the original client');
+    const original = c.store.one('SELECT * FROM runs WHERE id=?', run.runId);
+    await c.applyRuntimeProfile(profile(b));
+    await fs.unlink(client);
+    await fs.symlink(path.join(next, 'missing'), client);
+    await assert.rejects(c.registerProject({id: 'NEXT', sourceRoot: next}), /ambiguous|canonical|establish/i);
+    await fs.unlink(client);
+    assert.equal((await c.registerProject({id: 'NEXT', sourceRoot: next})).sourceRoot, next);
+    assert.deepEqual(c.store.one('SELECT * FROM runs WHERE id=?', run.runId), original);
 });
 
 test('settled unbound runtime metadata does not retain an unused authority path', async t => {

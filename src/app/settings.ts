@@ -86,6 +86,19 @@ export class ApplicationSettings {
         }
         return result;
     }
+    /** Existing conversations and work can read application preferences while their folder is offline. */
+    retainedPreferences(projectId?: string): Pick<SettingsManager, Extract<keyof SettingsManager, `get${string}`>> {
+        try {
+            return this.manager(projectId);
+        }
+        catch (error) {
+            const failure = error as NodeJS.ErrnoException;
+            if (failure?.code !== 'ENOENT' || !projectId || !this.controller.listProjects().some(project =>
+                project.id === projectId && project.sourceRoot === failure.path))
+                throw error;
+            return this.manager();
+        }
+    }
     manager(projectId?: string, assertCurrent?: () => void): SettingsManager {
         this.assertOwner();
         const assertWrite = () => { this.assertOwner(); assertCurrent?.(); };

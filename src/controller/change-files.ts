@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { capture, type Manifest } from './capture.js';
+import { capture, CaptureTerminationUnconfirmed, validateManifest, type Manifest } from './capture.js';
+import { requireProjectDirectory, type ProjectDirectory } from '../shared/project-directory.js';
 import { entryOrder, pathOrder } from './capture-links.js';
 import { privateDirectory, inside } from './ownership.js';
 import type { CaptureProfile } from './types.js';
@@ -29,6 +30,12 @@ function canonicalEffective(manifest: Manifest) {
 export function sameEffectiveCapture(a: Manifest, b: Manifest) {
     return hash(canonicalEffective(a)) === hash(canonicalEffective(b));
 }
+export function verifiedVersionManifest(version: { hash: string; data: Record<string, unknown> }): Manifest {
+    const manifest = validateManifest(version.data.manifest);
+    if (hash(effective(manifest)) !== version.hash)
+        throw Error('Selected snapshot manifest identity differs from its recorded version');
+    return manifest;
+}
 /** The full capture payload (manifest.digest) in capture order. */
 function canonicalPayload(manifest: Manifest) {
     return {
@@ -49,16 +56,18 @@ export function matchesRetained(receipt: { digest: string; manifest: Manifest },
     if (receipt.digest === retained.hash) return true;
     return !!retained.manifest && hash(effective(retained.manifest)) === retained.hash && sameEffectiveCapture(receipt.manifest, retained.manifest);
 }
-export async function freeze(source: string, target: string, profile: CaptureProfile, signal?: AbortSignal) {
+export async function freeze(source: string, target: string, profile: CaptureProfile, signal?: AbortSignal, directory?: ProjectDirectory) {
+    if (directory) requireProjectDirectory(source, directory);
     const created = await privateDirectory(target);
     try {
-        const job = capture(source, target, profile, signal);
+        const job = capture(source, target, profile, signal, directory);
         const manifest = await job.result;
+        if (directory) requireProjectDirectory(source, directory);
         return { manifest, digest: hash(effective(manifest)) };
     } catch (error) {
         // A failed capture can leave up to the capture byte limit of partial copy. Remove it when
         // this call created the target; keep the capture's own error.
-        if (created && !String(error).includes('UNKNOWN_CAPTURE')) {
+        if (created && !(error instanceof CaptureTerminationUnconfirmed)) {
             const current = await fs.lstat(target).catch(() => undefined);
             if (current?.dev === created.dev && current.ino === created.ino)
                 await fs.rm(target, { recursive: true, force: true }).catch(() => {});

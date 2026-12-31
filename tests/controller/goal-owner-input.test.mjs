@@ -20,7 +20,6 @@ async function question(t){
     model.provider='goal-owner-input-'+randomUUID();model.definition.api='goal-owner-input-api-'+randomUUID();
     c.startGoal({goalId:goal.goalId,expectedRevision:goal.revision,model});
     const waiting=await c.waitGoal(goal.goalId);assert.equal(waiting.state,'WAITING_INPUT',waiting.reason);
-    await Promise.allSettled([...c.goals.tasks]);
     const view=c.inspectConversation(cid),draft=c.setDraft({conversationId:cid,expectedRevision:view.draft.revision,text:'PICK-DARK'});
     const expected=c.inspectGoalOwnerInput(cid);assert.ok(expected);
     const options={conversationId:cid,expectedGeneration:view.generation,draftRevision:draft.revision,text:'PICK-DARK',mode:'idle'};
@@ -37,6 +36,23 @@ test('a settled owner question retains an exact acknowledged answer without a pr
     assert.equal(f.c.store.one('SELECT state FROM conversation_inputs WHERE id=?',receipt.inputId).state,'QUEUED');
     assert.equal(f.c.inspectGoalOwnerInput(f.cid),undefined);
 });
+test('a shell answer preserves the editor draft and checks the same question through capture', async t => {
+    const f = await question(t), before = counts(f.c);
+    const input = { conversationId: f.cid, expectedGeneration: f.options.expectedGeneration, mode: 'idle', text: 'Choose light' };
+    const save = question => f.c.queueConversationInputWithContext(input, undefined, 'retain', false, question);
+    const pending = save(f.expected);
+    f.c.extendGoal({ goalId: f.goal.goalId, expectedRevision: f.goal.revision, units: 1, reason: 'Allow a final check' });
+    await assert.rejects(pending, error => error.code === 'GOAL_OWNER_INPUT_CHANGED');
+    assert.deepEqual(counts(f.c), before);
+    const current = f.c.inspectGoalOwnerInput(f.cid);
+    assert.ok(current);
+    const receipt = await save(current);
+    assert.equal(receipt.state, 'QUEUED');
+    assert.equal(receipt.acknowledgedDraft, undefined);
+    assert.equal(f.c.inspectConversation(f.cid).draft.text, 'PICK-DARK');
+    assert.deepEqual(counts(f.c), [before[0], before[1], before[2] + 1]);
+});
+
 for(const drift of ['pause','revision','direction'])test('goal answer capture refuses '+drift+' drift before acknowledgement and never falls back to dispatch',async t=>{
     const f=await question(t),before=counts(f.c);
     const pending=f.c.queueConversationInputWithContext(f.options,undefined,'retain',true,f.expected);
@@ -56,6 +72,22 @@ for(const mutation of ['report','run','direction','identity'])test('owner questi
     if(mutation==='report')assert.equal(f.c.inspectGoalOwnerInput(f.cid),undefined);
     else assert.throws(()=>f.c.inspectGoalOwnerInput(f.cid),error=>error.code==='GOAL_OWNER_INPUT_UNAVAILABLE');
     if(mutation==='run')f.c.store.run("UPDATE runs SET phase='SETTLED' WHERE id=?",attempt.runId);
+});
+
+test('unreadable execution evidence holds the answer and keeps the goal inspectable', async t => {
+    const f = await question(t), attempt = f.goal.attempts.at(-1);
+    const original = f.c.store.one('SELECT data FROM runs WHERE id=?', attempt.runId);
+    try {
+        f.c.store.run('UPDATE runs SET data=? WHERE id=?', '{', attempt.runId);
+        assert.throws(() => f.c.inspectGoalOwnerInput(f.cid), error => error.code === 'GOAL_OWNER_INPUT_UNAVAILABLE');
+        assert.deepEqual(f.c.inspectGoal(f.goal.goalId), f.goal);
+        await assert.rejects(async () => f.c.queueConversationInputWithContext(f.options, undefined, 'retain', true, f.expected),
+            error => error.code === 'GOAL_OWNER_INPUT_CHANGED');
+        assert.equal(f.c.inspectConversation(f.cid).draft.text, f.options.text);
+    } finally {
+        f.c.store.run('UPDATE runs SET data=? WHERE id=?', original.data, attempt.runId);
+    }
+    assert.deepEqual(f.c.inspectGoalOwnerInput(f.cid), f.expected);
 });
 
 test('allowance-only extensions preserve the same question and bind a fresh current answer snapshot',async t=>{

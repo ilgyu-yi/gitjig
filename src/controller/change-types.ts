@@ -48,16 +48,19 @@ interface ScopeFailureView {
     unchangedPaths: { entries: string[]; omitted: number };
     replanAvailable?: true;
 }
-/** Current first-role observation only; neither task acceptance nor extension authority. */
+/** Current first charge only. Capturing the baseline requires no model role. */
 export interface AssignmentAllowanceHold {
     stage: string;
-    role: Role;
+    role: Role | null;
     exhausted: ('execution' | 'resolution')[];
     execution: ChangeView['execution'];
     resolution: ChangeView['resolution'];
     nextAction: string;
 }
 export type AssignmentOwnerAction = AssignmentAllowanceHold | {
+    kind: 'project-protection';
+    nextAction: string;
+} | {
     kind: 'workflow-criteria';
     hold: WorkflowCriteriaHold;
     nextAction: string;
@@ -206,6 +209,7 @@ export interface ResumeConversationChangeOptions {
         draftRevision: number;
         execution: BudgetView;
         resolution: BudgetView;
+        cancellationSourceId?: string | null;
     };
     expectedResumeDirections?: string;
     expectedScopeReplan?: string;

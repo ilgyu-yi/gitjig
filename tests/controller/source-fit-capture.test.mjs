@@ -98,15 +98,35 @@ test('actual source-fit distinguishes an agent reentry from a direct owner direc
  const {changeResultText}=await import('../../dist/ui/change-result.js');
  assert.match(changeResultText(view,'en'),/Agent follow-up.*\nOwner follow-up/);
  assert.match(changeResultText(view,'ko'),/에이전트 후속 지시.*\n사용자 후속 지시/);
- const captured=await f.c.changes.bundle(f.child.workId,{stage:'source-fit',sourceFitInput:{version:1}},'adjudicator',f.roleModel);
- const source=f.c.store.one('SELECT origin FROM sources WHERE id=?',agent.source);
- try{
-  f.c.store.run('UPDATE sources SET origin=? WHERE id=?',JSON.stringify({kind:'unrecognized-origin'}),agent.source);
-  assert.throws(()=>captured.assertCurrent(),/source direction or provenance changed/);
-  const uncertain=await f.c.changes.bundle(f.child.workId,{stage:'source-fit',sourceFitInput:{version:1}},'adjudicator',f.roleModel);
-  assert.equal(uncertain.bundle.context.sourceInputChain.find(row=>row.input_id===agent.input_id).sourceOrigin,'unknown');
- }finally{f.c.store.run('UPDATE sources SET origin=? WHERE id=?',source.origin,agent.source);}
- captured.assertCurrent();
+ const {store}=f.c, work=f.child.workId;
+ const capture=()=>f.c.changes.bundle(work,{stage:'source-fit',sourceFitInput:{version:1}},'adjudicator',f.roleModel);
+ const captured=await capture(),before=f.held(),budget=f.budgets();
+ let calls=0;
+ f.setRoleAction(()=>{calls++;});
+ for(const row of before){
+  const {origin}=store.one('SELECT origin FROM sources WHERE id=?',row.source);
+  try{
+   store.run('UPDATE sources SET origin=? WHERE id=?',JSON.stringify({kind:'unrecognized-origin'}),row.source);
+   const changed=f.c.inspectChangeResult(work).heldDirections.entries.find(entry=>entry.inputId===row.input_id);
+   assert.equal(changed.sourceOrigin,'unknown');
+   if(row.input_id===agent.input_id){
+    // The coordinator's correction also binds the upstream owner's exact input.
+    // A missing binding cannot silently drop that message from a fresh role.
+    assert.ok(JSON.parse(origin).ownerInputDigest);
+    assert.throws(()=>captured.assertCurrent(),/correction history changed/);
+    await assert.rejects(capture(),/correction history changed/);
+   }else{
+    assert.equal(row.input_id,queued.inputId);
+    assert.throws(()=>captured.assertCurrent(),/source direction or provenance changed/);
+    const uncertain=await capture();
+    assert.equal(uncertain.bundle.context.sourceInputChain.find(input=>input.input_id===row.input_id).sourceOrigin,'unknown');
+   }
+  }finally{store.run('UPDATE sources SET origin=? WHERE id=?',origin,row.source);}
+  captured.assertCurrent();
+ }
+ assert.deepEqual(f.held(),before);
+ assert.deepEqual(f.budgets(),budget);
+ assert.equal(calls,0);
  const {roleFraming}=await import('../../dist/workflow/role-framing.js');
  const {systemPrompt}=roleFraming('adjudicator',captured.bundle);
  assert.match(systemPrompt,/sourceOrigin identifies the recorded author/);
@@ -212,4 +232,32 @@ for(const phase of ['reservation','provider'])for(const operand of ['retained-re
  }finally{s.run=run;}
  assert.equal(changed,true);assert.equal(calls,phase==='reservation'?0:1);assert.equal(JSON.stringify(f.held()),before);
  assert.equal(s.one('SELECT status FROM role_launches WHERE id=?',launchId).status,'UNUSABLE');assert.equal(f.c.inspectChange(f.child.workId).phase,'BLOCKED');f.pass();
+});
+
+test('source-fit cannot apply a judgment after the submitted file identity changes', async t => {
+    const f = await fixture(t), c = f.c, target = f.child.conversationId;
+    await fs.writeFile(path.join(f.root, 'source/decision.txt'), 'Preserve the selected value.');
+    const queued = await c.queueConversationInputWithContext({ conversationId: target,
+        expectedGeneration: c.inspectConversation(target).generation, text: 'Follow @decision.txt', mode: 'idle' });
+    const prior = c.inspectChange(f.child.workId);
+    let calls = 0;
+    f.setRoleAction(({ body }) => {
+        if (body.context.stage !== 'source-fit') return;
+        calls++;
+        assert.deepEqual(body.context.ownerInputFiles, [
+            { path: 'decision.txt', text: 'Preserve the selected value.', inputIds: [queued.inputId] }
+        ]);
+        const replacement = randomUUID();
+        c.store.tx(() => {
+            c.store.run("UPDATE conversation_inputs SET data=json_set(data,'$.context.operationId',?) WHERE id=?", replacement, queued.inputId);
+            c.store.run("UPDATE sources SET origin=json_set(origin,'$.context.operationId',?) WHERE id=?", replacement, queued.sourceId);
+        });
+    });
+    const result = await c.driveChange({ ...f.options, model: f.roleModel });
+    assert.equal(calls, 1);
+    assert.equal(f.held().length, 2);
+    assert.equal(result.phase, 'BLOCKED');
+    assert.equal(result.planVersion, prior.planVersion);
+    assert.match(result.blocked.join(' '), /owner files changed/);
+    f.pass();
 });

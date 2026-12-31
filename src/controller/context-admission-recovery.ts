@@ -117,6 +117,6 @@ export function contextWorkRecovery(s: Store, workId: string, busy: (id: string)
         : { workId, holds, physicalHistory };
     return {
         workId, conversationId: captured?.views[1].conversation.id ?? null, eligible: holds.length === 0, holds, physicalHistory, review,
-        captured, fingerprint: hash({ work, captured, holds })
+        captured, fingerprint: hash({ work, captured, holds, cancellation: captured && s.latestOwnerCancellation(captured.work) })
     };
 }

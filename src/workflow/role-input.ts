@@ -334,10 +334,11 @@ export function verificationReviewRequirements(role: Role, context: Record<strin
         });
     }));
 }
+export const maximumRequirementSourceIds = 1024;
 export function requirementSourceIds(context: Record<string, unknown>): readonly string[] | undefined {
     if (!Object.hasOwn(context, 'requirementSourceIds')) return undefined;
     const ids = context.requirementSourceIds;
-    if (!Array.isArray(ids) || !ids.length || ids.length > 1024 || ids.some(id => typeof id !== 'string' || !id.trim() || id.length > 32768) ||
+    if (!Array.isArray(ids) || !ids.length || ids.length > maximumRequirementSourceIds || ids.some(id => typeof id !== 'string' || !id.trim() || id.length > 32768) ||
         new Set(ids).size !== ids.length)
         throw new Error('Exact requirement source identities unavailable');
     return Object.freeze([...ids]);

@@ -7,12 +7,13 @@ import { promisify } from 'node:util';
 import { openController } from '../../dist/controller/index.js';
 import { ApplicationAccounts } from '../../dist/app/accounts.js';
 import { ApplicationModels } from '../../dist/app/models.js';
+import { temporaryDirectory } from '../helpers/temporary-directory.mjs';
 const runtime = { dockerBinary: '/usr/bin/false', dockerContext: 'NEVER_EXECUTE', image: 'sha256:' + '0'.repeat(64) };
 const tables = ['sources', 'works', 'requirements', 'runs', 'budgets', 'conversations', 'capacity_leases'];
 const snapshot = c => Object.fromEntries(tables.map(table => [table, c.store.all('SELECT * FROM ' + table + ' ORDER BY rowid')]));
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 async function world(t, install = true) {
-    const root = await fs.realpath(await fs.mkdtemp(path.resolve('.runtime-fixtures/c4b-'))), home = path.join(root, 'app'), project = path.join(root, 'project');
+    const root = await temporaryDirectory('application-investigation'), home = path.join(root, 'app'), project = path.join(root, 'project');
     await fs.mkdir(project); await fs.writeFile(path.join(project, 'source.txt'), 'NON_AUTHORITY investigation admission fixture');
     let c = await openController({ installationHome: home, runtimeProfile: runtime });
     let passed = false; t.after(async () => {
@@ -103,17 +104,27 @@ test('wrong checkpoint identity refuses before history recovery or model resolut
 
 test('actual baseline callback barriers refuse project or retained checkpoint drift before admission', async t => {
     const f = await world(t);
-    for (const target of ['new', 'retained']) {
-        const first = target === 'retained' ? await f.c.startConversation(start(f)) : undefined;
+    for (const target of ['new', 'retained', 'cancelled', 'directory']) {
+        const first = target !== 'new' ? await f.c.startConversation(start(f)) : undefined;
+        if (target === 'cancelled') await f.c.cancelWork({workId: first.workId});
         const entered = deferred(), release = deferred(), original = f.models.resolveDesiredChoice.bind(f.models);
         f.models.resolveDesiredChoice = async (...args) => { entered.resolve(); await release.promise; return original(...args); };
         const operation = first ? f.c.resumeWork(retained(first.workId)) : f.c.startConversation(start(f));
-        const rejected = assert.rejects(operation, /changed during (investigation preparation|model resolution)/);
+        const rejected = assert.rejects(operation, target === 'cancelled'
+            ? /retained investigation changed during preparation/ : target === 'directory'
+                ? /project directory was replaced/i : /changed during (investigation preparation|model resolution)/);
         await entered.promise;
-        if (first) f.c.store.run("UPDATE runs SET data=json_set(data,'$.fixtureDrift',1) WHERE id=?", first.runId);
+        if (target === 'cancelled') await f.c.cancelWork({workId: first.workId});
+        else if (target === 'directory') {
+            const source = f.c.listProjects()[0].sourceRoot;
+            await fs.rename(source, source + '-old');
+            await fs.mkdir(source);
+        }
+        else if (first) f.c.store.run("UPDATE runs SET data=json_set(data,'$.fixtureDrift',1) WHERE id=?", first.runId);
         else f.c.store.run('UPDATE projects SET profile=? WHERE id=?', '{"maxEntries":77}', 'P');
         const drifted = snapshot(f.c); release.resolve(); await rejected;
         assert.deepEqual(snapshot(f.c), drifted); f.models.resolveDesiredChoice = original;
+        if (target === 'cancelled') assert.equal((await f.c.resumeWork(retained(first.workId))).workId, first.workId);
     }
     f.pass();
 });

@@ -103,7 +103,13 @@ test('ordinary recovery binds an oversized capture without admitting ambiguous o
 test('actual ordinary cancellation has explicit same-original admission recovery, then a separate real Pi turn', async t => {
     const f = await world(t), context = f.c.inspectOrdinaryWorkRecovery(f.wid);
     assert.equal(context.eligible, true, JSON.stringify(context.holds));
+    const stale = f.request();
+    await f.c.cancelWork({workId: f.wid});
+    const stopped = ledger(f.c);
+    assert.throws(() => f.c.recoverOrdinaryWorkAdmission(stale, () => {}), /changed or is held/);
+    assert.equal(ledger(f.c), stopped);
     const work = f.c.inspectWork(f.wid);
+    assert.equal(work.epoch, context.workEpoch);
     const view = f.c.inspectConversation(f.cid);
     const budgets = f.s.all('SELECT * FROM budgets');
     const sources = f.s.all('SELECT * FROM sources');

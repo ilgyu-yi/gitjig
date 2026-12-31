@@ -49,6 +49,18 @@ async function noNewAuthority(f, action) {
 if (scenario === 'admission') {
     const f = await world();
     try {
+        const all = f.c.store.all.bind(f.c.store);
+        let runRows = 0;
+        f.c.store.all = (sql, ...args) => {
+            const rows = all(sql, ...args);
+            if (/\bFROM runs\b/i.test(sql)) runRows += rows.length;
+            return rows;
+        };
+        assert.equal(f.c.getWorkProjectId(f.work.workId), 'P');
+        assert.throws(() => f.c.getWorkProjectId('unknown'), {code:'MISSING_WORK'});
+        assert.deepEqual(f.models.workOperation(f.work.workId), f.options);
+        f.c.store.all = all;
+        assert.equal(runRows, 0, 'Reading work preferences must not load execution history');
         const initial = snapshot(f.c);
         for (const bad of [null, false, { ...f.expected, revision: 0 }, { ...f.expected, choice: { ...f.expected.choice, apiKey: 'NEVER_PERSIST' } }])
             await assert.rejects(f.c.beginChange({ projectId: 'P', request: 'invalid', applicationModelBaseline: bad }));

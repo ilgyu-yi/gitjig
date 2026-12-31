@@ -27,7 +27,14 @@ test('a merge renewal cannot trace its initial permission to an integration gran
  const f = await recovered(t);
  const {delegationId} = f.renew();
  const row = f.c.store.one('SELECT data FROM effect_delegations WHERE id=?', delegationId);
- f.c.store.run("UPDATE sources SET origin=json_set(origin,'$.kind','owner-effect-grant') WHERE id=?", JSON.parse(row.data).source);
+ const issuer = JSON.parse(row.data).source;
+ const origin = f.c.store.one('SELECT origin FROM sources WHERE id=?', issuer).origin;
+ f.c.store.run('UPDATE sources SET origin=? WHERE id=?', '{"kind":"owner-effect-grant",' + origin.slice(1), issuer);
+ const ambiguous = snapshot(f.c);
+ assert.equal(f.c.inspectMergeDelegation(f.workId, f.targetId).eligible, false);
+ assert.throws(() => f.renew());
+ assert.equal(snapshot(f.c), ambiguous);
+ f.c.store.run("UPDATE sources SET origin=json_set(?,'$.kind','owner-effect-grant') WHERE id=?", origin, issuer);
  const before = snapshot(f.c);
  assert.equal(f.c.inspectMergeDelegation(f.workId, f.targetId).eligible, false);
  assert.equal(f.c.inspectMergeGrantRenewal(f.workId, f.targetId).eligible, false);

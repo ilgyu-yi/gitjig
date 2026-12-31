@@ -1,11 +1,23 @@
 import path from 'node:path';
+import { realpathSync } from 'node:fs';
 import type { Store } from './store.js';
+import { conflictsWithRegistration, hasCanonicalMissingSuffix, registeredPathsOverlap } from './ownership.js';
 import { isPageSize } from '../shared/values.js';
 import { hasOnlyRepositoryFields, isReceiverLiteral, receiverInventoryIssue } from './integration-registration-input.js';
 export interface IntegrationTargetPage {
     limit?: number;
     before?: string;
     projectId?: string;
+}
+/** Validate the same receiver family before capturing a startup profile and when consuming it. */
+export function branchTargetData(raw: string) {
+    const data = JSON.parse(raw);
+    if (data.kind != null && !['local-git', 'github-existing-ref'].includes(data.kind))
+        throw Error('Branch integration target required. Select a branch ID from gitjig effect targets.');
+    if (data.kind == null && (!data.target || typeof data.target.canonicalPath !== 'string' || typeof data.target.ref !== 'string' ||
+        typeof data.basisCommit !== 'string'))
+        throw Error('Unsupported legacy local target shape');
+    return data;
 }
 const catalogue = `WITH targets AS (SELECT rowid AS position,id,project,CASE WHEN length(CAST(data AS BLOB))<=131072 THEN data ELSE NULL END AS data,CASE WHEN length(CAST(data AS BLOB))<=131072 AND json_valid(data) THEN json_extract(data,'$.kind') ELSE NULL END AS family FROM effect_targets)`;
 const sourceTarget = `COALESCE(family='source-snapshot' AND EXISTS(SELECT 1 FROM effect_operations o JOIN effect_delegations g ON g.id=o.grant_id WHERE o.target=targets.id AND g.target=targets.id AND CASE WHEN length(CAST(o.data AS BLOB))<=1048576 AND json_valid(o.data) THEN json_extract(o.data,'$.kind')='source-snapshot' ELSE 0 END AND CASE WHEN length(CAST(g.data AS BLOB))<=65536 AND json_valid(g.data) THEN json_extract(g.data,'$.kind')='source-snapshot' ELSE 0 END),0)=0`;
@@ -56,6 +68,36 @@ function view(store: Store, row: any) {
     }
     catch {
         return unavailable;
+    }
+}
+/** A retained local path stays reserved even when its volume is offline.
+ * Read only the bounded path field, including pre-family local registrations. */
+export function localReceiverGuard(store: Store, root: string) {
+    let previous: string | undefined, paths: string[] = [];
+    return () => {
+        // A delivery checks every write. Reuse the catalogue only, never a path comparison.
+        const revision = store.committedRevision();
+        if (!revision || revision !== previous) {
+            const rows = store.all(catalogue + ` SELECT DISTINCT CASE WHEN json_valid(data)
+                THEN json_extract(data,'$.target.canonicalPath') END AS receiver
+                FROM targets WHERE COALESCE(family,'local-git')='local-git'`);
+            paths = rows.map(row => row.receiver).filter(file => isReceiverLiteral(file) && path.isAbsolute(file));
+            previous = revision;
+        }
+        if (paths.some(receiver => conflictsWithRegistration(root, receiver)))
+            throw Error('Choose a folder separate from every registered local Git receiver');
+    };
+}
+export function assertReceiverOutsideProjects(store: Store, receiver: string) {
+    for (const { root } of store.all('SELECT root FROM projects')) {
+        if (registeredPathsOverlap(receiver, root))
+            throw Error('Local Git receiver must be outside all project scopes');
+        try {
+            if (realpathSync(root) !== root) throw Error('Original project scope changed');
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+            if (!hasCanonicalMissingSuffix(root)) throw Error('Cannot establish the original missing project scope');
+        }
     }
 }
 export function inspectIntegrationTarget(store: Store, id: string) {

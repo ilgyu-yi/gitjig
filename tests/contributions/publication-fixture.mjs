@@ -1,5 +1,6 @@
 import {fixture,repository,resource} from './fixture.mjs';
-import {configureOwnedPublicationFixture} from '../../.qualification/controller-testing.js';
+import '../normal-hosted/no-external.mjs';
+import {createOwnedPublicationSession} from '../../dist/platform/github-publication-session.js';
 export const target={host:'github.com',repositoryId:9,repositoryNodeId:'R9',owner:'owner',repository:'repo',actorUserId:7};
 export async function shared(){const f=await fixture(),listener=f.server.listeners('request')[0],comments=[],posts=[];let hold=null,drop=false;f.server.removeListener('request',listener);f.server.on('request',async(req,res)=>{res.setHeader('x-oauth-scopes','repo');const send=(v,status=200)=>{res.writeHead(status,{'content-type':'application/json'});res.end(JSON.stringify(v));};
  if(req.url==='/user')return send({id:7,type:'User',login:'owner'});
@@ -7,5 +8,9 @@ export async function shared(){const f=await fixture(),listener=f.server.listene
  const post=req.url.match(/^\/repos\/owner\/repo\/issues\/(\d+)\/comments$/);if(req.method==='POST'&&post){const chunks=[];for await(const b of req)chunks.push(b);const payload=JSON.parse(Buffer.concat(chunks)),parent=Number(post[1]),id=900+posts.length,row={id,node_id:'IC'+id,user:{id:7},body:payload.body,issue_url:'https://api.github.com/repos/owner/repo/issues/'+parent,url:'https://api.github.com/repos/owner/repo/issues/comments/'+id,html_url:'https://github.com/owner/repo/issues/'+parent+'#issuecomment-'+id};posts.push({parent,body:payload.body});comments.push(row);const shouldDrop=!!hold&&drop;if(hold){const h=hold;hold=null;h.enter();await h.wait;}if(shouldDrop){drop=false;return req.socket.destroy();}return send(row,201);}
  const detail=req.url.match(/^\/repos\/owner\/repo\/issues\/comments\/(\d+)$/);if(detail)return send(comments.find(r=>r.id===Number(detail[1]))??{},comments.some(r=>r.id===Number(detail[1]))?200:404);
  const list=req.url.match(/^\/repos\/owner\/repo\/issues\/(\d+)\/comments\?/);if(list)return send(comments.filter(r=>r.issue_url.endsWith('/'+list[1])));
- listener(req,res);});configureOwnedPublicationFixture(f.c,{origin:f.origin,token:'fixture-original'});return{...f,comments,posts,holdDrop(){let enter,release;const entered=new Promise(r=>enter=r),wait=new Promise(r=>release=r);hold={enter,wait};drop=true;return{entered,release};}};}
+ listener(req,res);});
+ // Both startup and individual terminal actions use only this fixture's loopback transport.
+ f.c.publicationEngine.openSession=options=>createOwnedPublicationSession({...options,origin:f.origin});
+ f.c.configurePublicationCredential({token:'fixture-original'});
+ return{...f,comments,posts,holdDrop(){let enter,release;const entered=new Promise(r=>enter=r),wait=new Promise(r=>release=r);hold={enter,wait};drop=true;return{entered,release};}};}
 export async function enrolled(f){const a=await f.c.trackRepositoryResource(resource(1)),b=await f.c.trackRepositoryResource(resource(2)),d=await f.c.trackRepositoryResource({repository,kind:'issue',number:8});await f.c.setResourceSummaryParent({childId:a.resourceId,parentId:d.resourceId,expectedRevision:0});await f.c.setResourceSummaryParent({childId:b.resourceId,parentId:d.resourceId,expectedRevision:0});f.merged.add(1);await f.c.refreshContributions({resourceIds:[a.resourceId]});const revision=f.c.prepareContributionSummary({resourceId:d.resourceId}),t=f.c.registerPublicationTarget({target,visibility:'public'});return{a,b,d,revision,targetId:t.targetId};}

@@ -492,7 +492,7 @@ test('a real cloned context remains stale after original root recovery and linea
     const result = await f.c.runConversation({ conversationId: clone.conversationId, model: f.model });
     assert.equal(result.status, 'delivered', JSON.stringify(result));
     f.setModelConversation(f.cid);
-    assert.ok(f.c.effects.grantContext(result.workId).some(grant => grant.grantId === f.grant.id));
+    assert.ok(f.c.effects.grantContext(result.workId).integration.some(grant => grant.grantId === f.grant.id));
     await f.recover();
     f.c.renewOwnerIntegration(f.request(), () => {});
     const before = ledger(f.c);

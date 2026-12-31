@@ -14,8 +14,7 @@ const definition = {
     criteria: ['Explicit owner entry retains its finite target authority']
 };
 
-function fresh(f, acceptedDefinition = definition) {
-    const cid = f.c.createConversation().conversationId;
+function fresh(f, acceptedDefinition = definition, cid = f.c.createConversation().conversationId) {
     f.setModelConversation(cid);
     let calls = 0;
     f.setAction(() => ++calls === 1 ? {
@@ -99,6 +98,12 @@ test('an explicit owner input retains its original work allowance recovery until
     assert.equal(blocked.startedAttempts, 0);
     assert.equal(f.calls(), before);
     assert.equal(originalInput().exhaustedGoalWorkId, f.wid);
+    const revised = f.c.reviseGoal({
+        goalId: goal.goalId, expectedRevision: blocked.revision, endpoint: 'response',
+        objective: 'Recheck the original retained result', criteria: blocked.criteria, reason: 'Correct the objective before recovery'
+    });
+    assert.equal(revised.pendingInputId, queued.inputId);
+    assert.equal(originalInput().exhaustedGoalWorkId, f.wid);
     assert.equal(originalInput().retryEligible, false);
     assert.equal(originalInput().withdrawEligible, false);
     const { eventId } = JSON.parse(row(f, goal).data).ownerContinuation;
@@ -124,7 +129,7 @@ test('an explicit owner input retains its original work allowance recovery until
         }
     }
         : { text: 'Original owner input retained' });
-    f.c.startGoal({ goalId: goal.goalId, expectedRevision: blocked.revision, reconcileInputId: queued.inputId, model: f.model });
+    f.c.startGoal({ goalId: goal.goalId, expectedRevision: revised.revision, reconcileInputId: queued.inputId, model: f.model });
     const continued = await f.c.waitGoal(goal.goalId);
     assert.equal(continued.state, 'WAITING_INPUT', continued.reason);
     assert.equal(continued.startedAttempts, 1);
@@ -167,6 +172,58 @@ test('failure inside first owner start rolls back input/source/direction and goa
     const done = await f.c.waitGoal(g.goalId);
     assert.equal(done.state, 'WAITING_INPUT', done.reason);
     assert.equal(done.startedAttempts, 1);
+    f.pass();
+});
+
+test('project selection alone preserves first Start and its exact pre-admission withdrawal', async t => {
+    const f = await world(t), { c, s } = f;
+    const sourceRoot = path.join(f.root, 'second-project');
+    await fs.mkdir(sourceRoot);
+    await c.registerProject({ id: 'Q', sourceRoot });
+    const grants = () => s.one('SELECT COUNT(*) n FROM effect_delegations').n;
+    const before = grants(), calls = f.calls();
+    for (const initial of [null, 'P']) {
+        const { conversationId } = c.createConversation(initial ? { projectId: initial } : {});
+        const selections = initial ? ['Q', 'P'] : ['P'];
+        for (const [expectedGeneration, projectId] of selections.entries())
+            await c.changeConversationProject({ conversationId, expectedGeneration, projectId });
+        const g = fresh(f, definition, conversationId);
+        assert.equal(pending(f, g).length, 0);
+        c.startGoal({ goalId: g.goalId, expectedRevision: g.revision, model: f.model });
+        const queued = pending(f, g);
+        assert.equal(queued.length, 1);
+        const original = input(f, queued[0].inputId);
+        assert.equal(original.generation, selections.length);
+        const receipt = JSON.parse(original.data).ownerGoalStart;
+        assert.equal(receipt.activation.state, 'PENDING');
+        assert.equal(receipt.activation.profile.integrations[0].targetId, f.target);
+        const source = s.one('SELECT * FROM sources WHERE id=?', original.source);
+        assert.equal(JSON.parse(source.origin).kind, 'owner-conversation-input');
+        assert.deepEqual(JSON.parse(source.raw), { goalId: g.goalId, goalRevision: g.revision, uid: process.getuid?.(), ...definition });
+        const stopped = await c.waitGoal(g.goalId);
+        assert.equal(stopped.startedAttempts, 0);
+        assert.match(stopped.reason, /runtime profile required/);
+        assert.equal(c.inspectConversation(conversationId).workId, null);
+        const revise = () => c.reviseGoal({ goalId: g.goalId, expectedRevision: stopped.revision,
+            ...definition, objective: 'Revised owner request', reason: 'Revise before admission' });
+        if (initial) {
+            const first = s.one("SELECT * FROM sources WHERE conversation=? AND json_extract(origin,'$.kind')='owner-scope-transition' ORDER BY rowid LIMIT 1",
+                conversationId);
+            for (const change of [{ priorWorkId: f.wid }, { fromGeneration: 1 }, { projectId: 'P' }]) {
+                s.run('UPDATE sources SET raw=? WHERE id=?', JSON.stringify({ ...JSON.parse(first.raw), ...change }), first.id);
+                assert.throws(revise, /Reconcile the original/);
+                assert.deepEqual(input(f, original.id), original);
+            }
+            s.run('UPDATE sources SET raw=? WHERE id=?', first.raw, first.id);
+        }
+        revise();
+        const saved = input(f, original.id);
+        assert.equal(saved.state, 'CONFLICTED');
+        assert.deepEqual(JSON.parse(saved.data).ownerGoalStart, receipt);
+        assert.deepEqual(s.one('SELECT * FROM sources WHERE id=?', original.source), source);
+        assert.equal(grants(), before);
+        assert.equal(f.calls(), calls);
+    }
     f.pass();
 });
 
@@ -305,6 +362,33 @@ for (const action of ['revise', 'cancel']) test(`failed ${action} withdrawal pub
     assert.equal(notifications, 0);
     assert.deepEqual(row(f, g), before);
     assert.deepEqual(input(f, original.id), original);
+    f.pass();
+});
+
+for (const trigger of ['at notification', 'before dispatch']) test('replacing the first start ' + trigger +
+    ' dispatches only the newly authorized revision', async t => {
+    const f = await world(t), g = fresh(f), before = f.calls(), { goalId } = g;
+    let replacement;
+    const replace = () => {
+        const active = f.c.inspectGoal(goalId);
+        const revised = f.c.reviseGoal({ ...definition, goalId, expectedRevision: active.revision,
+            objective: 'Use the revised request', reason: 'Owner corrected the task before admission' });
+        replacement = f.c.startGoal({ goalId, expectedRevision: revised.revision, model: f.model });
+    };
+    const off = f.c.subscribeGoals(() => {
+        off();
+        if (trigger === 'at notification') replace();
+    });
+    f.c.startGoal({ goalId, expectedRevision: g.revision, model: f.model });
+    if (trigger === 'before dispatch') replace();
+    assert.ok(replacement);
+    const done = await f.c.waitGoal(goalId);
+    assert.equal(done.state, 'WAITING_INPUT', done.reason);
+    assert.equal(done.revision, replacement.revision);
+    assert.equal(done.objective, 'Use the revised request');
+    assert.equal(done.startedAttempts, 1);
+    assert.equal(done.attempts.length, 1);
+    assert.equal(f.calls(), before + 2);
     f.pass();
 });
 

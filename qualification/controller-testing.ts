@@ -1,5 +1,7 @@
 /** Internal owned-fixture entry, never wired into CLI/model/public Controller configuration. */
 import type { Controller } from '../dist/controller/controller.js';
+import type { MergeCredential } from '../dist/controller/merge-types.js';
+import { createOwnedOrdinaryMergeSession } from '../dist/platform/github-merge-session.js';
 import type { PublicationCredential } from '../dist/controller/publication-types.js';
 import type { Publications } from '../dist/controller/publication.js';
 export function configureOwnedPublicationFixture(controller: Controller, options: PublicationCredential & {
@@ -48,4 +50,13 @@ export function configureOwnedNormalPublicConfigurationFixture(controller: Contr
 export function configureOwnedNormalHostedIntegrationFixture(controller:Controller,options:import('../dist/controller/hostedintegration.js').OwnedNormalHostedIntegrationFixture){return (controller as unknown as {effects:import('../dist/controller/effects.js').Effects}).effects.configureOwnedNormalHosted(options);}
 
 /** Internal owned native merge boundary; never public model/CLI options. */
-export function configureOwnedMergeFixture(controller:Controller,options:import('../dist/controller/merge-types.js').MergeCredential&{origin:string}){return (controller as unknown as {effects:import('../dist/controller/effects.js').Effects}).effects.merges.configureOwned(options);}
+export function useOwnedMergeTransport(controller: Controller, origin: string) {
+    const { merges } = (controller as unknown as {
+        effects: { merges: { openSession(input: MergeCredential): ReturnType<typeof createOwnedOrdinaryMergeSession>; configure(input: MergeCredential): void } };
+    }).effects;
+    merges.openSession = input => createOwnedOrdinaryMergeSession({ ...input, origin });
+    return merges;
+}
+export function configureOwnedMergeFixture(controller: Controller, { origin, ...credential }: MergeCredential & { origin: string }) {
+    useOwnedMergeTransport(controller, origin).configure(credential);
+}

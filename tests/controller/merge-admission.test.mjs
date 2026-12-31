@@ -4,13 +4,40 @@ import {randomUUID} from 'node:crypto';
 import {createCoordinationTools} from '../../dist/pi/coordination.js';
 import {coordination} from '../../dist/controller/coordination.js';
 import {integrationTransmissionHolds} from '../../dist/controller/integration-transmission.js';
+import {openController} from '../../dist/controller/index.js';
+import {configureOwnedMergeFixture} from '../../.qualification/controller-testing.js';
 import {subject} from './merge-controller-fixture.mjs';
+
+test('a retained PR number inconsistent with registration cannot reach handoff discovery or native observation', async t => {
+    const { c, native, registration } = await subject(t, { registerMerge: false });
+    const { resourceId } = registration;
+    const original = c.inspectMergeRegistration(registration);
+    assert.equal(original.identity.pullNumber, 12);
+    const calls = native.requests.length;
+    const targets = () => c.store.all('SELECT * FROM effect_targets ORDER BY id');
+    const before = targets();
+    c.store.run('UPDATE tracked_resources SET number=13 WHERE id=?', resourceId);
+    assert.equal(c.listTrackedResources().resources[0].state, 'UNAVAILABLE');
+    await assert.rejects(c.registerMergeTarget(registration), /registration/i);
+    assert.equal(native.requests.length, calls);
+    assert.throws(() => c.inspectMergeRegistration(registration), /registration/i);
+    assert.deepEqual(targets(), before);
+    c.store.run('UPDATE tracked_resources SET number=12 WHERE id=?', resourceId);
+    assert.deepEqual(c.inspectMergeRegistration(registration), original);
+    native.pass();
+});
 
 // Controlled successful software/publication and live-coordinator premises;
 // real queue, source, grant, Store, tool and transmission consumers. No model
 // procedure completion or native publication standing is certified here.
-async function agent(t,{grant=true}={}){
- const f=await subject(t),{c}=f,s=c.store,parent=c.createConversation({projectId:'P'}).conversationId;
+async function agent(t,{grant=true,reopen=false,native}={}){
+ const f=await subject(t,native);
+ if(reopen){
+  await f.c.close();
+  f.c=await openController({installationHome:f.home});
+  t.after(()=>f.c.close());
+ }
+ const {c}=f,s=c.store,parent=c.createConversation({projectId:'P'}).conversationId;
  const rootData=JSON.parse(s.one('SELECT data FROM works WHERE id=?',f.workId).data);s.run('UPDATE works SET data=? WHERE id=?',JSON.stringify({...rootData,conversation:parent}),f.workId);s.run('UPDATE conversation_state SET work=? WHERE conversation=?',f.workId,parent);
  const identity={conversationId:parent,workId:f.workId,runId:randomUUID(),launchId:null,generation:c.inspectConversation(parent).generation,directionRevision:0,initialInputId:randomUUID()};
  // Controlled original run epoch for assignment capture; actual SDK provenance
@@ -28,12 +55,95 @@ async function agent(t,{grant=true}={}){
  return {...f,s,parent,identity,child,evidence,request,queue:()=>tool.execute(randomUUID(),request,new AbortController().signal)};
 }
 const originals=f=>Object.fromEntries(['effect_operations','effect_delegations','effect_receipts','conversation_assignments','conversation_dependencies'].map(table=>[table,f.s.all('SELECT * FROM '+table+' ORDER BY rowid')]));
+test('the delegated handoff reads only its own lineage even on a shared PR', async t => {
+    const f = await agent(t);
+    const original = f.s.one('SELECT id FROM effect_delegations WHERE root=? AND target=?', f.workId, f.targetId);
+    const other = await f.c.beginChange({ projectId: 'P', request: 'Independent original at the same receiver' });
+    // Controlled damaged history. It cannot provide authority or consume the current candidate limit.
+    for (let i = 0; i < 128; i++)
+        f.s.run('INSERT INTO effect_delegations VALUES(?,?,?,?,?)', 'foreign-' + i, other.workId, f.targetId, 1, '{');
+    const grants = () => f.c.effects.grantContext(f.evidence.workId).merge;
+    assert.deepEqual(grants(), [{
+        grantId: original.id, targetId: f.targetId, action: 'mergeExistingPullRequest',
+        notifications: 'allow-merge-notifications', remainingOperations: 1
+    }]);
+    await f.queue();
+    const operations = f.s.all('SELECT grant_id FROM effect_operations WHERE target=?', f.targetId);
+    assert.deepEqual(operations.map(o => o.grant_id), [original.id]);
+    assert.equal(grants()[0].remainingOperations, 0);
+    assert.equal(f.native.puts(), 0);
+    f.native.pass();
+});
+
+test('excessive handoff grant history on the original lineage still blocks the queue', async t => {
+    const f = await agent(t);
+    const original = f.s.one('SELECT * FROM effect_delegations WHERE root=? AND target=?', f.workId, f.targetId);
+    for (let i = 0; i < 128; i++)
+        f.s.run('INSERT INTO effect_delegations VALUES(?,?,?,?,?)', 'duplicate-' + i, original.root, original.target, 1, original.data);
+    const before = originals(f);
+    await assert.rejects(f.queue(), /bounded merge grant history/);
+    assert.deepEqual(originals(f), before);
+    assert.equal(f.native.puts(), 0);
+    f.native.pass();
+});
+
 for(const fault of ['missing separate grant','different publication work','different reviewed assignment'])test('merge tool refuses '+fault+' without allocation or native send',async t=>{
  const f=await agent(t,{grant:fault!=='missing separate grant'});
  if(fault==='different publication work')f.request.branchOperationId=f.branchOperationId;
  if(fault==='different reviewed assignment')f.request.reviewedAssignmentId=(await f.child()).assignmentId;
  const before=originals(f);await assert.rejects(f.queue());assert.deepEqual(originals(f),before);assert.equal(f.native.puts(),0);f.native.pass();
 });
+for(const reopen of [true,false])test('agent handoff preserves its grant when the credential is '+(reopen?'missing':'replaced'),async t=>{
+ const f=await agent(t,{reopen}),before=originals(f),requests=f.native.requests.length;
+ const configure=()=>configureOwnedMergeFixture(f.c,{token:'owned-native-merge-only',origin:f.native.origin});
+ const read=f.c.changes.currentEvidence;
+ f.c.changes.currentEvidence=async work=>{
+  assert.ok(!reopen,'Missing credentials must stop before loading evidence');
+  configure();
+  return read(work);
+ };
+ await assert.rejects(f.queue(),reopen?/merge credential required/i:/merge context changed/i);
+ assert.deepEqual(originals(f),before);
+ assert.equal(f.native.requests.length,requests);
+ f.c.changes.currentEvidence=read;
+ if(reopen)configure();
+ await f.queue();
+ const queued=f.s.all('SELECT id FROM effect_operations WHERE target=?',f.targetId);
+ assert.equal(queued.length,1);
+ assert.equal(f.native.puts(),0);
+ f.native.pass();
+});
+
+test('a pending owner PR observation cannot lend its credential to the delegated handoff',{timeout:15000},async t=>{
+ const entered=Promise.withResolvers(),release=Promise.withResolvers(),sessions=[];
+ const f=await agent(t,{native:{secondOwnerToken:true,intercept:async({req})=>{
+  if(req.headers.authorization==='Bearer owned-native-merge-action'){
+   sessions.push('owner');
+   entered.resolve();
+   await release.promise;
+  }else sessions.push('configured');
+ }}});
+ sessions.length=0;
+ const observation=f.c.registerMergeTarget(f.registration,undefined,undefined,{token:'owned-native-merge-action'});
+ try{
+  await Promise.race([entered.promise,observation.then(()=>assert.fail('Owner observation did not use the selected credential'))]);
+  assert.deepEqual(sessions,['owner']);
+  await f.queue();
+  const {data}=f.s.one('SELECT data FROM effect_operations WHERE target=?',f.targetId);
+  const prepared=await f.c.effects.merges.runQueued(JSON.parse(data).assignmentId);
+  assert.equal(prepared.phase,'RESERVED');
+  assert.ok(sessions.length>1);
+  assert.deepEqual([...new Set(sessions.slice(1))],['configured']);
+  sessions.length=0;
+ }finally{
+  release.resolve();
+  await observation;
+ }
+ assert.deepEqual([...new Set(sessions)],['owner']);
+ assert.equal(f.native.puts(),0);
+ f.native.pass();
+});
+
 test('actual owner source during awaited merge standing cannot become a refreshed native actor token',async t=>{
  const f=await agent(t);let after;
  f.c.changes.currentEvidence=async()=>{await f.c.queueConversationInput({conversationId:f.parent,expectedGeneration:f.c.inspectConversation(f.parent).generation,text:'Actual new owner direction before merge admission',mode:'idle'});after=originals(f);return structuredClone(f.evidence);};

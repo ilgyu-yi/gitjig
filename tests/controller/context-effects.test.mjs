@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { temporaryDirectory } from '../helpers/temporary-directory.mjs';
 import { openController } from '../../dist/controller/index.js';
 import { Effects } from '../../dist/controller/effects.js';
 import { coordination } from '../../dist/controller/coordination.js';
 import { admitContextWork, captureContextEffects, contextWorkContinuation } from '../../dist/controller/context-origin.js';
 
 test('actual effect consumers preserve original grants, source capabilities and immutable context paths', async t => {
-    const root = await fs.realpath(await fs.mkdtemp(path.resolve('.runtime-fixtures/context-effects-'))), source = path.join(root, 'project');
+    const root = await temporaryDirectory('context-effects'), source = path.join(root, 'project');
     await fs.mkdir(source); await fs.writeFile(path.join(source, 'value.txt'), 'original pending baseline');
     const c = await openController({ installationHome: path.join(root, 'app') }), s = c.store;
     let effects, passed = false;
@@ -60,7 +61,7 @@ test('actual effect consumers preserve original grants, source capabilities and 
     setWork(W, {...activeRoot, ownerRootActivation:{...activeRoot.ownerRootActivation,state:'PENDING'}});
     for (const subject of [W, 'B']) {
         assert.throws(() => effects.grantContext(subject), /activation is incomplete/);
-        assert.throws(() => pub.grantContext(subject), /activation is incomplete/);
+        assert.throws(() => pub.grant(subject, pubTarget, 'create-issue'), /activation is incomplete/);
     }
     setWork(W, activeRoot);
     const rowsBeforeBranch = s.all('SELECT * FROM effect_delegations ORDER BY id');
@@ -71,10 +72,12 @@ test('actual effect consumers preserve original grants, source capabilities and 
     assert.throws(() => pub.delegate({ workId: 'B', targetId: pubTarget, actions: ['create-issue'], operationLimit: 2 }), /retained original owner/);
     assert.equal(effects.grant('B', 'local').id, grant.id); assert.equal(pub.grant('B', pubTarget, 'create-issue').id, pubGrant.id);
     assert.throws(() => effects.grant('B', 'work-only'), /No actual current owner grant/);
-    assert.equal(effects.grantContext('B').some(g => g.targetId === 'work-only'), false);
     const pubWorkTarget = pub.register({ projectId: 'P', visibility: 'public', target: { host: 'github.com', repositoryId: 10, repositoryNodeId: 'R10', owner: 'owner', repository: 'other', actorUserId: 7 } }).targetId;
     pub.delegate({ workId: W, targetId: pubWorkTarget, actions: ['create-issue'], operationLimit: 1, scope: 'work' });
-    assert.equal(pub.grantContext('B').some(g => g.targetId === pubWorkTarget), false);
+    const context = effects.grantContext('B');
+    assert.deepEqual(context.integration.map(g => g.grantId), [grant.id]);
+    assert.deepEqual(context.publication.map(g => g.grantId), [pubGrant.id]);
+    assert.deepEqual(context.publication[0].actions, ['create-issue']);
     assert.throws(() => pub.grant('B', pubWorkTarget, 'create-issue'), /Explicit current publication grant/);
     const I = create(), iOrigin = originFor(B, 'B'); registerOrigin(I, iOrigin); admit(I, 'I');
     assert.deepEqual(effects.ancestry('I'), ['I', 'B', W]);
@@ -83,7 +86,7 @@ test('actual effect consumers preserve original grants, source capabilities and 
     const ledgerInput = { fixture: 'UNEXECUTED_LEDGER_INPUT_NOT_REVIEW_EVIDENCE' };
     effects.allocate('B', 'local', ledgerInput); effects.allocate('I', 'local', ledgerInput);
     assert.equal(s.one('SELECT COUNT(*) AS n FROM effect_operations WHERE grant_id=?', grant.id).n, 2);
-    assert.equal(effects.grantContext('I').find(g => g.grantId === grant.id).remainingOperations, 0);
+    assert.equal(effects.grantContext('I').integration.find(g => g.grantId === grant.id).remainingOperations, 0);
     assert.throws(() => effects.allocate('I', 'local', ledgerInput), /allowance exhausted/);
     // The real publication queue/count transaction, with an explicitly
     // controlled entry handle (NOT proof of a live native actor). No send.
@@ -120,7 +123,8 @@ test('actual effect consumers preserve original grants, source capabilities and 
     assert.equal(captureContextEffects(s, A, W).ceiling, 'original-lineage'); setWork(W, ownerBefore);
     setState(strict.conversationId, { ...state(strict.conversationId), contextFamilyRoot: strict.conversationId, contextFamily: family(strict.conversationId) }, W);
     const N = create(), none = originFor(strict.conversationId, W, strict.conversationId, strictCap); registerOrigin(N, none); admit(N, 'N');
-    assert.deepEqual(effects.ancestry('N'), ['N']); assert.deepEqual(effects.grantContext('N'), []); assert.deepEqual(pub.grantContext('N'), []);
+    assert.deepEqual(effects.ancestry('N'), ['N']);
+    assert.deepEqual(effects.grantContext('N'), { integration: [], publication: [], merge: [] });
     const NN = create(), inheritedNone = originFor(N, 'N', strict.conversationId); registerOrigin(NN, inheritedNone); admit(NN, 'NN');
     assert.equal(contextWorkContinuation(s, 'NN').effects, 'none'); assert.deepEqual(effects.ancestry('NN'), ['NN']);
     const investigationLaunches = [];

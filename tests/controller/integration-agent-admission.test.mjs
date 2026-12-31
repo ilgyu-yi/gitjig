@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {randomUUID,createHash} from 'node:crypto';
 import {integrationWorld,snapshot} from './integration-registry-fixture.mjs';
 import {createCoordinationTools} from '../../dist/pi/coordination.js';
+import {hostedTarget} from '../../dist/controller/hostedintegration.js';
+import '../normal-hosted/no-external.mjs';
 const ledger=c=>createHash('sha256').update(snapshot(c)).digest('hex');
 
 // The real tool, queue, ancestry, grant, SQLite and interaction readers are used.
@@ -29,6 +31,86 @@ async function world(t){
  const request={reviewedAssignmentId:assignment,targetId:f.target},queue=()=>tool.execute(randomUUID(),request),retry=async()=>{await queue();const op=e.op(s.one('SELECT id FROM effect_operations WHERE work=?',subject).id);s.run('UPDATE effect_operations SET phase=? WHERE id=?','REFUSED',op.id);s.run('UPDATE conversation_assignments SET state=? WHERE id=?','UNAVAILABLE',op.data.assignmentId);s.run('UPDATE conversation_state SET resource=? WHERE conversation=?','IDLE',op.data.conversationId);revision++;return op.id;};
  return {...f,s,e,root,subject,parent,child,identity,assignment,grant,request,queue,retry,evidence,setLoad(fn){load=fn;},setLive(value){live=value;},setEntry(fn){admit=fn;}};
 }
+
+async function hostedWorld(t){
+    const f=await world(t),targetId=randomUUID();
+    const target=hostedTarget({
+        projectId:'P',expectedUserId:7,ref:'refs/heads/main',basisCommit:f.basis,
+        repository:{owner:'owner',repository:'repo',repositoryId:9,repositoryNodeId:'R9',visibility:'public'},
+        publicationInventory:['file.txt'],authorizedDeltaPaths:['file.txt']
+    });
+    f.s.run('INSERT INTO effect_targets VALUES(?,?,?)',targetId,'P',JSON.stringify(target));
+    f.c.delegateHostedIntegration({workId:f.root,targetId,scope:'delegation-lineage',mode:'ordinary',operationLimit:1});
+    f.request.targetId=targetId;
+    return {...f,receiver:target};
+}
+
+test('missing hosted credentials leave the reviewed assignment usable without queuing an unavailable integration',async t=>{
+    const f=await hostedWorld(t);
+    const before=ledger(f.c);
+    let reads=0;
+    f.setLoad(async()=>{reads++;return f.evidence();});
+    await assert.rejects(f.queue(),/HOSTED_GIT_DISABLED.*--credential-profile/);
+    assert.equal(reads,0);
+    assert.equal(ledger(f.c),before);
+    f.request.targetId=f.target;
+    await f.queue();
+    assert.equal(reads,1);
+    f.pass();
+});
+
+test('a fresh session can requeue only the settled unsent original, never reuse its previous authority',async t=>{
+    const f=await hostedWorld(t);
+    const configure=()=>f.c.configureHostedIntegrationCredential({token:'fixture-only'});
+    configure();
+    const id=await f.retry(),op=f.e.op(id);
+    // Simulate the historical policy observation only. No native send or policy call runs here.
+    const authority={
+        credentialSessionId:f.e.hostedSession.identity,action:'existing-ref-forward',mode:'ordinary',
+        fixtureProfile:'public-personal-owner/v1',fingerprintVersion:'hosted-authority-fingerprint/v1',
+        policy:{
+            normalVisibility:{profile:'public-personal-owner-no-classic/v1'},
+            request:{expectedUserId:7,target:f.receiver.repository,branch:'main',expectedBase:f.basis},
+            capability:{state:'matched',observedUserId:7}
+        }
+    };
+    const setAuthority=value=>f.s.run("UPDATE effect_operations SET data=json_set(data,'$.authority',json(?)) WHERE id=?",JSON.stringify(value),id);
+    configure();
+    setAuthority({...authority,mode:'owner-override'});
+    const rejected=async reason=>{
+        const before=ledger(f.c);
+        await assert.rejects(f.queue(),reason);
+        assert.equal(ledger(f.c),before);
+    };
+    await rejected(/grant/);
+    setAuthority(authority);
+    f.s.run("INSERT INTO effect_receipts VALUES(?,?,?,?)",randomUUID(),id,'native-preflight','{}');
+    await rejected(/unsent/);
+    f.s.run("DELETE FROM effect_receipts WHERE operation=? AND kind='native-preflight'",id);
+    f.s.run("UPDATE budgets SET reserved=1 WHERE lineage=? AND kind='execution'",f.subject);
+    await rejected(/settled/);
+    f.s.run("UPDATE budgets SET reserved=0 WHERE lineage=? AND kind='execution'",f.subject);
+    const before=ledger(f.c);
+    const original=f.s.run;
+    f.s.run=function(sql,...values){
+        if(sql.startsWith('UPDATE conversation_dependencies SET state='))throw Error('Injected dependency write failure');
+        return original.call(this,sql,...values);
+    };
+    try{await assert.rejects(f.queue(),/Injected dependency write failure/);}finally{f.s.run=original;}
+    assert.equal(ledger(f.c),before);
+    await f.queue();
+    const current=f.e.op(id);
+    assert.equal(current.phase,'REFUSED');
+    assert.equal(current.grant_id,op.grant_id);
+    assert.equal(current.data.assignmentId,op.data.assignmentId);
+    assert.equal(current.data.authority,undefined);
+    const history=f.s.all("SELECT data FROM effect_receipts WHERE operation=? AND kind='hosted-authority-retired'",id);
+    assert.equal(history.length,1);
+    assert.deepEqual(JSON.parse(history[0].data).previous,authority);
+    assert.equal(f.s.one('SELECT state FROM conversation_assignments WHERE id=?',op.data.assignmentId).state,'QUEUED');
+    assert.equal(f.s.one('SELECT COUNT(*) n FROM effect_operations WHERE grant_id=?',op.grant_id).n,1);
+    f.pass();
+});
 
 test('agent tool rejects a cancelled retained alias without replacing original evidence',async t=>{
  const f=await world(t),id=await f.retry(),op=f.e.op(id);f.s.run('UPDATE conversation_assignments SET state=? WHERE id=?','CANCELLED',op.data.assignmentId);const before=ledger(f.c);

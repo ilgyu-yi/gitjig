@@ -8,11 +8,12 @@ import { sameNativeIdentity } from './native-identity.js';
 import { inspectAssignedWorkObligations } from './assigned-work-provenance.js';
 import { isWorkSettlementUnconfirmed } from './work-recovery.js';
 import { currentAssignmentResultId } from './assignment-result-attempt.js';
+import { priorChangeHandoff } from './change-wait-history.js';
+import type { PublicationReader } from './assignment-publication.js';
 import { readMergeWaitDiagnostic } from './merge-wait.js';
 import { readPublicationWaitDiagnostic, type PublicationDiagnostic } from './publication-wait.js';
-import { readWaitAttempts } from './wait-input.js';
 import { acceptedWaitDirection } from './wait-direction.js';
-import { originalWaitRun, recoveredRoleRun, runSettlementRows } from './run-census.js';
+import { originalWaitRun, recoveredRoleRun, runSettlementRows, undispatchedInputHistory } from './run-census.js';
 import { parseUniqueJson } from '../workflow/json.js';
 import { jsonSha256 } from '../shared/digest.js';
 import { coordinationBytes } from './coordination-limits.js';
@@ -28,16 +29,16 @@ const object = (value: unknown, maximum = 1048576): Record<string, any> => {
 type OriginalFailedWaitOutcome = { state: 'held' | 'pending' } | {
     state: 'deliverable'; assignmentId: string; resultId: string; conversationId: string; workId: string; outcome: 'UNAVAILABLE';
     publicationDiagnostic?: PublicationDiagnostic;
+    priorHandoffDigest?: string;
     historicalDiagnostic?: { observationEpoch: number; currentMetadataEpoch: number; criteriaRefreshSourceId: string; meaning: string };
 };
 
-const waitBinding = (state: any) => {
-    const data = object(state.data);
+function waitBinding(work: string, direction: number, data: Record<string, any>) {
     return jsonSha256({
-        work: state.work, direction: state.direction, runId: data.runId, sourceIdentity: data.sourceIdentity,
-        continuationAuthorized: data.continuationAuthorized, waitHandles: data.waitHandles
+        work, direction, runId: data.runId, sourceIdentity: data.sourceIdentity,
+        continuationAuthorized: true, waitHandles: data.waitHandles
     });
-};
+}
 function runSet(s: Store, work: string) {
     const rows = s.all('SELECT * FROM runs WHERE work=? ORDER BY rowid LIMIT 1025', work);
     if (!rows.length || rows.length > 1024) throw Error('Original diagnostic run census unavailable');
@@ -64,11 +65,11 @@ export function captureCriteriaRefreshFailure(s: Store, workId: string, toEpoch:
             kind: 'criteria-refresh-failed-wait/v1', assignmentId: assignment.id, parent: assignment.source_conversation,
             resultId: data.resultId, publicationHash: object(publication.data).publicationHash,
             fromEpoch: work.epoch, toEpoch, workId, workSource: work.source, workGeneration: work.generation,
-            runSetDigest: runSet(s, workId), waitDigest: waitBinding(state), fromContractsVersion, toHash
+            runSetDigest: runSet(s, workId), waitDigest: waitBinding(state.work, state.direction, object(state.data)), fromContractsVersion, toHash
         };
     } catch { return undefined; }
 }
-function retainedCriteriaFailure(s: Store, work: any, assignment: any, state: any, raw: any, resultId: string) {
+function retainedCriteriaFailure(s: Store, work: any, assignment: any, binding: string, raw: any, resultId: string) {
     const change = s.one('SELECT data FROM change_state WHERE work=?', work.id), refresh = change && object(change.data).criteriaRefresh;
     if (!refresh) return false;
     const source = s.one('SELECT conversation,origin FROM sources WHERE id=?', refresh.sourceId),
@@ -87,7 +88,7 @@ function retainedCriteriaFailure(s: Store, work: any, assignment: any, state: an
         next.predecessor === refresh.fromContractsVersion && before?.work === work.id && before.kind === 'contracts' &&
         object(next.data).refreshSource === refresh.sourceId && object(change.data).contractsVersion === next.id &&
         !!publication && proof.publicationHash === object(publication.data).publicationHash &&
-        proof.runSetDigest === runSet(s, work.id) && proof.waitDigest === waitBinding(state);
+        proof.runSetDigest === runSet(s, work.id) && proof.waitDigest === binding;
 }
 
 /** Authenticate only the host's terminal diagnostic, never the hidden human answer.
@@ -225,12 +226,34 @@ export function originalFailedWaitOutcome(s: Store, conversationId: string, assi
             s.one("SELECT id FROM conversation_inputs WHERE conversation=? AND state='RECONCILIATION_REQUIRED' LIMIT 1", conversationId))
             return { state: 'held' };
         if (ownerData.conversation !== conversationId || delegation?.rootWorkId !== owner.id || !Array.isArray(delegation.projectIds)) return { state: 'held' };
+        return readFailure(s, { identity: actor, delegation }, assignmentId, waitRun, data, state.direction, mode);
+    }
+    catch { return { state: 'held' }; }
+}
+
+/** A queued input has consumed the original WAIT. Recheck the child against
+ * that same selection while the parent advances through admission and dispatch. */
+export function queuedChangeHandoff(s: Store, receipt: any, assignmentId: string, workId: string) {
+    if (!s.one('SELECT id FROM effect_operations WHERE work=? LIMIT 1', workId)) return;
+    const actor = receipt.sourceIdentity;
+    const owner = s.one('SELECT data FROM works WHERE id=?', actor.workId);
+    const outcome = readFailure(s, { identity: actor, delegation: object(owner.data).delegation }, assignmentId,
+        originalWaitRun(s, actor.runId), receipt, receipt.directionRevision - 1, 'automatic');
+    if (outcome.state !== 'deliverable' || outcome.workId !== workId || !outcome.priorHandoffDigest)
+        throw Error('Original failed change handoff is no longer settled');
+    return outcome.priorHandoffDigest;
+}
+
+function readFailure(s: Store, reader: PublicationReader, assignmentId: string, waitRun: ReturnType<typeof originalWaitRun>,
+    data: Record<string, any>, direction: number, mode: 'automatic' | 'direct'): OriginalFailedWaitOutcome {
+    try {
+        const { identity: actor, delegation } = reader, conversationId = actor.conversationId, waitData = object(waitRun.data);
         const assignment = s.one('SELECT * FROM conversation_assignments WHERE id=?', assignmentId);
         if (!assignment || assignment.state !== 'UNAVAILABLE' || assignment.source_conversation !== conversationId || !assignment.work)
             return { state: 'held' };
         const a = object(assignment.data), work = s.one('SELECT * FROM works WHERE id=?', assignment.work);
         if (a.operation === 'effect-publication' && mode === 'direct' && data.waitHandles.length === 1 &&
-            actor.directionRevision === state.direction &&
+            actor.directionRevision === direction &&
             waitRun.phase === 'SETTLED' && waitRun.reservation === 'consumed' && clean(waitData.cleanup) && waitData.outcome === 'waiting') {
             const diagnostic = readPublicationWaitDiagnostic(s, actor, assignmentId, a.resultId);
             return diagnostic ? { state: 'deliverable', ...diagnostic } : { state: 'held' };
@@ -293,7 +316,8 @@ export function originalFailedWaitOutcome(s: Store, conversationId: string, assi
             s.one("SELECT id FROM conversation_inputs WHERE conversation=? AND state='RECONCILIATION_REQUIRED' LIMIT 1", assignment.target) ||
             ordinary && s.one("SELECT id FROM conversation_inputs WHERE conversation IN (?,?) AND state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING') LIMIT 1",
                 conversationId, assignment.target) ||
-            s.one('SELECT id FROM effect_operations WHERE work=? LIMIT 1', work.id)) return { state: 'held' };
+            ordinary && s.one('SELECT id FROM effect_operations WHERE work=? LIMIT 1', work.id)) return { state: 'held' };
+        const handoff = ordinary ? undefined : priorChangeHandoff(s, reader, assignmentId, work.id);
         const raw = a.result;
         if (!raw || typeof raw !== 'object' || Array.isArray(raw) || jsonByteLength(raw) > coordinationBytes || raw.assignmentHold || raw.workId !== work.id)
             return { state: 'held' };
@@ -303,7 +327,7 @@ export function originalFailedWaitOutcome(s: Store, conversationId: string, assi
         const expected = 'result-' + jsonSha256([assignment.target, ordinary ? ['ordinary-run', raw.runId] : ['structured', assignmentId, raw]]);
         let historicalDiagnostic: Extract<OriginalFailedWaitOutcome, { state: 'deliverable' }>['historicalDiagnostic'];
         if (!ordinary && raw.epoch !== work.epoch) {
-            if (!retainedCriteriaFailure(s, work, assignment, state, raw, expected)) return { state: 'held' };
+            if (!retainedCriteriaFailure(s, work, assignment, waitBinding(actor.workId, direction, data), raw, expected)) return { state: 'held' };
             historicalDiagnostic = {
                 observationEpoch: raw.epoch, currentMetadataEpoch: work.epoch,
                 criteriaRefreshSourceId: object(s.one('SELECT data FROM change_state WHERE work=?', work.id).data).criteriaRefresh.sourceId,
@@ -336,6 +360,7 @@ export function originalFailedWaitOutcome(s: Store, conversationId: string, assi
         for (const run of [waitRun, ...runs]) {
             const rd = object(run.data);
             if (recovered.has(run.id) && run.work === work.id) continue;
+            if (handoff?.readRuns.has(run.id) && run.work === work.id) continue;
             if (['UNKNOWN', 'INTERRUPTED'].includes(run.phase) || rd.cleanup && !clean(rd.cleanup)) return { state: 'held' };
             if (run.phase !== 'SETTLED' || run.reservation === 'reserved') pending = true;
             else if (!clean(rd.cleanup) || run.reservation !== 'consumed') return { state: 'held' };
@@ -357,6 +382,13 @@ export function originalFailedWaitOutcome(s: Store, conversationId: string, assi
         if (budgets.some(row => row.reserved > 0)) pending = true;
         return pending ? { state: 'pending' } : {
             state: 'deliverable', assignmentId, resultId: expected, conversationId: assignment.target, workId: work.id, outcome: 'UNAVAILABLE',
+            ...(handoff ? {
+                priorHandoffDigest: jsonSha256([
+                    handoff.digest, waitBinding(actor.workId, direction, data), work.epoch, work.generation, target.generation,
+                    targetState.direction, dependencies, publication, historicalDiagnostic, runs, capacity, budgets,
+                    launches.map(row => [row.id, row.run, row.status, row.resolution_reservation, object(row.data).cleanup])
+                ])
+            } : {}),
             ...(historicalDiagnostic ? { historicalDiagnostic } : {})
         };
     }
@@ -373,7 +405,7 @@ interface OrdinaryWaitDiagnosticFence {
  * are hashed, never interpreted as human answer or English coordinator report.
  */
 export function ordinaryWaitDiagnosticDigest(s: Store, conversation: string, actor: any, ids: string[], ownInput?: string,
-    requestLimitIds?: readonly string[]) {
+    requestLimitIds?: readonly string[], phase: 'waiting' | 'delivery' = 'waiting') {
     if (!actor || actor.conversationId !== conversation || !Array.isArray(ids) || !ids.length || ids.length > 64 ||
         ids.some(id => typeof id !== 'string' || !id) || new Set(ids).size !== ids.length) throw Error('Original diagnostic fence scope unavailable');
     let bytes = 0;
@@ -389,9 +421,13 @@ export function ordinaryWaitDiagnosticDigest(s: Store, conversation: string, act
     };
     const owner = s.one('SELECT * FROM works WHERE id=?', actor.workId), input = s.one('SELECT * FROM conversation_inputs WHERE id=?', actor.initialInputId);
     if (!owner || !input) throw Error('Original diagnostic owner unavailable');
-    const root = bounded([actor, owner, input, s.one('SELECT * FROM sources WHERE id=?', input.source),
-        s.one('SELECT * FROM runs WHERE id=?', actor.runId), s.one('SELECT id,project,generation FROM conversations WHERE id=?', conversation)]);
-    const pending = rows("SELECT * FROM conversation_inputs WHERE conversation=? AND id<>? AND state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING','RECONCILIATION_REQUIRED') ORDER BY rowid",
+    // Reservation advances both generations and updates the owner's model
+    // binding. Its admission checks own those fields after queue validation.
+    const root = bounded([actor, phase === 'waiting' ? owner : [owner.id, owner.project, owner.source, owner.epoch, owner.lineage],
+        input, s.one('SELECT * FROM sources WHERE id=?', input.source), s.one('SELECT * FROM runs WHERE id=?', actor.runId),
+        s.one(phase === 'waiting' ? 'SELECT id,project,generation FROM conversations WHERE id=?' :
+            'SELECT id,project FROM conversations WHERE id=?', conversation)]);
+    const pending = phase === 'delivery' ? [] : rows("SELECT * FROM conversation_inputs WHERE conversation=? AND id<>? AND state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING','RECONCILIATION_REQUIRED') ORDER BY rowid",
         conversation, ownInput ?? '');
     const children = ids.map(id => {
         const a = s.one('SELECT * FROM conversation_assignments WHERE id=?', id), data = a && object(a.data);
@@ -434,15 +470,24 @@ export function ordinaryWaitDiagnosticDigest(s: Store, conversation: string, act
     });
     return jsonSha256([root, pending, children, capEvidence]);
 }
-export function ordinaryWaitDiagnosticInputDigest(s: Store, inputId: string, normalize?: { admittedGeneration?: number; supersedingRevision?: number }) {
+type WaitCancellation = 'cancelledWaitDependency' | 'cancelledMergeDependency' | 'cancelledGoal';
+export function ordinaryWaitDiagnosticInputDigest(s: Store, inputId: string, normalize?: {
+    admittedGeneration?: number; supersedingRevision?: number; interrupted?: boolean; cancelled?: WaitCancellation;
+}) {
     const input = s.one('SELECT * FROM conversation_inputs WHERE id=?', inputId);
     if (!input) throw Error('Original diagnostic input unavailable');
     const directions = s.all('SELECT * FROM conversation_directions WHERE conversation=? AND source=? ORDER BY revision LIMIT 2', input.conversation,
         input.source);
     if (directions.length !== 1) throw Error('Original diagnostic direction unavailable');
     let original = normalize?.admittedGeneration === undefined ? input : { ...input, generation: normalize.admittedGeneration, state: 'QUEUED' };
-    if (normalize?.supersedingRevision !== undefined) {
+    if (normalize?.interrupted || normalize?.cancelled) {
         const data = object(input.data);
+        if (normalize.interrupted) delete data.interruptedRun;
+        if (normalize.cancelled) delete data[normalize.cancelled];
+        original = { ...original, data: JSON.stringify(data) };
+    }
+    if (normalize?.supersedingRevision !== undefined) {
+        const data = object(original.data);
         if (input.state !== 'CONFLICTED' || data.reason !== 'New direct owner direction supersedes unconsumed parent input' ||
             data.newRevision !== normalize.supersedingRevision)
             throw Error('Original diagnostic owner supersession unavailable');
@@ -452,8 +497,29 @@ export function ordinaryWaitDiagnosticInputDigest(s: Store, inputId: string, nor
     }
     return jsonSha256([original, s.one('SELECT * FROM sources WHERE id=?', input.source), directions[0]]);
 }
+/** Ignore only the recorded cancellation of this exact generated input. */
+function waitCancellation(s: Store, conversation: string, input: { data: string }, receipt: any): WaitCancellation | undefined {
+    const metadata = object(input.data);
+    if (typeof metadata.cancelledGoal === 'string') {
+        const author = s.one(`SELECT a.data FROM goal_attempts a JOIN goals g ON g.id=a.goal AND g.conversation=a.conversation
+            WHERE a.goal=? AND a.conversation=? AND a.run=? AND a.kind='author' AND g.state='CANCELLED'
+            AND EXISTS (SELECT 1 FROM goal_events e WHERE e.goal=g.id AND e.kind='owner-stop' AND CASE WHEN json_valid(e.data)
+                THEN json_type(e.data,'$.cancel')='true' AND json_extract(e.data,'$.uid')=? END)`,
+            metadata.cancelledGoal, conversation, receipt.runId, process.getuid?.() ?? null);
+        if (author && sameNativeIdentity(object(author.data).identity, receipt.sourceIdentity)) return 'cancelledGoal';
+        return;
+    }
+    const key = Object.hasOwn(metadata, 'cancelledMergeDependency') ? 'cancelledMergeDependency' : 'cancelledWaitDependency';
+    const assignment = metadata[key];
+    if (typeof assignment !== 'string' || !Array.isArray(receipt.waitHandles) || !receipt.waitHandles.includes(assignment) ||
+        (key === 'cancelledMergeDependency') !== (Array.isArray(receipt.mergeDiagnosticAssignments) &&
+            receipt.mergeDiagnosticAssignments.includes(assignment))) return;
+    if (s.one(`SELECT a.id FROM conversation_assignments a LEFT JOIN works w ON w.id=a.work
+        WHERE a.id=? AND a.source_conversation=? AND (a.state='CANCELLED' OR w.state='CANCELLED')`, assignment, conversation)) return key;
+}
+
 /** Reused on fresh resolution, stale queued receipt retries and inside reservation. */
-export function assertOrdinaryWaitDiagnosticCurrent(s: Store, conversation: string, selectedInputId?: string) {
+export function assertOrdinaryWaitDiagnosticCurrent(s: Store, conversation: string, selectedInputId?: string, retryOf?: string) {
     const state = s.one('SELECT * FROM conversation_state WHERE conversation=?', conversation),
         data = state && object(state.data),
         receipt = data?.explicitContinuation;
@@ -474,21 +540,38 @@ export function assertOrdinaryWaitDiagnosticCurrent(s: Store, conversation: stri
     const input = s.one('SELECT * FROM conversation_inputs WHERE id=?', receipt.inputId), actor = receipt.sourceIdentity;
     if (!input || input.conversation !== conversation || input.source !== receipt.sourceId || input.work !== actor?.workId)
         throw Error('Original diagnostic input binding changed');
+    if (input.state === 'CANCELLED' && selectedInputId !== input.id && state.direction > receipt.directionRevision) {
+        const cancelled = waitCancellation(s, conversation, input, receipt);
+        if (cancelled && ordinaryWaitDiagnosticInputDigest(s, input.id, {
+            admittedGeneration: actor.generation, interrupted: receipt.newRunId !== undefined, cancelled
+        }) ===
+            receipt.ordinaryDiagnosticInputDigest) return;
+    }
+    // The admitted delivery digest binds the original child evidence across
+    // clean interruptions. An input ID or a newRunId alone cannot replace it.
+    if (retryOf && retryOf === receipt.newRunId && input.state === 'QUEUED' && input.id === selectedInputId &&
+        state.resource === 'IDLE' && state.direction === receipt.directionRevision &&
+        ordinaryWaitDiagnosticInputDigest(s, input.id, { admittedGeneration: actor.generation, interrupted: true }) ===
+        receipt.ordinaryDiagnosticInputDigest) return;
     const superseded = input.state === 'CONFLICTED' && selectedInputId !== input.id &&
         !state.archived && !data.lifecycle?.deleted && state.direction > receipt.directionRevision;
     const undispatched = superseded && receipt.newRunId !== undefined &&
-        readWaitAttempts(s, actor.workId, conversation, input, receipt)?.recoveredOwner;
+        undispatchedInputHistory(s, actor.workId, conversation, input, receipt.newRunId)?.latest;
     if (receipt.newRunId !== undefined && !undispatched) {
         const run = s.one('SELECT * FROM runs WHERE id=?', receipt.newRunId), rd = run && object(run.data);
         const original = s.one('SELECT * FROM runs WHERE id=?', receipt.runId), previous = original && object(original.data);
+        const history = input.state === 'CONSUMED' && undispatchedInputHistory(s, actor.workId, conversation, input, receipt.newRunId,
+            { consumed: receipt.newRunId });
+        const advances = history && history.attempts.length + 1;
         if (original?.id === actor.runId && original.work === actor.workId && original.phase === 'SETTLED' && original.reservation === 'consumed' &&
             previous.kind === 'ordinary-conversation' && previous.conversation === conversation &&
             previous.initialInputId === actor.initialInputId && previous.outcome === 'waiting' && clean(previous.cleanup) &&
-            run?.work === actor.workId && run.epoch === original.epoch && run.generation === original.generation + 1 &&
+            advances && run?.work === actor.workId && run.epoch === original.epoch && run.generation === original.generation + advances &&
             rd.kind === 'ordinary-conversation' && rd.conversation === conversation && rd.initialInputId === input.id &&
-            input.state === 'CONSUMED' && input.generation === actor.generation + 1 && run.phase === 'SETTLED' && run.reservation === 'consumed' &&
+            input.state === 'CONSUMED' && input.generation === actor.generation + advances && run.phase === 'SETTLED' && run.reservation === 'consumed' &&
             clean(rd.cleanup) &&
-            ordinaryWaitDiagnosticInputDigest(s, input.id, { admittedGeneration: actor.generation }) === receipt.ordinaryDiagnosticInputDigest) return;
+            ordinaryWaitDiagnosticInputDigest(s, input.id, { admittedGeneration: actor.generation, interrupted: advances > 1 }) ===
+            receipt.ordinaryDiagnosticInputDigest) return;
         throw Error('Original diagnostic reservation correspondence unavailable');
     }
     if (superseded) {
@@ -502,11 +585,12 @@ export function assertOrdinaryWaitDiagnosticCurrent(s: Store, conversation: stri
             firstOrigin = firstSource && object(firstSource.origin);
         if (!firstInput || firstInput.conversation !== conversation || firstInput.source !== firstDirection.source ||
             firstSource?.conversation !== conversation ||
-            firstData.affectedWorkId !== actor.workId || firstData.affectedRunId !== (undispatched ? undispatched.runId : actor.runId) ||
+            firstData.affectedWorkId !== actor.workId || firstData.affectedRunId !== (undispatched ? undispatched.id : actor.runId) ||
             firstData.affectedGeneration !== (undispatched ? input.generation : actor.generation) ||
             firstOrigin?.kind !== 'owner-conversation-input' || !Number.isSafeInteger(firstOrigin.uid) || firstOrigin.uid !== process.getuid?.() ||
             ordinaryWaitDiagnosticInputDigest(s, input.id,
-                { supersedingRevision: revision, ...(undispatched ? { admittedGeneration: actor.generation } : {}) }) !== receipt.ordinaryDiagnosticInputDigest)
+                { supersedingRevision: revision, ...(undispatched ? { admittedGeneration: actor.generation, interrupted: true } : {}) }) !==
+            receipt.ordinaryDiagnosticInputDigest)
             throw Error('Original diagnostic owner supersession event changed');
         // A settled delivery of an exact later owner input makes this diagnostic historical.
         if (s.one(`SELECT 1 FROM conversation_directions d

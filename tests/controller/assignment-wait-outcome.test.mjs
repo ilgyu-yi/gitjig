@@ -213,11 +213,29 @@ for (const mutation of ['missing', 'wrong-work', 'wrong-target', 'wrong-assignme
     assert.deepEqual(c.store.one('SELECT * FROM conversation_assignments WHERE id=?', f.child.assignmentId), before); f.pass();
 });
 
-test('genuine legacy COMPLETE publication without its convenience result pointer remains waitable', async t => {
-    const f = await structuredAssignmentWorld(t); await f.assign();
-    f.c.store.run("UPDATE conversation_assignments SET data=json_remove(data,'$.resultId') WHERE id=?", f.child.assignmentId);
-    const result = await run(f, (_context, turn) => turn ? { text: 'Original accepted legacy publication remains available.' } : { tool: { name: 'conversation_wait', arguments: { resultHandles: [f.child.assignmentId] } } });
-    assert.equal(result.status, 'waiting'); await f.c.ordinary.drain(); f.pass();
+for (const inline of [false, true]) test('legacy COMPLETE result reaches the actual waiting caller · ' +
+    (inline ? 'large inline record' : 'missing pointer'), async t => {
+    const f = await structuredAssignmentWorld(t);
+    if (inline) f.onGoverned((_child, result) => { result.diagnostic = 'Original procedure evidence. '.repeat(3000); });
+    await f.assign();
+    if (inline) {
+        const { adoptLegacyInlineOutcome } = await import('./legacy-assignment-outcome-fixture.mjs');
+        await adoptLegacyInlineOutcome(f, f.child);
+    } else f.c.store.run("UPDATE conversation_assignments SET data=json_remove(data,'$.resultId') WHERE id=?", f.child.assignmentId);
+    const row = f.c.store.one('SELECT data FROM conversation_assignments WHERE id=?', f.child.assignmentId);
+    const received = [];
+    const result = await run(f, (context, turn) => {
+        if (!turn) return { tool: { name: 'conversation_wait', arguments: { resultHandles: [f.child.assignmentId] } } };
+        const last = context.messages.findLast(m => m.role === 'user');
+        received.push(last.content.filter(p => p.type === 'text').map(p => p.text).join(''));
+        return { text: 'Original accepted legacy publication remains available.' };
+    });
+    assert.equal(result.status, 'waiting');
+    await f.c.ordinary.drain();
+    assert.equal(received.length, 1);
+    assert.ok(received[0].includes(f.child.assignmentId));
+    assert.deepEqual(f.c.store.one('SELECT data FROM conversation_assignments WHERE id=?', f.child.assignmentId), row);
+    f.pass();
 });
 
 test('same-project result work cannot be spoofed through top-level publication metadata', async t => {

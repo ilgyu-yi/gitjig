@@ -38,6 +38,7 @@ test('explicit identical manual retry preserves refused input and same-W account
         const pending = c.store.all("SELECT * FROM conversation_inputs WHERE conversation=? AND state='QUEUED'", conversation);
         assert.equal(pending.length, 1);
         assert.equal(pending[0].mode, 'manual');
+        await assert.rejects(c.runConversation({conversationId: conversation, model}), /Manual input/);
         await assert.rejects(async () => c.compactConversation({...request, instructions: 'Different owner summary request'}), /Pending input/);
         const target = (await c.getConversationHistory(conversation)).sessionManager.getBranch().find(e => e.type === 'message' && e.message.role === 'user').id;
         await assert.rejects(async () => c.navigateConversationTree({...request, entryId: target}), /Pending input/);
@@ -55,6 +56,8 @@ test('explicit identical manual retry preserves refused input and same-W account
         // An ordinary owner prompt remains pending; a manual action cannot consume it.
         const now = c.inspectConversation(conversation);
         await c.queueConversationInput({conversationId: conversation, expectedGeneration: now.generation, text: 'Unrelated retained owner direction', mode: 'idle'});
+        await assert.rejects(c.runConversation({conversationId: conversation, model, userBash: {command: 'true', excludeFromContext: true}}),
+            /Pending input/);
         await assert.rejects(async () => c.compactConversation({...request, expectedGeneration: now.generation}), /Pending input/);
         assert.equal(c.inspectWork(work).allowance.consumed, 9);
         assert.equal(c.store.one("SELECT text FROM conversation_inputs WHERE conversation=? AND state='QUEUED'", conversation).text, 'Unrelated retained owner direction');

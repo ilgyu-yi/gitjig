@@ -1,7 +1,8 @@
 import {planningDecisionCarry} from '../../dist/workflow/role-input.js';
 import test from 'node:test';import assert from 'node:assert/strict';
 import {ChangeCore} from '../../dist/controller/change-core.js';
-import {hash} from '../../dist/controller/change-files.js';
+import {effective,hash} from '../../dist/controller/change-files.js';
+import {captureNormalization} from '../../dist/controller/capture-links.js';
 import {parseRoleOutput,assertFindingCore,implementationCarryProposals} from '../../dist/workflow/protocol.js';
 import {roleOutputSchema} from '../../dist/workflow/role-output-shape.js';
 const claim={requirementId:'owner-request',severity:'blocking',repair:'substantive',description:'Actual baseline behavior violates owner intent',evidence:['Bound baseline source'],mechanicalPatch:null};
@@ -9,6 +10,15 @@ const cases=['healthy','adverse'].map((kind,i)=>({id:kind,kind,guaranteeIds:['R1
 const plan={intent:'Fix owner behavior',requirements:[{id:'R1',text:'Same raw owner intent',source:'owner'}],approach:'Fix consumer',simplerAlternative:'Existing behavior',factualSources:['base:consumer.cjs'],ambiguities:[],verification:{checks:[{id:'Ck',guaranteeIds:['R1'],command:'node check.cjs',assertions:['A'],timeoutMs:1000,fixturePaths:[],cases}],requiredPaths:['consumer.cjs'],reviewRoles:[{key:'review',kind:'reviewer',purpose:'Actual consumer',requiredPaths:['consumer.cjs']}]}};
 const proposal=id=>({occurrenceId:id,baselineVersion:'B',requirementIds:['R1'],reason:'Historical owner-request maps to current R1 with the same owner source; implementation repairs the actual BASE defect'});
 const common={version:1,summary:'Independent source assessment',findings:[],assessedScope:[]};
+function snapshot(id,kind,value,legacy=false){
+ const files=[['README','same'],['consumer.cjs',value]].map(([path,text])=>({
+  path,size:Buffer.byteLength(text),sha256:hash(text),mode:0o644,effectiveMode:0o600
+ }));
+ if(legacy)files.reverse();
+ const payload={entries:files.length,bytes:files.reduce((n,f)=>n+f.size,0),files,directories:[],normalization:captureNormalization};
+ const manifest={...payload,digest:hash(payload),passes:2};
+ return {id,kind,work:'W',hash:hash(effective(manifest)),data:{manifest}};
+}
 function fixture(){
  const state={base:'B',candidate:'C',plan:'P',verification:'V',data:{contractsVersion:'K',requirementVersion:'R',selection:{review:'review'}}};
  const origin={id:'origin',work:'W',role:'planner',status:'UNUSABLE',data:JSON.stringify({stage:'planning',inputVersions:{candidate:null,base:'B',contracts:'oldK'}})};
@@ -19,7 +29,7 @@ function fixture(){
  const protocol={...common,planAccepted:true,acceptedPlan:plan,decisions:[{occurrenceId:'F',disposition:'upheld',reason:'Actual BASE defect',witnesses:['base:consumer.cjs']}],implementationCarries:[proposal('F')]};
  const judgeOutput={id:'JO',launch:'judge',status:'usable',raw:JSON.stringify(protocol),data:JSON.stringify({protocol})};
  const rows=new Map([['origin',origin],['judge',judge],['review',review]]),occurrences=new Map([['F',occurrence]]),outputs=new Map([['O',output]]);
- const versions=new Map([['B',{id:'B',kind:'base',work:'W',hash:'base-hash',data:{}}],['C',{id:'C',kind:'candidate',work:'W',hash:'changed-hash',data:{}}],['P',{id:'P',kind:'plan',work:'W',hash:hash(plan),data:{plan,decisionLaunch:'judge',implementationCarries:[]}}],['R',{id:'R',kind:'requirements',work:'W',data:{requirements:plan.requirements,decisionLaunch:'judge'}}]]);
+ const versions=new Map([['B',snapshot('B','base','before')],['C',snapshot('C','candidate','after')],['P',{id:'P',kind:'plan',work:'W',hash:hash(plan),data:{plan,decisionLaunch:'judge',implementationCarries:[]}}],['R',{id:'R',kind:'requirements',work:'W',data:{requirements:plan.requirements,decisionLaunch:'judge'}}]]);
  let inputs=[],checks=true;const pending=[{id:'F',kind:'finding',state:'pending'}];
  const store={one(sql,...args){if(sql.includes('finding_occurrences')){const row=occurrences.get(args[0]);return row&&(!sql.includes('AND work=')||row.work===args[1])?row:undefined;}if(sql.includes('role_outputs'))return outputs.get(args[0]);if(sql.includes('role_launches')){const row=rows.get(args[0]);return row&&(!sql.includes('AND work=')||row.work===args[1])?row:undefined;}throw Error('Unexpected pure read: '+sql);},all(sql){if(sql.includes('role_outputs'))return[judgeOutput];if(sql.includes('check_runs'))return[{id:'pass'}];throw Error('Unexpected pure read: '+sql);}};
  const core=new ChangeCore({store,sourceImpacts:()=>inputs});core.row=()=>state;core.version=id=>{if(!versions.has(id))throw Error('Required immutable version absent');return versions.get(id);};core.pending=()=>pending;core.checksCurrent=()=>checks;
@@ -109,7 +119,7 @@ test('carry mapping diagnostics distinguish unknown IDs, absent strategies and i
  }
 });
 test('missing or downgraded captured3 receipts never fall back to a later-candidate ordinary repair',()=>{
- const later=()=>{const f=fixture();f.origin.data=JSON.stringify({stage:'planning',inputVersions:{candidate:'PRIOR-C',base:'B'}});f.versions.set('PRIOR-C',{id:'PRIOR-C',kind:'candidate',work:'W',hash:'prior-candidate-hash',data:{}});return f;};
+ const later=()=>{const f=fixture();f.origin.data=JSON.stringify({stage:'planning',inputVersions:{candidate:'PRIOR-C',base:'B'}});f.versions.set('PRIOR-C',snapshot('PRIOR-C','candidate','earlier'));return f;};
  const control=later();assert.equal(control.core.repairedProof('W',control.occurrence,['pass']),true,'The adverse premise admits ordinary changed-candidate repair; same-candidate rejection cannot mask this test');
  for(const mutate of [record=>delete record.baselineBasis,record=>record.baselineBasis.version=2,(_record,f)=>f.versions.get('P').data.implementationCarries=[],(_record,f)=>{delete f.versions.get('P').data.implementationCarryProfile;f.versions.get('P').data.implementationCarries=[];const jd=JSON.parse(f.judge.data);delete jd.decisionCarry;delete jd.decisionCarryInput;f.judge.data=JSON.stringify(jd);}]){
   const f=later(),format={version:3,baselineVersion:'B',baseSourceIds:['base:consumer.cjs']},refs={version:3,occurrenceIds:['F'],diagnosisOccurrenceIds:[],pendingOrdinaryIndexes:[0],blockingOrdinaryIndexes:[0],retentionChoices:[]};
@@ -132,8 +142,25 @@ test('carry never exempts unknown planning holds or failed checks and is not imp
 });
 test('BASE closure needs retained current carry, changed candidate, checks and fresh review; explanation provenance is retained',()=>{
  const f=fixture();const record=f.bind()[0],before=JSON.stringify(f.output);assert.equal(f.core.repairedProof('W',f.occurrence,['pass']),true);f.setInputs([{input_id:'later',revision:1,source:'explained-source',data:{effectHold:false}}]);assert.equal(f.core.repairedProof('W',f.occurrence,['pass']),true);assert.equal(record.sourceInputFingerprint,hash([]));assert.equal(JSON.stringify(f.output),before);
- for(const mutate of[g=>g.versions.get('P').data.implementationCarries=[],g=>g.versions.get('P').data.implementationCarries[0].baselineHash='wrong',g=>g.state.data.contractsVersion='newK',g=>g.versions.get('R').data.requirements=[{id:'changed'}],g=>g.versions.get('R').data.decisionLaunch='another-planning-J',g=>g.versions.get('C').hash='base-hash',g=>g.state.candidate=null,g=>g.setChecks(false),g=>g.state.data.selection={},g=>g.review.status='UNUSABLE',g=>g.review.data=JSON.stringify({inputVersions:{candidate:'oldC'}})]){const g=fixture();g.bind();mutate(g);assert.throws(()=>g.core.repairedProof('W',g.occurrence,['pass']));}
+ for(const mutate of[g=>g.versions.get('P').data.implementationCarries=[],g=>g.versions.get('P').data.implementationCarries[0].baselineHash='wrong',g=>g.state.data.contractsVersion='newK',g=>g.versions.get('R').data.requirements=[{id:'changed'}],g=>g.versions.get('R').data.decisionLaunch='another-planning-J',g=>g.versions.set('C',snapshot('C','candidate','before')),g=>g.state.candidate=null,g=>g.setChecks(false),g=>g.state.data.selection={},g=>g.review.status='UNUSABLE',g=>g.review.data=JSON.stringify({inputVersions:{candidate:'oldC'}})]){const g=fixture();g.bind();mutate(g);assert.throws(()=>g.core.repairedProof('W',g.occurrence,['pass']));}
  const g=fixture();g.bind();assert.throws(()=>g.core.repairedProof('W',g.occurrence,['invented-check']));
+});
+
+for(const basis of ['base','candidate'])test('repair needs an effective change from the original '+basis+' even across capture order changes',()=>{
+ const f=fixture(),old=basis==='base'?'B':'PRIOR-C';
+ f.versions.set(old,snapshot(old,basis,'before',true));
+ if(basis==='base')f.bind();
+ else f.origin.data=JSON.stringify({stage:'planning',inputVersions:{candidate:old,base:'B'}});
+ const prove=()=>f.core.repairedProof('W',f.occurrence,['pass']);
+ assert.equal(prove(),true);
+ f.versions.set('C',snapshot('C','candidate','before'));
+ assert.notEqual(f.versions.get(old).hash,f.versions.get('C').hash);
+ assert.throws(prove,/changed candidate content/);
+ f.versions.set('C',snapshot('C','candidate','after'));
+ f.versions.get('C').data.manifest.files[0].sha256=hash('damaged');
+ assert.throws(prove,/manifest/);
+ f.versions.set('C',snapshot('C','candidate','after'));
+ assert.equal(prove(),true);
 });
 
 test('repair closure needs bare current-check identity while allowing supplementary case observations',()=>{

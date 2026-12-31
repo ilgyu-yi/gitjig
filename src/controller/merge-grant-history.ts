@@ -1,4 +1,5 @@
 import { isDelegationLimit } from '../shared/delegation.js';
+import { parseUniqueJson } from '../workflow/json.js';
 import type { Store } from './store.js';
 import { isRecord } from '../shared/values.js';
 import { grantBytes, readGrantRenewals, validCount, type GrantRow } from './grant-renewals.js';
@@ -14,7 +15,7 @@ export function mergeGrantHistory(store: Store, grant: GrantRow) {
     const fail: () => never = () => { throw Error('Original merge grant renewal history unavailable or inconsistent'); };
     if (typeof grant.data !== 'string' || Buffer.byteLength(grant.data) > grantBytes)
         fail();
-    const data = object(JSON.parse(grant.data));
+    const data = object(parseUniqueJson(grant.data));
     if (data.kind !== 'github-merge' || data.mode !== 'ordinary' || (data.scope !== 'work' && data.scope !== 'delegation-lineage') ||
         data.notifications !== 'allow-merge-notifications' || data.ownerUid !== process.getuid?.() ||
         !isDelegationLimit(data.operationLimit) || !validCount(data.rootEpoch) || data.rootEpoch < 1)

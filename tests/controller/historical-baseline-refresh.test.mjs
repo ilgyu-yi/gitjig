@@ -314,8 +314,24 @@ test('public criteria refresh qualifies original BASE through direct14 and repea
         path.join(payload, 'PRINCIPLES.md'),
         '\nOwned prospective clarification: development episodes preserve original evidence and current independent review.\n'
     );
+    const protect = () => c.setProjectProtection({ projectId: 'P', expectedRevision: c.inspectProjectProtection('P').revision, protectedPaths: [] });
+    assert.equal(c.inspectChangeCriteriaRefresh(id).eligible, true);
+    await protect();
+    await c.cancelWork({ workId: id });
+    const stoppedReview = c.inspectChangeCriteriaRefresh(id);
+    assert.equal(stoppedReview.eligible, true, JSON.stringify(stoppedReview.holds));
+    const policy = await protect();
+    const event = c.store.one('SELECT origin FROM sources WHERE id=?', policy.sourceEventId);
+    const altered = JSON.parse(event.origin);
+    delete altered.cancelledOwners[id].digest;
+    c.store.run('UPDATE sources SET origin=? WHERE id=?', JSON.stringify(altered), policy.sourceEventId);
+    assert.ok(c.inspectChangeCriteriaRefresh(id).holds.includes('work-state'));
+    c.store.run('UPDATE sources SET origin=? WHERE id=?', event.origin, policy.sourceEventId);
     const inspected = c.inspectChangeCriteriaRefresh(id);
     assert.equal(inspected.eligible, true);
+    assert.equal(inspected.cancellationSourceId, stoppedReview.cancellationSourceId);
+    await assert.rejects(c.refreshChangeCriteria({ workId: id, expectedEpoch: inspected.epoch, expectedFingerprint: stoppedReview.fingerprint,
+        reason: 'Approval from the preceding policy cannot follow the same cancellation' }), /changed/);
     const refreshed = await c.refreshChangeCriteria({
         workId: id,
         expectedEpoch: inspected.epoch,
@@ -323,6 +339,7 @@ test('public criteria refresh qualifies original BASE through direct14 and repea
         reason: 'Explicit controlled owner adopts current criteria with qualified historical evidence'
     });
     assert.equal(refreshed.workId, id);
+    assert.equal(refreshed.state, 'CANCELLED');
     assert.equal(refreshed.candidateVersion, candidate);
     assert.equal(refreshed.baseVersion, begun.baseVersion);
     assert.equal(refreshed.planVersion, null);
@@ -565,7 +582,7 @@ test('public criteria refresh qualifies original BASE through direct14 and repea
         c.changeCore.baselineReceipt(id, c.changeCore.version(third.planVersion).data.plan.verification.checks.find(check => check.id === 'base-check')).id,
         receipt.id
     );
-    await t.test('a late role receipt refuses before runtime and the owner supersedes its unadopted criteria against the last accepted plan', async () => {
+    await t.test('a late role receipt refuses before runtime and the owner can still supersede its unadopted criteria after cancellation', async () => {
         const adoptedCriteria = c.changeCore.row(id).data.contractsVersion;
         await fs.appendFile(path.join(payload, 'PRINCIPLES.md'), '\nControlled rules selected for a planning attempt that will stop before Native.\n');
         const first = c.inspectChangeCriteriaRefresh(id);
@@ -579,6 +596,26 @@ test('public criteria refresh qualifies original BASE through direct14 and repea
         const pending = c.changeCore.row(id).data.criteriaRefresh,
             displaced = c.store.one('SELECT * FROM change_versions WHERE id=?', pending.toContractsVersion),
             owner = c.store.one('SELECT * FROM sources WHERE id=?', pending.sourceId);
+        const rules = path.join(payload, 'PRINCIPLES.md'), selected = await fs.readFile(rules);
+        await protect();
+        await fs.appendFile(rules, '\nAnother update before any planning attempt.\n');
+        const assertUnattempted = () => {
+            const review = c.inspectChangeCriteriaRefresh(id);
+            assert.equal(review.eligible, false);
+            assert.match(review.historicalBaseDiagnostic, /No stopped planning attempt/);
+            assert.equal(review.supersededUnadoptedCriteria, undefined);
+        };
+        assertUnattempted();
+        const rollback = Error('Restore the current checkpoint after checking historical policy-only and admission holds');
+        assert.throws(() => c.store.tx(() => {
+            c.store.run("UPDATE change_state SET phase='BLOCKED' WHERE work=?", id);
+            assertUnattempted();
+            c.store.run("UPDATE change_state SET data=json_remove(data,'$.protectionChange') WHERE work=?", id);
+            c.store.run("UPDATE works SET state='ACTIVE' WHERE id=?", id);
+            assertUnattempted();
+            throw rollback;
+        }), error => error === rollback);
+        await fs.writeFile(rules, selected);
         const originalCapture = c.changeCore.captureDiagnosticInput;
         c.changeCore.captureDiagnosticInput = async function(...args) {
             const bundle = args[2], maximum = bundle.context.rolePromptAdmission.maximumBytes;
@@ -633,12 +670,27 @@ test('public criteria refresh qualifies original BASE through direct14 and repea
         assert.equal(c.inspectChangeCriteriaRefresh(id).fingerprint, next.fingerprint);
         await assert.rejects(c.refreshChangeCriteria({ workId: id, reason: 'Cannot supersede without exact owner review' }), /review the displaced/i);
         assert.equal(c.changeCore.row(id).data.contractsVersion, displaced.id);
+        const failure = c.changeCore.row(id).data.blocked;
+        await protect();
+        assert.deepEqual(c.changeCore.row(id).data.blocked, failure);
+        const interrupted = c.inspectChangeCriteriaRefresh(id);
+        assert.equal(interrupted.state, 'INTERRUPTED');
+        assert.equal(interrupted.eligible, true, JSON.stringify(interrupted.holds));
+        assert.deepEqual(interrupted.supersededUnadoptedCriteria, next.supersededUnadoptedCriteria);
+        await c.cancelWork({ workId: id, expectedEpoch: interrupted.epoch });
+        const stoppedReview = c.inspectChangeCriteriaRefresh(id);
+        assert.equal(stoppedReview.eligible, true, JSON.stringify(stoppedReview.holds));
+        assert.notEqual(stoppedReview.fingerprint, interrupted.fingerprint);
+        assert.deepEqual(stoppedReview.supersededUnadoptedCriteria, next.supersededUnadoptedCriteria);
         await c.refreshChangeCriteria({
             workId: id,
-            expectedEpoch: next.epoch,
-            expectedFingerprint: next.fingerprint,
+            expectedEpoch: stoppedReview.epoch,
+            expectedFingerprint: stoppedReview.fingerprint,
             reason: 'Replace the unadopted rules and retain their failed judgment, last adopted plan and unchanged BASE receipt'
         });
+        assert.equal(c.inspectChange(id).state, 'CANCELLED');
+        const replacement = c.changeCore.row(id).data.criteriaRefresh;
+        assert.deepEqual(JSON.parse(c.store.one('SELECT origin FROM sources WHERE id=?', replacement.sourceId).origin).priorPlanningFailure.messages, failure);
         const fresh = c.changeCore.historicalBaselineInput(id);
         assert.equal(fresh.version, 2);
         assert.equal(fresh.previous.planVersion, third.planVersion);

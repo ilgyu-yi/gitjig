@@ -28,6 +28,33 @@ test('actual owner admission binds source conversation/project/model and calls d
  const before=ledger(f.c),retry=await f.options();assert.throws(()=>f.c.startConversationChange({...retry,request:'Different intent must not replace original'}),e=>e.code==='RETAINED_CHANGE'&&e.workId===w.id);assert.deepEqual(ledger(f.c),before);
 });
 
+test('pending owner instructions require the original active scope and never recreate missing conversation state',async t=>{
+    const f=await world(t),{c,cid}=f,{workId}=await c.startConversationChange(await f.options()),s=c.store;
+    const {inputId,sourceId}=await c.queueConversationInput({
+        conversationId:cid,expectedGeneration:c.inspectConversation(cid).generation,text:'Preserve my original scope.',mode:'idle'
+    });
+    const read=()=>c.inspectPendingOwnerInstructions(workId,cid);
+    const other=c.createConversation({projectId:'P'}).conversationId;
+    assert.equal(c.inspectPendingOwnerInstructions(workId,other),undefined);
+    assert.equal(read().entries[0].inputId,inputId);
+    const state=s.one('SELECT data FROM conversation_state WHERE conversation=?',cid).data;
+    for(const scope of [{role:'reviewer'},{lifecycle:{deleted:true}}]){
+        s.run('UPDATE conversation_state SET data=? WHERE conversation=?',JSON.stringify({...JSON.parse(state),...scope}),cid);
+        assert.equal(read(),undefined);
+    }
+    s.run('UPDATE conversation_state SET data=?,archived=1 WHERE conversation=?',state,cid);
+    assert.equal(read(),undefined);
+    s.run('UPDATE conversation_state SET archived=0 WHERE conversation=?',cid);
+    s.run('UPDATE sources SET raw=? WHERE id=?','Unverified replacement',sourceId);
+    assert.deepEqual(read(),{entries:[],omitted:1});
+    s.run('UPDATE sources SET raw=? WHERE id=?','Preserve my original scope.',sourceId);
+    assert.equal(read().entries[0].text,'Preserve my original scope.');
+    s.run('DELETE FROM conversation_state WHERE conversation=?',cid);
+    const before=ledger(c),unavailable=read();
+    assert.deepEqual(ledger(c),before);
+    assert.equal(unavailable,undefined);
+});
+
 test('independent managed starts capture current registered files and preserve the first baseline',async t=>{
  const f=await world(t),first=await f.c.startConversationChange(await f.options());
  const base=workId=>f.c.inspectChange(workId).versions.find(version=>version.kind==='base');
@@ -157,6 +184,28 @@ test('resume retains original model despite a changed current selection; no repl
  assert.equal(view.workId,begun.workId);assert.equal(f.c.getWorkApplicationModelBaseline(view.workId).choice.modelId,'original');assert.deepEqual(ledger(f.c),before);assert.deepEqual(f.calls.at(-1).applicationModel,{version:1,baselineRevision:1});
 });
 
+test('renewed cancellation after a managed review prevents activation until a fresh confirmation',async t=>{
+ const f=await world(t),{workId}=await f.c.startConversationChange(await f.options());
+ await f.c.cancelWork({workId});
+ const work=f.c.inspectWork(workId),view=f.c.inspectConversation(f.cid),{execution,resolution}=f.c.inspectWorkAllowance(workId);
+ const resume=cancellationSourceId=>f.c.resumeConversationChange({
+  conversationId:f.cid,expectedGeneration:view.generation,expectedModelRevision:f.c.getConversationModelChoice(f.cid).revision,
+  workId,expectedEpoch:work.epoch,resumeCancelled:true,expectedReview:{runtime:f.c.options.runtimeProfile,
+   draftRevision:view.draft.revision,execution,resolution,cancellationSourceId}
+ });
+ await f.c.cancelWork({workId});
+ const before=ledger(f.c);
+ await assert.rejects(resume(work.cancellationSourceId),{code:'MANAGED_REVIEW_CHANGED',reason:'cancellation',workId});
+ assert.deepEqual(ledger(f.c),before);
+ assert.equal(f.calls.length,1);
+ const fresh=f.c.inspectWork(workId);
+ assert.equal(fresh.epoch,work.epoch);
+ assert.equal(fresh.state,'CANCELLED');
+ assert.notEqual(fresh.cancellationSourceId,work.cancellationSourceId);
+ assert.equal((await resume(fresh.cancellationSourceId)).workId,workId);
+ assert.equal(f.calls.length,2);
+});
+
 test('changed persisted draft before deferred resume preserves the cancelled work',async t=>{
  const f=await world(t),begun=await f.c.startConversationChange(await f.options());
  await f.c.cancelWork({workId:begun.workId});
@@ -199,9 +248,78 @@ test('explicit same-work resume revives a cancelled family root only after route
  const resumed=await f.c.resumeConversationChange({...input,resumeCancelled:true});assert.equal(resumed.workId,w.workId);assert.equal(f.c.inspectWork(w.workId).state,'ACTIVE');assert.equal(resumed.epoch,w.epoch+1);assert.deepEqual(ledger(f.c).budgets,before.budgets);assert.deepEqual(ledger(f.c).sources,before.sources);
 });
 
+for (const prior of ['clone', 'ordinary'])
+test('a cancelled owner can inspect missing history without reactivation after ' + prior, async t => {
+ const f = await world(t), {c, cid:conversationId} = f;
+ if (prior === 'ordinary') await ordinary(f);
+ const {workId} = await c.startConversationChange(await f.options());
+ const owner = {conversationId, expectedGeneration:c.inspectConversation(conversationId).generation,
+  expectedModelRevision:c.getConversationModelChoice(conversationId).revision};
+ const clone = prior === 'clone' ? await c.forkConversation({...owner, kind:'clone'}) : c.createConversation({projectId:'P'});
+ c.store.run('INSERT INTO obligations VALUES(?,?,?)','raw-incomplete-old-entry',workId,
+  JSON.stringify({kind:'raw-findings-incomplete',state:'pending',launchId:'old',nativeEntryId:'entry'}));
+ await c.cancelWork({workId});
+ // Exercise the real admission and recollection path, without a usable producer.
+ delete c.changes.drive;
+ const resume = {...owner, workId, expectedEpoch:c.inspectWork(workId).epoch, resumeCancelled:true};
+ const before = ledger(c);
+ const held = await c.resumeConversationChange(resume);
+ assert.equal(held.state,'CANCELLED');
+ assert.match(held.nextAction,/Restore the exact native history/);
+ assert.deepEqual(ledger(c), before);
+ assert.throws(() => c.effects.grantContext(workId), /Context origin unavailable/);
+ await assert.rejects(c.resumeConversationChange({...resume, conversationId:clone.conversationId,
+  expectedGeneration:c.inspectConversation(clone.conversationId).generation,
+  expectedModelRevision:c.getConversationModelChoice(clone.conversationId).revision}), /Context origin unavailable|original source conversation/);
+ assert.deepEqual(ledger(c), before);
+});
+
 test('a refused cross-conversation resume rolls back exact-target revival',async t=>{
  const f=await world(t),begun=await f.c.startConversationChange(await f.options());await f.c.cancelWork({workId:begun.workId});const other=await f.models.newConversation({projectId:'P'}),before=ledger(f.c);
  await assert.rejects(f.c.resumeConversationChange({conversationId:other.conversationId,expectedGeneration:0,expectedModelRevision:f.c.getConversationModelChoice(other.conversationId).revision,workId:begun.workId,expectedEpoch:f.c.inspectWork(begun.workId).epoch,resumeCancelled:true}),/original source conversation/);assert.deepEqual(ledger(f.c),before);
+});
+
+test('withdrawing ordinary delivery preserves owner corrections in their submitted project', async t => {
+ const f = await world(t), {c, cid:conversationId} = f;
+ const {workId} = await c.startConversationChange(await f.options());
+ await c.cancelWork({workId});
+ const current = () => ({conversationId, expectedGeneration:c.inspectConversation(conversationId).generation});
+ const move = projectId => c.changeConversationProject({...current(), projectId});
+ const withdraw = ({inputId}) => {
+  const row = c.inspectConversationInputs(conversationId).find(input => input.inputId === inputId);
+  assert.equal(row?.withdrawEligible, true, JSON.stringify(row?.holds));
+  c.recoverConversationInput({conversationId, inputId, expectedContext:row.fingerprint, action:'withdraw'});
+ };
+ await move('Q');
+ const other = await c.queueConversationInput({...current(), text:'Only Q', mode:'idle'});
+ c.capacity.acquire = async () => {throw Error('CONTROLLED_NO_ENGINE_ADMISSION');};
+ const turn = await c.runConversation({conversationId, initialInputId:other.inputId, ...f.models.conversationOperation(conversationId)});
+ assert.equal(turn.status, 'unavailable');
+ withdraw(other);
+ await move('P');
+ // Plain input has no file-context manifest. Its original project still binds.
+ const correction = await c.queueConversationInput({...current(), text:'Revise the original P change before delivery', mode:'idle'});
+ const held = () => c.interactionCore.impacts(workId, true).filter(row => row.data.effectHold).map(row => row.input_id);
+ assert.deepEqual(held(), [correction.inputId]);
+ withdraw(correction);
+ assert.deepEqual(held(), [correction.inputId]);
+ const scope = JSON.parse(c.store.one('SELECT data FROM conversation_state WHERE conversation=?', conversationId).data).scopeTransition;
+ const drift = () => {
+  const {raw} = c.store.one('SELECT raw FROM sources WHERE id=?', scope.sourceId);
+  try {
+   c.store.run('UPDATE sources SET raw=? WHERE id=?', JSON.stringify({...scope, projectId:'Q'}), scope.sourceId);
+   assert.throws(held, /feedback project/);
+  } finally {c.store.run('UPDATE sources SET raw=? WHERE id=?', raw, scope.sourceId);}
+ };
+ drift();
+ await move('Q');
+ drift();
+ const {origin} = c.store.one('SELECT origin FROM sources WHERE id=?', correction.sourceId);
+ try {
+  c.store.run('UPDATE sources SET origin=? WHERE id=?', '{}', correction.sourceId);
+  assert.throws(held, /feedback/);
+ } finally {c.store.run('UPDATE sources SET origin=? WHERE id=?', origin, correction.sourceId);}
+ assert.deepEqual(held(), [correction.inputId]);
 });
 
 test('stale or pre-aborted start consumes no source, work or allowance',async t=>{

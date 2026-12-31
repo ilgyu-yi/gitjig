@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {interruptQueuedAction} from './manual-action-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -70,6 +71,14 @@ test('a cleanly refused manual action is handled without claiming success or blo
         assert.equal(retry.status,'unavailable'); assert.match(retry.failure,/Nothing to compact/);
         assert.deepEqual({...c.inspectWork(refused.workId).allowance},{limit:8192,consumed:7,reserved:0});
         assert.equal(calls,3);
+        const counts = () => c.store.one('SELECT (SELECT count(*) FROM sources) sources,(SELECT count(*) FROM runs) runs');
+        const before = counts();
+        await assert.rejects(c.executeConversationBash({conversationId:id,expectedGeneration:c.inspectConversation(id).generation,
+            command:'printf PRIVATE_ACTION',excludeFromContext:true,model}), /PROJECT_UNBOUND/);
+        assert.deepEqual(counts(),before);
+        assert.deepEqual(c.inspectConversationInputs(id),[]);
+        await interruptQueuedAction(t,c,id,model,'compact');
+        assert.equal(calls,4);
         passed=true;
 
     } finally {await c.close();if(priorTmp===undefined)delete process.env.TMPDIR;else process.env.TMPDIR=priorTmp;if(passed)await fs.rm(root,{recursive:true,force:true});else t.diagnostic('Retained failed manual settlement world: '+root);}

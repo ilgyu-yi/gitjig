@@ -22,6 +22,39 @@ async function project(t, rootName = 'project') {
     return {root, projectRoot, s, protection: new ProjectProtection(s, () => {}, async () => {})};
 }
 
+test('the same project, revision and entries are validated and committed across the directory walk', async t => {
+    const {root, s, protection} = await project(t);
+    const other = path.join(root, 'other');
+    await fs.mkdir(other);
+    s.run('INSERT INTO projects(id,root,profile) VALUES(?,?,?)', 'other', other, '{}');
+    const input = {projectId: 'P', expectedRevision: 0, protectedPaths: ['plain.txt']};
+    const pending = protection.set(input);
+    input.projectId = 'other';
+    input.expectedRevision = 1;
+    input.protectedPaths[0] = 'missing';
+    const view = await pending;
+    assert.equal(view.projectId, 'P');
+    assert.equal(view.revision, 1);
+    assert.deepEqual(protection.inspect('P').protectedPaths, ['plain.txt']);
+    assert.equal(protection.inspect('other').configured, false);
+});
+
+test('an interrupt after a protection update still joins settlement and reports the committed revision', async t => {
+    const {s} = await project(t);
+    const stop = new AbortController();
+    let joined = false;
+    const protection = new ProjectProtection(s, () => {}, async () => {
+        assert.equal(protection.inspect('P').revision, 1);
+        stop.abort();
+        await new Promise(resolve => setImmediate(resolve));
+        joined = true;
+    });
+    const view = await protection.set({projectId: 'P', expectedRevision: 0, protectedPaths: ['plain.txt']}, stop.signal);
+    assert.equal(joined, true);
+    assert.equal(view.revision, 1);
+    assert.deepEqual(view.protectedPaths, ['plain.txt']);
+});
+
 test('new protected entries with a quote or control character are refused with the reason', async t => {
     const f = await project(t);
     for (const name of ['a"b', 'a\nb'])

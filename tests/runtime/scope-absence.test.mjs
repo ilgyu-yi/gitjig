@@ -15,7 +15,12 @@ async function fixture(t,{mode='valid',explicitConfig=true}={}){
 import fs from 'node:fs';
 import {spawn} from 'node:child_process';
 const file=${JSON.stringify(state)},log=${JSON.stringify(calls)},config=${JSON.stringify(config)},args=process.argv.slice(2),command=args.slice(args.indexOf('--context')+2),s=JSON.parse(fs.readFileSync(file)),calls=JSON.parse(fs.readFileSync(log));calls.push(command);fs.writeFileSync(log,JSON.stringify(calls));
-const save=()=>fs.writeFileSync(file,JSON.stringify(s)),out=(value,code=0)=>{save();if(value)process.stdout.write(value);process.exitCode=code;};
+// The parent reads this snapshot while the simulated client is still running.
+const save=()=>{
+ const next=file+'.'+process.pid;
+ fs.writeFileSync(next,JSON.stringify(s),{mode:0o600});
+ fs.renameSync(next,file);
+},out=(value,code=0)=>{save();if(value)process.stdout.write(value);process.exitCode=code;};
 const probing=command[0]==='exec'&&command[1]==='-i';
 if(command[0]==='info'&&(['infoInherited','infoHang','infoEscaped'].includes(s.mode)||s.mode==='infoEscapedAfterCreate'&&s.infoCount>=1)||command[0]==='exec'&&(probing?['probeHang','probeEscaped'].includes(s.mode):s.mode==='execEscaped')){
  const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:['ignore',1,2],detached:['infoEscaped','infoEscapedAfterCreate','execEscaped','probeEscaped'].includes(s.mode)});
@@ -122,6 +127,27 @@ async function bounded(promise,ms=9000){
  let timer;try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Native fixture exceeded settlement bound')),ms);})]);}finally{clearTimeout(timer);}
 }
 const alive=pid=>{try{process.kill(pid,0);return true;}catch(error){if(error.code==='ESRCH')return false;throw error;}};
+async function waitForHelper(f) {
+    const deadline = performance.now() + 9000;
+    while (!(await f.read()).helperPid) {
+        if (performance.now() >= deadline) throw Error('Native fixture did not start its helper');
+        await new Promise(resolve => setTimeout(resolve, 10));
+    }
+}
+async function cancelWithHelper(f, expected) {
+    const abort = new AbortController();
+    const pending = createScope({ ...f.options, signal: abort.signal });
+    void pending.catch(() => {});
+    try {
+        await waitForHelper(f);
+    } catch (error) {
+        abort.abort();
+        await bounded(pending.catch(() => {}));
+        throw error;
+    }
+    abort.abort();
+    await assert.rejects(bounded(pending), expected);
+}
 test('a scope with an unavailable I/O helper is refused and its exact container is removed', async t => {
     const f = await fixture(t, { mode: 'probeMissing' });
     await assert.rejects(createScope(f.options), error => {
@@ -137,14 +163,7 @@ test('a scope with an unavailable I/O helper is refused and its exact container 
 
 test('cancelling a held readiness probe joins its native processes and removes the container', async t => {
     const f = await fixture(t, { mode: 'probeHang' });
-    const abort = new AbortController();
-    const pending = createScope({ ...f.options, signal: abort.signal });
-    void pending.catch(() => {});
-    await bounded((async () => {
-        while (!(await f.read()).helperPid) await new Promise(resolve => setTimeout(resolve, 10));
-    })());
-    abort.abort();
-    await assert.rejects(bounded(pending), /I\/O aborted/);
+    await cancelWithHelper(f, /I\/O aborted/);
     const state = await f.read();
     assert.equal(alive(state.nativePid), false);
     assert.equal(alive(state.helperPid), false);
@@ -173,10 +192,8 @@ for(const mode of ['infoInherited','infoHang'])test(mode+' settles owned descend
  assert.equal((await scope.close()).state,'removed');f.pass();
 });
 test('native cancellation terminates descendants and returns before allocation',async t=>{
- const f=await fixture(t,{mode:'infoHang'}),abort=new AbortController();
- const pending=createScope({...f.options,signal:abort.signal});
- await bounded((async()=>{while(!(await f.read()).helperPid)await new Promise(resolve=>setTimeout(resolve,10));})());
- abort.abort();await assert.rejects(bounded(pending),/aborted before allocation/);
+ const f=await fixture(t,{mode:'infoHang'});
+ await cancelWithHelper(f,/aborted before allocation/);
  assert.equal(alive((await f.read()).helperPid),false);
  assert.equal((await f.calls()).some(args=>args[0]==='create'),false);
  assert.equal(JSON.parse(await fs.readFile(await f.journal(),'utf8')).state,'removed');f.pass();
@@ -206,7 +223,7 @@ for(const mode of ['infoEscapedAfterCreate','execEscaped'])test(mode+' retains n
 test('late native uncertainty overrides a cached positive close',async t=>{
  const f=await fixture(t,{mode:'execEscaped'}),scope=await createScope(f.options);
  const pending=scope.execute('fixture',{timeoutMs:60000});void pending.catch(()=>{});
- await bounded((async()=>{while(!(await f.read()).helperPid)await new Promise(resolve=>setTimeout(resolve,10));})());
+ await waitForHelper(f);
  assert.equal((await scope.close()).state,'removed');
  await assert.rejects(bounded(pending,5000),/Native process cleanup unconfirmed/);
  assert.equal((await scope.close()).state,'quarantined');
@@ -214,7 +231,7 @@ test('late native uncertainty overrides a cached positive close',async t=>{
 });
 test('one failed native quarantine write preserves its cause and still removes the exact owned container',async t=>{
  const f=await fixture(t,{mode:'infoEscapedAfterCreate'}),pending=createScope(f.options);void pending.catch(()=>{});
- await bounded((async()=>{while(!(await f.read()).helperPid)await new Promise(resolve=>setTimeout(resolve,10));})());
+ await waitForHelper(f);
  const file=await f.journal(),originalOpen=fs.open;let injected=false;
  fs.open=async function(candidate,...args){
   if(candidate===file+'.next'&&!injected){injected=true;throw Object.assign(Error('Owned one-shot quarantine write failure'),{code:'EIO'});}

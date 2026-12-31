@@ -1,4 +1,6 @@
 import { assignmentResumeFingerprint, recoverGovernedAssignment } from './assignment-authority.js';
+import { retainedAssignmentMatches } from './assignment-recovery-history.js';
+import { interruptedAssignmentReentry, requiresAssignmentRecovery } from './assignment-interruption.js';
 import { assertConversationExecutable } from './completed-resources.js';
 import {
     inspectConversationResult, inspectConversationResultDetail, inspectAssignmentResultMetadata, inspectOrdinaryAssignmentRecovery,
@@ -14,7 +16,9 @@ import { captureConversationMode } from './application-model.js';
 import { conversationModelChoice, matchesExternalModel, writeConversationModelChoice } from './model-choice.js';
 import type { AssignmentOwnerAction } from './change-types.js';
 import { currentAssignmentResultId } from './assignment-result-attempt.js';
+import { captureAssignmentContext, captureReentryContext } from './assignment-owner-inputs.js';
 import { captureWaitDirection } from './wait-direction.js';
+import { projectDirectoryDigest, requireProjectDirectory, type ProjectDirectory } from '../shared/project-directory.js';
 import { coordinationBytes } from './coordination-limits.js';
 import { jsonByteLength, sameJson } from '../shared/values.js';
 export interface Delegation {
@@ -30,13 +34,20 @@ export function coordination(options: {
     delegation: Delegation;
     modelMode?: ConversationModelMode;
     installationHome?: string;
-    launch: (conversation: string, assignmentId: string, operation: 'investigate' | 'change') => void;
+    projectDirectory?: ProjectDirectory;
+    launch: (conversation: string, assignmentId: string, operation: 'investigate' | 'change', directory?: ProjectDirectory) => void;
     onWait: () => void;
     busyWork?: (id: string) => boolean;
     assignmentOwnerAction?: (work: string, prospectiveHeldInput: boolean) => AssignmentOwnerAction | null;
     cancel?: (assignmentId: string, reason: string, actor: NativeIdentity) => Promise<unknown>;
 }): PiCoordination {
     const { store, interactions, identity } = options;
+    // Both investigation and implementation must capture the approved project.
+    // A retained change with a BASE can continue with the worktree offline.
+    const captureDirectory = (projectId: string) => {
+        const { root } = store.one('SELECT root FROM projects WHERE id=?', projectId);
+        return requireProjectDirectory(root, root === options.projectDirectory?.root ? options.projectDirectory : undefined);
+    };
     const entry = () => {
         options.entry();
         assertConversationExecutable(store, identity.conversationId);
@@ -53,9 +64,11 @@ export function coordination(options: {
     };
     // A completed publication is historical; new explicit input still belongs
     // to its current original task and must pass the ordinary held-source path.
-    const directReentryTarget = (assignment: { target: string; work: string | null; state: string }, work: any, data: any) => {
+    const directReentryTarget = (assignment: { id: string; target: string; work: string | null; state: string }, work: any, data: any) => {
         const workData = work ? JSON.parse(work.data) : null;
-        return ['UNAVAILABLE', 'COMPLETE'].includes(assignment.state) && work && ['ACTIVE', 'DELIVERED'].includes(work.state) && data.operation === 'change' &&
+        return ['UNAVAILABLE', 'COMPLETE'].includes(assignment.state) && work && data.operation === 'change' &&
+            ['ACTIVE', 'DELIVERED', 'INTERRUPTED'].includes(work.state) && (!requiresAssignmentRecovery(work.state, data) || assignment.work &&
+                interruptedAssignmentReentry(store, assignment.id, assignment.work, assignment.state)) &&
             work.predecessor === null && work.lineage === assignment.work && workData?.kind === 'governed-change' &&
             workData.conversation === assignment.target && !workData.contextOrigin && !workData.contextFamilyRoot &&
             !data.contextAssignment && !data.contextReentry && data.delegationRoot === options.delegation.rootWorkId &&
@@ -104,6 +117,11 @@ export function coordination(options: {
             ...(resultAvailable === undefined ? {} : { resultAvailable }),
             conversationId: assignment.target, workId: assignment.work, workState: work?.state ?? null, workEpoch: work?.epoch ?? null
         };
+        if (assignment.state === 'QUEUED' && !assignment.work && data.operation === 'investigate' && data.directoryUnavailableAtLaunch === true)
+            return {
+                ...outcome, resultAvailable: false,
+                nextAction: `The investigation did not start because the project directory was unavailable or replaced. Ask the owner to restore the original directory, open /resume ${assignment.target} and inspect the queued request with /ready. It will not start automatically.`
+            };
         const recovery = assignment.state === 'CANCELLED' && work?.state === 'CANCELLED' && data.operation === 'change' &&
             data.delegationRoot === options.delegation.rootWorkId && data.source?.workId === identity.workId ? {
             tool: 'conversation_recover_assignment', assignmentId: assignment.id, expectedWorkEpoch: work.epoch,
@@ -112,7 +130,14 @@ export function coordination(options: {
         } : null;
         const target = directReentryTarget(assignment, work, data);
         const requestReentry = target?.workId === assignment.work && target?.projectId === data.projectId;
-        const reentry = assignment.state === 'RECOVERY_READY' || requestReentry ? {
+        const reenter = assignment.state === 'RECOVERY_READY' || requestReentry;
+        if (reenter && (!assignment.work || !retainedAssignmentMatches(store, assignment.id, assignment.work, identity, options.delegation.rootWorkId)))
+            return {
+                ...outcome,
+                nextAction: (stoppedBeforeResult ? 'This exact assignment stopped before a current result could be established. ' : '') +
+                    'The original assignment request cannot be verified. Inspect the retained task with the owner before continuing.'
+            };
+        const reentry = reenter ? {
             tool: 'conversation_assign', assignmentId: assignment.id, conversationId: assignment.target,
             observedDirectionRevision: interactions.inspect(assignment.target).directionRevision,
             projectId: data.projectId, operation: data.operation,
@@ -343,16 +368,24 @@ export function coordination(options: {
                     const old = requested ?? store.one('SELECT * FROM conversation_assignments WHERE work=? AND target=? ORDER BY rowid DESC LIMIT 1',
                         unfinished.id, cid!);
                     if (old) {
+                        const data = JSON.parse(old.data), recovery = requiresAssignmentRecovery(unfinished.state, data);
+                        const interrupted = recovery ? interruptedAssignmentReentry(store, old.id, unfinished.id, old.state) : undefined;
+                        if (recovery && !interrupted ||
+                            interrupted?.kind === 'protection' && (plan || resume || !requested))
+                            throw Error('Inspect the original interrupted execution and its owner recovery before reentry');
+                        const target = interactions.inspect(cid!);
+                        if (!plan && (target.workId !== unfinished.id || target.projectId !== input.projectId) ||
+                            !retainedAssignmentMatches(store, old.id, unfinished.id, identity, delegation.rootWorkId))
+                            throw Error('Original assignment source or coordinator unavailable; inspect the retained task before reentry');
                         const phase = store.one('SELECT phase FROM change_state WHERE work=?', unfinished.id)?.phase;
                         if (!plan && phase === 'REVIEW_READY') {
-                            const current = directReentryTarget(old, unfinished, JSON.parse(old.data));
+                            const current = directReentryTarget(old, unfinished, data);
                             if (current?.workId !== unfinished.id || current?.projectId !== input.projectId)
                                 throw Error('Completed original task is outside this coordinator or current target; inspect its owner before corrective reentry');
                         }
                         const retainedData = JSON.parse(unfinished.data);
                         if (sourceMode?.kind === 'application' && !Object.hasOwn(retainedData, 'applicationModelBaseline'))
                             throw Error('APPLICATION_MODEL_UNAVAILABLE: original governed assignment needs its explicit route');
-                        const target = interactions.inspect(cid!), data = JSON.parse(old.data);
                         const resultFingerprint = resume && directReentryTarget(old, unfinished, data) &&
                             resumeFingerprint(old, resume.resultId, unfinished, target, data, delegation);
                         if (resume && (!resultFingerprint || resultFingerprint !== resume.checkpoint))
@@ -377,19 +410,31 @@ export function coordination(options: {
                                 reference: plan.reference, sourceEventId: source, delegation
                             }
                             : undefined;
-                        const originalResume = resume ? { resumeResultId: resume.resultId, resultFingerprint, observedDirectionRevision: revision } : {};
-                        const reentries = [...(data.reentries ?? []), { source, inputId: id, actor: identity, ...originalResume }];
+                        const originalResume = resume ? { resumeResultId: resume.resultId, resultFingerprint, observedDirectionRevision: revision } :
+                            interrupted?.kind === 'protection' ? { protectionCorrection: interrupted.proof, protectionSource: interrupted.source } :
+                                interrupted?.kind === 'role' ? { interruptedRunId: data.recoveredInterruption.runId } : {};
+                        const resultDependency = !!(input.resultDependency && (!resume || data.resultDependency !== false ||
+                            store.one("SELECT id FROM conversation_dependencies WHERE assignment=? AND waiting=? AND state='PENDING'", old.id,
+                                identity.conversationId)));
+                        const correction = !plan && !resume && identity.workId === delegation.rootWorkId ?
+                            captureReentryContext(store, identity, old.id, source, instructions, producerData, interactions.impacts(unfinished.id)) : undefined;
+                        const dispatch = {
+                            actor: identity, resultDependency, ...originalResume,
+                            ...(correction ? { ownerInputDigest: correction.ownerInputDigest } : {})
+                        };
+                        const reentries = [...(data.reentries ?? []), { source, inputId: id, ...dispatch }];
                         const next = JSON.stringify({ ...data, ...(contextReentry ? { contextReentry } : {}), reentries });
                         if (reentries.length > 64 || Buffer.byteLength(next) > 64 * 1024)
                             throw Error('Original assignment reentry history exceeds its dispatch bounds; inspect retained work');
                         store.run('INSERT INTO sources VALUES(?,?,?,?)', source, cid!,
                             JSON.stringify({
-                                kind: 'agent-governed-reentry', actor: identity, assignmentId: old.id, originalWork: unfinished.id,
-                                ...originalResume
+                                kind: 'agent-governed-reentry', assignmentId: old.id, originalWork: unfinished.id, ...dispatch
                             }),
                             instructions);
                         store.run('INSERT INTO conversation_inputs VALUES(?,?,?,?,?,?,?,?,?)', id, cid!, target.generation, unfinished.id, source,
-                            'DISPATCHED_WORKFLOW', 'reentry', instructions, JSON.stringify({ assignment: old.id }));
+                            'DISPATCHED_WORKFLOW', 'reentry', instructions, JSON.stringify({
+                                assignment: old.id, ...(correction ? { ownerContext: correction.ownerContext } : {})
+                            }));
                         if (!resume) {
                             store.run('INSERT INTO conversation_directions VALUES(?,?,?,?)', cid!, revision, source,
                                 JSON.stringify({
@@ -399,14 +444,14 @@ export function coordination(options: {
                             store.run('UPDATE conversation_state SET direction=? WHERE conversation=?', revision, cid!);
                         }
                         store.run('UPDATE conversation_assignments SET state=?,data=? WHERE id=?', 'QUEUED', next, old.id);
-                        const dependent = input.resultDependency && (!resume || data.resultDependency !== false ||
-                            store.one("SELECT id FROM conversation_dependencies WHERE assignment=? AND waiting=? AND state='PENDING'", old.id,
-                                identity.conversationId));
-                        if (dependent)
+                        if (resultDependency)
                             store.run('INSERT INTO conversation_dependencies VALUES(?,?,?,?,?,?)', randomUUID(), identity.conversationId, cid!,
                                 old.id, 'PENDING', JSON.stringify({ source: identity }));
                         return {
-                            launch: { cid: cid!, operation: 'change' as const, assignmentId: old.id },
+                            launch: {
+                                cid: cid!, operation: 'change' as const, assignmentId: old.id,
+                                directory: store.one('SELECT base FROM change_state WHERE work=?', unfinished.id)?.base ? undefined : captureDirectory(input.projectId)
+                            },
                             receipt: {
                                 assignmentId: old.id, conversationId: cid!, workId: unfinished.id, directionRevision: revision,
                                 accepted: true, reentry: true
@@ -421,6 +466,7 @@ export function coordination(options: {
                     delegation.rootWorkId).n;
                 if (count >= delegation.maxAssignments)
                     throw new Error('Captured assignment allowance exhausted: the new-assignment creation limit is reached. This does not report execution or resolution allowance for existing work. For retained governed work, inspect conversation_status. Use its resume fields when the original instructions still apply, or its reentry target with conversation_assign when you have new instructions. Current eligibility and original work allowance still apply.');
+                const directory = captureDirectory(input.projectId);
                 const newTarget = !cid;
                 if (!cid) {
                     cid = randomUUID();
@@ -469,18 +515,26 @@ export function coordination(options: {
                 const contextAssignment: ContextAssignmentReceipt | undefined = plan
                     ? { version: 1, actor: identity, actorOrigin: plan.actorOrigin, targetOrigin, reference: plan.reference, sourceEventId: source, delegation }
                     : undefined;
+                const ownerContext = operation === 'change' && identity.workId === delegation.rootWorkId
+                    ? captureAssignmentContext(store, identity, input.projectId, producerData)
+                    : undefined;
                 store.run('INSERT INTO sources VALUES(?,?,?,?)', source, cid,
                     JSON.stringify({
                         kind: 'agent-assignment', actor: identity, event: id,
+                        ...ownerContext,
                         ...(targetOrigin?.sourceEventId === source ? { contextOrigin: targetOrigin } : {})
                     }),
                     instructions);
                 store.run('INSERT INTO conversation_inputs VALUES(?,?,?,?,?,?,?,?,?)', inputId, cid, target.generation, target.workId, source,
-                    'QUEUED', 'idle', instructions, JSON.stringify({ assignment: id }));
+                    'QUEUED', 'idle', instructions, JSON.stringify({
+                        assignment: id, ...(operation === 'investigate' ? { assignedDirectory: projectDirectoryDigest(directory) } : {})
+                    }));
                 store.run('INSERT INTO conversation_assignments VALUES(?,?,?,?,?,?)', id, identity.conversationId, cid, null, 'QUEUED', JSON.stringify({
                     delegationRoot: delegation.rootWorkId, delegation, ...(modelBinding ? { modelBinding } : {}), projectId: input.projectId,
                     operation, observedTargetRevision: target.directionRevision, targetGeneration: target.generation, source: identity,
                     instructionsSource: source, inputId, resultDependency: input.resultDependency === true,
+                    ...(ownerContext?.ownerGoalHash ? { ownerGoalHash: ownerContext.ownerGoalHash } : {}),
+                    ...(ownerContext?.ownerWaitHash ? { ownerWaitHash: ownerContext.ownerWaitHash } : {}),
                     ...(contextAssignment
                         ? {
                             contextAssignment, contextFamilyRoot: targetOrigin!.familyRoot, ...(plan!.reference.kind === 'ordinary-source'
@@ -493,12 +547,12 @@ export function coordination(options: {
                     store.run('INSERT INTO conversation_dependencies VALUES(?,?,?,?,?,?)', randomUUID(), identity.conversationId, cid, id, 'PENDING',
                         JSON.stringify({ source: identity }));
                 return {
-                    launch: { cid, assignmentId: id, operation },
+                    launch: { cid, assignmentId: id, operation, directory: operation === 'change' ? directory : undefined },
                     receipt: { assignmentId: id, conversationId: cid, directionRevision: target.directionRevision, accepted: true }
                 };
             });
             if (result.launch)
-                options.launch(result.launch.cid, result.launch.assignmentId, result.launch.operation);
+                options.launch(result.launch.cid, result.launch.assignmentId, result.launch.operation, result.launch.directory);
             return result.receipt.accepted === true
                 ? { ...result.receipt, wait: { resultHandles: [result.receipt.assignmentId] } }
                 : result.receipt;

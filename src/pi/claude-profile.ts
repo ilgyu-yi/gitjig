@@ -75,6 +75,14 @@ export function assertNativeClaudeHome(home: unknown): asserts home is string {
         throw Error('Native account home must be owned and not writable by others');
 }
 
+/** Check the optional account file without reading it or requiring a login. */
+export function assertNativeClaudeAccountMetadata(home: string): void {
+    const configuration = lstatSync(join(home, '.claude.json'), { throwIfNoEntry: false });
+    if (configuration && (!configuration.isFile() || configuration.isSymbolicLink() || configuration.nlink !== 1 ||
+        configuration.uid !== process.getuid?.() || configuration.mode & 0o077))
+        throw Error('Default Claude account configuration must be an owner-private regular file');
+}
+
 /** Metadata only: catalogue may precede first login; native birth must not. */
 export function assertNativeClaudeAccountRoute(home: unknown, accountDirectory: string | undefined,
     options: { allowMissingDefaultDirectory?: boolean } = {}): void {
@@ -82,16 +90,7 @@ export function assertNativeClaudeAccountRoute(home: unknown, accountDirectory: 
         if (typeof home !== 'string' || !isAbsolute(home) || realpathSync(home) !== home || accountDirectory !== join(home, '.claude'))
             throw Error('Native account home requires its canonical default .claude account directory');
         assertNativeClaudeHome(home);
-        try {
-            const configuration = lstatSync(join(home, '.claude.json'));
-            if (!configuration.isFile() || configuration.isSymbolicLink() || configuration.nlink !== 1 || configuration.uid !== process.getuid?.() ||
-                configuration.mode & 0o077)
-                throw Error('Default Claude account configuration must be an owner-private regular file');
-        }
-        catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
-                throw error;
-        }
+        assertNativeClaudeAccountMetadata(home);
     }
     if (accountDirectory !== undefined) {
         if (!isAbsolute(accountDirectory))

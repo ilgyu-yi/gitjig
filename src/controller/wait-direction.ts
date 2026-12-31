@@ -1,9 +1,12 @@
 import type { Store } from './store.js';
 import type { NativeIdentity } from './interaction-types.js';
 import { parseUniqueJson } from '../workflow/json.js';
+import { maximumRequirementSourceIds } from '../workflow/role-input.js';
 import { originalSteeringRun } from './run-census.js';
 import { jsonSha256 } from '../shared/digest.js';
-import { jsonByteLength } from '../shared/values.js';
+import { maximumRolePromptBytes } from '../app/operational-limits.js';
+import { submittedOwnerSource } from './owner-change-feedback.js';
+import { jsonByteLength, sameJson } from '../shared/values.js';
 
 interface AcceptedWaitDirection { version: 1; revision: number; sha256: string }
 const object = (value: unknown): any => {
@@ -69,4 +72,46 @@ export function acceptedWaitDirection(store: Store, actor: NativeIdentity, metad
         const observed = captureWaitDirection(store, actor, receipt.revision);
         return observed && jsonSha256(observed) === jsonSha256(receipt) ? receipt.revision : undefined;
     } catch { return; }
+}
+
+// A fresh assignment already has the delegated task source, the original
+// work source and owner-request. The full prompt is measured at role launch.
+export function assertAssignmentInputSize(count: number, bytes: number) {
+    if (count + 3 > maximumRequirementSourceIds || bytes > maximumRolePromptBytes)
+        throw Error(`Consumed owner instructions exceed the assignment role input domain (${count} messages, ${bytes} bytes). Ask the owner to narrow the request before assigning a change.`);
+}
+
+/** Delegated scope follows the native messages actually delivered to this
+ * run. Prequeued owner text can have an earlier submission generation, and
+ * agent messages between owner inputs are not new owner instructions. */
+export function assignmentSteering(store: Store, actor: NativeIdentity, project?: string, revisions?: number[]) {
+    const rows = store.all(`SELECT d.revision,i.id AS input_id,i.conversation,i.source,w.project,length(CAST(s.raw AS BLOB)) AS bytes,
+        json_extract(r.data,'$.nativeSessionId') AS session,route.value AS route
+        FROM runs r JOIN works w ON w.id=r.work JOIN json_each(r.data,'$.routedInputs') route
+        JOIN conversation_inputs i ON i.id=json_extract(route.value,'$.inputId')
+        JOIN sources s ON s.id=i.source JOIN conversation_directions d ON d.conversation=i.conversation AND d.source=i.source
+        WHERE r.id=? AND r.work=? AND i.conversation=? AND i.generation=? AND i.state='CONSUMED'
+        AND (i.work IS NULL OR i.work=r.work) AND i.mode IN ('steer','follow-up')
+        AND json_extract(d.data,'$.inputId')=i.id AND json_extract(s.origin,'$.kind')='owner-conversation-input'
+        AND (w.project IS NULL OR ? IS NULL OR w.project=?)
+        AND (? IS NULL OR d.revision IN (SELECT value FROM json_each(?)))
+        ORDER BY d.revision LIMIT ?`, actor.runId, actor.workId, actor.conversationId, actor.generation,
+        project ?? null, project ?? null, revisions ? 1 : null, JSON.stringify(revisions ?? []), maximumRequirementSourceIds);
+    if (!rows.length) return;
+    assertAssignmentInputSize(rows.length, rows.reduce((sum, row) => sum + row.bytes, 0));
+    if (new Set(rows.map(row => row.input_id)).size !== rows.length) throw Error('Ambiguous original assignment owner delivery');
+    const evidence: string[] = [];
+    const inputs = rows.map(row => {
+        const route = object(row.route);
+        const { text } = store.one('SELECT text FROM conversation_inputs WHERE id=?', row.input_id);
+        const owner = submittedOwnerSource(store, row.project, { ...row, text });
+        if (!owner || route.sourceId !== row.source || route.generation !== actor.generation || !sameJson(route.context, owner.value))
+            throw Error('Original assignment owner delivery cannot be verified');
+        evidence.push(jsonSha256([row.revision, owner.row, row.session, route]));
+        return {
+            id: row.source as string, raw: owner.row.source_raw as string, origin: { kind: 'owner-conversation-input' as const },
+            inputId: row.input_id as string, directionRevision: row.revision as number, mode: owner.row.mode as 'steer' | 'follow-up'
+        };
+    });
+    return { inputs, link: { revisions: rows.map(row => row.revision as number), sourceDigest: jsonSha256([actor, evidence]) } };
 }

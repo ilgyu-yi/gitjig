@@ -3,19 +3,19 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isUtf8 } from 'node:buffer';
 import type { Controller } from './controller.js';
-import { ControllerError } from './types.js';
+import { ControllerError, LocalCandidateStale } from './types.js';
 import { ApplicationLocalConventions, validateLocalConventions, type LocalConventions } from '../app/local-conventions.js';
 import { directory, readObjectSnapshot, encodeObject } from '../app/storage.js';
 import { parseUniqueJson } from '../workflow/json.js';
-import { LocalMessageInputUnavailable, matchesLocalMessage, messageSnapshot, prepareLocalChange } from './local-preparation.js';
-import { inspectLocalEvidence, localEvidenceBinding, originalLocalEvidence, type LocalEvidenceSource } from './local-evidence.js';
+import { LocalMessageInputUnavailable, assertLocalMessageCurrent, assessLocalPreparation, messageSnapshot } from './local-preparation.js';
+import { inspectLocalEvidence, localEvidenceBinding, localGitBinding, originalLocalEvidence, type LocalEvidenceSource } from './local-evidence.js';
 import { inspectLocalGit, localRoster } from './local-git.js';
 import { isSha256, jsonSha256, sha256 } from '../shared/digest.js';
-import { isUuidV4, sameJson } from '../shared/values.js';
+import { isPageSize, isUuidV4, sameJson } from '../shared/values.js';
 const candidateRecovery = 'Inspect the exact retained candidate and original local check. Reprepare and rerun applicable checks for changed input. Native commits are retained; audit never amends, resets, commits or grants authority.';
 const unavailable = (message: string) => new ControllerError('LOCAL_CANDIDATE_UNAVAILABLE', message, candidateRecovery);
 export class LocalCandidateReceiptUnavailable extends ControllerError {
-    constructor(message: string) {
+    constructor(message: string, readonly candidateId?: string) {
         super('LOCAL_CANDIDATE_UNAVAILABLE', message, 'Inspect the current candidate catalogue or restore the original owned receipt.');
     }
 }
@@ -113,6 +113,11 @@ function readCandidate(file: string) {
     parseUniqueJson(bytes.toString('utf8'));
     return { bytes, record: validate(value) };
 }
+function assertCandidateBinding(record: Candidate, id: string, projectId: string, home: string, homeId: Identity, sourceRoot?: string) {
+    if (record.id !== id || record.projectId !== projectId || record.home.path !== home ||
+        !sameJson(record.home.identity, homeId) || !sourceRoot || sourceRoot !== record.source.path)
+        throw new LocalCandidateReceiptUnavailable('Candidate belongs to another home, project or registered source path');
+}
 function load(controller: Controller, id: string, projectId: string) {
     if (!isUuidV4(id))
         throw unavailable('Select an exact retained candidate UUID');
@@ -129,11 +134,17 @@ function load(controller: Controller, id: string, projectId: string) {
             : 'Retained candidate is missing, unsafe, malformed or oversized');
     }
     const assertCurrent = () => {
-        store.owner();
+        try { store.owner(); }
+        catch (error) {
+            const failure = error as NodeJS.ErrnoException;
+            if (failure.code !== 'ENOENT' || failure.path !== store.folder) throw error;
+            // Losing the catalogue invalidates the open receipt. A missing or
+            // replaced application home is a separate failure.
+            if (!sameJson(record.home.identity, identity(store.home, true))) throw unavailable('Application home changed');
+            throw new LocalCandidateReceiptUnavailable('Local candidate directory disappeared while it was open', id);
+        }
         const project = controller.listProjects().find(p => p.id === projectId);
-        if (record.id !== id || record.projectId !== projectId || record.home.path !== store.home ||
-            !sameJson(record.home.identity, identity(store.home, true)) || !project || project.sourceRoot !== record.source.path)
-            throw new LocalCandidateReceiptUnavailable('Candidate belongs to another home, project or registered source path');
+        assertCandidateBinding(record, id, projectId, store.home, identity(store.home, true), project?.sourceRoot);
         let later: Buffer | undefined;
         try {
             later = readObjectSnapshot(file, true).bytes;
@@ -154,6 +165,24 @@ function load(controller: Controller, id: string, projectId: string) {
     assertCurrent();
     return { record, assertCurrent, hasSource, assertSourceCurrent, fingerprint: sha256(raw) };
 }
+/** An unreadable initial selection can be corrected. A reviewed selection must
+ * still match when the controller starts recording, including after confirmation. */
+export function candidateMessageSnapshot(file: string, reviewedSha256?: string) {
+    let message;
+    try { message = messageSnapshot(file); }
+    catch (error) {
+        if (reviewedSha256 === undefined || !(error instanceof LocalMessageInputUnavailable)) throw error;
+    }
+    if (!message || reviewedSha256 !== undefined && message.digest !== reviewedSha256)
+        throw new ControllerError('LOCAL_CANDIDATE_UNAVAILABLE', 'Reviewed commit message changed or became unavailable',
+            'No new candidate was recorded. Reopen the original check and review the current message file.');
+    if (!message.text.endsWith('\n') || message.text.includes('\r'))
+        throw new LocalMessageInputUnavailable('lineEndings', 'LOCAL_CANDIDATE_UNAVAILABLE',
+            'Exact commit message requires LF line endings and a final LF; use native git commit --cleanup=verbatim -F with this same file',
+            candidateRecovery);
+    return message;
+}
+
 /** Native human Git makes the commit; this entry only retains precommit correspondence. */
 export async function createLocalCandidate(input: {
     assertCurrent?: () => void;
@@ -162,40 +191,46 @@ export async function createLocalCandidate(input: {
     workId: string;
     gitBinary: string;
     messageFile: string;
+    reviewedMessageSha256: string | undefined;
     signal: AbortSignal;
     read: () => LocalEvidenceSource;
 }) {
     input.assertCurrent?.();
-    const conventions = new ApplicationLocalConventions(input.controller),
-        policy = conventions.prepare(input.projectId),
+    const policy = new ApplicationLocalConventions(input.controller).prepare(input.projectId),
+        rules = policy.view.rules,
         sourceIdentity = identity(policy.project.sourceRoot);
-    const message = messageSnapshot(input.messageFile);
-    if (!message.text.endsWith('\n') || message.text.includes('\r'))
-        throw new LocalMessageInputUnavailable('LOCAL_CANDIDATE_UNAVAILABLE',
-            'Exact commit message requires LF line endings and a final LF; use native git commit --cleanup=verbatim -F with this same file',
-            candidateRecovery);
+    const message = candidateMessageSnapshot(input.messageFile, input.reviewedMessageSha256);
     const store = storage(input.controller, true), homeIdentity = identity(store.home, true);
     const common = {
         projectId: input.projectId, gitBinary: input.gitBinary, installationHome: store.home,
         projectRoots: input.controller.listProjects().map(p => p.sourceRoot), signal: input.signal
     };
-    const prepared = await prepareLocalChange({ ...common, conventions, messageFile: input.messageFile }, { policy, message });
-    if (prepared.status !== 'PASS')
-        throw unavailable('Local preparation has failed or unavailable rules; run local prepare and resolve its diagnostics');
-    const evidence = await inspectLocalEvidence({ ...common, read: input.read });
-    if (evidence.status !== 'CURRENT')
-        throw unavailable('Original local check is stale for the current source or full index');
-    const git = await inspectLocalGit({ ...common, project: policy.project, includeIndex: true });
+    const preparationFailed = () => unavailable('Local preparation has failed or unavailable rules; run local prepare and resolve its diagnostics');
+    if (!rules) throw preparationFailed();
+    const assertPrepared = (git: Awaited<ReturnType<typeof inspectLocalGit>>) => {
+        input.signal.throwIfAborted();
+        input.assertCurrent?.();
+        store.owner();
+        policy.assertCurrent();
+        assertLocalMessageCurrent(input.messageFile, message.bytes);
+        if (!sameJson(homeIdentity, identity(store.home, true)) || !sameJson(sourceIdentity, identity(policy.project.sourceRoot)))
+            throw unavailable('Home or source directory changed during candidate preparation');
+        if (assessLocalPreparation(rules, message.text, git).status !== 'PASS') throw preparationFailed();
+        if (git.mergePending)
+            throw new ControllerError('LOCAL_CANDIDATE_UNAVAILABLE', 'A pending merge cannot be recorded as a single-parent candidate.',
+                'No candidate was recorded. Inspect the merge in this worktree with trusted Git. For a later ordinary commit, check the intended source again.',
+                input.workId);
+    };
+    const { evidence, gitBinding, readGit } = await inspectLocalEvidence({ ...common, read: input.read, assertPrepared });
     input.signal.throwIfAborted();
-    store.owner();
-    policy.assertCurrent();
-    originalLocalEvidence(input.read());
-    if (!sameJson(homeIdentity, identity(store.home, true)) || !sameJson(sourceIdentity, identity(policy.project.sourceRoot)) ||
-        !matchesLocalMessage(input.messageFile, message.bytes) || localEvidenceBinding(input.read()) !== evidence.provenanceHash ||
-        git.detached || prepared.observation?.detached !== false || evidence.index.detached !== false ||
-        prepared.observation.head !== git.head || prepared.observation.branch !== git.branch || git.head !== evidence.index.head ||
-        git.branch !== evidence.index.branch || git.index!.fingerprint !== evidence.index.fingerprint)
-        throw unavailable('Message, rules, source, index, HEAD or original evidence changed during candidate preparation');
+    if (evidence.status !== 'CURRENT')
+        throw new LocalCandidateStale(evidence);
+    const git = await readGit();
+    assertPrepared(git);
+    const current = input.read();
+    originalLocalEvidence(current);
+    if (localEvidenceBinding(current) !== evidence.provenanceHash || git.detached || localGitBinding(git) !== gitBinding)
+        throw unavailable('Source, worktree status, index, HEAD or original evidence changed during candidate preparation');
     const record: Candidate = {
         version: candidateVersion(git.branch), id: randomUUID(), projectId: input.projectId, createdAt: new Date().toISOString(),
         home: { path: store.home, identity: homeIdentity }, source: { path: policy.project.sourceRoot, identity: sourceIdentity },
@@ -204,18 +239,19 @@ export async function createLocalCandidate(input: {
             intendedBranch: git.branch
         },
         messageSha256: message.digest,
-        policy: { revision: policy.view.revision, hash: policy.view.hash!, rules: policy.view.rules! },
+        policy: { revision: policy.view.revision, hash: policy.view.hash!, rules },
         check: {
             workId: evidence.workId, runId: evidence.runId, resultId: evidence.resultId, observationId: evidence.observationId,
             capture: evidence.originalCapture, binding: evidence.provenanceHash
         }
     };
     validate(record);
-    input.signal.throwIfAborted();
     store.owner();
     input.assertCurrent?.();
+    assertLocalMessageCurrent(input.messageFile, message.bytes);
     const encoded = encodeObject(record as unknown as Record<string, unknown>);
     // Product-immutable exclusive creation. A crash may leave an unavailable partial record, never a valid overwritten receipt.
+    input.signal.throwIfAborted();
     const fd = openSync(join(store.folder, record.id + '.json'), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
     try {
         writeFileSync(fd, encoded);
@@ -322,50 +358,90 @@ interface LocalCandidateSummary {
     messageSha256: string;
     policy: Pick<Candidate['policy'], 'revision' | 'hash'>;
 }
-/** Discover retained IDs without guessing private storage paths; malformed entries stay visible. */
-export function listLocalCandidates(controller: Controller, projectId: string) {
-    if (!controller.listProjects().some(p => p.id === projectId))
-        throw unavailable('Select a registered project before listing candidates');
+type CatalogueEntry = LocalCandidateSummary | { candidateId: string; status: 'UNAVAILABLE' };
+
+// Receipt IDs are random. Use the recorded date, including when a file has
+// been restored, with a stable ID order for ties and unreadable entries.
+function candidateOrder(a: CatalogueEntry, b: CatalogueEntry) {
+    const time = (entry: CatalogueEntry) => 'createdAt' in entry ? Date.parse(entry.createdAt) : -Infinity;
+    return time(b) - time(a) || (a.candidateId === b.candidateId ? 0 : a.candidateId < b.candidateId ? -1 : 1);
+}
+
+/** Take one read-only snapshot for discovery. An action on an entry still
+ * opens and revalidates the exact original bytes through load(). */
+export function listLocalCandidates(controller: Controller, projectId: string, options: { before?: string; limit?: number } = {}) {
+    const project = controller.listProjects().find(p => p.id === projectId);
+    if (!project) throw unavailable('Select a registered project before listing candidates');
+    const { before, limit = 1000 } = options;
+    if (options.limit !== undefined && !isPageSize(limit)) throw unavailable('Candidate page size must be between 1 and 100');
+    const anchor = typeof before === 'string' ? before.slice(0, 36) : undefined;
+    const missing = () => new LocalCandidateReceiptUnavailable(
+        'Candidate cursor is unavailable for this project or its receipt changed. Reopen the newest records.', anchor);
+    if (before !== undefined && !isUuidV4(anchor)) throw missing();
     const folder = join(controller.applicationHome(), 'local-candidates');
     try {
         lstatSync(folder);
     }
     catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT')
-            return {
-                projectId, candidates: [], unavailableRecords: [], scope: 'No retained candidates; inspection created no storage or work.',
-                nextAction: 'Record an exact candidate only after applicable current check evidence.'
-            };
-        throw error;
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        if (before) throw missing();
+        return {
+            projectId, candidates: [], unavailableRecords: [], nextCursor: null,
+            scope: 'No retained candidates; inspection created no storage or work.',
+            nextAction: 'Record an exact candidate only after applicable current check evidence.'
+        };
     }
-    const store = storage(controller), names = readdirSync(store.folder).filter(name => name.endsWith('.json') && isUuidV4(name.slice(0, -5))).sort();
-    if (names.length > 1000)
-        throw unavailable('Retained candidate listing exceeds 1000 records; inspect known IDs and archive owned old receipts before retrying');
-    const candidates: LocalCandidateSummary[] = [], unavailableRecords: {
-        candidateId: string;
-        status: 'UNAVAILABLE';
-    }[] = [];
-    for (const name of names) {
+    const store = storage(controller), homeId = identity(store.home, true);
+    const names = readdirSync(store.folder);
+    const summary = (id: string): CatalogueEntry | undefined => {
         store.owner();
-        const id = name.slice(0, -5);
         try {
-            const attributed = readCandidate(join(store.folder, name)).record;
-            if (attributed.projectId !== projectId)
-                continue;
-            const { record, fingerprint } = load(controller, id, projectId);
-            candidates.push({
-                candidateId: id, fingerprint, createdAt: record.createdAt, check: record.check, index: record.index,
+            const { bytes, record } = readCandidate(join(store.folder, id + '.json'));
+            if (record.projectId !== projectId) return;
+            assertCandidateBinding(record, id, projectId, store.home, homeId, project.sourceRoot);
+            return {
+                candidateId: id, fingerprint: sha256(bytes), createdAt: record.createdAt, check: record.check, index: record.index,
                 messageSha256: record.messageSha256, policy: { revision: record.policy.revision, hash: record.policy.hash }
-            });
+            };
+        } catch {
+            return { candidateId: id, status: 'UNAVAILABLE' };
         }
-        catch {
-            unavailableRecords.push({ candidateId: id, status: 'UNAVAILABLE' });
-        }
+    };
+    // A corrupt or restored receipt moves between the dated and unavailable
+    // groups. Do not silently skip the records between its old and new slots.
+    const cursorFor = (entry: CatalogueEntry) => entry.candidateId + '.' +
+        jsonSha256([projectId, homeId, 'fingerprint' in entry ? entry.fingerprint : null]);
+    const cursor = anchor && names.includes(anchor + '.json') ? summary(anchor) : undefined;
+    if (before && (!cursor || cursorFor(cursor) !== before)) throw missing();
+    const page: CatalogueEntry[] = [];
+    // Bound retained summaries independently of other projects and the age
+    // of this home. Keep one extra entry to distinguish a complete page.
+    const trim = () => {
+        page.sort(candidateOrder);
+        if (page.length > limit + 1) page.length = limit + 1;
+    };
+    for (const name of names) {
+        if (!name.endsWith('.json')) continue;
+        const id = name.slice(0, -5);
+        if (id === anchor || !isUuidV4(id)) continue;
+        const entry = summary(id);
+        if (!entry || cursor && candidateOrder(entry, cursor) <= 0) continue;
+        page.push(entry);
+        if (page.length >= 2 * (limit + 1)) trim();
     }
+    store.owner();
+    if (!sameJson(homeId, identity(store.home, true)) ||
+        controller.listProjects().find(p => p.id === projectId)?.sourceRoot !== project.sourceRoot)
+        throw unavailable('Candidate home or registered source changed during discovery');
+    trim();
+    const nextCursor = page.length > limit ? cursorFor(page[limit - 1]!) : null;
+    if (nextCursor) page.pop();
     return {
-        projectId, candidates, unavailableRecords,
+        projectId, candidates: page.filter(entry => 'createdAt' in entry),
+        unavailableRecords: page.filter(entry => 'status' in entry), nextCursor,
         scope: 'Retained historical preparation records only; listing does not establish current eligibility or commit acceptance.',
-        nextAction: 'Use the exact candidate ID with local candidate-check to read its original check. Local audit also requires the original worktree and an explicit commit reference. Unavailable records require inspection of their original owned storage; a missing or unreadable receipt does not establish acceptance.'
+        nextAction: (nextCursor ? 'Use local candidates --before ' + nextCursor + ' for more records. ' : '') +
+            'Use the exact candidate ID with local candidate-check to read its original check. Local audit also requires the original worktree and an explicit commit reference. Unavailable records require inspection of their original owned storage; a missing or unreadable receipt does not establish acceptance.'
     };
 }
 /** Pure exact receipt selection; retain its byte/root guard across UI forms and async dispatch. */

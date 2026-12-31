@@ -1,22 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { mkdirSync, renameSync, symlinkSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openController } from '../../dist/controller/index.js';
+import { localCheckNeedsRecovery } from '../../dist/controller/local-checks.js';
 import { fork } from 'node:child_process';
 import { Store } from '../../dist/controller/store.js';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/compat';
 import { configuredRuntimeProfile, runtimeFixtureRoot } from '../runtime/profile.mjs';
 
-async function fixture(t, runtime = false) {
+async function fixture(t, runtime = false, capacityLimit) {
     const root = await fs.mkdtemp(path.join(await runtimeFixtureRoot(), 'controller-')),
         source = path.join(root, 'source'),
         home = path.join(root, 'home');
     await fs.mkdir(source, { mode: 0o700 });
     await fs.writeFile(path.join(source, 'calc.txt'), '2');
     await fs.writeFile(path.join(source, 'dirty-untracked'), 'retained');
-    const options = { installationHome: home, ...(runtime ? { runtimeProfile } : {}) };
+    const options = { installationHome: home, ...(runtime ? { runtimeProfile } : {}), ...(capacityLimit ? { capacityLimit } : {}) };
     const controller = await openController(options);
     await controller.registerProject({ id: 'P', sourceRoot: source });
     t.after(async () => {
@@ -37,6 +39,11 @@ test('actual local command scope, scratch target continuation, revision provenan
     assert.equal(r.actualCwd, '/scratch');
     assert.equal(r.cleanup, 'removed');
     assert.equal(r.scratchInput, 'mutable-or-unknown');
+    const prior = f.controller.inspectLocalCheck(r.workId), stop = new AbortController();
+    const withdrawn = f.controller.resumeWork({workId: r.workId, command: 'exit 97', signal: stop.signal});
+    stop.abort();
+    await assert.rejects(withdrawn, {name: 'AbortError'});
+    assert.deepEqual(f.controller.inspectLocalCheck(r.workId), prior);
     const second = await f.controller.resumeWork({ workId: r.workId });
     assert.equal(second.status, 'succeeded');
     assert.equal(second.actualCwd, '/scratch');
@@ -60,6 +67,58 @@ test('actual local command scope, scratch target continuation, revision provenan
         assert.equal(db.prepare('SELECT count(*) AS n FROM sources').get().n, 3);
         db.close();
     } finally { await reopened.close(); }
+});
+
+test('a queued local check cannot adopt a replacement project and can resume on the restored directory', { timeout: 30000 }, async t => {
+    const {root, source, controller: c} = await fixture(t, true, 1);
+    const other = path.join(root, 'other'), saved = path.join(root, 'saved');
+    await fs.mkdir(other);
+    await c.registerProject({id: 'other', sourceRoot: other});
+    const first = c.runLocalCheck({projectId: 'other', command: 'printf first'});
+    const pending = c.startOwnerLocalCheck({projectId: 'P', command: 'cat calc.txt'}, () => {});
+    assert.equal(c.store.one("SELECT count(*) n FROM capacity_leases WHERE state='QUEUED'").n, 1);
+    await fs.rename(source, saved);
+    await fs.mkdir(source);
+    await fs.writeFile(path.join(source, 'calc.txt'), 'other-directory');
+    const [earlier, result] = await Promise.all([first, pending]);
+    assert.equal(earlier.stdout, 'first', earlier.stderr);
+    assert.equal(result.status, 'unavailable', JSON.stringify(result));
+    assert.match(result.stderr, /project.*replaced/i);
+    assert.equal(result.captureRef, null);
+    assert.equal(result.cleanup, 'not-allocated');
+    assert.equal(c.store.one('SELECT state FROM capacity_leases WHERE run=?', result.runId).state, 'RELEASED');
+    const expected = c.inspectLocalCheck(result.workId);
+    assert.equal(expected.state, 'BLOCKED');
+    assert.equal(expected.allowance.execution.consumed, 1);
+    assert.equal(localCheckNeedsRecovery(expected), false);
+    await fs.rename(source, path.join(root, 'replacement'));
+    await fs.rename(saved, source);
+    await fs.writeFile(path.join(source, 'calc.txt'), 'edited original');
+    const resumed = await c.resumeOwnerLocalCheck({expected}, () => {});
+    assert.equal(resumed.workId, result.workId);
+    assert.equal(resumed.status, 'succeeded', resumed.stderr);
+    assert.equal(resumed.stdout, 'edited original');
+    assert.equal(c.inspectLocalCheck(result.workId).allowance.execution.consumed, 2);
+});
+
+for (const [boundary, cleanup] of [['CAPTURING', 'not-allocated'], ['CAPTURED', 'not-allocated'], ['RUNNING', 'removed']])
+test('a source link substituted at ' + boundary + ' prevents local command dispatch', { timeout: 20000 }, async t => {
+    const {source, controller: c} = await fixture(t, true);
+    const patch = c.patchRun.bind(c);
+    t.mock.method(c, 'patchRun', (id, phase, data) => {
+        patch(id, phase, data);
+        if (phase !== boundary) return;
+        renameSync(source, source + '-saved');
+        symlinkSync(source + '-saved', source);
+    });
+    const result = await c.runLocalCheck({projectId: 'P', command: 'printf should-not-run'});
+    assert.equal(result.status, 'unavailable', result.stderr);
+    assert.match(result.stderr, /project directory was replaced/i);
+    assert.equal(result.cleanup, cleanup);
+    assert.equal(!!result.captureRef, boundary !== 'CAPTURING');
+    assert.equal(result.exitCode, null);
+    assert.equal(c.store.one('SELECT count(*) n FROM observations').n, 0);
+    assert.equal(c.inspectLocalCheck(result.workId).allowance.execution.consumed, 1);
 });
 
 test('pre-capture abort records cancellation and consumes reservation once', { timeout: 20000 }, async t => {
@@ -119,6 +178,45 @@ function definition(steps) {
             return stream;
         }
     };
+}
+
+async function checkRestoredRequest(t, {controller: c, source}, kind) {
+    const recipe = definition([]), stream = t.mock.method(recipe, 'streamSimple');
+    const model = {provider: 'fixture-restored-' + kind, modelId: 'fixture', definition: recipe};
+    const message = 'Inspect the original project', saved = source + '-saved';
+    const conversationId = kind === 'ordinary' ? c.createConversation({projectId: 'P'}).conversationId : undefined;
+    if (conversationId) await c.queueConversationInput({conversationId, expectedGeneration: 0, text: message, mode: 'idle'});
+    const acquire = c.capacity.acquire.bind(c.capacity);
+    t.mock.method(c.capacity, 'acquire', async request => {
+        const lease = await acquire(request);
+        renameSync(source, saved);
+        mkdirSync(source);
+        return lease;
+    }, {times: 1});
+    const first = conversationId ? await c.runConversation({conversationId, model})
+        : await c.startConversation({projectId: 'P', message, model});
+    await fs.rmdir(source);
+    await fs.rename(saved, source);
+    assert.equal(stream.mock.callCount(), 0);
+    assert.equal(first.status, 'unavailable');
+    assert.equal(first.cleanup, 'not-allocated');
+    assert.match(first.failure ?? first.stderr, /project directory was replaced/i);
+    const original = c.store.one('SELECT data,reservation FROM runs WHERE id=?', first.runId);
+    assert.equal(original.reservation, 'consumed');
+    assert.equal(JSON.parse(original.data).manifest, undefined);
+    if (conversationId) {
+        const [input] = c.inspectConversationInputs(conversationId);
+        assert.equal(input.text, message);
+        assert.equal(input.state, 'INITIAL_RESERVED');
+        assert.equal(input.retryEligible, true);
+        c.recoverConversationInput({conversationId, inputId: input.inputId, expectedContext: input.fingerprint, action: 'retry'});
+    }
+    const second = conversationId ? await c.runConversation({conversationId, model})
+        : await c.resumeWork({workId: first.workId, model});
+    assert.equal(second.status, 'delivered', second.failure ?? second.stderr);
+    assert.equal(second.workId, first.workId);
+    assert.equal(stream.mock.callCount(), 1);
+    assert.equal(c.inspectWork(first.workId).allowance.consumed, 2);
 }
 
 test('actual native Pi + readonly captured source + useful scratch experiment and retained producer events', { timeout: 30000 }, async t => {
@@ -250,6 +348,10 @@ test('actual native Pi + readonly captured source + useful scratch experiment an
     await fs.writeFile(recovered.historyRef, startedHistory);
     await fs.rename(r.historyRef, r.historyRef + '.missing');
     await assert.rejects(f.controller.resumeWork({ workId: r.workId, model }), e => e.code === 'MISSING_HISTORY');
+    // Pi owns a single artifact root for the process. Exercise both routes in that same installation.
+    for (const kind of ['ordinary', 'investigation'])
+        await t.test(kind + ' retains the original request when capacity returns to a replaced worktree',
+            st => checkRestoredRequest(st, f, kind));
 });
 
 test('restart finds pre-copy staging and actual unreturned runtime identity; settlement idempotent', { timeout: 15000 }, async t => {
@@ -404,6 +506,9 @@ test('unknown actual cleanup cannot return success; exact journal recovery retai
     assert.equal(result.status, 'unavailable');
     assert.equal(f.controller.inspectWork(result.workId).state, 'UNKNOWN');
     assert.equal(f.controller.inspectWork(result.workId).currentResult, null);
+    const held = f.controller.inspectLocalCheck(result.workId);
+    assert.equal(localCheckNeedsRecovery(held), true);
+    await assert.rejects(f.controller.resumeOwnerLocalCheck({ expected: held }, () => {}), /unsettled/);
     await f.controller.close();
     const reopened = await openController(f.options);
     try {
@@ -411,6 +516,11 @@ test('unknown actual cleanup cannot return success; exact journal recovery retai
         assert.equal(state.state, 'INTERRUPTED');
         assert.equal(state.allowance.consumed, 1);
         assert.equal(state.allowance.reserved, 0);
+        const recovered = reopened.inspectLocalCheck(result.workId);
+        assert.equal(recovered.latestRun.runId, result.runId);
+        assert.equal(recovered.latestRun.cleanup, 'removed');
+        assert.equal(localCheckNeedsRecovery(recovered), false);
+        await assert.rejects(reopened.resumeOwnerLocalCheck({ expected: held }, () => {}), /changed/);
         const repaired = await reopened.resumeWork({ workId: result.workId });
         assert.equal(repaired.status, 'succeeded');
         assert.equal(repaired.cleanup, 'removed');

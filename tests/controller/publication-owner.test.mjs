@@ -8,6 +8,35 @@ import {configureOwnedPublicationFixture} from '../../.qualification/controller-
 import {publicationServer,target,issue} from './publication-fixture.mjs';
 async function setup(server){const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-publication-'))),home=path.join(root,'home'),c=await openController({installationHome:home});return {root,home,c};}
 async function cleanup(f,c,root,passed){let clean=false;try{await c.close();await f.close();clean=true;}finally{if(passed&&clean)await fs.rm(root,{recursive:true,force:true});else console.error('Retained publication fixture: '+root);}}
+test('publication to the same target isolates independent owner grants while the original stays held', async () => {
+  const { c, root } = await setup();
+  let passed = false;
+  try {
+    const { targetId } = c.registerPublicationTarget({ target, visibility: 'public' });
+    const request = { targetId, action: issue() };
+    const first = await c.prepareOwnerPublication(request);
+    assert.equal(first.activation, 'disabled');
+    const grant = c.store.one('SELECT data FROM effect_delegations WHERE root=?', first.workId);
+    c.store.run('UPDATE effect_delegations SET data=? WHERE root=?', '{', first.workId);
+    const next = await c.prepareOwnerPublication(request);
+    assert.equal(next.activation, 'disabled');
+    assert.notEqual(first.workId, next.workId);
+    const rows = () => c.store.all('SELECT o.id, o.work, g.root FROM effect_operations o JOIN effect_delegations g ON g.id=o.grant_id ORDER BY o.rowid');
+    const before = rows();
+    assert.deepEqual(before.map(row => [row.id, row.work, row.root]), [first, next].map(op => [op.operationId, op.workId, op.workId]));
+    const retry = () => c.prepareOwnerPublication({ ...request, operationId: first.operationId });
+    await assert.rejects(retry(), /Invalid strict JSON/);
+    const ambiguous = '{"kind":"configuration",' + grant.data.slice(1);
+    c.store.run('UPDATE effect_delegations SET data=? WHERE root=?', ambiguous, first.workId);
+    await assert.rejects(retry(), /duplicate key/);
+    assert.deepEqual(rows(), before);
+    passed = true;
+  } finally {
+    await c.close();
+    if (passed) await fs.rm(root, { recursive: true, force: true });
+    else console.error('Retained publication fixture ' + root);
+  }
+});
 test('full Controller exact-owner issue requires no project/model; disabled preparation sends0 then same retained operation observes same-credential authority and publishes exact bytes once',async()=>{
  const f=await publicationServer(),fixture=await setup(f);let {c}=fixture,passed=false;try{
   const t=c.registerPublicationTarget({target,visibility:'public'});assert.equal(c.listProjects().length,0);const original=issue(),disabled=await c.prepareOwnerPublication({targetId:t.targetId,action:original});assert.equal(disabled.phase,'REFUSED');assert.equal(disabled.activation,'disabled');assert.equal(f.requests.length,0);assert.equal(c.inspectWork(disabled.workId).projectId,null);assert.equal(c.store.one('PRAGMA user_version').user_version,9);
@@ -38,6 +67,51 @@ test('owner bootstrap admission is atomic before immediate close, and invalid pa
   assert.equal(c.inspectWork(result.workId).projectId,null);passed=true;
  }finally{await cleanup(f,c,fixture.root,passed);}
 });
+test('a stop before owner publication admission creates no authority and preserves the original operation', async t => {
+  const { c, root } = await setup();
+  const snapshot = () => Object.fromEntries(['works', 'budgets', 'effect_operations', 'effect_delegations', 'sources',
+    'requirements', 'effect_receipts'].map(table => [table, c.store.all('SELECT * FROM ' + table + ' ORDER BY rowid')]));
+  let passed = false;
+  try {
+    const { targetId } = c.registerPublicationTarget({ target, visibility: 'public' });
+    const request = { targetId, action: issue() };
+    const signal = AbortSignal.abort(Error('PRIVATE_OWNER_REASON'));
+    const stopped = error => /cancel/i.test(error.message) && !error.message.includes('PRIVATE_OWNER_REASON');
+    const empty = snapshot();
+    await assert.rejects(c.prepareOwnerPublication({ ...request, signal }), stopped);
+    assert.deepEqual(snapshot(), empty);
+    const prior = await c.prepareOwnerPublication(request);
+    assert.equal(prior.phase, 'REFUSED');
+    const saved = snapshot();
+    await assert.rejects(c.prepareOwnerPublication({ ...request, operationId: prior.operationId,
+      action: { ...request.action, title: 'Do not replace the original' }, signal }), stopped);
+    assert.deepEqual(snapshot(), saved);
+
+    const sourceRoot = path.join(root, 'project');
+    await fs.mkdir(sourceRoot);
+    await c.registerProject({ id: 'P', sourceRoot });
+    const { workId } = await c.beginChange({ projectId: 'P', request: 'Prepare a review summary' });
+    c.delegatePublication({ workId, targetId, actions: ['create-comment:reviewed-summary'], operationLimit: 1, projectIds: ['P'] });
+    const before = snapshot(), controller = new AbortController();
+    // Control the evidence read only. No review or publication is accepted.
+    const evidence = t.mock.method(c.changes, 'currentEvidence', async () => {
+      controller.abort(Error('PRIVATE_OWNER_REASON'));
+      return { candidateDigest: 'fixture', checkIds: ['check'], reviewLaunchIds: ['review'] };
+    });
+    await assert.rejects(c.prepareOwnerPublication({ targetId, workId, signal: controller.signal, action: {
+      kind: 'create-comment', parent: { kind: 'issue', number: 1, nodeId: 'I100' },
+      purpose: 'reviewed-summary', body: 'A pending summary',
+    } }), stopped);
+    assert.equal(evidence.mock.callCount(), 1);
+    assert.deepEqual(snapshot(), before);
+    passed = true;
+  } finally {
+    await c.close();
+    if (passed) await fs.rm(root, { recursive: true, force: true });
+    else t.diagnostic('Retained owner cancellation fixture ' + root);
+  }
+});
+
 test('target policy registration accepts content-independent one-byte title bounds and private literal unrelated to actual payload',async()=>{
  const f=await publicationServer(),fixture=await setup(f);let {c}=fixture,passed=false;
  try{

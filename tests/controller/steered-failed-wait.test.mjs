@@ -42,7 +42,7 @@ test('consumed same-run steering preserves original failed-WAIT diagnosis despit
     });
     const before = metadata(f), actor = before.sourceIdentity, s = f.c.store;
     assert.equal(before.acceptedWaitDirection.revision, actor.directionRevision + 1);
-    assert.equal(f.c.goals.canResume(f.parent), true, 'The earlier held goal does not own this ordinary WAIT');
+    assert.equal(f.c.goals.dependencyAdmission(f.parent).kind, 'ordinary', 'The earlier held goal does not own this ordinary WAIT');
     assert.equal(f.c.inspectConversationWait(f.parent).directionRevision, before.acceptedWaitDirection.revision);
     assert.equal(s.one('SELECT state FROM conversation_inputs WHERE id=?', f.steeringReceipt.inputId).state, 'CONSUMED');
     const childRuns = s.all('SELECT * FROM runs WHERE work=? ORDER BY rowid', f.children[0].workId);

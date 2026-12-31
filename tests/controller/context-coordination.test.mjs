@@ -5,6 +5,7 @@ import path from 'node:path';
 import { openController } from '../../dist/controller/index.js';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
 import { Interactions } from '../../dist/controller/interaction.js';
+import { retainAssignment } from './context-retained-fixture.mjs';
 import { coordination } from '../../dist/controller/coordination.js';
 import { validateContextAssignmentLaunch, ContextAssignmentRetained } from '../../dist/controller/context-coordination.js';
 import { HostCommands } from '../../dist/ui/host-commands.js';
@@ -24,7 +25,7 @@ test('actual assignment transactions retain known originals and revalidate queue
     const write = (cid, value, work) => store.run('UPDATE conversation_state SET data=?,work=? WHERE conversation=?', JSON.stringify(value), work, cid);
     // ACTIVE/unstarted source/work/run controls, never passing model/review
     // evidence. Factory entry/launch callbacks are controlled; no live parent,
-    // role producer, engine, capture or external operation is claimed here.
+    // role producer, engine or external operation is claimed here.
     store.run('INSERT INTO sources VALUES(?,?,?,?)', 'fixture-source', original, JSON.stringify({ kind: 'unexecuted-fixture' }), 'Controlled pending work');
     const identity = (cid, wid) => ({ conversationId: cid, workId: wid, runId: 'run-' + wid, launchId: null, generation: 0, directionRevision: 0, initialInputId: 'input-' + wid });
     const actor = identity(branch, 'B'), supervisor = identity(original, 'W');
@@ -44,32 +45,33 @@ test('actual assignment transactions retain known originals and revalidate queue
     const controls = (who = actor, profile = delegation) => coordination({ store, interactions, identity: who, delegation: profile, entry() {}, onWait() {}, launch(cid, assignmentId, operation) { launches.push({ cid, assignmentId, operation }); } });
     const rootControls = controls(supervisor), branchControls = controls();
     const first = rootControls.assign({ projectId: 'P', instructions: 'Original pending governed work', operation: 'change' });
-    const a = store.one('SELECT * FROM conversation_assignments WHERE id=?', first.assignmentId), aData = JSON.parse(a.data);
+    const a = store.one('SELECT * FROM conversation_assignments WHERE id=?', first.assignmentId);
     assert.notEqual(a.target, canonical);
-    store.run('INSERT INTO sources VALUES(?,?,?,?)', 'governed-source', a.target, JSON.stringify({ kind: 'unexecuted-governed-fixture' }), 'Pending, never reviewed');
-    store.run('INSERT INTO works VALUES(?,?,?,?,?,?,?,?,?,?)', 'G', 'P', 'governed-source', null, 'G', 'ACTIVE', 1, 1, null,
-        JSON.stringify({ kind: 'governed-change', conversation: a.target, invocation: { assignmentId: a.id, actor: supervisor } }));
-    store.run('INSERT INTO change_state VALUES(?,?,NULL,NULL,NULL,NULL,?,?)', 'G', 'PLAN_PENDING', 1, JSON.stringify({ pendingFindingCanary: 'retained' }));
-    for (const kind of ['execution', 'resolution']) store.run('INSERT INTO budgets VALUES(?,?,8,2,0)', 'G', kind);
-    store.run('UPDATE conversation_assignments SET work=?,state=? WHERE id=?', 'G', 'UNAVAILABLE', a.id);
-    store.run('UPDATE conversation_state SET work=? WHERE conversation=?', 'G', a.target);
+    // Admit and acknowledge each original through its own source. Planning, prior
+    // use and the pending finding are controlled and no role executes here.
+    const retain = async (assignmentId, canary) => {
+        const workId = await retainAssignment(controller, assignmentId, supervisor, canary);
+        store.run('UPDATE budgets SET consumed=2 WHERE lineage=?', workId);
+        return workId;
+    };
+    const firstWork = await retain(a.id, 'retained');
     launches.length = 0;
     const noTarget = branchControls.assign({ projectId: 'P', instructions: 'Do not create a fresh W', operation: 'change' });
     assert.equal(noTarget.state, 'reentry-required'); assert.equal(noTarget.conversationId, a.target); assert.equal(launches.length, 0);
     const alias = branchControls.assign({ projectId: 'P', conversationId: branch, observedDirectionRevision: 0, instructions: 'Alias has a different revision owner', operation: 'change' });
     assert.equal(alias.state, 'reentry-required'); assert.equal(alias.conversationId, a.target);
     const reentry = controls(actor, { ...delegation, maxAssignments: 1 }).assign({ projectId: 'P', conversationId: a.target, observedDirectionRevision: 0, instructions: 'Re-enter the exact original', operation: 'change' });
-    assert.equal(reentry.assignmentId, a.id); assert.equal(reentry.workId, 'G'); assert.equal(reentry.reentry, true);
+    assert.equal(reentry.assignmentId, a.id); assert.equal(reentry.workId, firstWork); assert.equal(reentry.reentry, true);
     assert.equal(launches.length, 1); assert.equal(store.one('SELECT COUNT(*) AS n FROM conversation_assignments').n, 1);
-    assert.equal(store.one('SELECT consumed FROM budgets WHERE lineage=? AND kind=?', 'G', 'resolution').consumed, 2);
-    assert.equal(JSON.parse(store.one('SELECT data FROM change_state WHERE work=?', 'G').data).pendingFindingCanary, 'retained');
-    assert.equal(validateContextAssignmentLaunch(store, a.id).work, 'G');
+    assert.equal(store.one('SELECT consumed FROM budgets WHERE lineage=? AND kind=?', firstWork, 'resolution').consumed, 2);
+    assert.equal(JSON.parse(store.one('SELECT data FROM change_state WHERE work=?', firstWork).data).pendingFindingCanary, 'retained');
+    assert.equal(validateContextAssignmentLaunch(store, a.id).work, firstWork);
     rootControls.assign({ projectId: 'P', instructions: 'Distinct original child G2', operation: 'change' });
     assert.throws(() => branchControls.assign({ projectId: 'P', instructions: 'Ambiguous known children', operation: 'change' }), /ambiguous original targets/);
-    store.run('UPDATE change_state SET phase=? WHERE work=?', 'REVIEW_READY', 'G');
+    store.run('UPDATE change_state SET phase=? WHERE work=?', 'REVIEW_READY', firstWork);
     const incomplete = branchControls.assign({ projectId: 'P', conversationId: a.target, observedDirectionRevision: 1, instructions: 'No fresh review standing', operation: 'change' });
     assert.equal(incomplete.state, 'original-recovery'); assert.equal(incomplete.recovery, undefined, 'A phase-only fixture is not a cancelled assignment recovery');
-    store.run('UPDATE change_state SET phase=? WHERE work=?', 'PLAN_PENDING', 'G');
+    store.run('UPDATE change_state SET phase=? WHERE work=?', 'PLAN_PENDING', firstWork);
     const q = branchControls.assign({ projectId: 'Q', instructions: 'First attributable Q assignment', operation: 'change' });
     const counts = () => ({ assignments: store.one('SELECT COUNT(*) AS n FROM conversation_assignments').n, works: store.one('SELECT COUNT(*) AS n FROM works').n, inputs: store.one('SELECT COUNT(*) AS n FROM conversation_inputs').n });
     const beforePending = counts(), launchCount = launches.length;
@@ -168,33 +170,29 @@ test('actual assignment transactions retain known originals and revalidate queue
     assert.throws(() => branchControls.assign({ projectId: 'P', conversationId: unclaimed, observedDirectionRevision: 0, instructions: 'Cannot relabel existing work', operation: 'investigate' }), /nonempty target adoption/);
     assert.throws(() => controls(actor, { ...delegation, maxAssignments: 0 }).assign({ projectId: 'P', instructions: 'Strict role cannot assign' }), /strict role/);
     const savedBranch = data(branch), savedWork = store.one('SELECT data FROM works WHERE id=?', 'B').data, event = store.one('SELECT origin FROM sources WHERE id=?', origin.sourceEventId).origin;
-    const exact = { ...origin, continuation: { kind: 'governed', workId: 'G' } };
+    const exact = { ...origin, continuation: { kind: 'governed', workId: firstWork } };
     write(branch, { ...savedBranch, contextOrigin: exact }, 'B'); store.run('UPDATE works SET data=? WHERE id=?', JSON.stringify({ ...JSON.parse(savedWork), contextOrigin: exact }), 'B');
     store.run('UPDATE sources SET origin=? WHERE id=?', JSON.stringify({ kind: 'fixture-context-event', contextOrigin: exact }), origin.sourceEventId);
-    assert.throws(() => branchControls.assign({ projectId: 'Q', instructions: 'Exact G cannot become Q', operation: 'change' }), /governed work\/project G/);
+    assert.throws(() => branchControls.assign({ projectId: 'Q', instructions: 'Exact G cannot become Q', operation: 'change' }), new RegExp('governed work/project ' + firstWork));
     write(branch, savedBranch, 'B'); store.run('UPDATE works SET data=? WHERE id=?', savedWork, 'B'); store.run('UPDATE sources SET origin=? WHERE id=?', event, origin.sourceEventId);
     // Two successive original works may genuinely share one target CID.
     // The old current cursor must not hide a queued, not-yet-admitted G2.
-    store.run('UPDATE change_state SET phase=? WHERE work=?', 'REVIEW_READY', 'G');
+    store.run('UPDATE change_state SET phase=? WHERE work=?', 'REVIEW_READY', firstWork);
     const second = rootControls.assign({ projectId: 'P', conversationId: a.target, observedDirectionRevision: 1, instructions: 'Independent original supervisor next task on same CID', operation: 'change' });
     assert.notEqual(second.assignmentId, a.id); assert.equal(second.conversationId, a.target);
     const stable = () => ({ ...counts(), launches: launches.length, direction: store.one('SELECT direction FROM conversation_state WHERE conversation=?', a.target).direction });
     const queuedStable = stable();
     assert.throws(() => branchControls.assign({ projectId: 'P', conversationId: a.target, observedDirectionRevision: 1, instructions: 'Do not mistake old cursor for pending next task', operation: 'change' }), /ambiguous original targets/);
     assert.deepEqual(stable(), queuedStable);
-    store.run('INSERT INTO works VALUES(?,?,?,?,?,?,?,?,?,?)', 'G2', 'P', 'governed-source', null, 'G2', 'ACTIVE', 1, 1, null,
-        JSON.stringify({ kind: 'governed-change', conversation: a.target, invocation: { assignmentId: second.assignmentId, actor: supervisor } }));
-    store.run('INSERT INTO change_state VALUES(?,?,NULL,NULL,NULL,NULL,?,?)', 'G2', 'PLAN_PENDING', 1, JSON.stringify({ pendingFindingCanary: 'second retained' }));
-    for (const kind of ['execution', 'resolution']) store.run('INSERT INTO budgets VALUES(?,?,8,2,0)', 'G2', kind);
-    store.run('UPDATE conversation_assignments SET work=?,state=? WHERE id=?', 'G2', 'UNAVAILABLE', second.assignmentId);
+    const secondWork = await retain(second.assignmentId, 'second retained');
     store.run('UPDATE conversation_state SET work=NULL WHERE conversation=?', a.target);
     const ambiguousStable = stable();
     assert.throws(() => branchControls.assign({ projectId: 'P', conversationId: a.target, observedDirectionRevision: 1, instructions: 'No arbitrary first row without actual current identity', operation: 'change' }), /ambiguous original targets/);
     assert.deepEqual(stable(), ambiguousStable);
-    store.run('UPDATE conversation_state SET work=? WHERE conversation=?', 'G2', a.target);
+    store.run('UPDATE conversation_state SET work=? WHERE conversation=?', secondWork, a.target);
     const newer = branchControls.assign({ projectId: 'P', conversationId: a.target, observedDirectionRevision: 1, instructions: 'Actual current original is G2', operation: 'change' });
-    assert.equal(newer.assignmentId, second.assignmentId); assert.equal(newer.workId, 'G2');
-    assert.equal(validateContextAssignmentLaunch(store, second.assignmentId).work, 'G2');
+    assert.equal(newer.assignmentId, second.assignmentId); assert.equal(newer.workId, secondWork);
+    assert.equal(validateContextAssignmentLaunch(store, second.assignmentId).work, secondWork);
     const setBranchOrigin = value => {
         write(branch, { ...savedBranch, contextOrigin: value }, 'B');
         store.run('UPDATE works SET data=? WHERE id=?', JSON.stringify({ ...JSON.parse(savedWork), contextOrigin: value }), 'B');
@@ -202,21 +200,21 @@ test('actual assignment transactions retain known originals and revalidate queue
     };
     setBranchOrigin(exact);
     const exactOld = branchControls.assign({ projectId: 'P', conversationId: a.target, observedDirectionRevision: 2, instructions: 'Exact old G never retargets to newer G2', operation: 'change' });
-    assert.equal(exactOld.assignmentId, a.id); assert.equal(exactOld.workId, 'G'); assert.equal(exactOld.state, 'original-recovery');
+    assert.equal(exactOld.assignmentId, a.id); assert.equal(exactOld.workId, firstWork); assert.equal(exactOld.state, 'original-recovery');
     setBranchOrigin(origin);
-    const targetSaved = data(a.target), targetExact = { ...origin, sourceEventId: 'target-context-event', continuation: { kind: 'governed', workId: 'G2' } };
+    const targetSaved = data(a.target), targetExact = { ...origin, sourceEventId: 'target-context-event', continuation: { kind: 'governed', workId: secondWork } };
     store.run('INSERT INTO sources VALUES(?,?,?,?)', targetExact.sourceEventId, a.target, JSON.stringify({ kind: 'fixture-context-event', contextOrigin: targetExact }), 'Controlled target-only exact origin');
-    write(a.target, { ...targetSaved, contextFamilyRoot: original, contextOrigin: targetExact }, 'G2');
+    write(a.target, { ...targetSaved, contextFamilyRoot: original, contextOrigin: targetExact }, secondWork);
     const mixed = branchControls.assign({ projectId: 'P', conversationId: a.target, observedDirectionRevision: 2, instructions: 'Intersect ordinary source with exact G2 target', operation: 'change' });
-    assert.equal(mixed.assignmentId, second.assignmentId); assert.equal(mixed.workId, 'G2');
+    assert.equal(mixed.assignmentId, second.assignmentId); assert.equal(mixed.workId, secondWork);
     const targetOnly = rootControls.assign({ projectId: 'P', conversationId: a.target, observedDirectionRevision: 3, instructions: 'Unbound actor obeys exact target origin', operation: 'change' });
-    assert.equal(targetOnly.assignmentId, second.assignmentId); assert.equal(targetOnly.workId, 'G2');
-    assert.equal(validateContextAssignmentLaunch(store, second.assignmentId).work, 'G2');
+    assert.equal(targetOnly.assignmentId, second.assignmentId); assert.equal(targetOnly.workId, secondWork);
+    assert.equal(validateContextAssignmentLaunch(store, second.assignmentId).work, secondWork);
     setBranchOrigin(exact);
     const incompatibleStable = stable();
     assert.throws(() => branchControls.assign({ projectId: 'P', conversationId: a.target, observedDirectionRevision: 4, instructions: 'Exact G actor cannot union authority with exact G2 target', operation: 'change' }), /incompatible original continuation references/);
     assert.deepEqual(stable(), incompatibleStable);
-    setBranchOrigin(origin); write(a.target, targetSaved, 'G2');
+    setBranchOrigin(origin); write(a.target, targetSaved, secondWork);
     const emptyRoot = create(), emptyFork = create();
     write(emptyRoot, { contextFamilyRoot: emptyRoot, contextFamily: { version: 1, rootConversationId: emptyRoot, budgetAnchorWorkId: null, budgetLineage: null, delegationRootWorkId: null } }, null);
     const emptyOrigin = { ...origin, familyRoot: emptyRoot, sourceConversationId: emptyRoot, sourceWorkId: null, sourceEventId: 'empty-context-event', effects: { ceiling: 'none', sourceEpoch: null }, continuation: { kind: 'first-family-work' }, delegationCeiling: { ...delegation, rootWorkId: null } };
@@ -235,6 +233,6 @@ test('actual assignment transactions retain known originals and revalidate queue
         assert.deepEqual(store.all('SELECT * FROM budgets ORDER BY lineage,kind'), budgetsBeforeMalformed);
     }
     store.run('UPDATE works SET data=? WHERE id=?', originalWork, 'W');
-    t.diagnostic('Actual coordination factory/Store.tx and real Controller.admit guard; controlled unstarted source records/callbacks, no live parent, criteria await/capture/role/engine or provider execution');
+    t.diagnostic('Actual coordination, governed capture and Controller.admit guards. Controlled parent and planning state. No role, engine or provider execution.');
     passed = true;
 });

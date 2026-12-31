@@ -111,6 +111,9 @@ export function ordinaryWorkRecovery(s: Store, id: string, busy: (id: string) =>
         workId: id, conversationId: conversation?.id ?? null, workState: work.state as string, workEpoch: work.epoch as number,
         workGeneration: work.generation as number, sourceId: work.source as string, request: source?.raw as string | null,
         withdrawCancelledWait: view?.resource === 'WAITING', withdrawConsumedWait: consumedWait, allowance, holds, eligible: holds.length === 0,
-        fingerprint: hash({ work, source, conversation, view, inputs, originalInputs, runDigest, waits, family, goal, allowance, consumedWait })
+        fingerprint: hash({
+            work, source, conversation, view, inputs, originalInputs, runDigest, waits, family, goal, allowance, consumedWait,
+            cancellation: s.latestOwnerCancellation(work)
+        })
     };
 }

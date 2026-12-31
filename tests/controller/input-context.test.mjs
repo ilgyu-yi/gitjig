@@ -2,6 +2,7 @@ import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { renameSync } from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -157,6 +158,66 @@ test('host reference grammar separates exact spans, literal escapes and invalid 
     for (const raw of ['@../x', '@/etc/passwd', '@.env', '@a/.git/config', '@~/x', '@a\\b', '@"unfinished', '@"a"tail', '@C:/x', '@a//b']) assert.throws(() => parseFileReferences(raw));
     assert.throws(() => consumeInputContext({}, {}, {}), /controller-produced/);
 });
+for (const boundary of ['read', 'ancestor check', 'commit'])
+test('a directory replacement before context ' + boundary + ' preserves the draft and queues no foreign files', async t => {
+    const f = await world(t), {c, project, view: {conversationId}} = f;
+    const alternate = project + '-replacement', saved = project + '-original';
+    await fs.mkdir(alternate);
+    for (const dir of [project, alternate]) {
+        await fs.writeFile(path.join(dir, 'AGENTS.md'), path.basename(dir));
+        await fs.writeFile(path.join(dir, 'notes.txt'), path.basename(dir));
+    }
+    const swap = () => {
+        renameSync(project, saved);
+        renameSync(alternate, project);
+    };
+    const restore = () => {
+        renameSync(project, alternate);
+        renameSync(saved, project);
+    };
+    let swapped = false;
+    if (boundary === 'ancestor check') {
+        const lstat = fs.lstat.bind(fs);
+        t.mock.method(fs, 'lstat', (...args) => {
+            if (args[0] === project && !swapped) {
+                swap();
+                swapped = true;
+            }
+            return lstat(...args);
+        });
+    }
+    if (boundary !== 'read') {
+        const enqueue = c.interactions.queue.bind(c.interactions);
+        t.mock.method(c.interactions, 'queue', (...args) => {
+            if (boundary === 'commit') swap();
+            else restore();
+            return enqueue(...args);
+        }, {times: 1});
+    }
+    const text = boundary === 'ancestor check' ? 'Use project instructions' : 'Use @notes.txt';
+    const draft = c.setDraft({conversationId, expectedRevision: 0, text});
+    const submit = () => c.queueConversationInputWithContext({
+        conversationId, expectedGeneration: 0, draftRevision: draft.revision, text, mode: 'idle'
+    }, undefined, 'dispatch', true);
+    const attempt = submit();
+    if (boundary === 'read') swap();
+    await assert.rejects(attempt, /project directory was replaced/i);
+    assert.equal(c.inspectConversation(conversationId).draft.text, text);
+    for (const table of ['sources', 'conversation_inputs', 'conversation_directions', 'works', 'runs'])
+        assert.equal(c.store.one('SELECT count(*) n FROM ' + table).n, 0, table);
+    if (boundary === 'ancestor check') {
+        assert.equal(swapped, true);
+        c.interactions.queue.mock.restore();
+    }
+    restore();
+    const received = await submit();
+    assert.equal(received.acknowledgedDraft.text, '');
+    const retained = await buildCapturedInput(c.store, path.join(f.home, 'state'), received.inputId);
+    assert.match(retained, /project/);
+    assert.doesNotMatch(retained, /project-replacement/);
+    f.pass();
+});
+
 test('actual controller host capture binds immutable root context and explicit files across restart without ambient discovery', async t => {
     const f = await world(t), c = f.c, cid = f.view.conversationId;
     await fs.mkdir(path.join(f.project, 'src'));
@@ -240,6 +301,65 @@ test('the conventional file and each distinct reference count once toward the in
     await f.reopen();
     assert.deepEqual(await capture(exact.inputId), snapshot);
     assert.deepEqual((await capture(count.inputId)).map(file => file.path), ['AGENTS.md', ...files.slice(0, 15)]);
+    f.pass();
+});
+
+test('file completion drops results from a different folder at the same registered path', async t => {
+    const f = await world(t), { c, project, view: { conversationId } } = f;
+    await fs.writeFile(path.join(project, 'original.txt'), '');
+    const other = project + '.other', original = project + '.saved';
+    await fs.mkdir(other);
+    await fs.writeFile(path.join(other, 'different.txt'), '');
+    const complete = () => c.completeConversationFiles({ conversationId, expectedGeneration: 0, draftRevision: 0, prefix: '' });
+    const pending = complete();
+    renameSync(project, original);
+    renameSync(other, project);
+    try { await assert.rejects(pending, /project directory was replaced/i); }
+    finally {
+        renameSync(project, other);
+        renameSync(original, project);
+    }
+    assert.deepEqual((await complete()).paths, [{ path: 'original.txt', directory: false }]);
+    f.pass();
+});
+
+test('completion keeps literal paths separate from the selected attachment through capture and reopening', async t => {
+    const f = await world(t), { c, project, view: { conversationId } } = f;
+    await fs.mkdir(path.join(project, '@team'));
+    await fs.writeFile(path.join(project, '@team/result.txt'), 'selected attachment');
+    await fs.writeFile(path.join(project, '@name'), 'plain path');
+    await fs.writeFile(path.join(project, 'name'), 'unselected file');
+    await fs.mkdir(path.join(project, 'note @name files'));
+    await fs.writeFile(path.join(project, 'note @name files/draft'), 'plain nested path');
+    await fs.writeFile(path.join(project, '!notes'), 'plain punctuation');
+    const provider = projectAutocomplete({
+        controller: c, conversationId, slash: new HostCommands([]).autocomplete, locale: () => 'en',
+        isCurrent: () => true, revision: () => 0, captureNotice: () => message => assert.fail(message)
+    });
+    const complete = async (line, col = line.length) => {
+        const list = await provider.getSuggestions([line], 0, col, { force: true, signal: new AbortController().signal });
+        assert.equal(list?.items.length, 1, line);
+        return provider.applyCompletion([line], 0, col, list.items[0], list.prefix);
+    };
+    const folder = await complete('@"@te');
+    assert.equal(folder.lines[0], '@"@team/"');
+    assert.equal(folder.cursorCol, folder.lines[0].length - 1);
+    const reference = (await complete(folder.lines[0], folder.cursorCol)).lines[0];
+    assert.equal(reference, '@"@team/result.txt" ');
+    const plain = (await complete('"@na')).lines[0];
+    const directory = await complete('note');
+    const nested = (await complete(directory.lines[0], directory.cursorCol)).lines[0];
+    const first = (await complete('"!no')).lines[0];
+    assert.equal(first, '"!notes" ');
+    const text = first + plain + nested + reference;
+    assert.deepEqual(parseFileReferences(text).references.map(r => r.path), ['@team/result.txt']);
+    const draft = c.setDraft({ conversationId, expectedRevision: 0, text });
+    const result = await c.queueConversationInputWithContext({ conversationId, expectedGeneration: 0, draftRevision: draft.revision, text, mode: 'idle' });
+    await f.reopen();
+    const row = f.c.store.one('SELECT text FROM conversation_inputs WHERE id=?', result.inputId);
+    assert.equal(row.text, '"!notes" "@name" "note @name files/draft" @"@team/result.txt" ');
+    const captured = await buildCapturedInput(f.c.store, path.join(f.home, 'state'), result.inputId);
+    assert.deepEqual(JSON.parse(captured.slice(captured.indexOf('\n') + 1)).files.map(file => file.text), ['selected attachment']);
     f.pass();
 });
 

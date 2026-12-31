@@ -651,7 +651,9 @@ export async function startConversationUI(options: StartConversationUIOptions): 
         if (error instanceof ControllerError && error.code === 'MANAGED_START_ALLOWANCE_CHANGED')
             return failurePresentation({ code: error.code, message: uiText(localeFor(cache.pane.conversationId), 'change.startAllowanceChanged') });
         if (error instanceof ManagedReviewChanged) {
-            const key = { runtime: 'change.startRuntimeChanged', draft: 'change.sourceChanged', allowance: 'change.workChanged' } as const;
+            const key = {
+                runtime: 'change.startRuntimeChanged', draft: 'change.sourceChanged', allowance: 'change.workChanged', cancellation: 'change.workChanged'
+            } as const;
             return failurePresentation({ code: error.code, workId: error.workId, message: uiText(localeFor(cache.pane.conversationId), key[error.reason]) });
         }
         return failurePresentation(error);
