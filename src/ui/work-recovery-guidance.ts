@@ -2,6 +2,7 @@ import { truncateToWidth } from '@earendil-works/pi-tui';
 import type { Controller } from '../controller/controller.js';
 import type { WorkflowCriteriaHold } from '../controller/change-types.js';
 import { isWorkSettlementUnconfirmed } from '../controller/work-recovery.js';
+import { pendingDirectionReview } from '../controller/change-next-action.js';
 import { plainTerminalText } from './chrome.js';
 import { translator, type UiLocale } from './i18n.js';
 import { escapeDisplayControls } from './inspection-text.js';
@@ -61,6 +62,10 @@ export function workRecoveryGuidance(work: ReturnType<Controller['inspectWorkRec
         ...(work.governed ? limitedSharedAllowanceText(locale, work)
             : allowanceHold ? [workAllowanceText(locale, 'execution', work.execution)] : []),
     ];
+    // The localized pending count already conveys the same assessment.
+    if (work.state === 'DELIVERED' && work.heldDirectionCount && hold?.kind === 'blocked' &&
+        !hold.workflowCriteriaHold && hold.blocker === pendingDirectionReview)
+        return continuationGuidance;
     if (!hold) return settlementUnconfirmed
         ? [t('workRecovery.settlementUnconfirmed'), ...continuationGuidance] : continuationGuidance;
     const criteriaHold: WorkflowCriteriaHold | undefined = hold.kind === 'blocked' ? hold.workflowCriteriaHold : undefined;

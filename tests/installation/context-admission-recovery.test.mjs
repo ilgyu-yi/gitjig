@@ -6,7 +6,7 @@ import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {managedFixtureInputs,assertCurrentBuild,withInstalledManagedFixture,receiverBase,receiverCandidate,sourceBase} from './managed-installed-fixture.mjs';
-import {installedAgentEndpoint} from './managed-agent-endpoint.mjs';
+import {contextAdmissionSteps,installedAgentEndpoint} from './managed-agent-endpoint.mjs';
 
 test('fresh installed retained context recovery reaches actual procedures and a separately renewed original finite local endpoint',{timeout:240000},async t=>{
     const inputs=await managedFixtureInputs();
@@ -32,8 +32,7 @@ test('fresh installed retained context recovery reaches actual procedures and a 
             await run(path.join(home,'bootstrap/node'),[driver,payload,home,targetId,git,file],'context-original-seed',25000);
             original=JSON.parse(await fs.readFile(file,'utf8'));assert.equal(requests.length,2);
             const unchanged=[{sql:'SELECT epoch FROM works WHERE id=?',params:[original.workId],rows:[[original.original.work.epoch]]},{sql:'SELECT COUNT(*) FROM runs',rows:[[2]]},{sql:'SELECT COUNT(*) FROM effect_operations',rows:[[0]]}];
-            const enter=[{wait:'Work recovery · #',send:'Review retained context admission recovery\r'},{wait:'Owner reason to recover this retained context',send:'Restore this same installed context\r'},{wait:'Review exact retained context admission',send:'\r'}];
-            return {...original,readyWait:'admission recovered · retained histories verified · no execution',readyQueries:[{sql:'SELECT epoch FROM works WHERE id=?',params:[original.workId],rows:[[original.original.work.epoch+1]]},{sql:'SELECT COUNT(*) FROM runs',rows:[[2]]},{sql:'SELECT COUNT(*) FROM effect_operations',rows:[[0]]}],steps:[{wait:'Model: original',send:'/work '+original.workId+'\x1b\r'},...enter,{wait:'Confirm retained context admission recovery',queries:unchanged,send:'\r'},{wait:'Work recovery · #',send:'Review retained context admission recovery\r'},{wait:'Owner reason to recover this retained context',send:'\x1b'},{wait:'Work recovery · #',queries:unchanged,send:'Review retained context admission recovery\r'},{wait:'Owner reason to recover this retained context',send:'Owner explicitly recovers same context\r'},{wait:'Review exact retained context admission',send:'\r'},{wait:'Confirm retained context admission recovery',send:'Recover this retained context admission\r'}]};
+            return {...original,readyWait:'admission recovered · retained histories verified · no execution',readyQueries:[{sql:'SELECT epoch FROM works WHERE id=?',params:[original.workId],rows:[[original.original.work.epoch+1]]},{sql:'SELECT COUNT(*) FROM runs',rows:[[2]]},{sql:'SELECT COUNT(*) FROM effect_operations',rows:[[0]]}],steps:contextAdmissionSteps(original.workId, 'ACTIVE', unchanged)};
         }});
         const db=new DatabaseSync(path.join(home,'state/controller.sqlite'),{readOnly:true});
         try{

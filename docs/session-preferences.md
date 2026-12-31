@@ -2,6 +2,8 @@
 
 During a response, the configured send key (Enter by default) adds steering input for the next eligible model turn. Alt+Enter queues a follow-up for after the current response. The composer shows the current send key, and pending-input labels distinguish these meanings; neither promises immediate delivery.
 
+You can ask a running reviewer a question in its own conversation. Once the reviewer receives it, the same session can respond while the parent conversation continues. Earlier findings stay open. The review that was in progress cannot approve the change after new input. Return to the original work in `/work` to inspect what remains and resume the required checks.
+
 Escape cancels the send currently being prepared. This keeps the editor text and leaves an existing response running. Once send preparation has finished, Escape interrupts the starting or running response and waits for cleanup. Cancelling does not withdraw input already received; a late acknowledgement still preserves that original input. Use `/inputs` to inspect retained originals before retry or withdrawal. Sending a new draft from an idle conversation with retained input keeps that draft and opens no execution; the prompt points to `/inputs` instead of automatically retrying an earlier request. If autocomplete is open, the first Escape closes it.
 
 Use `/settings steeringMode` and `/settings followUpMode` to select `all` or `one-at-a-time`. Both default to `one-at-a-time` before application or approved-project overrides. You can also supply the JSON value directly, for example:

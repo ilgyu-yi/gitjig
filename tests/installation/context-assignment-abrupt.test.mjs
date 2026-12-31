@@ -6,11 +6,13 @@ import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {managedFixtureInputs,assertCurrentBuild,withInstalledManagedFixture,receiverBase,receiverCandidate,sourceBase,sourceCandidate} from './managed-installed-fixture.mjs';
-import {installedAgentEndpoint} from './managed-agent-endpoint.mjs';
+import {contextAdmissionSteps,installedAgentEndpoint} from './managed-agent-endpoint.mjs';
+import {disposableRuntimeRoute} from '../runtime/profile.mjs';
 
 for(const historyMissing of [false,true])test(historyMissing?'fresh installed original inherited abrupt recovery refuses missing history then retries the same task':'fresh installed original inherited SDK write survives SIGKILL and reaches its same-task endpoint',{timeout:240000},async t=>{
     const inputs=await managedFixtureInputs();
-    await withInstalledManagedFixture(t,inputs,async fixture=>{
+    const runtime = await disposableRuntimeRoute(t);
+    await withInstalledManagedFixture(t,{...inputs,runtime:{...inputs.runtime,dockerConfigDirectory:runtime.directory}},async fixture=>{
         const {root,home,project,payload,env,run,requests,setOrdinaryResponder,setRoleResponseGate}=fixture;
         const git=await fs.realpath(process.env.GITJIG_TEST_GIT_BINARY??'/opt/homebrew/bin/git'),seed=path.join(root,'receiver seed');
         await fs.mkdir(seed,{mode:0o700});await fs.writeFile(path.join(seed,'consumer.cjs'),receiverBase);await fs.copyFile(path.join(project,'check.cjs'),path.join(seed,'check.cjs'));
@@ -27,7 +29,7 @@ for(const historyMissing of [false,true])test(historyMissing?'fresh installed or
         };
         let original,barrier;
         const database=path.join(home,'state/controller.sqlite'),read=fn=>{const db=new DatabaseSync(database,{readOnly:true});try{return fn(db);}finally{db.close();}},until=async fn=>{const deadline=Date.now()+30000;for(;;){const value=await fn();if(value)return value;if(Date.now()>deadline)throw Error('Actual inherited abrupt barrier unavailable');await new Promise(resolve=>setTimeout(resolve,20));}};
-        const profile=JSON.parse(await fs.readFile(path.join(home,'config/startup.json'),'utf8')).runtime,route=['--config',profile.dockerConfigDirectory,'--context',profile.dockerContext];
+        const profile=JSON.parse(await fs.readFile(path.join(home,'config/startup.json'),'utf8')).runtime,route=['--config',runtime.original,'--context',profile.dockerContext];
 
         let endpoint;try{endpoint=await installedAgentEndpoint({...fixture,terminal:boundTerminal,receiverBase,receiverCandidate,sourceBase,prepareCoordinator:async({targetId})=>{
             let seedPhase=0;
@@ -47,19 +49,30 @@ for(const historyMissing of [false,true])test(historyMissing?'fresh installed or
                 const deps=read(db=>db.prepare('SELECT * FROM conversation_dependencies WHERE assignment=?').all(saved.assignmentId));assert.equal(deps.length,1);assert.equal(deps[0].state,'PENDING');assert.deepEqual(JSON.parse(deps[0].data).source,actor);
                 const launch=read(db=>db.prepare("SELECT * FROM role_launches WHERE work=? AND role='implementer' ORDER BY rowid DESC LIMIT 1").get(saved.child.id)),run=read(db=>db.prepare('SELECT * FROM runs WHERE id=?').get(launch.run)),data=JSON.parse(run.data);assert.equal(run.epoch,launch.epoch);assert.equal(run.reservation,'reserved');assert.equal(data.launchId,launch.id);
                 assert.equal(JSON.parse(call.function.arguments).path,'consumer.cjs');assert.equal(JSON.parse(call.function.arguments).content,sourceCandidate);const history=await fs.readFile(data.historyRef),entries=history.toString().trim().split('\n').map(line=>JSON.parse(line)),nativeCall=entries.flatMap(e=>e.type==='message'&&e.message.role==='assistant'?e.message.content.filter(part=>part.type==='toolCall'&&part.id===call.id):[]),nativeResult=entries.find(e=>e.type==='message'&&e.message.role==='toolResult'&&e.message.toolCallId===call.id);assert.equal(nativeCall.length,1);assert.deepEqual(nativeCall[0].arguments,JSON.parse(call.function.arguments));assert.ok(nativeResult);assert.equal(nativeResult.message.isError,false);assert.match(JSON.stringify(nativeResult),/Successfully wrote/);assert.equal(createHash('sha256').update(history.subarray(0,data.nativeCheckpoint.bytes)).digest('hex'),data.nativeCheckpoint.sha256);assert.equal(await fs.readFile(path.join(run.staging,'consumer.cjs'),'utf8'),nativeCall[0].arguments.content);
+                assert.equal(data.runtimeProfile.dockerConfigDirectory,runtime.directory);
                 const journal=await until(async()=>{for(const name of await fs.readdir(path.join(home,'state/runtime'))){if(!name.endsWith('.json'))continue;const file=path.join(home,'state/runtime',name),value=JSON.parse(await fs.readFile(file,'utf8'));if(value.runId===run.id&&value.workId===saved.child.id&&value.id)return{file,value};}}),container=JSON.parse(await runNative(profile.dockerBinary,[...route,'inspect',journal.value.id],'inherited-owned-before'))[0];assert.equal(container.State.Running,true);for(const [key,value]of [['gitjig.scope',journal.value.nonce],['gitjig.work',saved.child.id],['gitjig.run',run.id]])assert.equal(container.Config.Labels[key],value);
                 const processId=JSON.parse(await fs.readFile(path.join(root,'context-seed-process.json'),'utf8')).pid;barrier={saved,parent,view,deps,launch,run,data,journal,history:history.toString('base64'),pid:processId};await fs.writeFile(path.join(root,'inherited-abrupt-barrier.json'),JSON.stringify(barrier,null,2),{mode:0o600});const closed=new Promise(resolve=>response.once('close',resolve));process.kill(processId,'SIGUSR2');await closed;
             });
             const runNative=run;
             try{await run(path.join(home,'bootstrap/node'),[driver,payload,home,targetId,git,file,'cut'],'context-original-abrupt',70000,{code:null,signal:'SIGKILL'});}finally{setRoleResponseGate(null);}
             assert.ok(barrier);assert.throws(()=>process.kill(barrier.pid,0),{code:'ESRCH'});
-            const probe=async(mode,label)=>JSON.parse(await run(path.join(home,'bootstrap/node'),[driver,payload,home,targetId,git,file,mode],label,25000)),unknown=await probe('missing','inherited-runtime-missing'),old=unknown.runs.find(r=>r.id===barrier.run.id);assert.equal(unknown.work.state,'UNKNOWN');assert.equal(old.reservation,'consumed');assert.equal(JSON.parse(old.data).cleanup,'quarantined-missing-runtime');
+            const probe=async(mode,label)=>JSON.parse(await run(path.join(home,'bootstrap/node'),[driver,payload,home,targetId,git,file,mode],label,25000));
+            const unknown=await runtime.whileUnavailable(async()=>{
+                const snapshot=await probe('missing','inherited-runtime-unavailable');
+                const old=snapshot.runs.find(r=>r.id===barrier.run.id);
+                assert.equal(snapshot.work.state,'UNKNOWN');
+                assert.equal(old.reservation,'consumed');
+                assert.equal(JSON.parse(old.data).cleanup,'quarantined-runtime-unavailable');
+                const live=JSON.parse(await runNative(profile.dockerBinary,[...route,'inspect',barrier.journal.value.id],'inherited-owned-quarantined'))[0];
+                assert.equal(live.State.Running,true);
+                assert.equal(live.Config.Labels['gitjig.run'],barrier.run.id);
+                return snapshot;
+            });
             const restored=await probe('cleanup','inherited-runtime-restored');assert.equal(restored.work.state,'INTERRUPTED');assert.deepEqual(restored.budgets,unknown.budgets);assert.deepEqual(restored.coordinator,unknown.coordinator);assert.equal(JSON.parse(restored.runs.find(r=>r.id===barrier.run.id).data).cleanup,'removed');assert.deepEqual(await fs.readFile(barrier.data.historyRef),Buffer.from(barrier.history,'base64'));
             await run(path.join(home,'bootstrap/node'),[driver,payload,home,targetId,git,file,'restore'],'context-original-owner-recovery',25000);
             original=JSON.parse(await fs.readFile(file,'utf8'));assert.ok(requests.length>4);original.retainedInterruptedRunIds=[barrier.run.id];
             const unchanged=[{sql:'SELECT epoch FROM works WHERE id=?',params:[original.workId],rows:[[original.cancelledEpoch]]},{sql:'SELECT COUNT(*) FROM runs',rows:[[original.runs.length]]},{sql:'SELECT COUNT(*) FROM effect_operations',rows:[[0]]}];
-            const enter=[{wait:'Work recovery · #',send:'Review retained context admission recovery\r'},{wait:'Owner reason to recover this retained context',send:'Restore this same installed context\r'},{wait:'Review exact retained context admission',send:'\r'}];
-            const prepared={...original,readyWait:'admission recovered · retained histories verified · no execution',readyQueries:[{sql:'SELECT epoch FROM works WHERE id=?',params:[original.workId],rows:[[original.cancelledEpoch+1]]},{sql:'SELECT COUNT(*) FROM runs',rows:[[original.runs.length]]},{sql:'SELECT COUNT(*) FROM effect_operations',rows:[[0]]}],steps:[{wait:'Model: original',send:'/work '+original.workId+'\x1b\r'},...enter,{wait:'Confirm retained context admission recovery',queries:unchanged,send:'\r'},{wait:'Work recovery · #',send:'Review retained context admission recovery\r'},{wait:'Owner reason to recover this retained context',send:'\x1b'},{wait:'Work recovery · #',queries:unchanged,send:'Review retained context admission recovery\r'},{wait:'Owner reason to recover this retained context',send:'Owner explicitly recovers same context\r'},{wait:'Review exact retained context admission',send:'\r'},{wait:'Confirm retained context admission recovery',send:'Recover this retained context admission\r'}]};
+            const prepared={...original,readyWait:'admission recovered · retained histories verified · no execution',readyQueries:[{sql:'SELECT epoch FROM works WHERE id=?',params:[original.workId],rows:[[original.cancelledEpoch+1]]},{sql:'SELECT COUNT(*) FROM runs',rows:[[original.runs.length]]},{sql:'SELECT COUNT(*) FROM effect_operations',rows:[[0]]}],steps:contextAdmissionSteps(original.workId, 'CANCELLED', unchanged)};
             if(!historyMissing)return prepared;
             const moved=path.join(root,'temporarily-missing-inherited-producer.jsonl'),childId=original.child.id,before={requests:requests.length,launches:read(db=>db.prepare('SELECT COUNT(*) n FROM role_launches WHERE work=?').get(childId).n),budgets:read(db=>db.prepare('SELECT kind,lim,consumed,reserved FROM budgets WHERE lineage=? ORDER BY kind').all(childId)),shared:read(db=>db.prepare('SELECT kind,lim,consumed,reserved FROM budgets WHERE lineage=? ORDER BY kind').all(original.rootWorkId))};
             let negativeTurn=0;

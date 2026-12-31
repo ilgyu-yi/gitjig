@@ -2056,7 +2056,9 @@ export class Controller {
                     throw new Error('Interaction admission quiesced');
                 return this.capacity.acquire(request);
             }, allocateRole: options => this.interactions.allocateRole(options), nativeLifecycle: this.interactions.lifecycle,
-            sourceImpacts: (w, presentOrigin) => this.interactions.impacts(w, presentOrigin), coordination: identity => {
+            sourceImpacts: (w, presentOrigin) => this.interactions.impacts(w, presentOrigin),
+            roleContinuationInputs: (identity, manager) => this.interactions.roleContinuationInputs(identity, manager),
+            coordination: identity => {
                 const project = this.work(identity.workId).project;
                 const { wait, ...strict } = coordination({
                     store: this.store, interactions: this.interactions, identity, entry: () => this.entry(identity.runId),

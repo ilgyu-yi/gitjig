@@ -8,7 +8,8 @@ import {registerHooks} from 'node:module';
 import {pathToFileURL} from 'node:url';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
 const root=await temporaryDirectory('assignment-ordinal-recovered'),shim=path.join(root,'scope.mjs'),scopes=[];
-await fs.writeFile(shim,'export async function createScope(options){return globalThis.__ordinalRecoveredScope(options)}');
+await fs.writeFile(shim,`export {RuntimeHelperUnavailableError} from ${JSON.stringify(new URL('../../dist/execution/container-scope.js',import.meta.url).href)};
+export async function createScope(options){return globalThis.__ordinalRecoveredScope(options)}`);
 registerHooks({resolve(specifier,context,next){if(context.parentURL?.endsWith('/controller/ordinary.js')&&specifier.endsWith('/execution/container-scope.js'))return{url:pathToFileURL(shim).href,shortCircuit:true};return next(specifier,context);}});
 globalThis.__ordinalRecoveredScope=async options=>{
  const deny=()=>assert.fail('Recovered ordinal controls cannot execute project code');

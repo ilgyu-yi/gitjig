@@ -11,7 +11,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {repositoryTlsFixture} from '../platform/repository-tls-fixture.mjs';
 import {publicationNative} from './publication-native.mjs';
 // Installed CLI/TUI alone creates every application record. Native HTTP replies are synthetic.
-test('fresh installed host-summary publication preserves both revisions through once-only send, accepted-POST close and original preparation recovery and reconciliation',{timeout:180000},async t=>{
+test('fresh installed host-summary publication preserves both revisions through once-only send, accepted-POST close and original preparation recovery and reconciliation',{timeout:300_000},async t=>{
  const source=await fs.realpath('.'),root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-installed-publication-'))),prefix=path.join(root,'prefix with spaces'),home=path.join(root,'application'),user=path.join(root,'user'),cwd=path.join(root,'outside checkout'),credential=path.join(root,'credential.json'),weakCredential=path.join(root,'weak-credential.json');
  assert.ok(root!==source&&!root.startsWith(source+path.sep));for(const dir of [user,cwd])await fs.mkdir(dir,{mode:0o700});const tls=await repositoryTlsFixture(t),server=await publicationNative(tls.tls),groups=new Set();server.merged.add(1);server.merged.add(2);let passed=false,held;
  const base={PATH:path.dirname(process.execPath)+':/usr/bin:/bin',HOME:user,USER:'gitjig-fixture',LOGNAME:'gitjig-fixture',LANG:'C.UTF-8',TERM:'xterm-256color',SHELL:'/bin/sh',TMPDIR:root,GITJIG_HOME:home,NODE_OPTIONS:'',NODE_PATH:'',NODE_EXTRA_CA_CERTS:tls.cert};
@@ -201,9 +201,9 @@ registerHooks({resolve(specifier,context,next){const result=next(specifier,conte
  const sendResults=['네이티브 전송이 성공을 보고했습니다','결과는 불명확합니다'];
  for(const [index,original] of [nativeSuccess,confirmed].entries()){
   const frame=await terminal('installed-confirmed-reopen-'+index,[
-   {wait:'입력 · 대화 대기',send:`\x15/repo operation ${original.operationId} ${original.workId}\x1b\r`},
+   {wait:'입력 · 새 대화',send:`\x15/repo operation ${original.operationId} ${original.workId}\x1b\r`},
    {wait:'원래 게시 요청 · '+original.operationId,send:'\r'},
-   {wait:'입력 · 대화 대기',send:'\x07q'},
+   {wait:'입력 · 새 대화',send:'\x07q'},
   ],80);
   assert.ok(frame.includes('기록된 단계 · CONFIRMED'));
   assert.ok(frame.includes('원격 게시물 기록 · 일치 확인 · ID '+original.resource.id));

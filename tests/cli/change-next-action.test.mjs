@@ -6,6 +6,17 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
 import {parseInvocation} from '../../dist/cli/arguments.js';
+import {changeNextAction, isRecordedChangeStageSelector} from '../../dist/controller/change-next-action.js';
+
+test('only the exact source-fit selector becomes guidance for the original task', () => {
+    const next = recorded => changeNextAction('original', 'ACTIVE', 'BLOCKED', recorded);
+    assert.ok(isRecordedChangeStageSelector('source-fit'));
+    assert.match(next('source-fit'), /\/result original.*owner input.*\/work original/);
+    const diagnostic = 'source-fit evidence is missing. Restore the exact original record.';
+    assert.equal(isRecordedChangeStageSelector(diagnostic), false);
+    assert.equal(next(diagnostic), diagnostic);
+    assert.match(changeNextAction('original', 'CANCELLED', 'BLOCKED', 'source-fit'), /^Work is cancelled/);
+});
 
 test('public prepared and cancelled work advertise supported original-work recovery', {timeout: 10000}, async t => {
     const root = await temporaryDirectory('cli-change-next-action'), home = path.join(root, 'home'), project = path.join(root, 'project');

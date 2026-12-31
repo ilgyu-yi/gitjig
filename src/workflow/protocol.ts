@@ -807,10 +807,10 @@ export function parseRoleOutput(raw: string, role: Role, sourceFit: readonly Sou
                 if (decision && (decision.sourceId !== criteriaRefresh.sourceId || decision.fromContractsVersion !== criteriaRefresh.fromContractsVersion ||
                     decision.toContractsVersion !== criteriaRefresh.toContractsVersion))
                     fail('Criteria decision does not match the captured refresh identities');
-                if (r.planAccepted === true && !(r.ownerDecisionRequired as string[] | undefined)?.length) {
-                    if (!decision) fail('Accepting planning output omitted the captured criteria refresh decision');
-                    if (decision.verdict !== 'adopt') fail('Accepting planning output requires adoption of the captured criteria refresh');
-                }
+                // Preserve the independent verdict. The controller requires an exact
+                // adoption against the current refresh before it can publish a plan.
+                if (r.planAccepted === true && !(r.ownerDecisionRequired as string[] | undefined)?.length && !decision)
+                    fail('Accepting planning output omitted the captured criteria refresh decision');
             }
             if (historicalBaseline && r.planAccepted === true && !(r.ownerDecisionRequired as string[] | undefined)?.length) {
                 const decision = r.historicalBaselineDecision as RoleResult['historicalBaselineDecision'];

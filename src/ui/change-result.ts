@@ -7,7 +7,7 @@ import { quoteText } from './inspection-text.js';
 import { plainTerminalText } from './chrome.js';
 import { limitedSharedAllowanceText, type ContinuationAllowanceHold } from './work-allowance-presentation.js';
 import { workflowCriteriaNextAction } from './criteria-refresh.js';
-import { changeBlockerText, changeNextAction } from '../controller/change-next-action.js';
+import { changeBlockerText, changeNextAction, pendingDirectionAction, pendingDirectionReview } from '../controller/change-next-action.js';
 
 const failedChecks = (result: ChangeResultView) => [
     ...result.checks.entries.filter(check => check.status === 'fail'),
@@ -202,14 +202,19 @@ export function changeResultText(result: ChangeResultView, locale: UiLocale, fro
         if (omitted) lines.push(uiText(locale, 'result.omitted', { count: omitted }));
         return length;
     };
+    // The localized heading already explains this pending review. Keep other
+    // blockers and any more specific instructions, including allowance recovery.
+    const followupExplained = pendingFollowup && !historicalCriteriaHold && result.blocked[0] === pendingDirectionReview;
+    const blockers = followupExplained ? result.blocked.slice(1) : result.blocked;
     const showRecovery = cancelled || !result.reviewReady && (result.blocked.length > 0 || result.blockedOmitted > 0 ||
         !!result.modelContextFailure || !!historicalCriteriaHold);
     const criteriaHold = showRecovery ? result.workflowCriteriaHold : undefined;
     const nextAction = historicalCriteriaHold ? '' : criteriaHold ? workflowCriteriaNextAction(locale, criteriaHold, result.workId)
-        : live || cancelled || developmentHold || acceptedPlan && allowanceHint
+        : live || cancelled || developmentHold || acceptedPlan && allowanceHint ||
+            followupExplained && result.nextAction === pendingDirectionAction(result.workId)
             ? ''
             : plainTerminalText(changeNextAction(result.workId, result.state, result.recordedPhase, result.nextAction));
-    const [recordedBlocker, ...otherBlockers] = result.blocked.map(changeBlockerText).map(plainTerminalText);
+    const [recordedBlocker, ...otherBlockers] = blockers.map(changeBlockerText).map(plainTerminalText);
     const firstBlocker = historicalCriteriaHold ? undefined
         : criteriaHold ? uiText(locale, `criteria.recovery.${criteriaHold}`) : recordedBlocker;
     if (criteriaHold === 'unavailable' && recordedBlocker !== undefined) otherBlockers.unshift(recordedBlocker);
@@ -225,7 +230,7 @@ export function changeResultText(result: ChangeResultView, locale: UiLocale, fro
         if (gap.omittedChecks) lines.push(uiText(locale, 'result.omitted', { count: gap.omittedChecks }));
     }
     if (showRecovery && nextAction)
-        lines.push(uiText(locale, 'result.recordedNextAction', { action: nextAction }));
+        lines.push(followupExplained ? nextAction : uiText(locale, 'result.recordedNextAction', { action: nextAction }));
     if (allowanceHint && !cancelled && !result.reviewReady && !live)
         lines.push(allowanceHint);
     if (comparisonAvailable)

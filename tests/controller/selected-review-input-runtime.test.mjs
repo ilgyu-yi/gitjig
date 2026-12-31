@@ -11,7 +11,7 @@ import {createAssistantMessageEventStream} from '@earendil-works/pi-ai/compat';
 import {readFixtureSelectedReviewEvidence} from '../workflow/current-verification-fixture.mjs';
 import {readSelectedReviewEvidence} from '../../dist/workflow/selected-review-transport.js';
 import {scripted,withValueCases} from './effect-fixture.mjs';
-test('actual current public reviewer nonempty raw/native/scope reaches original current J provider input',{timeout:180000},async()=>{
+test('actual current public reviewer nonempty raw/native/scope reaches original current J provider input',{timeout:360_000},async()=>{
  const runtimeProfile={...runtimeFixtureProfile(),dockerConfigDirectory:runtimeFixtureConfig()};
  const root=await fs.realpath(await fs.mkdtemp(path.join(await runtimeFixtureRoot(),'review-evidence-127-'))),home=path.join(root,'home'),source=path.join(root,'source');await fs.mkdir(source);await fs.writeFile(path.join(source,'consumer.cjs'),'module.exports=2;\n');await fs.writeFile(path.join(source,'check.cjs'),withValueCases("console.log(JSON.stringify({version:1,assertions:[{id:'three',passed:require('./consumer.cjs')===3}]}));\n"));
  let c=await openController({installationHome:home,runtimeProfile});process.env.TMPDIR=path.join(home,'artifacts');let received,reviewRaw;

@@ -3,6 +3,32 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 
+/** Exercise Back, reason cancellation and explicit recovery on the same retained work. */
+export function contextAdmissionSteps(workId, state, unchanged) {
+    assert.ok(['ACTIVE', 'CANCELLED'].includes(state));
+    const title = 'Work recovery · ' + state + ' · #' + workId;
+    const review = 'Review retained context admission recovery\r';
+    const reason = 'Owner reason to recover this retained context';
+    const confirm = 'Confirm retained context admission recovery';
+    const active = state === 'ACTIVE';
+    return [
+        {wait:'Model: original', send:'/work ' + workId + '\x1b\r'},
+        // An active clone offers context admission under More. For a cancelled
+        // original it is the primary action. Back preserves the selected menu.
+        ...(active ? [{wait:title, send:'More work options\r'}] : []),
+        {wait:active ? 'Back to this work' : title, send:review},
+        {wait:reason, send:'Restore this same installed context\r'},
+        {wait:'Review exact retained context admission', send:'\r'},
+        {wait:confirm, queries:unchanged, send:'\r'},
+        {wait:title, send:review},
+        {wait:reason, send:'\x1b'},
+        {wait:title, queries:unchanged, send:review},
+        {wait:reason, send:'Owner explicitly recovers same context\r'},
+        {wait:'Review exact retained context admission', send:'\r'},
+        {wait:confirm, send:'Recover this retained context admission\r'}
+    ];
+}
+
 export async function installedAgentEndpoint({root, home, project, terminal, run, cli, setOrdinaryResponder, receiverBase, receiverCandidate, sourceBase, prepareCoordinator, fresh}) {
     assert.ok(!fresh || !prepareCoordinator, 'Fresh and restored coordinator fixtures are distinct');
     const git = await fs.realpath(process.env.GITJIG_TEST_GIT_BINARY ?? '/opt/homebrew/bin/git');

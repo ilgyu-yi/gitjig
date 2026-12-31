@@ -23,7 +23,7 @@ test('durable goals use original turns, fresh strict review and finite owner con
     assert.equal(String(url), 'https://openrouter.ai/api/v1/chat/completions');
     assert.equal(new Headers(init.headers).get('authorization'), 'Bearer DUMMY-GOAL-ONLY');
     const body = JSON.parse(init.body); requests.push(body);
-    assert.ok(requests.length <= 64, 'finite total request cap for the declared original and reopened turns');
+    assert.ok(requests.length <= 64 + 2 * 20 + 4 * 16 + 2 * 4, 'finite total request cap for the declared original and reopened turns');
     assert.ok(script.length, 'no undeclared provider request');
     const response = script.shift();
     if (typeof response === 'function') return response(body, init);
@@ -65,6 +65,156 @@ test('durable goals use original turns, fresh strict review and finite owner con
         body => { const pending = c.inspectGoal(g.goalId).findings.filter(x => x.state === 'pending'); assert.equal(pending.length, 1); return wireResponse('openai-completions', body.model, verdict('pass', [], [pending[0].id])); }, reply];
       const result = await run(g); assert.equal(result.state, 'COMPLETED', result.reason); assert.equal(result.startedAttempts, 4);
       assert.equal(result.findings.length, 1); assert.equal(result.findings[0].state, 'resolved'); assert.equal(script.length, 0); passed++;
+    });
+    await t.test('resolved history cannot displace a new rejection beyond 64 cumulative findings', async () => {
+      const g=goal(10), pending=()=>c.inspectGoal(g.goalId).findings.filter(f=>f.state==='pending');
+      const reject=(prefix,n)=>body=>wireResponse('openai-completions',body.model,verdict('reject',
+        Array.from({length:n},(_,i)=>({criterion:0,description:prefix+i})),pending().map(f=>f.id)));
+      script=[progress(),reply,reject('A',32),reply,progress(),reply,reject('B',32),reply,
+        progress(),reply,reject('C',1),reply,progress(),reply,verdict(),reply];
+      const blocked=await run(g);
+      assert.equal(blocked.state,'BLOCKED');assert.match(blocked.reason,/unresolved goal findings/);
+      assert.equal(blocked.findings.length,65);assert.deepEqual(pending().map(f=>f.description),['C0']);
+      await c.close();c=await openController({installationHome:home});
+      script=[progress(),reply,verdict('pass',[],[pending()[0].id]),reply];
+      const done=await run(c.inspectGoal(g.goalId));
+      assert.equal(done.state,'COMPLETED',done.reason);assert.equal(pending().length,0);
+      assert.equal(done.findings.length,65);assert.equal(script.length,0);passed++;
+    });
+    await t.test('more than 64 simultaneous findings can be resolved in bounded independent reviews',async()=>{
+      const g=goal(10),reject=(prefix,n)=>verdict('reject',Array.from({length:n},(_,i)=>({criterion:0,description:prefix+i})));
+      script=[progress(),reply,reject('A',32),reply,progress(),reply,reject('B',32),reply,progress(),reply,reject('C',1),reply];
+      const held=await run(g);assert.equal(held.state,'BLOCKED');assert.equal(held.findings.length,65);
+      const original = held.findings.map(({id,attemptId,criterion,description}) => ({id,attemptId,criterion,description}));
+      assert.equal(new Set(original.map(f => f.id)).size, 65);
+      assert.ok(held.findings.every(f => f.state === 'pending'));
+      const checkRoster = (view, resolved) => {
+        assert.deepEqual(view.findings.map(({id,attemptId,criterion,description}) => ({id,attemptId,criterion,description})), original);
+        assert.deepEqual(view.findings.map(f => f.state), original.map((_,i) => i < resolved ? 'resolved' : 'pending'));
+      };
+      const assess = expected => body => {
+        const evidence = body.messages.filter(m => m.role === 'user')
+          .flatMap(m => typeof m.content === 'string' ? [m.content] : m.content.map(part => part.text));
+        assert.ok(evidence.some(text => text?.includes(JSON.stringify(expected))),
+          'the independent reviewer receives every pending and resolved finding in the original capsule');
+        const ids = expected.filter(f => f.state === 'pending').slice(0,64).map(f => f.id);
+        return wireResponse('openai-completions', body.model, verdict('pass', [], ids));
+      };
+      script=[progress(),reply,assess(held.findings),reply];
+      const partial=await run(held);assert.equal(partial.state,'BLOCKED');assert.equal(partial.acceptedReview,undefined);
+      checkRoster(partial, 64);
+      assert.deepEqual(partial.findings.filter(f=>f.state==='pending'),[held.findings[64]]);
+      script=[progress(),reply,assess(partial.findings),reply];
+      const done=await run(partial);assert.equal(done.state,'COMPLETED',done.reason);
+      checkRoster(done, 65);
+      assert.deepEqual(done.findings.slice(0,64), partial.findings.slice(0,64));
+      assert.notEqual(done.findings[64].resolution.attemptId, done.findings[0].resolution.attemptId);
+      assert.equal(script.length,0);passed++;
+    });
+    for(const failure of ['invalid resolution','interrupted disposition'])await t.test('settled rejection survives '+failure,async()=>{
+      const g=goal(8),finding=description=>({criterion:0,description});
+      const core=c.goalCore,original=core.acceptReview.bind(core);
+      let first;
+      core.acceptReview=async id=>{
+        if(first&&failure==='interrupted disposition')throw Error('Controlled interruption before disposition');
+        await original(id);
+      };
+      script=[progress(),reply,verdict('reject',[finding('Prior')]),reply,progress(),reply,body=>{
+        first=c.inspectGoal(g.goalId).findings[0].id;
+        return wireResponse('openai-completions',body.model,verdict('reject',[finding('New')],
+          failure==='invalid resolution'?[first,'unknown']:[first]));
+      },reply];
+      const failed=await run(g);
+      assert.equal(failed.state,'BLOCKED');assert.equal(failed.attempts.at(-1).state,'SETTLED');
+      await c.close();c=await openController({installationHome:home});
+      script=[progress(),reply,verdict('pass',[],[first]),reply];
+      const blocked=await run(c.inspectGoal(g.goalId));
+      assert.equal(blocked.state,'BLOCKED');assert.match(blocked.reason,/unresolved goal findings/);
+      assert.deepEqual(blocked.findings.filter(f=>f.state==='pending').map(f=>f.description),['Prior','New']);
+      assert.equal(blocked.findings[1].attemptId,failed.attempts.at(-1).attemptId);
+      script=[progress(),reply,verdict('pass',[],blocked.findings.map(f=>f.id)),reply];
+      const done=await run(blocked);assert.equal(done.state,'COMPLETED',done.reason);
+      assert.equal(done.findings.length,2);assert.equal(script.length,0);passed++;
+    });
+    for (const stop of ['owner pause', 'missing reply']) await t.test('a recorded rejection survives ' + stop + ' before final delivery', async () => {
+      const g = goal(), finding = description => ({ criterion: 0, description }), entered = Promise.withResolvers();
+      const hold = (_body, init) => new Promise((_, reject) => {
+        init.signal.addEventListener('abort', () => reject(new DOMException('Owner pause', 'AbortError')), { once: true });
+        entered.resolve();
+      });
+      let prior;
+      script = [progress(), reply, verdict('reject', [finding('First issue')]), reply, progress(), reply, body => {
+        prior = c.inspectGoal(g.goalId).findings[0].id;
+        return wireResponse('openai-completions', body.model, verdict('reject', [finding('Second issue')], [prior]));
+      }, stop === 'owner pause' ? hold : { text: '' }];
+      const running = run(g);
+      if (stop === 'owner pause') {
+        await Promise.race([entered.promise, running.then(() => assert.fail('Final response was not reached'))]);
+        const current = c.inspectGoal(g.goalId);
+        await c.pauseGoal({ goalId: g.goalId, expectedRevision: current.revision, reason: 'Pause during final reply' });
+      }
+      await running;
+      const stopped = c.inspectGoal(g.goalId), original = stopped.attempts.at(-1);
+      assert.equal(stopped.state, stop === 'owner pause' ? 'PAUSED' : 'BLOCKED');
+      assert.equal(stopped.startedAttempts, 4);
+      assert.deepEqual(original.data.report.findings, [finding('Second issue')]);
+      assert.deepEqual(original.data.report.resolvedFindingIds, [prior]);
+      assert.equal(script.length, 0);
+      await c.close(); c = await openController({ installationHome: home });
+      const checkpoint = c.inspectGoal(g.goalId);
+      assert.deepEqual(checkpoint.attempts, stopped.attempts);
+      script = [progress(), reply, verdict('pass', [], [prior]), reply];
+      const refused = await run(checkpoint);
+      assert.equal(refused.state, 'BLOCKED', refused.reason);
+      assert.equal(refused.acceptedReview, undefined);
+      assert.equal(refused.startedAttempts, 6);
+      assert.deepEqual(refused.findings.map(f => [f.description, f.state]), [['First issue', 'pending'], ['Second issue', 'pending']]);
+      assert.equal(refused.findings[1].attemptId, original.attemptId);
+      await c.close(); c = await openController({ installationHome: home });
+      script = [progress(), reply, verdict('pass', [], refused.findings.map(f => f.id)), reply];
+      const done = await run(c.inspectGoal(g.goalId));
+      assert.equal(done.state, 'COMPLETED', done.reason);
+      assert.equal(done.startedAttempts, 8);
+      assert.deepEqual(done.findings.map(f => f.id), refused.findings.map(f => f.id));
+      assert.ok(done.findings.every(f => f.state === 'resolved' && f.resolution.attemptId === done.attempts.at(-1).attemptId));
+      assert.equal(script.length, 0); passed++;
+    });
+    for (const changed of [false, true]) await t.test('older interrupted rejection across ' + (changed ? 'criteria revision' : 'endpoint revision'), async () => {
+      const g = goal(), issue = { criterion: 0, description: 'Check the original consumer' };
+      script = [progress(), reply, verdict('reject', [issue]), { text: '' }];
+      const stopped = await run(g), reviewer = stopped.attempts.at(-1);
+      assert.equal(reviewer.state, 'UNAVAILABLE');
+      const revise = (view, endpoint, criteria, reason) => c.reviseGoal({
+        goalId: g.goalId, expectedRevision: view.revision, endpoint, objective: view.objective, criteria, reason
+      });
+      const first = revise(stopped, 'review-ready-change', stopped.criteria, 'Only change the endpoint');
+      assert.equal(first.findings[0]?.state, 'pending');
+      const prior = changed ? revise(first, 'review-ready-change', ['Check a different result'], 'Replace criterion')
+        : revise(first, 'landed-change', first.criteria, 'Change only the endpoint again');
+      // Older writers retained the attempt and owner decisions but omitted the interrupted report from the finding list.
+      c.store.run("UPDATE goals SET data=json_set(data,'$.findings',json('[]')) WHERE id=?", g.goalId);
+      await c.close(); c = await openController({ installationHome: home });
+      if (!changed) {
+        const event = c.store.one("SELECT id,data FROM goal_events WHERE goal=? AND kind='owner-definition' ORDER BY rowid DESC LIMIT 1", g.goalId);
+        for (const field of ['objective', 'criteria']) {
+          const damaged = JSON.parse(event.data);
+          delete damaged.previous[field];
+          c.store.run('UPDATE goal_events SET data=? WHERE id=?', JSON.stringify(damaged), event.id);
+          const before = c.inspectGoal(g.goalId);
+          assert.throws(() => revise(before, 'response', prior.criteria, 'Do not supersede a missing field'), /original Goal definition/);
+          assert.deepEqual(c.inspectGoal(g.goalId), before);
+        }
+        c.store.run('UPDATE goal_events SET data=? WHERE id=?', event.data, event.id);
+      }
+      const current = revise(c.inspectGoal(g.goalId), 'response', prior.criteria, 'Return to the response endpoint');
+      assert.equal(current.startedAttempts, 2);
+      assert.equal(current.findings.length, 1);
+      const [f] = current.findings;
+      assert.equal(f.attemptId, reviewer.attemptId);
+      assert.equal(f.description, issue.description);
+      assert.equal(f.state, changed ? 'owner-superseded' : 'pending');
+      assert.equal(f.resolution?.reason, changed ? 'Replace criterion' : undefined);
+      assert.equal(script.length, 0); passed++;
     });
     await t.test('last author proposal exhausts allowance without a fabricated review', async () => {
       const g = goal(1); script = [progress(), reply]; const result = await run(g);
@@ -204,11 +354,11 @@ test('durable goals use original turns, fresh strict review and finite owner con
       assert.equal(script.length,0);passed++;
     });
     await t.test('normal close retains unstarted goals; management reopening does not dispatch', async () => {
-      const g = goal(); await c.close(); c = await openController({ installationHome: home, managementOnly: true });
+      const g = goal(); await c.close(); c = await openController({ installationHome: home }, { managementOnly: true });
       const result = c.inspectGoal(g.goalId); assert.equal(result.state, 'READY'); assert.equal(result.startedAttempts, 0);
       assert.throws(() => c.createGoal({endpoint:'response', conversationId: g.conversationId, objective: 'duplicate', criteria: ['duplicate'] }), /without an unfinished goal/); passed++;
     });
-    assert.equal(passed, 12, 'all selected causal cases passed');
+    assert.equal(passed, 20, 'all selected causal cases passed');
     success = true;
   } finally {
     await c?.close(); globalThis.fetch = oldFetch;

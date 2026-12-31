@@ -8,7 +8,11 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {offlineSourceInstallation, inventory} from './offline-source-fixture.mjs';
 
 // Explicit prepared offline npm cache and Python3; no account, model or engine.
-test('public source update retains a live installed session and switches only new launches', {timeout: 360000}, async t => {
+test('public source update retains a live installed session and switches only new launches', {timeout: 720_000}, async t => {
+    // The original terminal stays open through both installs, the uninstall,
+    // version inventories, the owner checks and the final interaction.
+    const installMs = 155_000, uninstallMs = 15_000;
+    const terminalMs = 2 * installMs + uninstallMs + 125_000;
     const f = await offlineSourceInstallation(t, 'source-update');
     const guard = path.join(f.root, 'source-update-guard.mjs');
     const guardBytes = await fs.readFile(new URL('./source-update-guard.mjs', import.meta.url));
@@ -53,13 +57,13 @@ test('public source update retains a live installed session and switches only ne
         npm_config_update_notifier: 'false', npm_config_userconfig: path.join(f.root, 'empty-npmrc'), npm_config_globalconfig: path.join(f.root, 'empty-global-npmrc'), npm_config_logs_dir: path.join(f.root, 'update-npm-logs')};
     const ready = path.join(f.root, 'ui-ready'), done = path.join(f.root, 'update-done'), output = path.join(f.root, 'ui.raw'), config = path.join(f.root, 'ui.json');
     await fs.writeFile(config, JSON.stringify({command: [process.execPath, '--import', guard, f.command, 'conversation', 'ui', '--home', f.home, '--conversation', conversation.conversationId],
-        env: guarded('source-update-ui'), cwd: f.cwd, database, output, noForceKill: true, gracefulShutdownSeconds: 8, timeoutSeconds: 250,
+        env: guarded('source-update-ui'), cwd: f.cwd, database, output, noForceKill: true, gracefulShutdownSeconds: 8, timeoutSeconds: terminalMs / 1000,
         steps: [{wait: 'Model: ', send: draft},
             {wait: draft, queries: [{sql: 'SELECT draft FROM conversation_views WHERE conversation=?', params: [conversation.conversationId], rows: [[draft]]}],
                 assertDraft: draft, expectedSelected: conversation.conversationId, releaseFile: ready, send: ''},
             {wait: '', waitFiles: [{path: done, value: 'done'}], assertDraft: draft, expectedSelected: conversation.conversationId, send: '\x15/project P\x1b\r'},
             {wait: 'Project selected: P', send: '\x15/quit\x1b[27u\r'}]}), {mode: 0o600});
-    const ui = f.run('python3', [path.resolve('tests/cli/fork-ui-pty.py'), config], 'source-update-ui', {timeout: 263000});
+    const ui = f.run('python3', [path.resolve('tests/cli/fork-ui-pty.py'), config], 'source-update-ui', {timeout: terminalMs + 13_000});
     void ui.catch(() => {});
     let updateError, newEntry;
     try {
@@ -72,7 +76,7 @@ test('public source update retains a live installed session and switches only ne
         const pid = JSON.parse(await fs.readFile(output + '.progress.json')).childPid;
         process.kill(pid, 0);
         const ownerFile = path.join(f.home, 'state/owner.json'), owner = await fs.readFile(ownerFile);
-        await f.run(process.execPath, [path.join(f.source, 'install.mjs'), '--prefix', f.prefix], 'source-update-install', {timeout: 155000,
+        await f.run(process.execPath, [path.join(f.source, 'install.mjs'), '--prefix', f.prefix], 'source-update-install', {timeout: installMs,
             environment: installEnvironment});
         process.kill(pid, 0);assert.deepEqual(await fs.readFile(ownerFile), owner);
         newEntry = await fs.realpath(f.command);assert.notEqual(newEntry, oldEntry);
@@ -81,12 +85,12 @@ test('public source update retains a live installed session and switches only ne
         const updatedPayload = path.resolve(path.dirname(newEntry), '../..'), updatedVersion = path.resolve(updatedPayload, '../../..'), updatedInventory = await inventory(updatedVersion);
         assert.deepEqual(await fs.readFile(path.join(updatedPayload, 'README.md')), updatedReadme);
         await fs.writeFile(path.join(f.root, 'updated-version-before.json'), JSON.stringify(updatedInventory), {mode: 0o600});
-        await f.run('npm', ['uninstall', '--global', '--prefix', f.prefix, '--ignore-scripts', '--no-audit', '--no-fund', 'gitjig'], 'source-update-uninstall', {timeout: 15000, environment: installEnvironment});
+        await f.run('npm', ['uninstall', '--global', '--prefix', f.prefix, '--ignore-scripts', '--no-audit', '--no-fund', 'gitjig'], 'source-update-uninstall', {timeout: uninstallMs, environment: installEnvironment});
         process.kill(pid, 0);assert.deepEqual(await fs.readFile(ownerFile), owner);
         await assert.rejects(fs.lstat(f.command), {code: 'ENOENT'});
         await assert.rejects(fs.lstat(path.join(f.prefix, 'lib/node_modules/gitjig')), {code: 'ENOENT'});
         await assertVersion(updatedVersion, updatedInventory, 'updated-version');await assertVersion(oldVersion, oldInventory, 'original-version');
-        await f.run(process.execPath, [path.join(f.source, 'install.mjs'), '--prefix', f.prefix], 'source-update-reinstall', {timeout: 155000, environment: installEnvironment});
+        await f.run(process.execPath, [path.join(f.source, 'install.mjs'), '--prefix', f.prefix], 'source-update-reinstall', {timeout: installMs, environment: installEnvironment});
         const reinstalledEntry = await fs.realpath(f.command);assert.notEqual(reinstalledEntry, newEntry);newEntry = reinstalledEntry;
         assert.equal(await fs.realpath(activeEntry), newEntry);
         process.kill(pid, 0);assert.deepEqual(await fs.readFile(ownerFile), owner);

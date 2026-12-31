@@ -17,7 +17,7 @@ export type NativeInputPresentation = CapturedInputPresentation | { kind: 'goal-
 const key = (conversationId: string, sessionId: string, entryId: string) =>
     'captured-input-view:' + jsonSha256([conversationId, sessionId, entryId]);
 
-function singleText(message: UserMessage): string | undefined {
+export function singleText(message: UserMessage): string | undefined {
     const { content } = message;
     if (typeof content === 'string') return content;
     return content?.length === 1 && content[0]?.type === 'text' ? content[0].text : undefined;

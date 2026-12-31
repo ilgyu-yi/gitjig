@@ -6,9 +6,9 @@ import {selectChanged,aliasPlan,requirements,missingPrerequisites,feedbackComman
 import {readdirSync} from 'node:fs';
 
 test('novice delivery retains finite model-free source/terminal consumers without engine or paid prerequisites',()=>{
- const plan=aliasPlan('noviceDelivery');assert.deepEqual(requirements(plan),['python']);assert.equal(feedbackBudgetMs(plan),90000);
+ const plan=aliasPlan('noviceDelivery');assert.deepEqual(requirements(plan),['python']);assert.equal(feedbackBudgetMs(plan),180000);
  const args=feedbackCommands(plan).find(command=>command.kind==='focused').args;
- for(const file of ['tests/ui/project-create.test.mjs','tests/controller/reviewed-folder-copy.test.mjs','tests/ui/reviewed-folder-copy-pty.test.mjs','tests/controller/manual-response-policy.test.mjs','tests/controller/ordinary-timeout-wait.test.mjs','tests/controller/nested-ordinary-failure.test.mjs','tests/ui/nested-ordinary-failure.test.mjs','tests/ui/nested-ordinary-failure-pty.test.mjs','tests/ui/folder-copy-compatibility.test.mjs']){
+ for(const file of ['tests/ui/source-save-discovery-pty.test.mjs','tests/ui/project-create.test.mjs','tests/controller/reviewed-folder-copy.test.mjs','tests/ui/reviewed-folder-copy-pty.test.mjs','tests/controller/manual-response-policy.test.mjs','tests/controller/ordinary-timeout-wait.test.mjs','tests/controller/nested-ordinary-failure.test.mjs','tests/ui/nested-ordinary-failure.test.mjs','tests/ui/nested-ordinary-failure-pty.test.mjs','tests/ui/folder-copy-compatibility.test.mjs']){
   assert.ok(args.includes(file));const changed=selectChanged([file]);assert.equal(changed.unknown,false);assert.ok(changed.groups.includes('noviceDelivery'));
  }
  for(const helper of ['tests/ui/nested-ordinary-failure-live-child.mjs','tests/helpers/controlled-copy-readiness.mjs','tests/ui/copy-readiness-preload.mjs'])
@@ -68,7 +68,7 @@ test('shared fixture storage selects all migrated consumers without an engine pr
 test('owner runtime preparation selects its terminal and packed consumers without requiring a physical engine',()=>{
  for(const file of ['tests/app/runtime-operator-environment-worker.mjs','tests/ui/contextual-recovery.test.mjs','tests/installation/bootstrap-interactive.test.mjs','runtime/setup.mjs','src/ui/preparation-progress.ts','tests/ui/runtime-preparation-pty.test.mjs','tests/installation/installer-interactive.test.mjs','tests/installation/runtime-preparation-package.test.mjs']){
   const plan=selectChanged([file]);assert.equal(plan.unknown,false);assert.ok(plan.groups.includes('runtimePreparation'));
-  assert.ok(!requirements(plan).includes('engine'));assert.equal(feedbackBudgetMs(plan),file==='runtime/setup.mjs'?390000:90000);
+  assert.ok(!requirements(plan).includes('engine'));assert.equal(feedbackBudgetMs(plan),file==='runtime/setup.mjs'?3300000:2820000);
   const focused=feedbackCommands(plan).filter(c=>c.kind==='focused');
   for(const consumer of ['tests/ui/contextual-recovery.test.mjs','tests/installation/bootstrap-interactive.test.mjs','tests/ui/runtime-preparation-pty.test.mjs','tests/installation/installer-interactive.test.mjs','tests/installation/runtime-preparation-package.test.mjs'])assert.equal(focused.flatMap(c=>c.args).filter(a=>a===consumer).length,1);
  }
@@ -96,6 +96,82 @@ test('unknown/shared/multiple-owner and Pi host changes require genuine fresh in
  for(const files of [['src/new-owner/file.ts'],['src/app/startup.ts'],['tests/app/unknown-startup.test.mjs'],['package-lock.json'],['src/controller/store.ts','src/ui/native-pane.ts'],['src/pi/claude-host.ts']]){
   const p=selectChanged(files);assert.ok(p.groups.includes('integrated'));const c=feedbackCommands(p),kinds=c.map(x=>x.kind);assert.ok(kinds.indexOf('activation')<kinds.indexOf('workflow'));assert.ok(kinds.includes('integration')&&kinds.includes('claude-foundation'));assert.equal(kinds.filter(x=>x==='build').length,1);
   const missing=missingPrerequisites(p,{});assert.ok(missing.some(s=>s.includes('GITJIG_BUNDLE_RECEIPT')));assert.ok(missing.some(s=>s.includes('GITJIG_DOCKER_CONTEXT')));assert.ok(missing.some(s=>s.includes('GITJIG_RUNTIME_IMAGE')));
+ }
+});
+test('integrated activation needs an engine-visible home while standalone activation stays host-only',async t=>{
+ const integrated=aliasPlan('acceptance'),standalone=aliasPlan('install');
+ for(const name of ['GITJIG_RUNTIME_FIXTURE_ROOT','GITJIG_DOCKER_CONFIG_DIRECTORY']){
+  assert.ok(missingPrerequisites(integrated,{}).some(message=>message.startsWith(name+':')));
+  assert.ok(!missingPrerequisites(standalone,{}).some(message=>message.startsWith(name+':')));
+ }
+ const fs=await import('node:fs/promises'),path=await import('node:path');
+ const {temporaryDirectory}=await import('../helpers/temporary-directory.mjs');
+ const {sharedInstallationParent}=await import('../../tools/verify-changed.mjs');
+ const evidence=await temporaryDirectory('feedback-host'),shared=await temporaryDirectory('feedback-engine');
+ t.after(async()=>{await fs.rm(evidence,{recursive:true,force:true});await fs.rm(shared,{recursive:true,force:true});});
+ const env={GITJIG_RUNTIME_FIXTURE_ROOT:shared,GITJIG_INSTALL_PARENT:'/untrusted'};
+ assert.equal(await sharedInstallationParent(standalone,env),undefined);
+ assert.equal(await sharedInstallationParent(integrated,env),shared);
+ assert.equal(await sharedInstallationParent({groups:['install','integrated']},env),shared);
+ const alias=path.join(evidence,'linked');
+ await fs.symlink(shared,alias);
+ await assert.rejects(sharedInstallationParent(integrated,{GITJIG_RUNTIME_FIXTURE_ROOT:alias}),/canonical/);
+ await fs.chmod(shared,0o755);
+ await assert.rejects(sharedInstallationParent(integrated,env),/private/);
+ const {execFile}=await import('node:child_process'),{promisify}=await import('node:util');
+ const script=new URL('../../tools/verify-changed.mjs',import.meta.url).pathname;
+ await assert.rejects(promisify(execFile)(process.execPath,[script,'--group','acceptance','--plan'],{
+  cwd:evidence,env:{PATH:'/usr/bin:/bin',...env},timeout:5000
+ }),error=>error.code===2&&JSON.parse(error.stdout).missingPrerequisites.some(s=>s.includes('GITJIG_RUNTIME_FIXTURE_ROOT: expected')));
+ assert.deepEqual(await fs.readdir(shared),[]);
+});
+test('Hosting inspections, preflights, registration and contribution reads select their own checks without external prerequisites',()=>{
+ const identity='tests/platform/repository-identity.test.mjs',catalogue='tests/contributions/catalogue.test.mjs';
+ const inspect='tests/platform/github-inspect.test.mjs',read='tests/platform/github-read.test.mjs';
+ const native=['tests/platform/repository-inspect-http.test.mjs','tests/platform/repository-configuration.test.mjs','tests/platform/native-protection-creation.test.mjs',
+  'tests/platform/capability-http.test.mjs','tests/platform/publication-session.test.mjs','tests/platform/configuration-mutation.test.mjs'];
+ for(const file of ['src/platform/repository-identity.ts','src/platform/github-contributions.ts','src/platform/github-transport.ts','src/controller/contributions.ts','src/platform/github-inspect.ts','src/platform/github-read-client.ts','src/platform/repository-inspect.ts','src/platform/repository-inspect-transport.ts','src/platform/repository-configuration.ts',identity,catalogue,inspect,read,...native]){
+  const plan=selectChanged([file]);
+  assert.equal(plan.unknown,false,file);
+  assert.ok(plan.groups.includes('platform'),file);
+  if(file==='src/controller/contributions.ts')assert.ok(plan.groups.includes('unit'));
+  assert.deepEqual(requirements(plan),[],file);
+  const focused=feedbackCommands(plan).find(c=>c.kind==='focused');
+  for(const check of [identity,catalogue,inspect,read,...native,'tests/cli/contributions.test.mjs','tests/platform/github-tls.test.mjs','tests/platform/publication-http.test.mjs','tests/platform/configuration-http.test.mjs','tests/platform/policy-http.test.mjs']){
+   assert.equal(focused.args.filter(arg=>arg===check).length,1,file+' must select '+check+' once');
+  }
+ }
+});
+test('limit consumers select their controller, transport, recovery and observation regressions on their own',()=>{
+ const configuration=['configuration-preview','configuration-observation','configuration-apply','configuration-boundaries',
+  'configuration-guidance','configuration-recovery','native-configuration','native-protection-creation'].map(name=>'tests/controller/'+name+'.test.mjs');
+ const publication=['tests/controller/publication-agent.test.mjs','tests/controller/application-effect-model.test.mjs'];
+ const coordination='tests/controller/context-coordination.test.mjs';
+ const observation='tests/app/native-observation.test.mjs';
+ for (const [sources,checks] of [
+  [['src/controller/configuration.ts','src/platform/github-configuration.ts','src/platform/repository-configuration.ts',
+    'src/platform/github-transport.ts','tests/platform/repository-configuration-fixture.mjs',...configuration],
+   [...configuration,'tests/platform/repository-configuration.test.mjs','tests/platform/native-protection-creation.test.mjs']],
+  [['src/controller/publication.ts','src/platform/github-publication.ts','src/platform/github-publication-session.ts',
+    'src/platform/github-transport.ts','src/platform/github-capability.ts','tests/controller/publication-agent.test.mjs'],publication],
+  [['src/controller/hostedintegration.ts','src/controller/effects.ts','src/effects/native-git.ts','tests/controller/hosted-integration-fixture.mjs'],
+   ['tests/controller/synchronized-publication.test.mjs','tests/ui/integration-send-hosted.test.mjs']],
+  [['src/controller/work-recovery.ts','src/controller/context-coordination.ts','src/ui/readiness-commands.ts',coordination],[coordination]],
+  [['src/ui/native-dialogs.ts','tests/ui/native.test.mjs'],['tests/ui/native.test.mjs']],
+  [['src/execution/native-observation.ts','src/app/operational-limits.ts',observation],[observation]],
+ ]) for(const file of sources){
+  const args=feedbackCommands(selectChanged([file])).flatMap(command=>command.args);
+  for(const check of checks) assert.equal(args.filter(arg=>arg===check).length,1,file+' must select '+check+' once');
+ }
+});
+test('repo track exit status reaches the CLI for a single owner and for mixed changes',()=>{
+ const cli='tests/cli/contributions.test.mjs';
+ for(const files of [[cli],['src/cli/main.ts'],['src/cli/main.ts','src/controller/contributions.ts',cli]]){
+  const plan=selectChanged(files);
+  assert.equal(plan.unknown,false);
+  const focused=feedbackCommands(plan).find(c=>c.kind==='focused');
+  for(const consumer of [cli,'tests/ui/contribution-actions.test.mjs'])
+   assert.equal(focused.args.filter(f=>f===consumer).length,1,consumer);
  }
 });
 test('generated output is excluded but unknown executable helpers require conservative coverage',()=>{
@@ -163,51 +239,245 @@ test('actual CLI fixed Docker executable refusal occurs before fake build despit
  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
 
-test('only the explicit UI roster runs two isolated test files at once; combined lanes remain serial',()=>{
- const ui=feedbackCommands(aliasPlan('ui')).find(c=>c.kind==='focused');assert.ok(ui.args.includes('--test-concurrency=2'));
- const combined=feedbackCommands({groups:['ui','unit']}).find(c=>c.kind==='focused');assert.ok(combined.args.includes('--test-concurrency=1'));assert.ok(!combined.args.includes('--test-concurrency=2'));
+test('standalone UI and usability rosters run two isolated files at once and combined lanes remain serial',()=>{
+ for(const group of ['ui','usabilityJourneys']){
+  const focused=feedbackCommands(aliasPlan(group)).find(c=>c.kind==='focused');
+  assert.ok(focused.args.includes('--test-concurrency=2'));
+  assert.deepEqual(focused.args.filter(arg=>arg.endsWith('.test.mjs')),[...new Set(GROUPS[group].tests)].sort());
+  const combined=feedbackCommands({groups:[group,'unit']}).find(c=>c.kind==='focused');
+  assert.ok(combined.args.includes('--test-concurrency=1'));assert.ok(!combined.args.includes('--test-concurrency=2'));
+ }
  const unit=feedbackCommands(aliasPlan('unit')).find(c=>c.kind==='focused');assert.ok(unit.args.includes('--test-concurrency=1'));
 });
 
+const integrationJourney = ['git','integrationInitialization','integrationPreparation','integrationRead','integrationSend'];
+const installedCommandsMs = 5 * 150_000;
+const assignmentRecoveryMs = 360_000;
+const allFocusedMs = 31_320_000 + assignmentRecoveryMs + 180_000;
+const allCommandsMs = allFocusedMs + 600_000 + 600_000 + 600_000 + installedCommandsMs;
+
+test('every serial group contributes its own time once, including previously shared consumers',()=>{
+ const focused=groups=>feedbackCommands({groups}).find(c=>c.kind==='focused');
+ const solo=group=>focused([group])?.timeoutMs??0;
+ const all=Object.keys(GROUPS);
+ for(const group of all.filter(g=>GROUPS[g].tests.length)){
+  assert.ok(Number.isSafeInteger(solo(group))&&solo(group)>=60_000,group);
+  const combined=focused(['unit',group,group]);
+  assert.equal(combined.timeoutMs,solo('unit')+(group==='unit'?0:solo(group)),group);
+  const files=combined.args.filter(arg=>arg.endsWith('.test.mjs'));
+  assert.equal(files.length,new Set(files).size,group);
+ }
+ for(const [group,seconds] of Object.entries({assignmentResultMetadata:120,scopeAbsence:180,bridgeSetup:120,
+  lifecycleConvergence:180,roleEvidence:600,integrationSend:600,integrationStart:240,runtimePreparation:420,mergeCore:240,
+  assignmentRecovery:360,contextAssignmentRecovery:240,integrationLineageRenewal:120,ordinaryAdmissionRecovery:120,
+  sourceSnapshotNative:180,goalOwnerEntry:120,integrationInitialization:120}))
+  assert.equal(solo(group),seconds*1000,group);
+ assert.equal(focused(selectChanged(['src/controller/historical-grant.ts']).groups).timeoutMs,240_000);
+ assert.equal(focused(all).timeoutMs,all.reduce((total,g)=>total+solo(g),0)+180_000);
+ assert.equal(focused([...all,...all].reverse()).timeoutMs,focused(all).timeoutMs);
+});
+
+test('installed journeys allow every serial case to finish plus startup and cleanup', () => {
+ const casesByGroup = {
+  contextAssignmentAbrupt: [240, 240],
+  goalAnswerInstalled: [180, 180],
+  goalEndpointInstalled: [240, 240],
+  localEvidenceRuntime: [90, 300], localInstalled: [300], installerHandoffInstalled: [420],
+  repositoryGovernanceInstalled: [300], repositoryLocalInstalled: [420], sourceNpmInstalled: [720],
+  sourceDiscoveryInstalled: [540], sourceSaveInstalled: [540],
+  managedFirstWorkInstalled: [360, 240, 180, 180, 120, 120],
+  mergeInstalled: [240, 180],
+ };
+ for (const [group, cases] of Object.entries(casesByGroup)) {
+  const focused = feedbackCommands({groups: [group]}).find(c => c.kind === 'focused');
+  assert.equal(focused.timeoutMs, (60 + cases.reduce((sum, n) => sum + n, 0)) * 1000, group);
+ }
+});
+
+test('installed local history is reachable without engine setup and shares the actual bilingual UI boundaries',()=>{
+ const local='tests/installation/local.test.mjs', runtime='tests/ui/local-check-result-runtime.test.mjs';
+ const files=plan=>feedbackCommands(plan).find(c=>c.kind==='focused').args.filter(f=>f.endsWith('.test.mjs'));
+ for(const input of [local,'tests/installation/local-seed.mjs']){
+  const plan=selectChanged([input]);
+  assert.deepEqual(plan.groups,['localInstalled'],input);
+  assert.deepEqual(files(plan),[local]);
+  assert.deepEqual(new Set(requirements(plan)),new Set(['python','git','npmCache']));
+  assertMissingOfflineCache(plan);
+ }
+ assert.deepEqual(files(aliasPlan('localInstalled')),[local]);
+ assert.deepEqual(files(selectChanged([runtime])),[runtime]);
+ for(const input of ['src/cli/main.ts','src/controller/local-checks.ts','src/controller/local-candidate.ts',
+     'src/controller/local-evidence.ts','tests/installation/offline-source-fixture.mjs']){
+  assert.equal(files(selectChanged([input])).filter(f=>f===local).length,1,input);
+ }
+ for(const input of ['src/ui/locales/en.ts','src/ui/locales/ko.ts']){
+  const plan=selectChanged([input]);
+  assert.equal(files(plan).filter(f=>f===local).length,1,input);
+  assert.ok(!requirements(plan).includes('engine'),input);
+ }
+ for(const input of ['src/ui/local-commands.ts','src/ui/local-check-commands.ts','src/ui/local-check-result.ts',
+     'src/ui/local-evidence-commands.ts','tests/cli/fork-ui-pty.py']){
+  const plan=selectChanged([input]);
+  assert.equal(plan.unknown,false,input);
+  for(const testFile of [local,runtime])assert.equal(files(plan).filter(f=>f===testFile).length,1,input);
+ }
+});
+
+test('local Git, readback and recovery edits run their own consumers with the right prerequisites', () => {
+ const focused = path => feedbackCommands(selectChanged([path])).find(c => c.kind === 'focused').args;
+ for (const file of [
+  'tests/ui/configuration-inspection.test.mjs', 'tests/controller/effect-fast.test.mjs',
+  'tests/cli/local-conventions.test.mjs', 'tests/cli/local-git.test.mjs',
+  'tests/cli/local-inspect.test.mjs', 'tests/cli/local-integration-mode.test.mjs',
+  'tests/controller/local-candidate.test.mjs', 'tests/controller/local-evidence.test.mjs',
+  'tests/controller/check-output-recovery.test.mjs', 'tests/controller/criteria-refresh-runtime.test.mjs',
+  'tests/controller/governed-reentry-runtime.test.mjs', 'tests/controller/producer-diagnosis-runtime.test.mjs',
+ ]) {
+  const plan=selectChanged([file]);
+  assert.ok(!plan.unknown && !plan.crosscut && !plan.groups.includes('integrated'),file);
+  assert.equal(focused(file).filter(f => f === file).length, 1, file);
+  assert.equal(requirements(plan).includes('engine'), file.endsWith('-runtime.test.mjs'), file);
+ }
+ for (const path of ['src/controller/local-git.ts','src/controller/local-preparation.ts',
+     'src/controller/local-candidate.ts','tests/controller/local-evidence-fixture.mjs','src/cli/main.ts']) {
+  const args=focused(path);
+  for (const f of ['tests/cli/local-git.test.mjs','tests/controller/local-candidate.test.mjs']) assert.ok(args.includes(f),path);
+  assert.ok(requirements(selectChanged([path])).includes('git'),path);
+ }
+ const worker='tests/controller/governed-reentry-runtime-worker.mjs';
+ assert.ok(focused(worker).includes('tests/controller/governed-reentry-runtime.test.mjs'));
+ assert.ok(!focused(worker).includes(worker));
+ assert.deepEqual(requirements(selectChanged([worker])),['engine','runtimeStorage']);
+ assert.deepEqual(requirements({groups:['runtime']}),['engine','runtimeStorage']);
+ assert.deepEqual(requirements(selectChanged(['tests/controller/check-output-recovery.test.mjs'])),[]);
+ assert.deepEqual(requirements(aliasPlan('unit')),[]);
+});
+
+test('the combined owner answer and recovery plan funds both installed journeys before activation', () => {
+ const files = ['tests/installation/goal-owner-input.test.mjs', 'tests/installation/managed-agent-recovery.test.mjs'];
+ const plan = selectChanged(files), commands = feedbackCommands(plan);
+ const focused = commands.find(command => command.kind === 'focused');
+ assert.deepEqual(focused.args.filter(arg => arg.endsWith('.test.mjs')), files);
+ assert.ok(focused.args.includes('--test-concurrency=1'));
+ assert.equal(focused.timeoutMs, 180_000 + 420_000 + 300_000);
+ assert.equal(feedbackBudgetMs(plan), focused.timeoutMs + 5 * 150_000);
+ assert.deepEqual(feedbackCommands(selectChanged([...files].reverse())), commands);
+});
+
+test('adding the full Git journey retains separate work and never duplicates the serial roster', () => {
+ const focusedMs = groups => feedbackCommands({groups}).find(c => c.kind === 'focused').timeoutMs;
+ for (const controls of [[], ['integrated'], ['hostedNative'], ['unit','integrated','hostedNative']]) {
+  const groups = [...integrationJourney, ...controls];
+  assert.equal(focusedMs([...groups, 'goalAnswerInstalled']), focusedMs(groups) + 420_000);
+  assert.equal(focusedMs([...groups, 'managedAgentRecoveryInstalled']), focusedMs(groups) + 300_000);
+ }
+ const all = Object.keys(GROUPS), withoutIntegration = all.filter(group => group !== 'integrated');
+ const files = groups => feedbackCommands({groups}).find(c => c.kind === 'focused').args;
+ assert.deepEqual(files(all), files(withoutIntegration));
+ assert.ok(focusedMs(all) >= focusedMs(withoutIntegration));
+ assert.ok(focusedMs(all) >= focusedMs(all.filter(group => group !== 'git')));
+ assert.equal(focusedMs([...all, ...all]), focusedMs(all));
+});
+
+test('aggregate feedback covers each declared test command once with the build separate', () => {
+ for (const groups of [[], ['install'], ['integrated'], ['unit'], ['integrated','verificationRuntime'], Object.keys(GROUPS)]) {
+  const tests = feedbackCommands({groups}).filter(c => c.kind !== 'build');
+  assert.equal(feedbackBudgetMs({groups}), tests.reduce((sum,c) => sum + c.timeoutMs, 0), groups.join(','));
+  assert.equal(new Set(tests.map(c => c.kind)).size, tests.length);
+ }
+});
+for (const [group, ms] of [['usabilityJourneys', 900_000], ['ui', 2_400_000], ['operationalLimitsInstalled', 1_020_000], ['operationalLimitsRuntime', 120_000]]) {
+ test(`${group} retains its allowance in the focused process and the aggregate plan`, () => {
+  const standalone = aliasPlan(group);
+  assert.deepEqual(feedbackCommands(standalone).map(c => [c.kind, c.timeoutMs]), [['build', 60_000], ['focused', ms]]);
+  assert.equal(feedbackBudgetMs(standalone), ms);
+  for (const groups of [['unit'], integrationJourney, ['integrated','git']]) {
+   const mixed = {groups: [...groups, group]}, before = feedbackCommands({groups}), after = feedbackCommands(mixed);
+   assert.equal(feedbackBudgetMs(mixed), feedbackBudgetMs({groups}) + ms);
+   const focused = after.find(c => c.kind === 'focused');
+   assert.equal(focused.timeoutMs, before.find(c => c.kind === 'focused').timeoutMs + ms);
+   assert.deepEqual(after.filter(c => c.kind !== 'focused'), before.filter(c => c.kind !== 'focused'));
+   for (const file of GROUPS[group].tests) assert.equal(focused.args.filter(arg => arg === file).length, 1);
+  }
+ });
+}
+
+test('operational limit changes select all adapter consumers and preserve installed allowances across integration', () => {
+ const source = selectChanged(['src/app/operational-limits.ts']);
+ const combined = selectChanged(['src/app/operational-limits.ts', 'tools/verify-changed.mjs']);
+ for (const plan of [source, combined]) {
+  for (const group of ['unit', 'sdk', 'workflowAdapter', 'operationalLimitsRuntime', 'operationalLimitsInstalled'])
+   assert.ok(plan.groups.includes(group), group);
+  const commands = feedbackCommands(plan);
+  for (const group of ['workflowAdapter', 'operationalLimitsRuntime', 'operationalLimitsInstalled'])
+   for (const file of new Set(GROUPS[group].tests))
+    assert.equal(commands.flatMap(command => command.args).filter(arg => arg === file).length, 1, file);
+ }
+ const focus = plan => feedbackCommands(plan).find(command => command.kind === 'focused');
+ assert.equal(focus(source).timeoutMs, 900_000 + 480_000 + 180_000 + 1_020_000 + 120_000);
+ assert.equal(focus(combined).timeoutMs, focus(source).timeoutMs + 180_000);
+});
+
+test('integrated and serial combinations keep the full unit roster and deduplicate shared terminal files', () => {
+ for (const groups of [integrationJourney, ['integrated','git']]) {
+  const focusedMs = groups => feedbackCommands({groups}).find(c => c.kind === 'focused').timeoutMs;
+  assert.equal(focusedMs([...groups, 'unit']), focusedMs(groups) + 900_000);
+ }
+ const plan = selectChanged(['tools/verify-changed.mjs','src/ui/preparation-progress.ts']);
+ const focused = feedbackCommands(plan).find(c => c.kind === 'focused');
+ assert.equal(focused.timeoutMs, 180_000 + 900_000 + 2_400_000 + 420_000);
+ const all = selectChanged(['package.json']);
+ const combined = feedbackCommands(all).find(c => c.kind === 'focused');
+ assert.equal(combined.timeoutMs, allFocusedMs);
+ assert.ok(combined.args.includes('--test-concurrency=1'));
+ for (const file of new Set([...GROUPS.ui.tests, ...GROUPS.usabilityJourneys.tests])) {
+  assert.equal(combined.args.filter(arg => arg === file).length, 1, file);
+ }
+});
+
 test('original integration consumer lanes remain bounded individually and together',()=>{
- const send=selectChanged(['tests/ui/integration-send.test.mjs']);assert.deepEqual(send.groups,['integrationSend']);assert.equal(feedbackBudgetMs(send),90000);
+ const send=selectChanged(['tests/ui/integration-send.test.mjs']);assert.deepEqual(send.groups,['integrationSend']);assert.equal(feedbackBudgetMs(send),600000);
  for(const file of ['tests/ui/integration-hosted-read-fixture.mjs','tests/ui/integration-command-fixture.mjs','tests/ui/integration-read-fixture.mjs','tests/ui/integration-read-native-only.mjs'])assert.deepEqual(new Set(selectChanged([file]).groups),new Set(['integrationOwnerRecovery','integrationAlias','integrationStart','integrationTargets','integrationHostedTargets',...['tests/ui/integration-command-fixture.mjs','tests/ui/integration-read-fixture.mjs'].includes(file)?['integrationDelegation','hostedRegistrationCleanup']:[],'integrationRead','integrationSend','integrationPreparation']));
- const preparation=selectChanged(['tests/ui/integration-prepare.test.mjs']);assert.deepEqual(preparation.groups,['integrationPreparation']);assert.equal(feedbackBudgetMs(preparation),90000);
- const browser=selectChanged(['src/ui/integration-browser.ts']);assert.deepEqual(new Set(browser.groups),new Set(['integrationStatusInstalled','integrationPresentation','integrationOwnerRecovery','integrationAlias','integrationStart','integrationRead','integrationSend','integration','integrationPreparation']));assert.equal(feedbackBudgetMs(browser),780000);const command=feedbackCommands(browser).find(c=>c.kind==='focused');for(const file of ['tests/ui/integration-send-hosted.test.mjs','tests/ui/integration-reconcile-pty.test.mjs','tests/cli/integration-discovery.test.mjs'])assert.ok(command.args.includes(file));
+ const preparation=selectChanged(['tests/ui/integration-prepare.test.mjs']);assert.deepEqual(preparation.groups,['integrationPreparation']);assert.equal(feedbackBudgetMs(preparation),180000);
+ const browser=selectChanged(['src/ui/integration-browser.ts']);assert.deepEqual(new Set(browser.groups),new Set(['integrationStatusInstalled','integrationPresentation','integrationOwnerRecovery','integrationAlias','integrationStart','integrationRead','integrationSend','integration','integrationPreparation']));assert.equal(feedbackBudgetMs(browser),2130000);const command=feedbackCommands(browser).find(c=>c.kind==='focused');for(const file of ['tests/ui/integration-send-hosted.test.mjs','tests/ui/integration-reconcile-pty.test.mjs','tests/cli/integration-discovery.test.mjs'])assert.ok(command.args.includes(file));
 });
 
 
 test('first-time receiver registration has its own finite native feedback lane',()=>{
- for(const file of ['tests/cli/integration-targets.test.mjs','tests/ui/integration-target-close.test.mjs']){const plan=selectChanged([file]);assert.deepEqual(plan.groups,['integrationTargets']);assert.equal(feedbackBudgetMs(plan),60000);assert.deepEqual(new Set(requirements(plan)),new Set(['git','python']));const command=feedbackCommands(plan).find(c=>c.kind==='focused');assert.ok(command.args.includes('tests/ui/integration-target-pty.test.mjs'));assert.ok(command.args.includes('tests/ui/integration-target-close.test.mjs'));}
- const shared=selectChanged(['tests/controller/integration-registry-fixture.mjs']);assert.ok(shared.groups.includes('integrationTargets'));assert.equal(feedbackBudgetMs(shared),960000);assert.equal(feedbackCommands(shared).find(c=>c.kind==='focused').timeoutMs,960000);
+ for(const file of ['tests/cli/integration-targets.test.mjs','tests/ui/integration-target-close.test.mjs']){const plan=selectChanged([file]);assert.deepEqual(plan.groups,['integrationTargets']);assert.equal(feedbackBudgetMs(plan),180000);assert.deepEqual(new Set(requirements(plan)),new Set(['git','python']));const command=feedbackCommands(plan).find(c=>c.kind==='focused');assert.ok(command.args.includes('tests/ui/integration-target-pty.test.mjs'));assert.ok(command.args.includes('tests/ui/integration-target-close.test.mjs'));}
+ const shared=selectChanged(['tests/controller/integration-registry-fixture.mjs']);
+ assert.ok(shared.groups.includes('integrationTargets'));
+ const total = 2_490_000 + assignmentRecoveryMs;
+ assert.equal(feedbackBudgetMs(shared),total);
+ assert.equal(feedbackCommands(shared).find(c=>c.kind==='focused').timeoutMs,total);
 });
 
-test('owner delegation has finite feedback and shared target entry changes select both real consumers',()=>{const solo=selectChanged(['src/controller/integration-delegation.ts']);assert.deepEqual(new Set(solo.groups),new Set(['managedAgentRecoveryInstalled','ordinaryRecoveryInstalled','integrationLineageRenewal','integrationOwnerRecovery','integrationDelegation']));assert.equal(feedbackBudgetMs(solo),630000);const shared=selectChanged(['src/ui/integration-target-browser.ts']);assert.deepEqual(new Set(shared.groups),new Set(['integrationTargets','integrationDelegation','integrationStart','integrationHostedTargets']));assert.equal(feedbackBudgetMs(shared),300000);const command=feedbackCommands(shared).find(c=>c.kind==='focused');assert.ok(command.args.includes('tests/ui/integration-target-pty.test.mjs'));assert.ok(command.args.includes('tests/ui/integration-delegation-pty.test.mjs'));});
+test('owner delegation has finite feedback and shared target entry changes select both real consumers',()=>{const solo=selectChanged(['src/controller/integration-delegation.ts']);assert.deepEqual(new Set(solo.groups),new Set(['managedAgentRecoveryInstalled','ordinaryRecoveryInstalled','integrationLineageRenewal','integrationOwnerRecovery','integrationDelegation']));assert.equal(feedbackBudgetMs(solo),1140000);const shared=selectChanged(['src/ui/integration-target-browser.ts']);assert.deepEqual(new Set(shared.groups),new Set(['integrationTargets','integrationDelegation','integrationStart','integrationHostedTargets']));assert.equal(feedbackBudgetMs(shared),690000);const command=feedbackCommands(shared).find(c=>c.kind==='focused');assert.ok(command.args.includes('tests/ui/integration-target-pty.test.mjs'));assert.ok(command.args.includes('tests/ui/integration-delegation-pty.test.mjs'));});
 
-test('first preparation selects its bounded native source and terminal consumers without unrelated suites',()=>{for(const file of ['src/ui/integration-start-browser.ts','tests/ui/integration-start.test.mjs']){const plan=selectChanged([file]);assert.deepEqual(plan.groups,['integrationStart']);assert.equal(feedbackBudgetMs(plan),90000);assert.deepEqual(new Set(requirements(plan)),new Set(['git','python']));const command=feedbackCommands(plan).find(c=>c.kind==='focused');assert.ok(command.args.includes('tests/ui/integration-start-hosted.test.mjs'));assert.ok(command.args.includes('tests/ui/integration-start-pty.test.mjs'));}const checkpoint=selectChanged(['tests/ui/integration-prepare-checkpoint.mjs']);assert.deepEqual(new Set(checkpoint.groups),new Set(['integrationOwnerRecovery','integrationStart','integrationPreparation']));assert.equal(feedbackBudgetMs(checkpoint),270000);});
+test('first preparation selects its bounded native source and terminal consumers without unrelated suites',()=>{for(const file of ['src/ui/integration-start-browser.ts','tests/ui/integration-start.test.mjs']){const plan=selectChanged([file]);assert.deepEqual(plan.groups,['integrationStart']);assert.equal(feedbackBudgetMs(plan),240000);assert.deepEqual(new Set(requirements(plan)),new Set(['git','python']));const command=feedbackCommands(plan).find(c=>c.kind==='focused');assert.ok(command.args.includes('tests/ui/integration-start-hosted.test.mjs'));assert.ok(command.args.includes('tests/ui/integration-start-pty.test.mjs'));}const checkpoint=selectChanged(['tests/ui/integration-prepare-checkpoint.mjs']);assert.deepEqual(new Set(checkpoint.groups),new Set(['integrationOwnerRecovery','integrationStart','integrationPreparation']));assert.equal(feedbackBudgetMs(checkpoint),600000);});
 
-test('receiver coordination selects actual allocation, send and alias consumers within finite budgets',()=>{const plan=selectChanged(['src/controller/integration-transmission.ts']);assert.deepEqual(new Set(plan.groups),new Set(['integrationOwnerRecovery','integrationAlias','integrationStart','integrationSend','sourceOwnerMetadata','sourceProposalRuntime']));assert.equal(feedbackBudgetMs(plan),570000);const command=feedbackCommands(plan).find(c=>c.kind==='focused');for(const file of ['tests/ui/integration-start.test.mjs','tests/ui/integration-send-hosted.test.mjs','tests/ui/integration-alias.test.mjs','tests/ui/integration-alias-hosted.test.mjs'])assert.ok(command.args.includes(file));const alias=selectChanged(['tests/ui/integration-alias.test.mjs']);assert.deepEqual(alias.groups,['integrationAlias']);assert.equal(feedbackBudgetMs(alias),60000);assert.deepEqual(new Set(selectChanged(['tests/ui/integration-send-hosted-fixture.mjs']).groups),new Set(['integrationAlias','integrationSend']));});
+test('receiver coordination selects actual allocation, send and alias consumers within finite budgets',()=>{const plan=selectChanged(['src/controller/integration-transmission.ts']);assert.deepEqual(new Set(plan.groups),new Set(['integrationOwnerRecovery','integrationAlias','integrationStart','integrationSend','sourceOwnerMetadata','sourceProposalRuntime']));assert.equal(feedbackBudgetMs(plan),1380000);const command=feedbackCommands(plan).find(c=>c.kind==='focused');for(const file of ['tests/ui/integration-start.test.mjs','tests/ui/integration-send-hosted.test.mjs','tests/ui/integration-alias.test.mjs','tests/ui/integration-alias-hosted.test.mjs'])assert.ok(command.args.includes(file));const alias=selectChanged(['tests/ui/integration-alias.test.mjs']);assert.deepEqual(alias.groups,['integrationAlias']);assert.equal(feedbackBudgetMs(alias),120000);assert.deepEqual(new Set(selectChanged(['tests/ui/integration-send-hosted-fixture.mjs']).groups),new Set(['integrationAlias','integrationSend']));});
 
-test('receiver fixture and target identity owners select their actual alias consumers',()=>{assert.deepEqual(new Set(selectChanged(['tests/ui/integration-start-fixture.mjs']).groups),new Set(['integrationAlias','integrationStart']));assert.deepEqual(new Set(selectChanged(['tests/ui/integration-send-fixture.mjs']).groups),new Set(['hostedRegistrationCleanup','integrationAlias','integrationStart','integrationSend','integrationHostedTargets']));const target=selectChanged(['src/controller/integration-targets.ts']);assert.deepEqual(new Set(target.groups),new Set(['managedAgentRecoveryInstalled','ordinaryRecoveryInstalled','integrationLineageRenewal','integrationOwnerRecovery','integrationAlias','integrationStart','integrationTargets','integrationDelegation','sourceOwnerMetadata','sourceProposalRuntime']));assert.equal(feedbackBudgetMs(target),1080000);});
+test('receiver fixture and target identity owners select their actual alias consumers',()=>{assert.deepEqual(new Set(selectChanged(['tests/ui/integration-start-fixture.mjs']).groups),new Set(['integrationAlias','integrationStart']));assert.deepEqual(new Set(selectChanged(['tests/ui/integration-send-fixture.mjs']).groups),new Set(['hostedRegistrationCleanup','integrationAlias','integrationStart','integrationSend','integrationHostedTargets']));const target=selectChanged(['src/controller/integration-targets.ts']);assert.deepEqual(new Set(target.groups),new Set(['managedAgentRecoveryInstalled','ordinaryRecoveryInstalled','integrationLineageRenewal','integrationOwnerRecovery','integrationAlias','integrationStart','integrationTargets','integrationDelegation','sourceOwnerMetadata','sourceProposalRuntime']));assert.equal(feedbackBudgetMs(target),1920000);});
 
-test('fresh installed integration record changes select the actual offline journey without a prepared engine bundle',()=>{const plan=selectChanged(['tests/installation/integration-records.test.mjs']);assert.deepEqual(plan.groups,['integrationInstalled']);assert.equal(feedbackBudgetMs(plan),180000);assert.deepEqual(new Set(requirements(plan)),new Set(['git','python']));assert.deepEqual(missingPrerequisites(plan,{}),[]);const commands=feedbackCommands(plan);assert.equal(commands.filter(c=>c.kind==='build').length,1);const focused=commands.find(c=>c.kind==='focused');assert.ok(focused.args.includes('tests/installation/integration-records.test.mjs'));assert.equal(focused.timeoutMs,180000);assert.equal(commands.some(c=>c.kind==='activation'||c.kind==='workflow'),false);});
+test('fresh installed integration record changes select the actual offline journey without a prepared engine bundle',()=>{const plan=selectChanged(['tests/installation/integration-records.test.mjs']);assert.deepEqual(plan.groups,['integrationInstalled']);assert.equal(feedbackBudgetMs(plan),360000);assert.deepEqual(new Set(requirements(plan)),new Set(['git','python','npmCache']));assertMissingOfflineCache(plan);const commands=feedbackCommands(plan);assert.equal(commands.filter(c=>c.kind==='build').length,1);const focused=commands.find(c=>c.kind==='focused');assert.ok(focused.args.includes('tests/installation/integration-records.test.mjs'));assert.equal(focused.timeoutMs,360000);assert.equal(commands.some(c=>c.kind==='activation'||c.kind==='workflow'),false);});
 
 test('common native initialization has a separate bounded actual cancellation lane',()=>{
  for(const file of ['tests/ui/integration-initialization.test.mjs','tests/ui/integration-initialization-pty.test.mjs']){
-  const plan=selectChanged([file]);assert.deepEqual(plan.groups,['integrationInitialization']);assert.equal(feedbackBudgetMs(plan),60000);assert.deepEqual(new Set(requirements(plan)),new Set(['git','python']));
+  const plan=selectChanged([file]);assert.deepEqual(plan.groups,['integrationInitialization']);assert.equal(feedbackBudgetMs(plan),120000);assert.deepEqual(new Set(requirements(plan)),new Set(['git','python']));
   const command=feedbackCommands(plan).find(c=>c.kind==='focused');for(const test of ['tests/ui/integration-initialization.test.mjs','tests/ui/integration-initialization-pty.test.mjs'])assert.ok(command.args.includes(test));
  }
  for(const file of ['src/controller/effects.ts','src/effects/native-git.ts']){
-  const plan=selectChanged([file]);for(const group of ['integrationInitialization','integrationTargets','integrationStart','integrationRead','integrationSend','integrationPreparation','git','sourceDispatchRuntime','sourceDispatchRaceRuntime'])assert.ok(plan.groups.includes(group));assert.equal(plan.groups.includes('integrated'),false);assert.equal(feedbackBudgetMs(plan),4260000);
+  const plan=selectChanged([file]);for(const group of ['integrationInitialization','integrationTargets','integrationStart','integrationRead','integrationSend','integrationPreparation','git','sourceDispatchRuntime','sourceDispatchRaceRuntime'])assert.ok(plan.groups.includes(group));assert.equal(plan.groups.includes('integrated'),false);assert.equal(feedbackBudgetMs(plan),8_790_000 + assignmentRecoveryMs);
  }
 });
 
 test('hosted initialization selects prompt native checks and shared captured-session compatibility',()=>{
  for(const file of ['tests/ui/integration-hosted-initialization.test.mjs','tests/ui/integration-hosted-initialization-pty.test.mjs','tests/platform/native-https-initialization.test.mjs']){
-  const plan=selectChanged([file]);assert.deepEqual(plan.groups,['integrationHostedInitialization']);assert.equal(feedbackBudgetMs(plan),60000);assert.deepEqual(new Set(requirements(plan)),new Set(['git','python']));
+  const plan=selectChanged([file]);assert.deepEqual(plan.groups,['integrationHostedInitialization']);assert.equal(feedbackBudgetMs(plan),120000);assert.deepEqual(new Set(requirements(plan)),new Set(['git','python']));
   const command=feedbackCommands(plan).find(c=>c.kind==='focused');for(const test of ['tests/ui/integration-hosted-initialization.test.mjs','tests/platform/native-https-initialization.test.mjs','tests/ui/integration-hosted-initialization-pty.test.mjs'])assert.ok(command.args.includes(test));
  }
- const fixture=selectChanged(['tests/ui/integration-initialization-fixture.mjs']);assert.deepEqual(new Set(fixture.groups),new Set(['integrationInitialization','integrationHostedInitialization','hostedRegistrationCleanup','integrationHostedTargets']));assert.equal(feedbackBudgetMs(fixture),270000);
+ const fixture=selectChanged(['tests/ui/integration-initialization-fixture.mjs']);assert.deepEqual(new Set(fixture.groups),new Set(['integrationInitialization','integrationHostedInitialization','hostedRegistrationCleanup','integrationHostedTargets']));assert.equal(feedbackBudgetMs(fixture),450000);
  for(const file of ['src/controller/hostedintegration.ts','src/platform/github-publication-session.ts','src/platform/hosted-context.ts']){
   const plan=selectChanged([file]);for(const group of ['hostedNative','integrationHostedInitialization','integrationRead','integrationSend','integrationPreparation'])assert.ok(plan.groups.includes(group));assert.equal(plan.groups.includes('integrated'),false);
  }
@@ -216,7 +486,7 @@ test('hosted initialization selects prompt native checks and shared captured-ses
 
 test('hosted registration cleanup selects original native, CLI and shared-session evidence without execution engines',()=>{
  for(const file of ['tests/ui/hosted-registration-controls.test.mjs','tests/ui/hosted-registration-cleanup.test.mjs','tests/cli/hosted-registration-cleanup.test.mjs','tests/platform/hosted-registration-cleanup.test.mjs']){
-  const plan=selectChanged([file]);assert.deepEqual(plan.groups,['hostedRegistrationCleanup']);assert.equal(feedbackBudgetMs(plan),60000);assert.deepEqual(requirements(plan),['git']);
+  const plan=selectChanged([file]);assert.deepEqual(plan.groups,['hostedRegistrationCleanup']);assert.equal(feedbackBudgetMs(plan),120000);assert.deepEqual(requirements(plan),['git']);
   const command=feedbackCommands(plan).find(c=>c.kind==='focused');for(const test of ['tests/ui/hosted-registration-controls.test.mjs','tests/ui/hosted-registration-cleanup.test.mjs','tests/cli/hosted-registration-cleanup.test.mjs','tests/platform/hosted-registration-cleanup.test.mjs'])assert.ok(command.args.includes(test));
  }
  for(const file of ['src/controller/effects.ts','src/platform/hosted-context.ts'])assert.ok(selectChanged([file]).groups.includes('hostedRegistrationCleanup'));
@@ -233,44 +503,66 @@ test('hosted cleanup shared fixtures retain existing owners and select the actua
 test('hosted receiver UI has a finite actual-native terminal lane and shared dependencies retain original consumers',()=>{
  for(const file of ['src/ui/integration-hosted-target-form.ts','tests/ui/integration-hosted-target.test.mjs','tests/ui/integration-hosted-target-pty.test.mjs','tests/ui/integration-hosted-target-fixture.mjs','tests/ui/integration-hosted-target-preload.mjs']){const plan=selectChanged([file]);assert.deepEqual(plan.groups,['integrationHostedTargets']);assert.equal(feedbackBudgetMs(plan),90000);assert.deepEqual(new Set(requirements(plan)),new Set(['git','python']));const command=feedbackCommands(plan).find(c=>c.kind==='focused');for(const test of ['tests/ui/integration-hosted-target.test.mjs','tests/ui/integration-hosted-target-pty.test.mjs'])assert.ok(command.args.includes(test));}
  for(const file of ['src/ui/integration-target-paths.ts','src/ui/integration-target-browser.ts','src/ui/repository-commands.ts','src/controller/effects.ts','src/controller/controller.ts','src/controller/hostedintegration.ts','tests/ui/hosted-registration-cleanup-fixture.mjs','tests/ui/integration-initialization-fixture.mjs','tests/ui/integration-send-fixture.mjs','tests/ui/integration-read-fixture.mjs','tests/ui/integration-read-native-only.mjs','tests/ui/integration-command-fixture.mjs','tests/controller/integration-registry-fixture.mjs','tests/controller/hosted-integration-fixture.mjs','tests/cli/normal-hosted-adapter.mjs']){const plan=selectChanged([file]);assert.ok(plan.groups.includes('integrationHostedTargets'),file);assert.equal(plan.unknown,false);}
- const paths=selectChanged(['src/ui/integration-target-paths.ts']);assert.deepEqual(new Set(paths.groups),new Set(['integrationTargets','integrationHostedTargets']));assert.equal(feedbackBudgetMs(paths),150000);
- const fixture=selectChanged(['tests/ui/hosted-registration-cleanup-fixture.mjs']);assert.deepEqual(new Set(fixture.groups),new Set(['hostedRegistrationCleanup','integrationHostedTargets']));assert.equal(feedbackBudgetMs(fixture),150000);
+ const paths=selectChanged(['src/ui/integration-target-paths.ts']);assert.deepEqual(new Set(paths.groups),new Set(['integrationTargets','integrationHostedTargets']));assert.equal(feedbackBudgetMs(paths),270000);
+ const fixture=selectChanged(['tests/ui/hosted-registration-cleanup-fixture.mjs']);assert.deepEqual(new Set(fixture.groups),new Set(['hostedRegistrationCleanup','integrationHostedTargets']));assert.equal(feedbackBudgetMs(fixture),210000);
 });
 
 
 test('fresh hosted receiver installation has an explicit offline lane and owned backend dependency',()=>{
- const plan=selectChanged(['tests/installation/hosted-receiver.test.mjs']);assert.deepEqual(plan.groups,['hostedReceiverInstalled']);assert.equal(feedbackBudgetMs(plan),180000);assert.deepEqual(new Set(requirements(plan)),new Set(['git','python']));assert.deepEqual(missingPrerequisites(plan,{}),[]);const commands=feedbackCommands(plan),focused=commands.find(command=>command.kind==='focused');assert.equal(focused.timeoutMs,180000);assert.ok(focused.args.includes('tests/installation/hosted-receiver.test.mjs'));assert.equal(commands.some(command=>command.kind==='activation'||command.kind==='workflow'),false);
- const backend=selectChanged(['tests/controller/hosted-integration-fixture.mjs']);for(const group of ['hostedReceiverInstalled','hostedNative','hostedRegistrationCleanup','integrationHostedTargets'])assert.ok(backend.groups.includes(group));assert.equal(backend.unknown,false);assert.ok(feedbackCommands(backend).find(command=>command.kind==='focused').args.includes('tests/installation/hosted-receiver.test.mjs'));
+ const plan=selectChanged(['tests/installation/hosted-receiver.test.mjs']);assert.deepEqual(plan.groups,['hostedReceiverInstalled']);assert.equal(feedbackBudgetMs(plan),360000);assert.deepEqual(new Set(requirements(plan)),new Set(['git','python','npmCache']));assertMissingOfflineCache(plan);const commands=feedbackCommands(plan),focused=commands.find(command=>command.kind==='focused');assert.equal(focused.timeoutMs,360000);assert.ok(focused.args.includes('tests/installation/hosted-receiver.test.mjs'));assert.equal(commands.some(command=>command.kind==='activation'||command.kind==='workflow'),false);
+ const backend=selectChanged(['tests/controller/hosted-integration-fixture.mjs']);
+ for(const group of ['hostedReceiverInstalled','hostedNative','hostedRegistrationCleanup','integrationHostedTargets','fixtureRelocation'])
+  assert.ok(backend.groups.includes(group),group);
+ assert.equal(backend.unknown,false);
+ const args=feedbackCommands(backend).find(command=>command.kind==='focused').args;
+ for(const test of ['tests/installation/hosted-receiver.test.mjs','tests/installation/fixture-relocation.test.mjs'])
+  assert.equal(args.filter(arg=>arg===test).length,1,test);
 });
 
 test('owner recovery has finite source/terminal feedback and shared owner rules retain earlier consumers',()=>{
- const own=selectChanged(['tests/ui/integration-owner-recovery.test.mjs']);assert.deepEqual(own.groups,['integrationOwnerRecovery']);assert.equal(feedbackBudgetMs(own),90000);assert.deepEqual(new Set(requirements(own)),new Set(['git','python']));assert.deepEqual(missingPrerequisites(own,{}),[]);const focused=feedbackCommands(own).find(c=>c.kind==='focused');for(const file of ['tests/ui/integration-owner-recovery.test.mjs','tests/ui/integration-owner-recovery-hosted.test.mjs','tests/ui/integration-owner-recovery-pty.test.mjs'])assert.ok(focused.args.includes(file));
+ const own=selectChanged(['tests/ui/integration-owner-recovery.test.mjs']);assert.deepEqual(own.groups,['integrationOwnerRecovery']);assert.equal(feedbackBudgetMs(own),180000);assert.deepEqual(new Set(requirements(own)),new Set(['git','python']));assert.deepEqual(missingPrerequisites(own,{}),[]);const focused=feedbackCommands(own).find(c=>c.kind==='focused');for(const file of ['tests/ui/integration-owner-recovery.test.mjs','tests/ui/integration-owner-recovery-hosted.test.mjs','tests/ui/integration-owner-recovery-pty.test.mjs'])assert.ok(focused.args.includes(file));
  for(const [file,earlier]of [['src/controller/integration-delegation.ts','integrationDelegation'],['src/controller/integration-grant-history.ts','integrationPreparation'],['src/ui/integration-browser.ts','integration'],['tests/ui/integration-command-fixture.mjs','integrationHostedTargets'],['tests/controller/integration-registry-fixture.mjs','integrationTargets'],['tests/ui/integration-prepare-fixture.mjs','integrationPreparation'],['tests/ui/integration-delegation-native-none.mjs','integrationDelegation'],['src/controller/integration-targets.ts','integrationTargets'],['src/controller/hostedintegration.ts','hostedNative']]){const shared=selectChanged([file]);assert.ok(shared.groups.includes('integrationOwnerRecovery'),file);assert.ok(shared.groups.includes(earlier),file);assert.equal(shared.unknown,false);assert.equal(shared.groups.includes('integrated'),false);}
 });
 
 
 test('agent integration admission selects its real tool/transaction consumers with finite offline feedback',()=>{
- const file='tests/controller/integration-agent-admission.test.mjs',plan=selectChanged([file]);assert.deepEqual(plan.groups,['integrationAgentAdmission']);assert.deepEqual(requirements(plan),['git']);assert.equal(plan.unknown,false);assert.equal(feedbackBudgetMs(plan),60000);assert.deepEqual(missingPrerequisites(plan,{}),[]);assert.ok(feedbackCommands(plan).find(c=>c.kind==='focused').args.includes(file));
+ const file='tests/controller/integration-agent-admission.test.mjs',plan=selectChanged([file]);assert.deepEqual(plan.groups,['integrationAgentAdmission']);assert.deepEqual(requirements(plan),['git']);assert.equal(plan.unknown,false);assert.equal(feedbackBudgetMs(plan),120000);assert.deepEqual(missingPrerequisites(plan,{}),[]);assert.ok(feedbackCommands(plan).find(c=>c.kind==='focused').args.includes(file));
  for(const dependency of ['src/controller/effects.ts','tests/controller/integration-registry-fixture.mjs'])assert.ok(selectChanged([dependency]).groups.includes('integrationAgentAdmission'));
 });
 
 
 test('ordinary owner admission recovery selects its real SDK, work command and terminal consumers',()=>{
- for(const file of ['src/controller/work-recovery.ts','src/ui/work-commands.ts','tests/controller/ordinary-admission-recovery.test.mjs','tests/controller/ordinary-admission-recovery-worker.mjs']){const plan=selectChanged([file]);assert.equal(plan.unknown,false);assert.deepEqual(new Set(plan.groups),new Set(['lifecycleConvergence','unit','ordinaryAdmissionRecovery',...file==='src/controller/work-recovery.ts'?['integrationLineageRenewal','ordinaryRecoveryInstalled','assignmentRecovery','managedAgentRecoveryInstalled']:file==='src/ui/work-commands.ts'?['usabilityJourneys','ordinaryRecoveryInstalled','managedAgentRecoveryInstalled']:[]]));assert.deepEqual(new Set(requirements(plan)),new Set(['src/controller/work-recovery.ts','src/ui/work-commands.ts'].includes(file)?['git','python','engine','runtimeStorage','managedBundle']:['python','git']));assert.equal(feedbackBudgetMs(plan),file==='src/controller/work-recovery.ts'?1740000:file==='src/ui/work-commands.ts'?1560000:1140000);const command=feedbackCommands(plan).find(c=>c.kind==='focused');for(const test of ['tests/controller/ordinary-admission-recovery.test.mjs','tests/ui/work-commands.test.mjs','tests/ui/work-recovery-pty.test.mjs'])assert.ok(command.args.includes(test));}
+ for(const file of ['src/controller/work-recovery.ts','src/ui/work-commands.ts','tests/controller/ordinary-admission-recovery.test.mjs','tests/controller/ordinary-admission-recovery-worker.mjs']){const plan=selectChanged([file]);assert.equal(plan.unknown,false);assert.deepEqual(new Set(plan.groups),new Set(['lifecycleConvergence','unit','ordinaryAdmissionRecovery',...file==='src/controller/work-recovery.ts'?['integrationLineageRenewal','ordinaryRecoveryInstalled','assignmentRecovery','managedAgentRecoveryInstalled']:file==='src/ui/work-commands.ts'?['usabilityJourneys','ordinaryRecoveryInstalled','managedAgentRecoveryInstalled']:[]]));assert.deepEqual(new Set(requirements(plan)),new Set(['src/controller/work-recovery.ts','src/ui/work-commands.ts'].includes(file)?['git','python','engine','runtimeStorage','managedBundle','npmCache']:['python','git']));assert.equal(feedbackBudgetMs(plan),file==='src/controller/work-recovery.ts'?3_180_000 + assignmentRecoveryMs:file==='src/ui/work-commands.ts'?3960000:2400000);const command=feedbackCommands(plan).find(c=>c.kind==='focused');for(const test of ['tests/controller/ordinary-admission-recovery.test.mjs','tests/ui/work-commands.test.mjs','tests/ui/work-recovery-pty.test.mjs'])assert.ok(command.args.includes(test));}
 });
 
 test('lineage renewal selects current Pi and terminal consumers without dropping original grant-history consumers',()=>{
- for(const file of ['src/controller/integration-delegation.ts','src/controller/integration-grant-history.ts','src/ui/integration-delegation-browser.ts','tests/controller/integration-lineage-renewal.test.mjs','tests/controller/integration-lineage-renewal-worker.mjs']){const plan=selectChanged([file]);assert.equal(plan.unknown,false);assert.ok(plan.groups.includes('integrationLineageRenewal'));assert.deepEqual(new Set(requirements(plan)),new Set(plan.groups.includes('managedAgentRecoveryInstalled')?['engine','runtimeStorage','managedBundle','git','python']:['git','python']));assert.ok(feedbackCommands(plan).find(c=>c.kind==='focused').args.includes('tests/controller/integration-lineage-renewal.test.mjs'));}
- const solo=selectChanged(['tests/controller/integration-lineage-renewal-worker.mjs']);assert.deepEqual(solo.groups,['integrationLineageRenewal','assignmentRecovery']);assert.equal(feedbackBudgetMs(solo),180000);
+ for(const file of ['src/controller/integration-delegation.ts','src/controller/integration-grant-history.ts','src/ui/integration-delegation-browser.ts','tests/controller/integration-lineage-renewal.test.mjs','tests/controller/integration-lineage-renewal-worker.mjs']){const plan=selectChanged([file]);assert.equal(plan.unknown,false);assert.ok(plan.groups.includes('integrationLineageRenewal'));assert.deepEqual(new Set(requirements(plan)),new Set(plan.groups.includes('managedAgentRecoveryInstalled')?['engine','runtimeStorage','managedBundle','git','python','npmCache']:['git','python']));assert.ok(feedbackCommands(plan).find(c=>c.kind==='focused').args.includes('tests/controller/integration-lineage-renewal.test.mjs'));}
+ const solo=selectChanged(['tests/controller/integration-lineage-renewal-worker.mjs']);assert.deepEqual(solo.groups,['integrationLineageRenewal','assignmentRecovery']);assert.equal(feedbackBudgetMs(solo),120_000 + assignmentRecoveryMs);
  const history=selectChanged(['src/controller/integration-grant-history.ts']);for(const group of ['integrationOwnerRecovery','integrationDelegation','integrationStart','integrationPreparation','integrationSend'])assert.ok(history.groups.includes(group));
 });
 
 test('lineage renewal dependencies select its actual new boundary without dropping existing consumers',()=>{for(const file of ['src/controller/work-recovery.ts','src/controller/integration-targets.ts','tests/controller/integration-registry-fixture.mjs','src/controller/ordinary.ts','src/controller/coordination.ts']){const plan=selectChanged([file]);assert.equal(plan.unknown,false);assert.ok(plan.groups.includes('integrationLineageRenewal'),file);assert.ok(feedbackCommands(plan).find(c=>c.kind==='focused').args.includes('tests/controller/integration-lineage-renewal.test.mjs'));}});
 
-test('installed ordinary recovery selects a finite offline payload journey and its original dependencies',()=>{for(const file of ['tests/installation/ordinary-recovery.test.mjs','tests/installation/ordinary-recovery-driver.mjs']){const plan=selectChanged([file]);assert.deepEqual(plan.groups,['ordinaryRecoveryInstalled']);assert.equal(plan.unknown,false);assert.deepEqual(requirements(plan),['git','python']);assert.deepEqual(missingPrerequisites(plan,{}),[]);assert.equal(feedbackBudgetMs(plan),180000);assert.ok(feedbackCommands(plan).find(c=>c.kind==='focused').args.includes('tests/installation/ordinary-recovery.test.mjs'));}for(const file of ['src/controller/work-recovery.ts','src/ui/work-commands.ts','src/controller/ordinary.ts','src/controller/integration-delegation.ts','src/controller/integration-grant-history.ts','src/ui/integration-delegation-browser.ts','src/controller/integration-targets.ts','tests/cli/fork-ui-pty.py'])assert.ok(selectChanged([file]).groups.includes('ordinaryRecoveryInstalled'),file);});
+test('installed ordinary recovery selects a finite offline payload journey and its original dependencies',()=>{for(const file of ['tests/installation/ordinary-recovery.test.mjs','tests/installation/ordinary-recovery-driver.mjs']){const plan=selectChanged([file]);assert.deepEqual(plan.groups,['ordinaryRecoveryInstalled']);assert.equal(plan.unknown,false);assert.deepEqual(requirements(plan),['git','python','npmCache']);assertMissingOfflineCache(plan);assert.equal(feedbackBudgetMs(plan),360000);assert.ok(feedbackCommands(plan).find(c=>c.kind==='focused').args.includes('tests/installation/ordinary-recovery.test.mjs'));}for(const file of ['src/controller/work-recovery.ts','src/ui/work-commands.ts','src/controller/ordinary.ts','src/controller/integration-delegation.ts','src/controller/integration-grant-history.ts','src/ui/integration-delegation-browser.ts','src/controller/integration-targets.ts','tests/cli/fork-ui-pty.py'])assert.ok(selectChanged([file]).groups.includes('ordinaryRecoveryInstalled'),file);});
+
+test('change guidance reaches CLI, terminal and completed assignment follow-up consumers',()=>{
+ const plan=selectChanged(['src/controller/change-next-action.ts']);
+ const focused=feedbackCommands(plan).find(c=>c.kind==='focused');
+ for(const file of ['tests/cli/change-next-action.test.mjs','tests/ui/change-result.test.mjs','tests/ui/managed-change-commands.test.mjs','tests/controller/completed-assignment-feedback.test.mjs'])
+  assert.equal(focused.args.filter(arg=>arg===file).length,1,file);
+});
 
 test('governed assignment recovery has a finite lane selected by its authority, shared fixtures and real consumers',()=>{
- for(const file of ['tests/controller/assignment-recovery.test.mjs','tests/controller/assignment-recovery-worker.mjs']){const plan=selectChanged([file]);assert.deepEqual(plan.groups,['assignmentRecovery']);assert.deepEqual(requirements(plan),['git']);assert.equal(feedbackBudgetMs(plan),120000);assert.deepEqual(feedbackCommands(plan).find(c=>c.kind==='focused').args.filter(a=>a.startsWith('tests/controller/')),['tests/controller/assignment-recovery.test.mjs','tests/controller/assignment-result-reconciliation.test.mjs','tests/controller/startup-interrupted-assignment.test.mjs']);}
+ const additions=['tests/controller/assignment-ordinal-history.test.mjs','tests/controller/assignment-ordinal-recovered.test.mjs','tests/controller/completed-assignment-feedback.test.mjs'];
+ const roster=[...additions,'tests/controller/assignment-recovery.test.mjs','tests/controller/assignment-result-reconciliation.test.mjs','tests/controller/startup-interrupted-assignment.test.mjs'].sort();
+ for(const file of [...additions,'tests/controller/assignment-recovery.test.mjs','tests/controller/assignment-recovery-worker.mjs']){
+  const plan=selectChanged([file]);assert.deepEqual(plan.groups,['assignmentRecovery']);assert.deepEqual(requirements(plan),['python','git']);assert.equal(feedbackBudgetMs(plan),assignmentRecoveryMs);
+  assert.deepEqual(feedbackCommands(plan).find(c=>c.kind==='focused').args.filter(a=>a.startsWith('tests/controller/')),roster);
+ }
+ for(const file of ['tests/controller/original-failed-wait-fixture.mjs','tests/cli/fork-ui-pty.py','tests/controller/structured-assignment-fixture.mjs','tests/controller/recorded-delegated-results-fixture.mjs','src/workflow/role-input.ts']){
+  const args=feedbackCommands(selectChanged([file])).find(c=>c.kind==='focused').args;
+  for(const test of additions)assert.equal(args.filter(arg=>arg===test).length,1,file);
+ }
  assert.deepEqual(new Set(selectChanged(['src/controller/assignment-authority.ts']).groups),new Set(['assignmentRecovery','contextAssignmentRecovery','contextAssignmentEndpoint','contextAssignmentInstalled','contextAssignmentAbrupt','unit','managedAgentRecoveryInstalled']));
  for(const file of ['src/controller/effects.ts','src/controller/ordinary.ts','src/controller/coordination.ts','src/controller/work-recovery.ts','src/pi/coordination.ts','tests/controller/integration-lineage-renewal-worker.mjs','tests/controller/integration-registry-fixture.mjs','src/controller/controller.ts']){const plan=selectChanged([file]);assert.equal(plan.unknown,false);assert.ok(plan.groups.includes('assignmentRecovery'),file);}
  const pi=selectChanged(['src/pi/coordination.ts']);for(const group of ['sdk','runtime','integrated'])assert.ok(pi.groups.includes(group));
@@ -283,13 +575,13 @@ test('external qualification output is excluded while its source and shared runt
 });
 
 test('actual local runtime consumers retain a separate explicit installed-engine lane',()=>{
- assert.equal(feedbackBudgetMs({groups:['integrated','localEvidenceRuntime']}),600000);
- assert.equal(feedbackBudgetMs(selectChanged(['package.json'])),1680000);
+ assert.equal(feedbackBudgetMs({groups:['integrated','localEvidenceRuntime']}),installedCommandsMs + 180_000 + 450_000);
+ assert.equal(feedbackBudgetMs(selectChanged(['package.json'])),allCommandsMs);
  for(const file of ['tests/installation/local-runtime.test.mjs','tests/cli/local-evidence-runtime.test.mjs','tests/cli/local-evidence-runtime-journey.mjs']){
   const plan=selectChanged([file]);assert.deepEqual(plan.groups,['localEvidenceRuntime']);assert.equal(plan.unknown,false);
   const commands=feedbackCommands(plan);assert.equal(commands.filter(c=>c.kind==='build').length,1);const focused=commands.find(c=>c.kind==='focused');
   for(const consumer of ['tests/cli/local-evidence-runtime.test.mjs','tests/installation/local-runtime.test.mjs'])assert.ok(focused.args.includes(consumer));
-  assert.ok(missingPrerequisites(plan,{}).some(s=>s.includes('GITJIG_RUNTIME_FIXTURE_ROOT')));assert.ok(missingPrerequisites(plan,{}).some(s=>s.includes('GITJIG_DOCKER_CONFIG_DIRECTORY')));assert.equal(feedbackBudgetMs(plan),330000);
+  assert.ok(missingPrerequisites(plan,{}).some(s=>s.includes('GITJIG_RUNTIME_FIXTURE_ROOT')));assert.ok(missingPrerequisites(plan,{}).some(s=>s.includes('GITJIG_DOCKER_CONFIG_DIRECTORY')));assert.equal(feedbackBudgetMs(plan),450000);
  }
 });
 
@@ -297,41 +589,49 @@ test('installed ordinary managed conversation keeps a separate bounded engine jo
  const plan=selectChanged(['tests/installation/ordinary-managed-conversation.test.mjs']);
  assert.equal(plan.unknown,false);assert.deepEqual(plan.groups,['ordinaryManagedInstalled']);
  assert.deepEqual(requirements(plan),['engine','runtimeStorage','managedBundle','python','git']);
- assert.equal(feedbackBudgetMs(plan),180000);
+ assert.equal(feedbackBudgetMs(plan),240000);
  assert.ok(missingPrerequisites(plan,{}).some(message=>message.includes('GITJIG_CLI_FINAL_BUILD_RECEIPT')));
  const focused=feedbackCommands(plan).find(command=>command.kind==='focused');
  assert.ok(focused.args.includes('tests/installation/ordinary-managed-conversation.test.mjs'));
  assert.equal(focused.args.includes('tests/installation/managed-first-work.test.mjs'),false);
 });
 
+test('shared send review and unavailable runtime fixtures exercise both sides of each boundary',()=>{
+ const send=selectChanged(['tests/installation/managed-no-launch.mjs']);
+ assert.deepEqual(new Set(send.groups),new Set(['managedFirstWorkInstalled','integrationInstalled']));
+ const route=selectChanged(['tests/runtime/profile.mjs']);
+ for(const group of ['sdk','runtime','abruptOwnerSource','abruptOwnerInstalled','contextAssignmentAbrupt','runtimePreparation','sourceDiscoveryInstalled','sourceSaveInstalled'])assert.ok(route.groups.includes(group),group);
+});
+
 test('installed managed first work requires actual runtime and frozen current-source inputs',()=>{
  const entry=selectChanged(['src/installation/entry.ts']);for(const group of ['install','managedFirstWorkInstalled'])assert.ok(entry.groups.includes(group));
- const plan=selectChanged(['tests/installation/managed-first-work.test.mjs']);assert.deepEqual(plan.groups,['managedFirstWorkInstalled']);assert.deepEqual(selectChanged(['tests/installation/managed-owner-recovery.mjs']).groups,plan.groups);assert.deepEqual(new Set(selectChanged(['tests/installation/managed-agent-endpoint.mjs']).groups),new Set(['managedFirstWorkInstalled','ordinaryManagedInstalled','contextAdmissionInstalled','contextAssignmentInstalled','contextAssignmentAbrupt']));assert.deepEqual(selectChanged(['tests/installation/managed-interruption.mjs']).groups,plan.groups);assert.ok(requirements(plan).includes('git'));assert.equal(feedbackBudgetMs(plan),240000);
+ const plan=selectChanged(['tests/installation/managed-first-work.test.mjs']);assert.deepEqual(plan.groups,['managedFirstWorkInstalled']);assert.deepEqual(selectChanged(['tests/installation/managed-owner-recovery.mjs']).groups,plan.groups);assert.deepEqual(new Set(selectChanged(['tests/installation/managed-agent-endpoint.mjs']).groups),new Set(['managedFirstWorkInstalled','ordinaryManagedInstalled','contextAdmissionInstalled','contextAssignmentInstalled','contextAssignmentAbrupt']));assert.deepEqual(selectChanged(['tests/installation/managed-interruption.mjs']).groups,plan.groups);assert.ok(requirements(plan).includes('git'));assert.equal(feedbackBudgetMs(plan),1260000);
+ assert.equal(feedbackCommands(plan).find(c=>c.kind==='focused').timeoutMs,1260000);
  assert.ok(feedbackCommands(plan).find(command=>command.kind==='focused').args.includes('tests/installation/managed-first-work.test.mjs'));assert.ok(missingPrerequisites(plan,{}).some(message=>message.includes('GITJIG_CLI_FINAL_BUILD_RECEIPT')));
- for(const shared of ['tests/controller/effect-fixture.mjs','tests/pi/provider-wire-fixture.mjs']){const selected=selectChanged([shared]);for(const group of ['unit','sdk','runtime','roleEvidence','managedFirstWorkInstalled'])assert.ok(selected.groups.includes(group));assert.equal(feedbackBudgetMs(selected),1680000);}
+ for(const shared of ['tests/controller/effect-fixture.mjs','tests/pi/provider-wire-fixture.mjs']){const selected=selectChanged([shared]);for(const group of ['unit','sdk','runtime','roleEvidence','managedFirstWorkInstalled'])assert.ok(selected.groups.includes(group));assert.equal(feedbackBudgetMs(selected),allCommandsMs);}
  const terminal=selectChanged(['tests/cli/fork-ui-pty.py']);for(const group of ['ui','unit','ordinaryRecoveryInstalled','managedFirstWorkInstalled'])assert.ok(terminal.groups.includes(group));
 });
 
 
 test('installed agent recovery has its own bounded real-engine lane and shared fixture consumers',()=>{
- const plan=selectChanged(['tests/installation/managed-agent-recovery.test.mjs']);assert.deepEqual(plan.groups,['managedAgentRecoveryInstalled']);assert.equal(feedbackBudgetMs(plan),240000);
+ const plan=selectChanged(['tests/installation/managed-agent-recovery.test.mjs']);assert.deepEqual(plan.groups,['managedAgentRecoveryInstalled']);assert.equal(feedbackBudgetMs(plan),300000);
  assert.deepEqual(requirements(plan),['engine','runtimeStorage','managedBundle','python','git']);assert.ok(missingPrerequisites(plan,{}).some(message=>message.includes('GITJIG_CLI_FINAL_BUILD_RECEIPT')));
  assert.ok(feedbackCommands(plan).find(command=>command.kind==='focused').args.includes('tests/installation/managed-agent-recovery.test.mjs'));
- const shared=selectChanged(['tests/installation/managed-installed-fixture.mjs']);assert.deepEqual(new Set(shared.groups),new Set(['managedFirstWorkInstalled','ordinaryManagedInstalled','managedAgentRecoveryInstalled','goalEndpointInstalled','goalAnswerInstalled']));assert.equal(shared.unknown,false);assert.equal(feedbackBudgetMs(shared),1080000);
+ const shared=selectChanged(['tests/installation/managed-installed-fixture.mjs']);assert.deepEqual(new Set(shared.groups),new Set(['managedFirstWorkInstalled','ordinaryManagedInstalled','managedAgentRecoveryInstalled','goalEndpointInstalled','goalAnswerInstalled']));assert.equal(shared.unknown,false);assert.equal(feedbackBudgetMs(shared),2760000);
  for(const file of ['src/controller/coordination.ts','src/controller/assignment-authority.ts','src/controller/work-recovery.ts','src/controller/effects.ts','src/ui/work-commands.ts','tests/cli/fork-ui-pty.py'])assert.ok(selectChanged([file]).groups.includes('managedAgentRecoveryInstalled'),file);
 });
 
 test('installed repository governance selects its real model-free consumer without activation prerequisites',()=>{
  const plan=selectChanged(['tests/installation/repository.test.mjs']);assert.deepEqual(plan.groups,['repositoryGovernanceInstalled']);assert.equal(plan.decisions[0].owner,'repository-governance-installed');
- assert.deepEqual(requirements(plan),['python']);assert.deepEqual(missingPrerequisites(plan,{}),[]);assert.equal(feedbackBudgetMs(plan),150000);
+ assert.deepEqual(requirements(plan),['python','npmCache']);assertMissingOfflineCache(plan);assert.equal(feedbackBudgetMs(plan),360000);
  const commands=feedbackCommands(plan);assert.equal(commands.filter(command=>command.kind==='build').length,1);
- const focused=commands.find(command=>command.kind==='focused');assert.ok(focused.args.includes('--test-concurrency=1'));assert.deepEqual(focused.args.filter(argument=>argument.endsWith('.test.mjs')),['tests/installation/repository.test.mjs']);assert.equal(focused.timeoutMs,150000);
- assert.equal(commands.some(command=>['activation','workflow'].includes(command.kind)),false);assert.equal(feedbackBudgetMs({groups:['integrated','repositoryGovernanceInstalled']}),600000);
+ const focused=commands.find(command=>command.kind==='focused');assert.ok(focused.args.includes('--test-concurrency=1'));assert.deepEqual(focused.args.filter(argument=>argument.endsWith('.test.mjs')),['tests/installation/repository.test.mjs']);assert.equal(focused.timeoutMs,360000);
+ assert.equal(commands.some(command=>['activation','workflow'].includes(command.kind)),false);assert.equal(feedbackBudgetMs({groups:['integrated','repositoryGovernanceInstalled']}),installedCommandsMs + 180_000 + 360_000);
  assert.deepEqual(selectChanged(['tests/installation/activation.test.mjs']).groups,['install']);
 });
 
 test('restricted merge source selects real native and procedure consumers with explicit runtime prerequisites',()=>{
- const plan=selectChanged(['src/controller/merge.ts']);assert.equal(plan.unknown,false);assert.deepEqual(plan.groups,['mergeTargetEntry','mergeCore','mergeWorkflow','mergeInstalled']);assert.equal(feedbackBudgetMs(plan),510000);assert.deepEqual(new Set(requirements(plan)),new Set(['git','python','engine','runtimeStorage','managedBundle']));
+ const plan=selectChanged(['src/controller/merge.ts']);assert.equal(plan.unknown,false);assert.deepEqual(plan.groups,['mergeTargetEntry','mergeCore','mergeWorkflow','mergeInstalled']);assert.equal(feedbackBudgetMs(plan),1050000);assert.deepEqual(new Set(requirements(plan)),new Set(['git','python','engine','runtimeStorage','managedBundle']));
  const focused=feedbackCommands(plan).find(command=>command.kind==='focused');for(const file of ['tests/controller/merge-owner-preparation.test.mjs','tests/platform/github-merge-native.test.mjs','tests/controller/merge-sdk.test.mjs','tests/controller/merge-admission.test.mjs','tests/cli/merge-discovery.test.mjs','tests/ui/merge-browser.test.mjs','tests/controller/normal-landing-merge.test.mjs'])assert.ok(focused.args.includes(file));assert.ok(missingPrerequisites(plan,{}).some(message=>message.includes('GITJIG_DOCKER_CONTEXT')));
 });
 test('ordinary startup authority selects actual SDK restart and rollback boundary',()=>{
@@ -340,18 +640,18 @@ test('ordinary startup authority selects actual SDK restart and rollback boundar
 
 
 test('PR target registration changes select actual owner form, terminal and CLI without requiring an engine',()=>{
- for(const file of ['src/ui/merge-start-browser.ts','tests/ui/merge-start.test.mjs','src/ui/merge-delegation-browser.ts','tests/ui/merge-delegation-pty.test.mjs','src/ui/merge-target-browser.ts','tests/ui/merge-target-preload.mjs','tests/cli/merge-target-registration.test.mjs']){const plan=selectChanged([file]);assert.equal(plan.unknown,false);assert.deepEqual(plan.groups,['mergeTargetEntry']);assert.equal(feedbackBudgetMs(plan),60000);assert.deepEqual(new Set(requirements(plan)),new Set(['git','python']));const command=feedbackCommands(plan).find(command=>command.kind==='focused');for(const consumer of ['tests/ui/merge-start.test.mjs','tests/ui/merge-start-pty.test.mjs','tests/ui/merge-delegation.test.mjs','tests/ui/merge-delegation-pty.test.mjs','tests/ui/merge-target.test.mjs','tests/ui/merge-target-pty.test.mjs','tests/cli/merge-target-registration.test.mjs'])assert.ok(command.args.includes(consumer));}
+ for(const file of ['src/ui/merge-start-browser.ts','tests/ui/merge-start.test.mjs','src/ui/merge-delegation-browser.ts','tests/ui/merge-delegation-pty.test.mjs','src/ui/merge-target-browser.ts','tests/ui/merge-target-preload.mjs','tests/cli/merge-target-registration.test.mjs']){const plan=selectChanged([file]);assert.equal(plan.unknown,false);assert.deepEqual(plan.groups,['mergeTargetEntry']);assert.equal(feedbackBudgetMs(plan),180000);assert.deepEqual(new Set(requirements(plan)),new Set(['git','python']));const command=feedbackCommands(plan).find(command=>command.kind==='focused');for(const consumer of ['tests/ui/merge-start.test.mjs','tests/ui/merge-start-pty.test.mjs','tests/ui/merge-delegation.test.mjs','tests/ui/merge-delegation-pty.test.mjs','tests/ui/merge-target.test.mjs','tests/ui/merge-target-pty.test.mjs','tests/cli/merge-target-registration.test.mjs'])assert.ok(command.args.includes(consumer));}
 });
 
  test('goal first-owner and installed endpoint checks declare finite independent prerequisites',()=>{
  const source=selectChanged(['tests/controller/goal-owner-entry-worker.mjs']);assert.deepEqual(new Set(source.groups),new Set(['unit','goalOwnerEntry']));assert.ok(requirements(source).includes('git'));
- const installed=selectChanged(['tests/installation/goal-endpoint.test.mjs']);assert.deepEqual(installed.groups,['goalEndpointInstalled']);assert.equal(feedbackBudgetMs(installed),240000);assert.deepEqual(new Set(requirements(installed)),new Set(['engine','runtimeStorage','managedBundle','python','git']));assert.ok(feedbackCommands(installed).find(command=>command.kind==='focused').args.includes('tests/installation/goal-endpoint.test.mjs'));
+ const installed=selectChanged(['tests/installation/goal-endpoint.test.mjs']);assert.deepEqual(installed.groups,['goalEndpointInstalled']);assert.equal(feedbackBudgetMs(installed),540000);assert.deepEqual(new Set(requirements(installed)),new Set(['engine','runtimeStorage','managedBundle','python','git']));assert.ok(feedbackCommands(installed).find(command=>command.kind==='focused').args.includes('tests/installation/goal-endpoint.test.mjs'));
  });
 
 test('administrator to developer local adoption remains separate from model-free repository management',()=>{
- const local=selectChanged(['tests/installation/repository-local.test.mjs']);assert.deepEqual(local.groups,['repositoryLocalInstalled']);assert.equal(feedbackBudgetMs(local),240000);assert.deepEqual(new Set(requirements(local)),new Set(['engine','runtimeStorage','python','git']));
+ const local=selectChanged(['tests/installation/repository-local.test.mjs']);assert.deepEqual(local.groups,['repositoryLocalInstalled']);assert.equal(feedbackBudgetMs(local),480000);assert.deepEqual(new Set(requirements(local)),new Set(['engine','runtimeStorage','python','git','npmCache']));
  const shared=selectChanged(['tests/installation/repository-journey.mjs']);assert.deepEqual(new Set(shared.groups),new Set(['repositoryGovernanceInstalled','repositoryLocalInstalled']));
- const admin=selectChanged(['tests/installation/repository.test.mjs']);assert.deepEqual(admin.groups,['repositoryGovernanceInstalled']);assert.deepEqual(requirements(admin),['python']);
+ const admin=selectChanged(['tests/installation/repository.test.mjs']);assert.deepEqual(admin.groups,['repositoryGovernanceInstalled']);assert.deepEqual(requirements(admin),['python','npmCache']);
 });
 
 test('UI language changes include catalogue and original terminal consumers exactly once',()=>{
@@ -436,7 +736,7 @@ test('reset disposition and backup deletion changes retain model-free app and te
 
 test('native account route drift feedback retains the actual SDK birth consumer within its model-free budget',()=>{
  for(const file of ['tests/app/bridge-account-route-drift.test.mjs','tests/app/bridge-account-route-drift-worker.mjs']){
-  const plan=selectChanged([file]);assert.equal(plan.unknown,false);assert.deepEqual(plan.groups,['sdk']);assert.deepEqual(requirements(plan),[]);assert.equal(feedbackBudgetMs(plan),390000);
+  const plan=selectChanged([file]);assert.equal(plan.unknown,false);assert.deepEqual(plan.groups,['sdk']);assert.deepEqual(requirements(plan),[]);assert.equal(feedbackBudgetMs(plan),1080000);
   const command=feedbackCommands(plan).find(command=>command.kind==='focused');
   for(const testFile of ['tests/app/bridge-account-route-drift.test.mjs','tests/pi/bridge-native-preflight.test.mjs','tests/app/bridge-native.test.mjs'])assert.equal(command.args.filter(arg=>arg===testFile).length,1);
  }
@@ -513,6 +813,25 @@ test('assignment envelopes and integer operands retain original composed consume
 });
 
 
+test('a copied criteria fixture reaches its runtime and reviewer reconstruction consumers',()=>{
+ const selected='tests/controller/selected-review-criteria-rebuild.test.mjs';
+ const fixture=selectChanged(['tests/controller/criteria-refresh-fixture.mjs']);
+ assert.ok(!fixture.unknown&&!fixture.crosscut);
+ const args=feedbackCommands(fixture).flatMap(command=>command.args);
+ for(const file of [selected,'tests/controller/development-allowance.test.mjs','tests/controller/criteria-refresh-runtime.test.mjs',
+  'tests/controller/criteria-refresh-review.test.mjs','tests/controller/criteria-sharing-sdk.test.mjs','tests/controller/criteria-sharing.test.mjs',
+  'tests/controller/criteria-delivery.test.mjs','tests/controller/criteria-refresh-failed-wait.test.mjs',
+  'tests/controller/historical-baseline-refresh.test.mjs','tests/controller/planning-prefix.test.mjs',
+  'tests/ui/criteria-refresh.test.mjs','tests/ui/criteria-refresh-pty.test.mjs'])
+  assert.equal(args.filter(arg=>arg===file).length,1,file);
+ assert.ok(requirements(fixture).includes('engine'));
+ for(const file of [selected,'src/controller/selected-review-evidence.ts','src/controller/goal-evidence.ts']){
+  const plan=selectChanged([file]);assert.ok(!plan.unknown&&!plan.crosscut);
+  assert.equal(feedbackCommands(plan).find(command=>command.kind==='focused').args.filter(arg=>arg===selected).length,1);
+  assert.equal(requirements(plan).includes('engine'), file!=='src/controller/goal-evidence.ts');
+ }
+});
+
 test('finite verification and immutable result feedback reaches original consumers with explicit runtime prerequisites',()=>{
  for(const file of ['tests/controller/goal-owner-continuation-context.test.mjs','tests/controller/goal-explicit-wait-resume.test.mjs','src/controller/governed-detail-format.ts','src/controller/governed-result.ts','src/controller/conversation-results.ts','src/controller/goal-evidence.ts','tests/controller/governed-result-publication.test.mjs','tests/pi/conversation-result-detail.test.mjs','tests/controller/criteria-refresh-failed-wait.test.mjs']){
   const plan=selectChanged([file]);for(const group of ['unit','sdk'])assert.ok(plan.groups.includes(group),file);
@@ -523,7 +842,7 @@ test('finite verification and immutable result feedback reaches original consume
  const runtime=aliasPlan('verificationRuntime');
  for(const need of ['engine','runtimeStorage','mixedRuntimeStorage'])assert.ok(requirements(runtime).includes(need));
  assert.ok(missingPrerequisites(runtime,{}).some(reason=>reason.startsWith('GITJIG_MIXED_RUNTIME_ROOT:')));
- assert.equal(feedbackBudgetMs(runtime),480000);assert.equal(feedbackBudgetMs({groups:['integrated','verificationRuntime']}),600000);
+ assert.equal(feedbackBudgetMs(runtime),480000);assert.equal(feedbackBudgetMs({groups:['integrated','verificationRuntime']}),installedCommandsMs + 180_000 + 480_000);
  const shared=selectChanged(['tests/workflow/current-verification-fixture.mjs']);assert.equal(shared.crosscut,true);assert.ok(shared.groups.includes('verificationRuntime'));
  const args=feedbackCommands(runtime).find(c=>c.kind==='focused').args;
  for(const consumer of ['tests/controller/verification-cases-nit.test.mjs','tests/controller/bounded-drive-nit-runtime.test.mjs','tests/workflow/mixed-verification-runtime.test.mjs','tests/workflow/core-runtime.test.mjs','tests/controller/verification-case-amendment.test.mjs','tests/controller/interaction-runtime.test.mjs','tests/controller/application-derived-native.test.mjs'])assert.ok(args.includes(consumer));
@@ -532,10 +851,11 @@ test('finite verification and immutable result feedback reaches original consume
 
 
 test('live role input and delivery attention retain their actual SDK, engine and terminal consumers',()=>{
- for(const file of ['src/controller/input-context.ts','tests/controller/role-input-context.test.mjs','tests/controller/role-input-context-worker.mjs']){
+ for(const file of ['src/controller/input-context.ts','src/controller/interaction.ts','src/controller/captured-input-presentation.ts','tests/controller/role-input-context.test.mjs','tests/controller/role-input-context-worker.mjs']){
   const plan=selectChanged([file]);for(const group of ['unit','sdk','verificationRuntime'])assert.ok(plan.groups.includes(group));
   const args=feedbackCommands(plan).filter(command=>command.kind==='focused').flatMap(command=>command.args);
-  for(const consumer of ['tests/controller/role-input-context.test.mjs','tests/controller/input-context.test.mjs','tests/ui/reviewer-pty.test.mjs'])assert.equal(args.filter(arg=>arg===consumer).length,1);
+  for(const consumer of ['tests/controller/role-input-context.test.mjs','tests/controller/input-context.test.mjs','tests/ui/reviewer-pty.test.mjs','tests/controller/interaction-runtime.test.mjs'])assert.equal(args.filter(arg=>arg===consumer).length,1);
+  if(file==='src/controller/captured-input-presentation.ts')for(const group of ['ui','goalAnswerInstalled'])assert.ok(plan.groups.includes(group));
  }
  for(const file of ['src/controller/input-recovery.ts','tests/controller/input-delivery-status.test.mjs','tests/ui/input-delivery-attention-pty.test.mjs']){
   const plan=selectChanged([file]);assert.ok(plan.groups.includes('unit')&&plan.groups.includes('ui'));
@@ -552,15 +872,15 @@ test('source-branch native feedback is finite and shared transport changes prese
   assert.equal(args.filter(arg=>arg==='tests/controller/source-branch-previews.test.mjs').length,1);
  }
  for(const file of ['src/effects/source-policy.ts','tests/effects/native-source-branch.test.mjs']){
-  const plan=selectChanged([file]);const shared=file==='src/effects/source-policy.ts';assert.deepEqual(plan.groups,[...(shared?['sourceSaveInstalled','sourceProposalMetadata','sourceProposalRuntime','sourceReadRuntime','sourceReadAdverseRuntime','sourceProfileRuntime','sourceOwnerLifecycleRuntime','sourceSaveTerminalRuntime','sourceSaveAdverseTerminalRuntime','sourceSaveUiRuntime','sourceInitializedNative']:[]),'sourcePreviewNative','sourceSnapshotNative','sourceBranchNative']);assert.equal(feedbackBudgetMs(plan),shared?2280000:360000);assert.deepEqual(requirements(plan),shared?['engine','runtimeStorage','git','python','npmCache']:['git']);
+  const plan=selectChanged([file]);const shared=file==='src/effects/source-policy.ts';assert.deepEqual(plan.groups,[...(shared?['sourceSaveInstalled','sourceProposalMetadata','sourceProposalRuntime','sourceReadRuntime','sourceReadAdverseRuntime','sourceProfileRuntime','sourceOwnerLifecycleRuntime','sourceSaveTerminalRuntime','sourceSaveAdverseTerminalRuntime','sourceSaveUiRuntime','sourceInitializedNative']:[]),'sourcePreviewNative','sourceSnapshotNative','sourceBranchNative']);assert.equal(feedbackBudgetMs(plan),shared?2940000:540000);assert.deepEqual(requirements(plan),shared?['engine','runtimeStorage','git','python','npmCache']:['git']);
  }
  for(const file of ['src/effects/git-process-child.ts','src/effects/native-git.ts']){
   const plan=selectChanged([file]);for(const group of ['git','sourceBranchNative','sourcePreviewNative'])assert.ok(plan.groups.includes(group),file);
   const args=feedbackCommands(plan).filter(c=>c.kind==='focused').flatMap(c=>c.args);
   for(const consumer of ['tests/effects/native-source-branch.test.mjs','tests/effects/git-process-child.test.mjs','tests/effects/native-git.test.mjs'])assert.equal(args.filter(arg=>arg===consumer).length,1);
  }
- assert.equal(feedbackBudgetMs({groups:['git','sourceBranchNative','platform']}),240000);
- assert.equal(feedbackBudgetMs({groups:['integrated','sourceBranchNative']}),600000);
+ assert.equal(feedbackBudgetMs({groups:['git','sourceBranchNative','platform']}),660000);
+ assert.equal(feedbackBudgetMs({groups:['integrated','sourceBranchNative']}),installedCommandsMs + 180_000 + 240_000);
 });
 
 
@@ -575,17 +895,17 @@ test('free preview ownership retains a separate finite native lane and reset bou
   assert.equal(args.filter(arg=>arg==='tests/app/source-preview-reset.test.mjs').length,1);
  }
  assert.equal(feedbackBudgetMs({groups:['sourcePreviewNative']}),120000);
- assert.equal(feedbackBudgetMs({groups:['git','sourceBranchNative','sourcePreviewNative','platform']}),360000);
+ assert.equal(feedbackBudgetMs({groups:['git','sourceBranchNative','sourcePreviewNative','platform']}),780000);
 });
 
 
 test('supervisor read-only probe feedback needs no Git and preserves every original transport consumer',()=>{
  for(const file of ['tests/effects/git-process-child-probe.test.mjs','tests/effects/git-process-child-probe-preload.mjs','tests/effects/git-process-child-input.test.mjs']){
-  const plan=selectChanged([file]);assert.deepEqual(plan.groups,['nativeSupervisor']);assert.deepEqual(requirements(plan),[]);assert.equal(feedbackBudgetMs(plan),30000);
+  const plan=selectChanged([file]);assert.deepEqual(plan.groups,['nativeSupervisor']);assert.deepEqual(requirements(plan),[]);assert.equal(feedbackBudgetMs(plan),60000);
  }
  const plan=selectChanged(['src/effects/git-process-child.ts']),args=feedbackCommands(plan).filter(c=>c.kind==='focused').flatMap(c=>c.args);
  for(const consumer of ['tests/effects/git-process-child.test.mjs','tests/effects/git-process-child-probe.test.mjs','tests/effects/git-process-child-input.test.mjs','tests/effects/native-git.test.mjs','tests/effects/native-source-branch.test.mjs','tests/effects/native-factory-boundary.test.mjs','tests/controller/source-branch-preview-runtime.test.mjs'])assert.equal(args.filter(arg=>arg===consumer).length,1);
- assert.equal(feedbackBudgetMs({groups:['nativeSupervisor','git','sourceBranchNative','sourcePreviewNative','platform']}),390000);
+ assert.equal(feedbackBudgetMs({groups:['nativeSupervisor','git','sourceBranchNative','sourcePreviewNative','platform']}),840000);
 });
 
 
@@ -617,15 +937,15 @@ test('source-save factual metadata stays model-free while pinned Git roster reta
 test('source snapshot batches retain independent native cost and exact pure/facade consumers',()=>{
  assert.deepEqual(aliasPlan('sourceSnapshotNative').groups,['sourceSnapshotNative']);
  const pure=selectChanged(['tests/effects/source-snapshot-projection.test.mjs']);assert.deepEqual(pure.groups,['unit']);assert.deepEqual(requirements(pure),[]);
- const native=selectChanged(['tests/effects/native-source-snapshot.test.mjs']);assert.deepEqual(native.groups,['sourceSnapshotNative']);assert.deepEqual(requirements(native),['git']);assert.equal(feedbackBudgetMs(native),120000);
+ const native=selectChanged(['tests/effects/native-source-snapshot.test.mjs']);assert.deepEqual(native.groups,['sourceSnapshotNative']);assert.deepEqual(requirements(native),['git']);assert.equal(feedbackBudgetMs(native),180000);
  for(const file of ['src/effects/source-snapshot-projection.ts','src/controller/source-branch-preview-runtime.ts','src/effects/native-git.ts','src/effects/types.ts']){
   const plan=selectChanged([file]),args=feedbackCommands(plan).filter(c=>c.kind==='focused').flatMap(c=>c.args);
   assert.ok(plan.groups.includes('sourceSnapshotNative'),file);assert.equal(args.filter(arg=>arg==='tests/effects/native-source-snapshot.test.mjs').length,1);
   if(file==='src/effects/source-snapshot-projection.ts')assert.equal(args.filter(arg=>arg==='tests/effects/source-snapshot-projection.test.mjs').length,1);
   if(file.includes('source-branch-preview-runtime'))for(const consumer of ['tests/effects/native-factory-boundary.test.mjs','tests/controller/source-branch-preview-runtime.test.mjs'])assert.equal(args.filter(arg=>arg===consumer).length,1);
  }
- assert.equal(feedbackBudgetMs({groups:['sourcePreviewNative','sourceSnapshotNative']}),240000);
- assert.equal(feedbackBudgetMs({groups:['nativeSupervisor','git','sourceBranchNative','sourcePreviewNative','sourceSnapshotNative','platform']}),510000);
+ assert.equal(feedbackBudgetMs({groups:['sourcePreviewNative','sourceSnapshotNative']}),300000);
+ assert.equal(feedbackBudgetMs({groups:['nativeSupervisor','git','sourceBranchNative','sourcePreviewNative','sourceSnapshotNative','platform']}),1020000);
 });
 
 
@@ -644,7 +964,7 @@ test('source proposal custody separates metadata and explicit original-runtime q
  }
  const transport=selectChanged(['src/effects/git-process-child.ts']);assert.equal(transport.groups.includes('sourceProposalRuntime'),false);
  const publication=selectChanged(['src/controller/source-publication-reader.ts']);assert.deepEqual(publication.groups,['sourceProposalMetadata','sourceProposalRuntime']);assert.equal(feedbackBudgetMs(publication),240000);
- assert.equal(feedbackBudgetMs({groups:['sourceProposalMetadata','sourceProposalRuntime','sourcePreviewNative','sourceSnapshotNative']}),480000);
+ assert.equal(feedbackBudgetMs({groups:['sourceProposalMetadata','sourceProposalRuntime','sourcePreviewNative','sourceSnapshotNative']}),540000);
 });
 
 
@@ -656,7 +976,7 @@ test('initialized source resume preserves existing consumers with its own finite
   assert.ok(plan.groups.includes('sourceInitializedNative'),file);assert.equal(args.filter(arg=>arg==='tests/effects/native-initialized-resume.test.mjs').length,1,file);
   for(const consumer of ['tests/controller/source-snapshot-proposals-runtime.test.mjs','tests/controller/source-branch-preview-runtime.test.mjs','tests/effects/native-source-snapshot.test.mjs'])assert.equal(args.filter(arg=>arg===consumer).length,1,file+': '+consumer);
  }
- assert.equal(feedbackBudgetMs({groups:['sourceInitializedNative','sourcePreviewNative','sourceSnapshotNative','sourceProposalMetadata','sourceProposalRuntime']}),600000);
+ assert.equal(feedbackBudgetMs({groups:['sourceInitializedNative','sourcePreviewNative','sourceSnapshotNative','sourceProposalMetadata','sourceProposalRuntime']}),660000);
  assert.equal(selectChanged(['src/effects/git-process-child.ts']).groups.includes('sourceInitializedNative'),false);
 });
 
@@ -667,11 +987,11 @@ test('source owner records add their real boundaries without dropping earlier in
  const capacity=selectChanged(['src/controller/capacity.ts']);for(const group of ['unit','integration','integrationRead','publication'])assert.ok(capacity.groups.includes(group),group);
 });
 
-test('shared source runtime workers retain both finite custody and charged-dispatch lanes',()=>{for(const file of ['tests/controller/source-snapshot-proposals-runtime-worker.mjs','tests/controller/source-snapshot-runtime-cases.mjs']){const plan=selectChanged([file]);assert.deepEqual(plan.groups,['sourceProposalRuntime','sourceDispatchRaceRuntime','sourceReadRuntime','sourceReadAdverseRuntime','sourceProfileRuntime','sourceOwnerLifecycleRuntime','sourceSaveTerminalRuntime','sourceSaveAdverseTerminalRuntime','sourceSaveUiRuntime','sourceDispatchRuntime']);assert.deepEqual(requirements(plan),['engine','runtimeStorage','git','python']);assert.equal(feedbackBudgetMs(plan),1680000);}const dispatch=selectChanged(['tests/controller/source-snapshot-dispatch-runtime.test.mjs']);assert.deepEqual(dispatch.groups,['sourceDispatchRuntime']);assert.equal(feedbackBudgetMs(dispatch),180000);assert.deepEqual(aliasPlan('sourceDispatchRuntime').groups,dispatch.groups);});
+test('shared source runtime workers retain both finite custody and charged-dispatch lanes',()=>{for(const file of ['tests/controller/source-snapshot-proposals-runtime-worker.mjs','tests/controller/source-snapshot-runtime-cases.mjs']){const plan=selectChanged([file]);assert.deepEqual(plan.groups,['sourceProposalRuntime','sourceDispatchRaceRuntime','sourceReadRuntime','sourceReadAdverseRuntime','sourceProfileRuntime','sourceOwnerLifecycleRuntime','sourceSaveTerminalRuntime','sourceSaveAdverseTerminalRuntime','sourceSaveUiRuntime','sourceDispatchRuntime']);assert.deepEqual(requirements(plan),['engine','runtimeStorage','git','python']);assert.equal(feedbackBudgetMs(plan),2100000);}const dispatch=selectChanged(['tests/controller/source-snapshot-dispatch-runtime.test.mjs']);assert.deepEqual(dispatch.groups,['sourceDispatchRuntime']);assert.equal(feedbackBudgetMs(dispatch),240000);assert.deepEqual(aliasPlan('sourceDispatchRuntime').groups,dispatch.groups);});
 
 test('source read records and wrappers select explicit charged read consumers',()=>{
  for(const file of ['src/controller/source-snapshot-read-records.ts','src/controller/source-snapshot-actions.ts']){const plan=selectChanged([file]);assert.equal(plan.unknown,false);assert.ok(plan.groups.includes('sourceOwnerMetadata'));assert.ok(plan.groups.includes('sourceReadRuntime'));assert.ok(plan.groups.includes('sourceReadAdverseRuntime'));}
- for(const [file,group] of [['tests/controller/source-snapshot-reconciliation-runtime.test.mjs','sourceReadRuntime'],['tests/controller/source-snapshot-reconciliation-adverse-runtime.test.mjs','sourceReadAdverseRuntime']]){const plan=selectChanged([file]);assert.deepEqual(plan.groups,[group]);assert.equal(feedbackBudgetMs(plan),120000);assert.deepEqual(requirements(plan),['engine','runtimeStorage','git']);assert.deepEqual(aliasPlan(group).groups,plan.groups);}
+ for(const [file,group] of [['tests/controller/source-snapshot-reconciliation-runtime.test.mjs','sourceReadRuntime'],['tests/controller/source-snapshot-reconciliation-adverse-runtime.test.mjs','sourceReadAdverseRuntime']]){const plan=selectChanged([file]);assert.deepEqual(plan.groups,[group]);assert.equal(feedbackBudgetMs(plan),group==='sourceReadRuntime'?180000:240000);assert.deepEqual(requirements(plan),['engine','runtimeStorage','git']);assert.deepEqual(aliasPlan(group).groups,plan.groups);}
 });
 
 test('retained integration presentation selects its actual bilingual browser and terminal consumers',()=>{
@@ -680,32 +1000,79 @@ test('retained integration presentation selects its actual bilingual browser and
 });
 
 test('installed status feedback requires its explicit offline cache before invoking the private installer',()=>{
- for(const file of ['tests/installation/integration-status.test.mjs','tests/installation/integration-status-guard.mjs','tests/installation/integration-status-seed.mjs']){const plan=selectChanged([file]);assert.equal(plan.unknown,false);assert.deepEqual(plan.groups,['integrationStatusInstalled']);assert.equal(feedbackBudgetMs(plan),240000);assert.deepEqual(requirements(plan),['python','git','npmCache']);assert.ok(missingPrerequisites(plan,{}).some(reason=>reason.startsWith('npm_config_cache:')));assert.ok(missingPrerequisites(plan,{npm_config_cache:'relative'}).length);}
+ for(const file of ['tests/installation/integration-status.test.mjs','tests/installation/integration-status-guard.mjs','tests/installation/integration-status-seed.mjs']){const plan=selectChanged([file]);assert.equal(plan.unknown,false);assert.deepEqual(plan.groups,['integrationStatusInstalled']);assert.equal(feedbackBudgetMs(plan),360000);assert.deepEqual(requirements(plan),['python','git','npmCache']);assert.ok(missingPrerequisites(plan,{}).some(reason=>reason.startsWith('npm_config_cache:')));assert.ok(missingPrerequisites(plan,{npm_config_cache:'relative'}).length);}
  for(const file of ['src/ui/integration-presentation.ts','src/ui/integration-browser.ts','src/ui/repository-commands.ts','src/ui/index.ts','src/ui/locales/ko.ts','tests/cli/fork-ui-pty.py'])assert.ok(selectChanged([file]).groups.includes('integrationStatusInstalled'),file);
  assert.deepEqual(aliasPlan('integrationStatusInstalled').groups,['integrationStatusInstalled']);
 });
 
- test('source owner close boundary has a finite isolated engine lane',()=>{const plan=selectChanged(['tests/controller/source-snapshot-owner-lifecycle-runtime.test.mjs']);assert.deepEqual(plan.groups,['sourceOwnerLifecycleRuntime']);assert.deepEqual(requirements(plan),['engine','runtimeStorage','git']);assert.equal(feedbackBudgetMs(plan),240000);assert.deepEqual(aliasPlan('sourceOwnerLifecycleRuntime').groups,plan.groups);});
+ test('source owner close boundary has a finite isolated engine lane',()=>{const plan=selectChanged(['tests/controller/source-snapshot-owner-lifecycle-runtime.test.mjs']);assert.deepEqual(plan.groups,['sourceOwnerLifecycleRuntime']);assert.deepEqual(requirements(plan),['engine','runtimeStorage','git']);assert.equal(feedbackBudgetMs(plan),300000);assert.deepEqual(aliasPlan('sourceOwnerLifecycleRuntime').groups,plan.groups);});
 
 test('per-action source profile runtime has an explicit finite engine boundary',()=>{for(const file of ['tests/controller/source-snapshot-profile-runtime.test.mjs','tests/controller/source-snapshot-profile-case.mjs']){const plan=selectChanged([file]);assert.deepEqual(plan.groups,['sourceProfileRuntime']);assert.deepEqual(requirements(plan),['engine','runtimeStorage','git']);assert.equal(feedbackBudgetMs(plan),120000);assert.deepEqual(aliasPlan('sourceProfileRuntime').groups,plan.groups);}const helper=selectChanged(['src/controller/source-native-profile.ts']);assert.deepEqual(helper.groups,['sourceProposalMetadata','sourceProfileRuntime']);});
 
-test('owner source UI feedback preserves private-module versus actual Native scope',()=>{const unit=selectChanged(['tests/ui/source-save.test.mjs']);assert.deepEqual(unit.groups,['sourceSaveUi']);assert.deepEqual(requirements(unit),[]);assert.equal(feedbackBudgetMs(unit),90000);for(const file of ['tests/controller/source-snapshot-ui-case.mjs','tests/controller/source-snapshot-ui-runtime.test.mjs']){const plan=selectChanged([file]);assert.deepEqual(plan.groups,['sourceSaveUiRuntime']);assert.deepEqual(requirements(plan),['engine','runtimeStorage','git']);assert.equal(feedbackBudgetMs(plan),180000);}assert.deepEqual(new Set(selectChanged(['src/ui/source-save.ts']).groups),new Set(['sourceSaveInstalled','sourceSaveUi','sourceSaveTerminalRuntime','sourceSaveAdverseTerminalRuntime','sourceSaveUiRuntime']));});
+test('save discovery keeps the original unreadable-page controls on the terminal path',()=>{
+ const consumer='tests/ui/source-save-discovery-pty.test.mjs';
+ const plan=selectChanged([consumer]);
+ assert.deepEqual(plan.groups,['noviceDelivery']);
+ assert.deepEqual(requirements(plan),['python']);
+ for(const file of ['tests/ui/readiness-no-execution.mjs','src/ui/source-save.ts','src/ui/source-save-commands.ts','src/ui/command-discovery.ts','src/ui/index.ts','src/ui/i18n.ts','src/ui/choices.ts','src/ui/locales/en.ts','src/ui/locales/ko.ts','tests/controller/change-registry-fixture.mjs','tests/cli/fork-ui-pty.py']){
+  const focused=feedbackCommands(selectChanged([file])).find(c=>c.kind==='focused');
+  assert.equal(focused.args.filter(arg=>arg===consumer).length,1,file);
+ }
+});
+test('owner source UI feedback preserves private-module versus actual Native scope',()=>{const unit=selectChanged(['tests/ui/source-save.test.mjs']);assert.deepEqual(unit.groups,['sourceSaveUi']);assert.deepEqual(requirements(unit),[]);assert.equal(feedbackBudgetMs(unit),90000);for(const file of ['tests/controller/source-snapshot-ui-case.mjs','tests/controller/source-snapshot-ui-runtime.test.mjs']){const plan=selectChanged([file]);assert.deepEqual(plan.groups,['sourceSaveUiRuntime']);assert.deepEqual(requirements(plan),['engine','runtimeStorage','git']);assert.equal(feedbackBudgetMs(plan),180000);}assert.deepEqual(new Set(selectChanged(['src/ui/source-save.ts']).groups),new Set(['noviceDelivery','sourceSaveInstalled','sourceSaveUi','sourceSaveTerminalRuntime','sourceSaveAdverseTerminalRuntime','sourceSaveUiRuntime']));});
 
-test('registered source terminal selection requires actual engine and Python while ordinary copy checks stay focused',()=>{for(const file of ['tests/controller/source-snapshot-terminal-runtime.test.mjs','tests/controller/source-snapshot-terminal-case.mjs','tests/ui/source-save-no-provider.mjs']){const plan=selectChanged([file]);const installed=!file.endsWith('source-snapshot-terminal-runtime.test.mjs');assert.deepEqual(plan.groups,[...installed?['sourceSaveInstalled']:[],'sourceSaveTerminalRuntime','sourceSaveAdverseTerminalRuntime']);assert.equal(feedbackBudgetMs(plan),installed?780000:420000);assert.deepEqual(requirements(plan),installed?['engine','runtimeStorage','git','python','npmCache']:['engine','runtimeStorage','git','python']);}assert.ok(selectChanged(['src/ui/index.ts']).groups.includes('sourceSaveTerminalRuntime'));assert.ok(!requirements(selectChanged(['src/ui/locales/en.ts'])).includes('engine'));});
+test('registered source terminal selection requires actual engine and Python while ordinary copy checks stay focused',()=>{for(const file of ['tests/controller/source-snapshot-terminal-runtime.test.mjs','tests/controller/source-snapshot-terminal-case.mjs','tests/ui/source-save-no-provider.mjs']){const plan=selectChanged([file]);const installed=!file.endsWith('source-snapshot-terminal-runtime.test.mjs');assert.deepEqual(plan.groups,[...installed?['sourceSaveInstalled']:[],'sourceSaveTerminalRuntime','sourceSaveAdverseTerminalRuntime']);assert.equal(feedbackBudgetMs(plan),installed?1020000:420000);assert.deepEqual(requirements(plan),installed?['engine','runtimeStorage','git','python','npmCache']:['engine','runtimeStorage','git','python']);}assert.ok(selectChanged(['src/ui/index.ts']).groups.includes('sourceSaveTerminalRuntime'));assert.ok(!requirements(selectChanged(['src/ui/locales/en.ts'])).includes('engine'));});
 
-test('original terminal fault observers and dropped-return controls have their own finite lane',()=>{for(const file of ['tests/controller/source-snapshot-terminal-adverse-runtime.test.mjs','tests/controller/source-save-terminal-observer.mjs','tests/ui/source-save-drop-reply.mjs']){const plan=selectChanged([file]);const installed=file.endsWith('source-save-terminal-observer.mjs');assert.deepEqual(plan.groups,installed?['sourceSaveInstalled','sourceSaveTerminalRuntime','sourceSaveAdverseTerminalRuntime']:['sourceSaveAdverseTerminalRuntime']);assert.equal(feedbackBudgetMs(plan),installed?780000:240000);assert.deepEqual(requirements(plan),installed?['engine','runtimeStorage','git','python','npmCache']:['engine','runtimeStorage','git','python']);}assert.ok(selectChanged(['src/ui/source-save.ts']).groups.includes('sourceSaveAdverseTerminalRuntime'));});
+test('original terminal fault observers and dropped-return controls have their own finite lane',()=>{for(const file of ['tests/controller/source-snapshot-terminal-adverse-runtime.test.mjs','tests/controller/source-save-terminal-observer.mjs','tests/ui/source-save-drop-reply.mjs']){const plan=selectChanged([file]);const installed=file.endsWith('source-save-terminal-observer.mjs');assert.deepEqual(plan.groups,installed?['sourceSaveInstalled','sourceSaveTerminalRuntime','sourceSaveAdverseTerminalRuntime']:['sourceSaveAdverseTerminalRuntime']);assert.equal(feedbackBudgetMs(plan),installed?1020000:240000);assert.deepEqual(requirements(plan),installed?['engine','runtimeStorage','git','python','npmCache']:['engine','runtimeStorage','git','python']);}assert.ok(selectChanged(['src/ui/source-save.ts']).groups.includes('sourceSaveAdverseTerminalRuntime'));});
 
-test('current installed source-save feedback declares offline cache, real engine and shared installer consumers',()=>{for(const file of ['tests/installation/source-save.test.mjs','tests/installation/source-save-driver.mjs','tests/installation/source-save-guard.mjs']){const plan=selectChanged([file]);assert.deepEqual(plan.groups,['sourceSaveInstalled']);assert.equal(feedbackBudgetMs(plan),360000);assert.deepEqual(requirements(plan),['engine','runtimeStorage','git','python','npmCache']);}const helper=selectChanged(['tests/installation/offline-source-fixture.mjs']);assert.deepEqual(helper.groups,['contextRefusalInstalled','sourceDiscoveryInstalled','sourceSaveInstalled','integrationStatusInstalled','unit']);assert.equal(feedbackBudgetMs(helper),2220000);assert.ok(missingPrerequisites(aliasPlan('sourceSaveInstalled'),{}).some(item=>item.includes('npm_config_cache')));});
+test('current installed source-save feedback declares offline cache, real engine and shared installer consumers',()=>{for(const file of ['tests/installation/source-save.test.mjs','tests/installation/source-save-driver.mjs','tests/installation/source-save-guard.mjs']){const plan=selectChanged([file]);assert.deepEqual(plan.groups,['sourceSaveInstalled']);assert.equal(feedbackBudgetMs(plan),600000);assert.deepEqual(requirements(plan),['engine','runtimeStorage','git','python','npmCache']);}assert.ok(missingPrerequisites(aliasPlan('sourceSaveInstalled'),{}).some(item=>item.includes('npm_config_cache')));});
 
-test('shared process guard ABI keeps both current installed and source terminal consumers selected',()=>{const plan=selectChanged(['tests/cli/guarded-process-method.mjs']);assert.deepEqual(new Set(plan.groups),new Set(['contextRefusalInstalled','sourceDiscoveryInstalled','sourceSaveInstalled','sourceSaveUi','sourceSaveTerminalRuntime','sourceSaveAdverseTerminalRuntime']));assert.equal(feedbackBudgetMs(plan),1410000);assert.deepEqual(selectChanged(['tests/cli/guarded-process-method.test.mjs']).groups,['sourceSaveUi']);});
+test('shared source installation selects all supported consumers and declares their required offline cache before building',()=>{
+ const plan=selectChanged(['tests/installation/offline-source-fixture.mjs']);
+ const focused=feedbackCommands(plan).find(c=>c.kind==='focused');
+ assert.ok(plan.groups.includes('unit'));
+ for(const name of [
+  'context-refusal','conversation-start','hosted-receiver','installer-first-conversation',
+  'integration-status','local','local-runtime','operational-limits','ordinary-recovery',
+  'repository','repository-local','source-discovery','source-save','source-update'
+ ]){
+  const entry='tests/installation/'+name+'.test.mjs';
+  assert.equal(focused.args.filter(file=>file===entry).length,1,entry);
+  const missing=missingPrerequisites(selectChanged([entry]),{});
+  assert.ok(missing.some(item=>item.startsWith('npm_config_cache:')),entry);
+ }
+ assert.equal(feedbackBudgetMs(plan),9_030_000);
+});
+
+function assertMissingOfflineCache(plan) {
+ for(const env of [{},{npm_config_cache:'relative-cache'}]){
+  assert.deepEqual(missingPrerequisites(plan,env).map(item=>item.split(':')[0]),['npm_config_cache']);
+ }
+}
+
+test('installed publication and its local receiver select the two-revision journey',()=>{
+ for(const entry of ['publication-journey.test.mjs','publication-native.mjs']){
+  const plan=selectChanged(['tests/installation/'+entry]);
+  assert.deepEqual(plan.groups,['publicationInstalled']);
+  assert.deepEqual(requirements(plan),['python','npmCache']);
+  assertMissingOfflineCache(plan);
+  const commands=feedbackCommands(plan);
+  assert.deepEqual(commands.map(c=>c.kind),['build','focused']);
+  assert.deepEqual(commands[1].args.filter(file=>file.endsWith('.test.mjs')),['tests/installation/publication-journey.test.mjs']);
+  assert.equal(commands[1].timeoutMs,360_000);
+ }
+});
+
+test('shared process guard ABI keeps both current installed and source terminal consumers selected',()=>{const plan=selectChanged(['tests/cli/guarded-process-method.mjs']);assert.deepEqual(new Set(plan.groups),new Set(['contextRefusalInstalled','sourceDiscoveryInstalled','sourceSaveInstalled','sourceSaveUi','sourceSaveTerminalRuntime','sourceSaveAdverseTerminalRuntime']));assert.equal(feedbackBudgetMs(plan),2070000);assert.deepEqual(selectChanged(['tests/cli/guarded-process-method.test.mjs']).groups,['sourceSaveUi']);});
 
 test('PTY receipt timings remain a focused Python-only check and shared helper preserves installed/source consumers',()=>{for(const file of ['tests/cli/pty-action-times.test.mjs','tests/cli/pty-no-force.test.mjs']){const plan=selectChanged([file]);assert.deepEqual(plan.groups,['ptyReceipts']);assert.deepEqual(requirements(plan),['python']);assert.equal(feedbackBudgetMs(plan),60000);}const plan=selectChanged(['tests/cli/fork-ui-pty.py']);for(const group of ['ptyReceipts','sourceSaveInstalled','sourceSaveTerminalRuntime','sourceSaveAdverseTerminalRuntime','integrationStatusInstalled','ordinaryRecoveryInstalled'])assert.ok(plan.groups.includes(group),group);});
 
 
 test('unit and adapter feedback keep their serial rosters and isolate the long-running suites',()=>{
  const unit=aliasPlan('unit'),adapter={groups:['workflowAdapter']},combined={groups:['unit','workflowAdapter']};
- assert.equal(feedbackBudgetMs(unit),1080000);assert.equal(feedbackBudgetMs(adapter),750000);assert.equal(feedbackBudgetMs(combined),1380000);
+ assert.equal(feedbackBudgetMs(unit),2100000);assert.equal(feedbackBudgetMs(adapter),1380000);assert.equal(feedbackBudgetMs(combined),2880000);
  const focused=plan=>feedbackCommands(plan).find(command=>command.kind==='focused'),tests=command=>command.args.filter(arg=>arg.endsWith('.test.mjs'));
+ for (const plan of [unit, combined]) assert.equal(focused(plan).timeoutMs, plan===unit?900_000:1_080_000);
  const expected=new Set([...tests(focused(unit)),...tests(focused(adapter))]);assert.deepEqual(new Set(tests(focused(combined))),expected);assert.equal(tests(focused(combined)).length,expected.size);
  const nativeFile = 'tests/workflow/adapter-native-format.test.mjs';
  assert.equal(expected.has(nativeFile), false);
@@ -718,14 +1085,14 @@ test('unit and adapter feedback keep their serial rosters and isolate the long-r
   const prefix = commands.filter(command => command.kind === 'planning-prefix');
   assert.equal(prefix.length, 1);
   assert.deepEqual(tests(prefix[0]), [prefixFile]);
-  assert.equal(prefix[0].timeoutMs, 360000);
+  assert.equal(prefix[0].timeoutMs, 600000);
   assert.equal(commands.filter(command => command.args.includes(prefixFile)).length, 1);
  }
  for (const plan of [unit, adapter, combined]) {
   const commands=feedbackCommands(plan), baseline=commands.filter(command=>command.kind==='historical-baseline');
   assert.equal(baseline.length,1);
   assert.deepEqual(tests(baseline[0]),[baselineFile]);
-  assert.equal(baseline[0].timeoutMs,420000);
+  assert.equal(baseline[0].timeoutMs,600000);
   assert.equal(commands.filter(command=>command.args.includes(baselineFile)).length,1);
  }
 
@@ -733,12 +1100,12 @@ test('unit and adapter feedback keep their serial rosters and isolate the long-r
   const commands = feedbackCommands(plan), native = commands.filter(command=>command.kind==='native-format');
   assert.equal(native.length, 1);
   assert.deepEqual(tests(native[0]), [nativeFile]);
-  assert.equal(native[0].timeoutMs, 300000);
+  assert.equal(native[0].timeoutMs, 600000);
   assert.equal(commands.filter(command=>command.args.includes(nativeFile)).length, 1);
  }
- assert.equal(feedbackBudgetMs({groups:['integrated','sdk','workflowAdapter']}),1320000);
+ assert.equal(feedbackBudgetMs({groups:['integrated','sdk','workflowAdapter']}),installedCommandsMs + 180_000 + 480_000 + 180_000 + 600_000 + 600_000);
  assert.ok(focused(combined).args.includes('--test-concurrency=1'));assert.deepEqual(requirements(combined),[]);assert.equal(feedbackCommands(unit).find(command=>command.kind==='build').timeoutMs,60000);
- for(const [group,budget]of [['sourceSaveInstalled',360000],['sourceSaveTerminalRuntime',180000],['sourceSaveAdverseTerminalRuntime',240000]])assert.equal(feedbackBudgetMs({groups:[group]}),budget);
+ for(const [group,budget]of [['sourceSaveInstalled',600000],['sourceSaveTerminalRuntime',180000],['sourceSaveAdverseTerminalRuntime',240000]])assert.equal(feedbackBudgetMs({groups:[group]}),budget);
 });
 
 test('reported ordinary feedback command deadlines match the actual aggregate ceiling',()=>{
@@ -765,7 +1132,7 @@ test('captured source discovery selects finite SDK and actual staging joins with
 test('installed source discovery and process ownership retain distinct finite prerequisites',()=>{
  const plan=selectChanged(['tests/installation/source-discovery.test.mjs']);assert.equal(plan.unknown,false);assert.deepEqual(plan.groups,['sourceDiscoveryInstalled']);
  for(const requirement of ['engine','runtimeStorage','python','npmCache'])assert.ok(requirements(plan).includes(requirement));
- assert.equal(feedbackBudgetMs(aliasPlan('sourceDiscoveryInstalled')),300000);
+ assert.equal(feedbackBudgetMs(aliasPlan('sourceDiscoveryInstalled')),600000);
  const unit=selectChanged(['tests/installation/offline-source-runner.test.mjs']);assert.deepEqual(unit.groups,['unit']);assert.equal(requirements(unit).length,0);
  assert.ok(feedbackCommands(unit).some(command=>command.args.includes('tests/installation/offline-source-runner.test.mjs')));
 });
@@ -800,7 +1167,7 @@ test('shared role framing and assembly refusals retain actual fast consumers',()
 });
 
 test('context refusal keeps fast UI and installed cold-terminal consumers with finite prerequisites',()=>{
- const installed=aliasPlan('contextRefusalInstalled');assert.deepEqual(installed.groups,['contextRefusalInstalled']);assert.deepEqual(requirements(installed),['python','npmCache']);assert.equal(feedbackBudgetMs(installed),240000);
+ const installed=aliasPlan('contextRefusalInstalled');assert.deepEqual(installed.groups,['contextRefusalInstalled']);assert.deepEqual(requirements(installed),['python','npmCache']);assert.equal(feedbackBudgetMs(installed),360000);
  const fast=aliasPlan('modelContextUi');assert.deepEqual(requirements(fast),[]);assert.equal(feedbackBudgetMs(fast),60000);
  for(const file of ['src/pi/context-budget.ts','src/ui/locales/en.ts','src/ui/locales/ko.ts','src/ui/change-commands.ts','src/ui/change-result.ts','src/ui/model-context-presentation.ts','src/ui/task-presentation.ts','tests/ui/model-context.test.mjs','tests/installation/context-refusal.test.mjs','tests/installation/source-discovery-install-guard.mjs','tests/installation/offline-source-fixture.mjs','tests/cli/guarded-process-method.mjs','tests/cli/fork-ui-pty.py','src/ui/index.ts']){
   const plan=selectChanged([file]);assert.equal(plan.unknown,false);assert.ok(plan.groups.includes('contextRefusalInstalled'),file);const tests=feedbackCommands(plan).filter(command=>command.kind==='focused').flatMap(command=>command.args);assert.equal(tests.filter(file=>file==='tests/installation/context-refusal.test.mjs').length,1);
@@ -825,17 +1192,17 @@ test('source npm activation selects finite local checks separately from real ins
   const plan = selectChanged([file]);assert.equal(plan.unknown, false);
   assert.deepEqual(plan.groups, file==='install.mjs'?['sourceNpm','installerHandoffInstalled']:['sourceNpm']);
   assert.deepEqual(requirements(plan), file==='install.mjs'?['python','npmCache']:['python']);
-  assert.equal(feedbackBudgetMs(plan), file==='install.mjs'?390000:90000);
+  assert.equal(feedbackBudgetMs(plan), file==='install.mjs'?660000:180000);
   const args = feedbackCommands(plan).find(command => command.kind === 'focused').args;
   assert.ok(args.includes('tests/installation/npm-activation.test.mjs'));assert.ok(args.includes('tests/installation/bootstrap-interactive.test.mjs'));
   assert.ok(!args.includes('tests/installation/source-update.test.mjs'));
  }
  const installed = selectChanged(['tests/installation/source-update.test.mjs']);
  assert.deepEqual(installed.groups, ['sourceNpmInstalled']);assert.ok(requirements(installed).includes('npmCache'));assert.ok(!requirements(installed).includes('engine'));
- assert.equal(feedbackBudgetMs(installed), 300000);
+ assert.equal(feedbackBudgetMs(installed), 780000);
  const handoff=selectChanged(['tests/installation/installer-first-conversation.test.mjs']);
  assert.deepEqual(handoff.groups,['installerHandoffInstalled']);assert.deepEqual(requirements(handoff),['python','npmCache']);
- assert.equal(feedbackBudgetMs(handoff),300000);
+ assert.equal(feedbackBudgetMs(handoff),480000);
  assert.ok(feedbackCommands(handoff).some(command=>command.args.includes('tests/installation/installer-first-conversation.test.mjs')));
 });
 
@@ -878,11 +1245,15 @@ test('extracted runtime profile retains the original scope qualification boundar
  const after=selectChanged(['src/execution/runtime-profile.ts']);
  assert.deepEqual(after.groups,before.groups);
  assert.deepEqual(requirements(after),requirements(before));
+ assert.ok(feedbackCommands(before).some(c => c.args.includes('tests/controller/check-output-recovery.test.mjs')));
+ const storage='src/execution/scope-storage.ts';
+ assert.deepEqual(selectChanged([storage]).groups,before.groups.filter(g=>g!=='checkOutputRecovery'));
+ assert.deepEqual(selectChanged([storage,'src/execution/container-scope.ts']).groups,before.groups);
 });
 
 test('development episodes and qualified historical BASE retain actual core, parser and terminal feedback',()=>{
  const core=aliasPlan('developmentAllowanceCore'),consumer=aliasPlan('developmentAllowanceConsumers');
- assert.deepEqual(requirements(core),[]);assert.deepEqual(requirements(consumer),['python']);assert.equal(feedbackBudgetMs(core),480000);
+ assert.deepEqual(requirements(core),[]);assert.deepEqual(requirements(consumer),['python']);assert.equal(feedbackBudgetMs(core),720000);
  const files=feedbackCommands(core).flatMap(command=>command.args);
  for(const file of ['tests/controller/development-allowance.test.mjs','tests/controller/historical-baseline-refresh.test.mjs','tests/workflow/historical-baseline-profile.test.mjs','tests/workflow/criteria-delivery-alias.test.mjs','tests/controller/retained-baseline-reuse.test.mjs','tests/controller/role-input-budget.test.mjs'])assert.ok(files.includes(file));
  const selected=selectChanged(['src/controller/development-allowance.ts']);assert.equal(selected.unknown,false);assert.ok(selected.groups.includes('developmentAllowanceCore'));assert.ok(selected.groups.includes('developmentAllowanceConsumers'));assert.ok(selected.groups.includes('unit'));

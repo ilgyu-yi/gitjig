@@ -4,6 +4,7 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import { Text, getKeybindings, type Component, type TUI } from '@earendil-works/pi-tui';
 import { displayKeys } from './command-key.js';
+import { maximumTimerMs } from '../app/operational-limits.js';
 type DialogComponent = Component & {
     dispose?(): void;
 };
@@ -63,7 +64,7 @@ export class NativeDialogs {
                     entry.finish(undefined);
                     return;
                 }
-                timer = setTimeout(abort, Math.min(opts.timeout, 600000));
+                timer = setTimeout(abort, Math.min(opts.timeout, maximumTimerMs));
                 timer.unref();
             }
             Promise.resolve().then(() => build(value => entry.finish(value))).then(component => {

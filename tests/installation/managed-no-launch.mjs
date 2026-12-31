@@ -3,6 +3,17 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {createForwardNoLaunchFault} from '../helpers/forward-no-launch-fault.mjs';
 
+// The PTY driver waits for the complete label and quoted path in the raw
+// output. A wrapped line inserts terminal controls inside that exact marker.
+export function sendReviewLayout(git) {
+    const quoted = JSON.stringify(git);
+    const recorded = 'Git recorded for this delivery · ' + quoted;
+    const executable = 'Git executable · ' + quoted;
+    const columns = Math.max(140, Buffer.byteLength(recorded) + 8);
+    assert.ok(columns <= 500, 'Choose a shorter private fixture root for the exact Git send review');
+    return {recorded, executable, columns};
+}
+
 // All work, procedure and send records come from the installed application.
 // The sole fault changes the fixture-owned Git wrapper after real worker readiness.
 export async function failAndRecoverInstalledSend({root, home, workId, operationId, targetId,
@@ -34,16 +45,17 @@ export async function failAndRecoverInstalledSend({root, home, workId, operation
         {sql: "SELECT COUNT(*) FROM effect_receipts WHERE operation=? AND kind='send'", params: [operationId], rows: [[0]]},
         {sql: "SELECT json_type(data,'$.dispatchRun') FROM effect_operations WHERE id=?", params: [operationId], rows: [[null]]},
     ];
+    const {recorded, executable, columns} = sendReviewLayout(git);
     await terminal('original-send-verified-no-launch', [
         ...open(true),
         {wait: menu, ...preserved, send: 'Review and send original prepared integration\r'},
-        {wait: 'Git recorded for this delivery · ' + JSON.stringify(git), ...preserved, send: '\r'},
-        {wait: 'Git executable · ' + JSON.stringify(git), ...preserved, send: 'Send this original prepared integration\r'},
+        {wait: recorded, ...preserved, send: '\r'},
+        {wait: executable, ...preserved, send: 'Send this original prepared integration\r'},
         {wait: 'The send command did not start.', ...preserved, queries: stopped, send: '\x1b'},
         {wait: menu, ...preserved, queries: stopped, send: 'Back without action\r'},
         {wait: 'Send did not start · refs/heads/main', ...preserved, queries: stopped, send: '\x07'},
         {wait: 'Commands · Ctrl+G', ...preserved, send: 'q'},
-    ], 30, [], {preload: fault.parentPreload});
+    ], 30, [], {preload: fault.parentPreload, columns});
     const failed = await cli(['effect', 'inspect', '--operation', operationId], 'inspect-original-no-launch');
     assert.equal(failed.phase, 'REFUSED'); assert.equal(failed.lastAttempt, 'no-launch');
     assert.equal(failed.transportOutcome, null);

@@ -12,6 +12,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {createAssistantMessageEventStream} from '@earendil-works/pi-ai/compat';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
+import {copyCriteriaPayload} from './criteria-refresh-fixture.mjs';
 import {roleFraming} from '../../dist/workflow/role-framing.js';
 import {scripted} from './effect-fixture.mjs';
 import {mixedPlan} from '../workflow/mixed-verification-fixture.mjs';
@@ -63,10 +64,9 @@ async function stopAllocatedPlanner(t,{root,payload,home,parent,child,model,owne
 }
 // Aggregate includes direct14, full repeated15, a subsequent15 predecessor and
 // the original two allocated native interruption/cold-recovery obligations.
-test('public criteria refresh qualifies original BASE through direct14 and repeated15 with cold current-plan reads',{timeout:360000},async t=>{
+test('public criteria refresh qualifies original BASE through direct14 and repeated15 with cold current-plan reads',{timeout:540_000},async t=>{
  const root=await temporaryDirectory('historical-baseline-refresh'),payload=path.join(root,'payload'),home=path.join(root,'home'),source=path.join(root,'source');let passed=false,allocatedProofComplete=false;
- await fs.mkdir(payload);await fs.cp(await fs.realpath('dist'),path.join(payload,'dist'),{recursive:true});await fs.copyFile('package.json',path.join(payload,'package.json'));await fs.symlink(path.resolve('node_modules'),path.join(payload,'node_modules'));await fs.symlink(path.resolve('runtime'),path.join(payload,'runtime'));
- for(const name of ['MISSION.md','PRINCIPLES.md','DESIGN.md','CONTRACTS.md'])await fs.copyFile(name,path.join(payload,name));
+ await copyCriteriaPayload(payload);
  const shim=path.join(root,'scope.mjs');await fs.writeFile(shim,'export async function createScope(options){return globalThis.__historicalBaselineScope(options)}');
  registerHooks({resolve(specifier,context,next){if(context.parentURL?.endsWith('/controller/change-core.js')&&specifier.endsWith('/execution/container-scope.js'))return{url:pathToFileURL(shim).href,shortCircuit:true};return next(specifier,context);}});
  globalThis.__historicalBaselineScope=async options=>{

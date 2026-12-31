@@ -3,7 +3,33 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {installationProcessRunner} from './offline-source-fixture.mjs';
+import {assertInstalledAssets,installationProcessRunner} from './offline-source-fixture.mjs';
+
+test('npm can make a declared bin executable before creation or after extraction',()=>{
+ const bins=new Set(['dist/cli/entry.js']);
+ const entry={path:'cli/entry.js',kind:'file',mode:0o100644,sha256:'original'};
+ for(const [mask,mode] of [[0o022,0o100755],[0o077,0o100700],[0o077,0o100711],[0o027,0o100750],[0o027,0o100751]])
+  assertInstalledAssets('dist/',[entry],[{...entry,mode}],bins,mask);
+});
+
+test('npm bin exceptions cannot hide permission, roster, type or content drift',()=>{
+ const bins=new Set(['dist/cli/entry.js']);
+ const entry={path:'cli/entry.js',kind:'file',mode:0o100600,sha256:'original'};
+ const installed={...entry,mode:0o100711};
+ const reject=(source,actual)=>assert.throws(()=>assertInstalledAssets('dist/',[source],actual,bins,0o077),{code:'ERR_ASSERTION'});
+ for(const mode of [0o100600,0o100611,0o100701,0o100710,0o100755,0o100733,0o104711])
+  reject(entry,[{...entry,mode}]);
+ assert.throws(()=>assertInstalledAssets('dist/',[entry],[entry],bins,0o177),{code:'ERR_ASSERTION'});
+ reject(entry,[]);
+ reject(entry,[installed,installed]);
+ for(const changed of [{path:'cli/other.js'},{kind:'directory'},{sha256:'changed'}])
+  reject(entry,[{...installed,...changed}]);
+ const other={...entry,path:'tools/entry.js'};
+ reject(other,[{...other,mode:0o100711}]);
+ const directory={path:entry.path,kind:'directory',mode:0o40700};
+ reject(directory,[{...directory,mode:0o40711}]);
+});
+
 async function world(t,signal){
  const root=await fs.mkdtemp(path.join(process.env.GITJIG_INSTALLATION_FIXTURE_ROOT??os.tmpdir(),'installation-runner-')),invocations=[],groups=new Set();
  t.after(async()=>{await fs.writeFile(path.join(root,'runner-evidence.json'),JSON.stringify({invocations,remainingGroups:[...groups]},null,2),{mode:0o600});if(!groups.size&&process.env.GITJIG_RETAIN_INSTALLATION_FIXTURE!=='1')await fs.rm(root,{recursive:true,force:true});else t.diagnostic('Retained owned runner evidence: '+root);});

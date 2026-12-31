@@ -58,23 +58,32 @@ for(const key of ['spawnSync','exec','execSync','execFile','execFileSync','fork'
             receipts.push({label, milliseconds: performance.now() - started, ...result, bound, loadedModules: modules.length});
         } catch (error) {t.diagnostic((await fs.readFile(file + '.terminal', 'utf8').catch(() => '')).slice(-4500)); throw error;}
     };
+    const manual = 'Runtime setup · staged values · More runtime options';
     const enterMissing = [
-        {wait: 'Runtime setup · staged', send: 'Choose Docker context\r'},
-        {wait: 'Docker executable', send: binary + '\r'},
-        {wait: 'Docker configuration directory', send: config + '\r'},
+        {wait: manual, send: 'Choose Docker context\r'},
+        {wait: 'Docker executable · canonical absolute path', send: '\x15' + binary + '\r'},
+        {wait: 'Docker configuration directory · required for discovery', send: '\x15' + config + '\r'},
     ];
     const discover = [
         {wait: 'Model: not selected', send: '\x15/setup runtime\x1b\r'},
+        {wait: 'Runtime setup · staged values', send: 'More runtime options\r'},
+        // Clear any suggested fields so the review exercises this exact
+        // missing-route path on machines with and without local defaults.
+        {wait: manual, send: 'Edit runtime fields\r'},
+        {wait: 'Use command -v docker', send: '\x15\r'},
+        {wait: 'Named connection to the Docker backend', send: '\x15\r'},
+        {wait: 'Prepared Linux image with project tools', send: '\x15\r'},
+        {wait: 'Existing Docker client configuration directory', send: '\x15\r'},
         ...enterMissing,
         {wait: 'Continue to confirmation', send: '\x1b'},
         ...enterMissing,
         {wait: 'Continue to confirmation', send: '\r'},
         {wait: 'Use this Docker route for discovery?', send: 'Discover with this route\r'},
         {wait: 'Observed contexts', send: runtime.dockerContext + '\r'},
-        {wait: 'Runtime setup · staged', send: '\r'},
+        {wait: manual, send: 'Prepare an execution image\r'},
         {wait: 'Continue to confirmation', queries: empty, send: '\r'},
-        {wait: 'Build execution image?', queries: empty, send: '\r'},
-        {wait: 'Runtime setup · staged', send: '\r'},
+        {wait: 'Build execution image?', queries: empty, send: 'Back without building\r'},
+        {wait: manual, send: 'Choose existing runtime image\r'},
         {wait: 'Continue to confirmation', send: '\r'},
         {wait: 'Use this Docker route for discovery?', send: 'Discover with this route\r'},
         {wait: expectRecipeMarker ? 'Recipe marker · ' : 'Image contents are unchecked.', send: expectRecipeMarker ? '\r' : runtime.image.slice(7, 19) + '\r'}

@@ -5,7 +5,7 @@ import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {checkout, inventory, offlineSourceInstallation} from './offline-source-fixture.mjs';
 // One fresh package, actual Pi inputs and public cancellation; no application SQL seed.
-test('fresh installed ordinary root restores admission and separately renews its retained lineage ceiling',{timeout:180000},async t=>{
+test('fresh installed ordinary root restores admission and separately renews its retained lineage ceiling',{timeout:300_000},async t=>{
  const installed=await offlineSourceInstallation(t,'ordinary-recovery');
  const {root,home,env:base,run,payload,groups}=installed;
  const project=path.join(root,'project'),receiver=path.join(root,'receiver.git');

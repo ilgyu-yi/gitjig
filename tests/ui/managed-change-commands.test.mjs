@@ -154,7 +154,7 @@ test('explicit start captures selected model rather than future default and retu
   return rows[1];
  };
  const outcome=await h.registry().execute('/change start Original 한국어 request',f.cid);assert.equal(outcome,'started');assert.equal(h.tasks.length,1);const view=await h.tasks[0].task;
- assert.match(startReview,/New work allowance\nExecution: 0 consumed \+ 0 reserved \/ 1000 · 1000 available\nResolution: 0 consumed \+ 0 reserved \/ 1000 · 1000 available/);
+ assert.match(startReview,/New work allowance\nExecution: 0 consumed \+ 0 reserved \/ 8192 · 8192 available\nResolution: 0 consumed \+ 0 reserved \/ 8192 · 8192 available/);
  const base=view.versions.find(version=>version.kind==='base');
  assert.equal(await fs.readFile(path.join(base.artifact,'file.txt'),'utf8'),'Updated during review');
  assert.equal(f.c.inspectConversation(f.cid).label,'Original 한국어 request');

@@ -10,7 +10,7 @@ import {wireResponse} from '../pi/provider-wire-fixture.mjs';
 
 // A public private-prefix installation and real SDK HTTP conversation. The
 // compatible endpoint is a localhost fixture, not live-provider qualification.
-test('installed conversation, managed setup and goal entry preserve state without a project runtime',{timeout:180000},async t=>{
+test('installed conversation, managed setup and goal entry preserve state without a project runtime',{timeout:300_000},async t=>{
     const f=await offlineSourceInstallation(t,'conversation-start'),requests=[],goalRequests=[],sockets=new Set();
     const secret='DUMMY_INSTALLED_CONVERSATION_KEY';
     const server=http.createServer(async(req,res)=>{

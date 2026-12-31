@@ -146,6 +146,26 @@ test('native long-history entry anchors survive width change and per-conversatio
   a.editor.handleInput('Protected draft');const cursor=a.editor.getCursor();screen.render(100);assert.equal(a.editor.getText(),'Protected draft');assert.deepEqual(a.editor.getCursor(),cursor);
  }finally{a.dispose();b.dispose();await pi.session.abort();pi.session.dispose();}
 });
+test('native dialog honors a long requested timeout without answering or losing cancellation', async t => {
+    const pi = await native(), editor = editors(screen);
+    const dialogs = new NativeDialogs(screen, editors.bindings, () => {});
+    try {
+        const context = dialogs.context(pi.session.extensionRunner.getUIContext(), editor, () => {}, () => () => {});
+        const timer = t.mock.method(globalThis, 'setTimeout');
+        for (const timeout of [800, 3600000, 2147483647]) {
+            const owner = new AbortController();
+            const pending = context.input('Owner answer', '', {signal:owner.signal, timeout});
+            assert.equal(timer.mock.calls.at(-1).arguments[1], timeout);
+            owner.abort();
+            assert.equal(await pending, undefined);
+            assert.deepEqual(dialogs.requestIds, []);
+        }
+    } finally {
+        dialogs.dispose();
+        await pi.session.abort();
+        pi.session.dispose();
+    }
+});
 test('native dialogs queue without answering, resolve from actual native component and cancel boundedly',async()=>{
  const pi=await native(),editor=editors(screen);let changes=0;const dialogs=new NativeDialogs(screen,editors.bindings,()=>changes++);
  try{const context=dialogs.context(pi.session.extensionRunner.getUIContext(),editor,()=>{},()=>()=>{});const prepare=pi.session.agent.prepareRequest,finish=pi.session.agent.finishTurn;pi.session.extensionRunner.setUIContext(context,'tui');assert.equal(pi.session.extensionRunner.createContext().mode,'tui');assert.equal(pi.session.agent.prepareRequest,prepare);assert.equal(pi.session.agent.finishTurn,finish);let answered=false;const selected=context.select('Hidden child question',['One','Two']).then(value=>{answered=true;return value;});await Promise.resolve();await Promise.resolve();assert.equal(answered,false);assert.equal(dialogs.requestIds.length,1);assert.equal(dialogs.component.constructor.name,'ExtensionSelectorComponent');dialogs.component.handleInput('\r');assert.equal(await selected,'One');assert.equal(dialogs.requestIds.length,0);

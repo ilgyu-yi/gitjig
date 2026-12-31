@@ -67,6 +67,26 @@ test('long status context preserves Back and its primary action without breaking
   assert.ok(empty.render(55).map(stripTerminalSequences).some(line=>line.includes(uiText(locale,'common.noItems'))));empty.dispose();
  }
 });
+for(const locale of ['en','ko'])test('original resume and replan pickers identify the destination before switching · '+locale,()=>{
+ initTheme('dark',false);
+ const conversation='b3cf8373-a415-4c2c-ad09-7de6fc5ed18f',project='checkout-19';
+ const back=uiText(locale,'change.reviewBack');
+ for(const [handoff,open] of [['resumeHandoff','openOrigin'],['scopeReplanHandoff','scopeReplanOpenOrigin'],
+        ['checkReplanHandoff','checkReplanOpenOrigin'],['verificationReplanHandoff','verificationReplanOpenOrigin']]){
+  const title=uiText(locale,'change.'+handoff,{conversation,project});
+  const options=[back,uiText(locale,'change.'+open,{conversation})];
+  for(const width of [40,132]){
+   let selected;
+   const picker=new HostPicker(title,options,value=>selected=value,()=>assert.fail('Unexpected cancellation'),()=>15,locale);
+   const lines=picker.render(width).map(stripTerminalSequences);
+   for(const line of lines)assert.ok(visibleWidth(line)<=width);
+   assert.ok(lines.some(line=>line.includes('#'+conversation)),handoff+' must identify the original conversation at '+width);
+   assert.ok(lines.some(line=>line.includes(project)),handoff+' must identify the project at '+width);
+   assert.ok(lines.some(line=>line.includes('→ '+back)));
+   picker.handleInput('\r');assert.equal(selected,back);picker.dispose();
+  }
+ }
+});
 test('resume review displays both large available allowances in an 80-column inspection',async()=>{
  initTheme('dark',false);
  const execution=Number.MAX_SAFE_INTEGER,resolution=execution-1;

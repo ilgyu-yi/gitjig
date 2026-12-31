@@ -20,6 +20,23 @@ export async function inventory(root) {
     await visit(''); return rows;
 }
 
+export function assertInstalledAssets(name, source, installed, declaredBins, umask) {
+    assert.equal(installed.length, source.length, name + ' installed asset count');
+    for (const [index, entry] of source.entries()) {
+        const file = path.join(name, entry.path);
+        const {mode: original, ...expected} = entry;
+        const {mode, ...actual} = installed[index];
+        assert.deepEqual(actual, expected, file + ' installed current asset');
+        if (entry.kind === 'file' && declaredBins.has(file)) {
+            // npm can mark a bin executable in the archive or chmod it after extraction.
+            const before = (original | 0o111) & ~umask;
+            const after = (original & ~umask) | 0o111;
+            assert.ok(mode & 0o100, file + ' owner execute');
+            assert.ok(mode === before || mode === after, file + ' installed bin mode ' + mode.toString(8));
+        } else assert.equal(mode, original & ~umask, file + ' installed mode');
+    }
+}
+
 /** Owned fixture processes share the test's aggregate admission/cancellation boundary. */
 export function installationProcessRunner({root, env, invocations = [], groups = new Set(), signal, cwd = root}) {
     return async (binary, args, label, {environment = env, timeout = 10000, expected = 0, workdir = cwd} = {}) => {
@@ -111,11 +128,7 @@ export async function offlineSourceInstallation(t, label = 'status', {beforeClea
     const umask = process.umask();
     assert.ok((await fs.stat(actualEntry)).mode & 0o100, 'Installed entry is executable by its owner');
     for (const name of pkg.files) {
-        const expected = (await inventory(path.join(source, name))).map(entry => ({
-            ...entry,
-            mode: (entry.mode | (declaredBins.has(path.join(name, entry.path)) ? 0o111 : 0)) & ~umask,
-        }));
-        assert.deepEqual(await inventory(path.join(payload, name)), expected, name + ' installed current assets');
+        assertInstalledAssets(name, await inventory(path.join(source, name)), await inventory(path.join(payload, name)), declaredBins, umask);
     }
     const payloadBefore = await inventory(payload);
     await fs.writeFile(path.join(root,'payload-before.json'),JSON.stringify(payloadBefore),{mode:0o600});

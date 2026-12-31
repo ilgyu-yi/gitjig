@@ -3,7 +3,7 @@ import { capturedRoleConstraints, parseCapturedRoleOutput } from '../workflow/ca
 import { operationalDefaults } from '../app/operational-limits.js';
 import { captureRolePromptAdmission, readRolePromptAdmission } from '../workflow/role-prompt-admission.js';
 import { isPlanningGrammar } from '../workflow/types.js';
-import { changeNextAction, changeBlockerText } from './change-next-action.js';
+import { changeNextAction, changeBlockerText, pendingDirectionAction, pendingDirectionReview } from './change-next-action.js';
 import { folderCopyCompatibility } from './folder-copy-compatibility.js';
 import { expandNativeTransport } from '../workflow/native-transport.js';
 import {
@@ -89,7 +89,7 @@ import {
 } from './check-cases.js';
 import { assertCheckHasProgram, buildAssertionRoster, consumerControlExpectsPass, verificationCommandContract } from '../workflow/verification-contract.js';
 import { assertProtectedEntriesUnchanged, projectProtection, protectedEntryChanges, protectsEntry, runProtectedPaths, scopeProtection } from './protection.js';
-import { rolePresentationStage, type CapacityRequest, type CapacityLease, type NativeIdentity, type NativeLifecycle } from './interaction-types.js';
+import { rolePresentationStage, type CapacityRequest, type CapacityLease, type NativeIdentity, type NativeLifecycle, type NativeRegistration } from './interaction-types.js';
 import fs from 'node:fs/promises';
 import { lstatSync, realpathSync, constants, openSync, fstatSync, readSync, closeSync } from 'node:fs';
 import {
@@ -208,6 +208,7 @@ export interface ChangeHost {
     nativeLifecycle: NativeLifecycle;
     coordination(identity: NativeIdentity): Omit<import('../pi/coordination.js').PiCoordination, 'wait'>;
     sourceImpacts(work: string, presentOrigin?: boolean): any[];
+    roleContinuationInputs(actor: NativeIdentity, manager: NativeRegistration['sessionManager']): string[];
     nativeCleanup(identity: NativeIdentity, receipt: {
         cleanup: string;
         settled: boolean;
@@ -1710,6 +1711,11 @@ export class ChangeCore {
             `Wait for original execution and cleanup to settle, then inspect /work ${workId} or change inspect --work ${workId}. Do not resume while the original operation remains owned.`;
         const producerFailure = this.linkedProducerFailure(workId, r, w);
         const development = this.inspectDevelopment(workId);
+        const primaryHold = Boolean(settlementHold || activationHold || criteriaHold || materialReason || development.hold);
+        // The recorded review still belongs to the previous directions. Share
+        // the current assessment across work recovery, results and inspection.
+        const pendingFollowup = !primaryHold && w.state === 'DELIVERED' && r.phase === 'REVIEW_READY' &&
+            this.h.sourceImpacts(workId).some(input => input.data.effectHold);
         const recordedReasons = r.data.blocked ?? [];
         const restoredReason = producerFailure && this.restoredProducerReason(workId, producerFailure, accountingCandidates);
         const currentReasons = restoredReason
@@ -1837,7 +1843,11 @@ export class ChangeCore {
                     'Original identity, consumed usage and findings remain retained.';
             }
         }
-        const readinessHeld = Boolean(settlementHold || activationHold || criteriaHold || materialReason || development.hold);
+        if (pendingFollowup) {
+            nextAction = pendingDirectionAction(workId);
+            if (allowanceActions.length)
+                nextAction += ` After settlement, review ${allowanceActions.join(' and ')} before resuming.`;
+        }
         const planningClarification = !settlementHold && !activationHold && !criteriaHold && !materialReason
             ? this.currentPlanningClarification(workId, r, w) : undefined;
         if (planningClarification && r.data.resumeStage === 'plan' && !planningClarification.stage)
@@ -1849,7 +1859,7 @@ export class ChangeCore {
         const status = {
             ownerActivation: activation ? activationHold ? 'pending' : 'complete' : 'not-recorded',
             phase: settlementHold || lifecycleSettling || activationHold || criteriaHold || materialReason || retainedHold || planningEntryHold ||
-                checkRecoveryHold || development.hold
+                checkRecoveryHold || development.hold || pendingFollowup
                 ? 'BLOCKED'
                 : r.phase,
             resolution, execution,
@@ -1859,6 +1869,7 @@ export class ChangeCore {
                 ...(activationHold ? ['Original owner delegation activation is incomplete'] : []),
                 ...(criteriaHold ? [criteriaHold] : []),
                 ...(materialReason ? [materialReason] : []),
+                ...(pendingFollowup ? [pendingDirectionReview] : []),
                 ...(development.hold && development.hold !== settlementHold?.blocker ? [development.hold] : []),
                 ...(planningEntryHold
                     ? [planningDiagnosis
@@ -1889,7 +1900,7 @@ export class ChangeCore {
             status: {
                 ...status, blocked, ...(blocked.some((reason, index) => reason !== status.blocked[index])
                     ? { recordedBlocked: [...recordedReasons] } : {})
-            }, readinessHeld, historicalPhaseHeld: Boolean(settlementHold || criteriaHold || materialReason)
+            }, readinessHeld: primaryHold || pendingFollowup, historicalPhaseHeld: Boolean(settlementHold || criteriaHold || materialReason || pendingFollowup)
         };
     }
     private replanReview(workId: string, scopeAvailable: boolean) {
@@ -1978,9 +1989,9 @@ export class ChangeCore {
             occurrences: this.s.all('SELECT * FROM finding_occurrences WHERE work=?', workId).map(x => ({ ...x, data: JSON.parse(x.data) })),
             dispositions: this.s.all('SELECT d.* FROM finding_dispositions d JOIN finding_occurrences f ON f.id=d.occurrence WHERE f.work=?', workId)
                 .map(x => ({ ...x, data: JSON.parse(x.data) })),
-            // inspectRecovery has already checked typed strategy evidence for REVIEW_READY.
+            // inspectRecovery checks typed strategy evidence and pending directions for REVIEW_READY.
             reviewReady: !readinessHeld && this.candidateChecksCurrent(workId, read) && r.phase === 'REVIEW_READY' &&
-                w.state === 'DELIVERED' && r.epoch === w.epoch && !this.h.sourceImpacts(workId).some(input => input.data.effectHold),
+                w.state === 'DELIVERED' && r.epoch === w.epoch,
             limitations: [
                 'Local agent procedure only; no account approval, publication or merge authority.',
                 'Semantic judgments and test adequacy remain fallible.',
@@ -4010,7 +4021,7 @@ export class ChangeCore {
                 throw Error('Retained disposition changed or is no longer a resolved original row');
         }
     }
-    private async bundle(work: string, context: Record<string, unknown> = {}, role?: Role, model?: PiModelSelection, options?: { retained: true }): Promise<{ bundle: InputBundle; evidence: RoleInputEvidenceSnapshot[]; assertCurrent: () => void; assertFinalPromptFits: (() => void) | undefined }> {
+    private async bundle(work: string, context: Record<string, unknown> = {}, role?: Role, model?: PiModelSelection, options?: { retained: true }): Promise<{ bundle: InputBundle; evidence: RoleInputEvidenceSnapshot[]; assertCurrent: (delivered?: readonly string[]) => void; assertFinalPromptFits: (() => void) | undefined }> {
         if (Object.hasOwn(context, 'sourceDelivery')) throw Error('Read-bound source delivery must be prepared by its original host');
         const sourcePrompt = sourcePromptInput(role, context), sourcePromptHash = hash(sourcePrompt ?? null);
         if (Object.hasOwn(context, 'sourceScopeInput')) context = { ...context, sourceScopeInput: structuredClone(context.sourceScopeInput) };
@@ -4521,7 +4532,7 @@ export class ChangeCore {
             }
         }
         historical?.assertCurrent();
-        const assertCurrent = () => this.validateHistoricalBaseline(work, () => {
+        const assertCurrent = (delivered: readonly string[] = []) => this.validateHistoricalBaseline(work, () => {
             if (role && hash(readHistoricalBaselineInput(role, bundle.context) ?? null) !== hash(historicalBaseline ?? null) || historicalBaseline && hash(this.historicalBaselineInput(work)) !== hash(historicalBaseline))
                 throw Error('Historical BASE source/declaration changed during role preparation');
             if (sourceScopeVersion(context) !== scopeVersion || sourceScopeVersion(bundle.context) !== scopeVersion)
@@ -4530,7 +4541,11 @@ export class ChangeCore {
             assertReviewResolution(context); assertReviewResolution(bundle.context);
             assertPlanningRepair(context); assertPlanningRepair(bundle.context);
             assertSourceFitReceiver(context); assertSourceFitReceiver(bundle.context);
-            if (hash(bundle.context.sourceInputChain) !== sourceInputChainHash || hash(this.h.sourceImpacts(work, true)) !== sourceInputChainHash)
+            const current = this.h.sourceImpacts(work, true);
+            if (hash(bundle.context.sourceInputChain) !== sourceInputChainHash ||
+                hash(current.slice(0, sourceInputChain.length)) !== sourceInputChainHash ||
+                current.length !== sourceInputChain.length + delivered.length ||
+                delivered.some((id, index) => current[sourceInputChain.length + index].input_id !== id))
                 throw Error('Original source direction or provenance changed during role preparation');
             assertCarryCurrent();
             assertSelectedReviewCurrent();
@@ -5643,9 +5658,9 @@ export class ChangeCore {
                 context.currentProposalDiagnostics !== undefined) assertPrefix?.();
         };
         const assertRoleCapture = () => validateRoleInput(checkRoleCapture);
-        const assertRoleInputCurrent = () => validateRoleInput(() => {
+        const assertRoleInputCurrent = (delivered?: readonly string[]) => validateRoleInput(() => {
             checkRoleCapture();
-            assertInputCurrent();
+            assertInputCurrent(delivered);
         });
         const captureScope = (role === 'planner' && context.stage === 'planning') || (role === 'challenger' && context.stage === 'planning-challenge');
         const onAbort = () => handle.abort.abort();
@@ -5737,14 +5752,20 @@ export class ChangeCore {
                     ? AbortSignal.any([handle.abort.signal, scope.storageSignal])
                     : handle.abort.signal,
                 assertEntry: assertRoleCapture, beforeModelRequest: async (manager, nativeIntent) => {
-                    assertRoleInputCurrent();
+                    // Only follow-up provider requests can use the role's own
+                    // native input. Keep the first request and adoption strict.
+                    const consumed = () => providerAdmissions ? this.h.roleContinuationInputs(identity!, manager) : [];
+                    const delivered = consumed();
+                    assertRoleInputCurrent(delivered);
                     this.assertReviewEvidence(options.workId, inputBundle.context.selectedReviewEvidence);
                     const cp = await nativeCheckpoint(manager.getSessionFile()!);
                     this.assertReviewEvidence(options.workId, inputBundle.context.selectedReviewEvidence);
                     const leafId = manager.getLeafId();
                     if (!leafId)
                         throw new Error('Native role checkpoint absent');
-                    assertRoleInputCurrent();
+                    if (hash(consumed()) !== hash(delivered))
+                        throw Error('Role direction changed during native checkpoint');
+                    assertRoleInputCurrent(delivered);
                     this.captureNativeRoleIntent(a.launchId, nativeIntent, { ...cp, leafId });
                     this.h.recordModelDispatch(a.runId, { ...cp, leafId });
                     providerAdmissions++;

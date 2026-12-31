@@ -153,7 +153,7 @@ export async function installedRepositoryJourney(t,{fixtureRoot,branchHeads={},a
     {wait:'저장소 설정 계획 · owner/repo',queries:untouched,send:'뒤로\r'},
     {wait:'보존된 저장소 설정 계획',send:'뒤로\r'},
     {wait:'저장소 관리 · 소유자 동작',send:'닫기\r'},
-    {wait:'입력 · 대화 대기',assertDraft:'',send:'\x07q'},
+    {wait:'입력 · 새 대화',assertDraft:'',send:'\x07q'},
    ],{...env,LANG:'ko_KR.UTF-8',LC_ALL:'ko_KR.UTF-8'});
    assert.ok(outcome.includes(server.target.apiBase));
    assert.ok(outcome.includes('파일 선택을 기다리고 있습니다.'));
@@ -213,7 +213,7 @@ export async function installedRepositoryJourney(t,{fixtureRoot,branchHeads={},a
      {wait:'저장소 설정 계획 · owner/repo',send:'뒤로\r'},
      {wait:'보존된 저장소 설정 계획',send:'뒤로\r'},
      {wait:'저장소 관리 · 소유자 동작',send:'닫기\r'},
-     {wait:'입력 · 대화 대기',assertDraft:auditDraft,send:'\x15\x07q'},
+     {wait:'입력 · 새 대화',assertDraft:auditDraft,send:'\x15\x07q'},
     ],{...env,LANG:'ko_KR.UTF-8',LC_ALL:'ko_KR.UTF-8'});
     assert.match(screen,/원래 요청의 기록 상태: "CONFIRMED"/);
     assert.match(screen,/required_approvals: "conflicting" · 현재 값 9/);
@@ -296,7 +296,7 @@ export async function installedRepositoryJourney(t,{fixtureRoot,branchHeads={},a
   {wait:'저장소 설정 계획 · group/subgroup/repo',send:'뒤로\r'},
   {wait:'보존된 저장소 설정 계획',send:'뒤로\r'},
   {wait:'저장소 관리 · 소유자 동작',send:'닫기\r'},
-  {wait:'입력 · 대화 대기',queries:[{sql:'SELECT draft FROM conversation_views',rows:[['']]}],assertDraft:'',send:'\x07q'},
+  {wait:'입력 · 새 대화',queries:[{sql:'SELECT draft FROM conversation_views',rows:[['']]}],assertDraft:'',send:'\x07q'},
  ];
  await fs.writeFile(file,JSON.stringify({command:[command],env:{...env,LANG:'ko_KR.UTF-8',LC_ALL:'ko_KR.UTF-8'},steps,timeoutSeconds:15,expectedInputs:0,database:path.join(home,'state/controller.sqlite'),output:file+'.terminal',gracefulShutdownSeconds:3}),{mode:0o600});
  const ui=JSON.parse(await run('/usr/bin/python3',[path.join(source,'tests/cli/fork-ui-pty.py'),file],'installed-ui',{timeout:20000}));assert.equal(ui.stages,steps.length);assert.equal(ui.exitCode,0);assert.equal(ui.terminalRestored,true);

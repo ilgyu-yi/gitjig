@@ -5,18 +5,13 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
+import {disposableRuntimeRoute} from '../runtime/profile.mjs';
 import {managedFixtureInputs,assertCurrentBuild,withInstalledManagedFixture,sourceBase,sourceCandidate} from './managed-installed-fixture.mjs';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 async function until(read,timeout=30000){const end=Date.now()+timeout;while(true){const value=await read();if(value)return value;if(Date.now()>end)throw Error('Installed durable abrupt-write barrier unavailable');await new Promise(resolve=>setTimeout(resolve,20));}}
 test('fresh installed CLI survives actual SIGKILL after durable SDK write, restores original runtime/history and replans the same work',{timeout:180000},async t=>{
  const inputs=await managedFixtureInputs();
- const dockerConfig=await fs.mkdtemp(path.join(inputs.shared,'abrupt-docker-'));
- let passed=false;
- t.after(async()=>{
-  if(passed)await fs.rm(dockerConfig,{recursive:true,force:true});
-  else t.diagnostic('Retained original Docker test route '+dockerConfig);
- });
- await fs.cp(inputs.runtime.dockerConfigDirectory,dockerConfig,{recursive:true});
+ const runtime=await disposableRuntimeRoute(t), dockerConfig=runtime.directory;
  await withInstalledManagedFixture(t,{...inputs,runtime:{...inputs.runtime,dockerConfigDirectory:dockerConfig}},async({root,home,project,payload,run,terminal,requests,result,setRoleResponseGate})=>{
   const node=path.join(home,'bootstrap/node'),entry=path.join(payload,'dist/cli/entry.js'),prefix=pathToFileURL(payload+path.sep).href,trace=path.join(root,'abrupt-trace.mjs'),start=path.join(root,'abrupt-start.json'),database=path.join(home,'state/controller.sqlite'),read=fn=>{const db=new DatabaseSync(database,{readOnly:true});try{return fn(db);}finally{db.close();}};
   await fs.writeFile(trace,`import{registerHooks}from'node:module';import fs from'node:fs';const loaded=new Set();registerHooks({resolve(specifier,context,next){const result=next(specifier,context);if(result.url?.includes('/dist/')||result.url?.includes('/node_modules/@earendil-works/')){if(!result.url.startsWith(${JSON.stringify(prefix)}))throw Error('Installed abrupt source fallback refused: '+result.url);loaded.add(result.url);}return result;}});const flush=()=>fs.writeFileSync(${JSON.stringify(path.join(root,'abrupt-loaded-'))}+process.pid+'.json',JSON.stringify({pid:process.pid,node:process.execPath,loaded:[...loaded].sort()}));process.once('exit',flush);process.once('SIGUSR2',()=>{flush();process.kill(process.pid,'SIGKILL');});fs.writeFileSync(${JSON.stringify(start)},JSON.stringify({pid:process.pid,node:process.execPath}));`,{mode:0o600});
@@ -34,13 +29,12 @@ test('fresh installed CLI survives actual SIGKILL after durable SDK write, resto
   try{await installed(['change','start','--project','P','--message',request,'--provider','installed-managed','--model','original','--execution-limit','80','--resolution-limit','24'],'actual-installed-abrupt-write',{code:null,signal:'SIGKILL'});}finally{setRoleResponseGate(null);}
   assert.ok(barrier);assert.equal(responseClosed,true);assert.throws(()=>process.kill(barrier.process.pid,0),{code:'ESRCH'});
   const probe=path.join(root,'abrupt-public-reopen.mjs');await fs.writeFile(probe,`import fs from'node:fs';import path from'node:path';import{openController}from${JSON.stringify(pathToFileURL(path.join(payload,'dist/controller/index.js')).href)};const home=process.argv[2],runtime=process.argv[3]==='restore'?JSON.parse(fs.readFileSync(path.join(home,'config/startup.json'),'utf8')).runtime:null,c=await openController({installationHome:home,...runtime?{runtimeProfile:runtime}:{}});try{const work=${JSON.stringify(barrier.workId)},run=c.store.one('SELECT * FROM runs WHERE id=?',${JSON.stringify(barrier.original.id)});console.log(JSON.stringify({work:c.inspectWork(work),run,budgets:c.store.all('SELECT * FROM budgets WHERE lineage=? ORDER BY kind',work)}));}finally{await c.close();}`,{mode:0o600});
-  const startup=path.join(home,'config/startup.json'), heldStartup=path.join(root,'held-runtime.json'), heldConfig=path.join(root,'held-docker-config');
+  const startup=path.join(home,'config/startup.json'), heldStartup=path.join(root,'held-runtime.json');
   const beforeCleanupInspection=requests.length;
   let quarantined;
   await fs.rename(startup,heldStartup);
   try {
-   await fs.rename(dockerConfig,heldConfig);
-   try {
+   await runtime.whileUnavailable(async()=>{
     quarantined=JSON.parse(await run(node,['--import',trace,probe,home],'installed-abrupt-missing-runtime'));
     assert.equal(quarantined.work.state,'UNKNOWN');
     assert.equal(JSON.parse(quarantined.run.data).cleanup,'quarantined-runtime-unavailable');
@@ -58,7 +52,7 @@ test('fresh installed CLI survives actual SIGKILL after durable SDK write, resto
      {wait:'Cleanup or settlement is unconfirmed.',queries:unchanged,send:'\x1b'},
      {wait:'Command cancelled · draft kept',queries:unchanged,send:'\x07q'},
     ],20);
-   } finally {await fs.rename(heldConfig,dockerConfig);}
+   });
   } finally {await fs.rename(heldStartup,startup);}
   assert.equal(requests.length,beforeCleanupInspection);
   assert.equal(JSON.parse(await run(profile.dockerBinary,[...route,'inspect',barrier.journal.value.id],'abrupt-scope-after-pure-inspection'))[0].State.Running,true);
@@ -69,5 +63,5 @@ test('fresh installed CLI survives actual SIGKILL after durable SDK write, resto
   result.retainedInterruptedRunIds=[barrier.original.id];return {scope:'Actual installed CLI/application model HTTP codec, SDK write and SIGKILL; owned runtime missing/restored, exact history hold/restore and original same-work normal replan/checks/review. Scripted judgment; no actual provider or remote send.',payload:path.basename(payload),workId:barrier.workId,producer:barrier.launch.id,originalRun:barrier.original.id,initialBudgets:quarantined.budgets,finalBudgets:read(db=>db.prepare('SELECT * FROM budgets WHERE lineage=? ORDER BY kind').all(barrier.workId)),historyHold:hold.blocked,candidateVersion:ready.candidateVersion,trace:traces,preloadSha256:sha(await fs.readFile(trace)),retainedInterruptedRunIds:[barrier.original.id]};
   }catch(error){setRoleResponseGate(null);try{await run(node,['--import',trace,cleanup],'abrupt-failed-world-owned-reconciliation',20000);result.abruptFailureCleanup='Exact owned public-runtime reconciliation completed; failed world preserved';}catch(cleanupError){throw new AggregateError([error,cleanupError],'Abrupt qualification and exact owned reconciliation failed; preserve original journals');}throw error;}
 
- });await assertCurrentBuild(inputs.built);passed=true;
+ });await assertCurrentBuild(inputs.built);
 });

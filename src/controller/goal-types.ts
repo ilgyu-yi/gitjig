@@ -47,6 +47,8 @@ export interface GoalView {
     findings: GoalFinding[];
     pendingInputId: string | null;
     reviewConversationId: string | null;
+    /** A retained input in the original review conversation still needs reconciliation. */
+    reviewInputHold?: { conversationId: string; inputId: string; runId: string; workId: string };
     attempts: {
         attemptId: string;
         ordinal: number;
@@ -69,7 +71,7 @@ export interface GoalView {
     };
 }
 export type GoalStopResult = GoalView | (GoalSummary & { historyUnavailable: { reason: string; nextAction: string } });
-export type GoalSummary = Omit<GoalView, 'attempts' | 'events' | 'externalWait'>;
+export type GoalSummary = Omit<GoalView, 'attempts' | 'events' | 'externalWait' | 'reviewInputHold'>;
 /** Read-only current owner question; the input receipt and explicit resume own admission. */
 export interface GoalOwnerInputRequest {
     goalId: string;

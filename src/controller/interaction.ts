@@ -6,8 +6,12 @@ import { nativeCheckpoint } from './history.js';
 import { privateFile } from './ownership.js';
 import { openNativeSeedHistory, validateNativeSeed, currentNativeHeader } from './native-seed.js';
 import { randomUUID } from 'node:crypto';
-import { prepareCapturedInput, assertCapturedInputRun, consumeInputContext, type ContextReceipt, type PreparedContextComparison } from './input-context.js';
-import { observeCapturedInputPresentation, readOriginalGoalObjective, readGeneratedGoalObjective } from './captured-input-presentation.js';
+import {
+    prepareCapturedInput, assertCapturedInputRun, consumeInputContext, inspectCapturedInputSource, type ContextReceipt, type PreparedContextComparison
+} from './input-context.js';
+import { observeCapturedInputPresentation, readOriginalGoalObjective, readGeneratedGoalObjective, singleText } from './captured-input-presentation.js';
+import { jsonSha256, sha256 } from '../shared/digest.js';
+import { sameNativeIdentity } from './native-identity.js';
 import type { Store } from './store.js';
 import { validateModelChoice, writeConversationModelChoice, type ModelChoiceInput } from './model-choice.js';
 import {
@@ -51,8 +55,13 @@ export class Interactions {
         inputId: string;
         registration: NativeRegistration;
         text: string;
+        roleInput?: string;
         comparison?: PreparedContextComparison;
     }>();
+    private readonly roleMessages = new WeakMap<NativeRegistration, Map<string, {
+        message: Parameters<typeof singleText>[0];
+        stamp: string;
+    }>>();
     private live = new Map<string, NativeRegistration>();
     private providerActivity = new WeakMap<NativeRegistration, import('../pi/native-provider-activity.js').NativeProviderActivity>();
     private listeners = new Set<(event: InteractionEvent) => void>();
@@ -836,22 +845,27 @@ export class Interactions {
                 throw new Error('Queued input generation changed; explicit reconciliation required');
             if (attempt.settling || this.routing.get(id) !== attempt || this.live.get(id) !== registration || !this.matches(registration.identity) ||
                 view.state !== 'RUNNING' || view.generation !== input.generation || view.workId !== registration.identity.workId ||
-                current?.state !== 'QUEUED' || current.source !== input.source || current.text !== input.text || current.data !== input.data)
+                current?.state !== 'QUEUED' || current.mode !== input.mode || current.source !== input.source ||
+                current.text !== input.text || current.data !== input.data)
                 return;
-            assertCapturedInputRun(this.store, input.id, registration.identity, 'live', prepared.comparison);
-            const run = this.store.one('SELECT data FROM runs WHERE id=?', registration.identity.runId);
-            if (!run)
-                throw new Error('Native input run identity unavailable');
-            const runData = JSON.parse(run.data), context = JSON.parse(input.data).context;
+            const { data: runData } = assertCapturedInputRun(this.store, input.id, registration.identity, 'live', prepared.comparison);
+            const context = JSON.parse(input.data).context;
+            const route = {
+                inputId: input.id, sourceId: input.source, generation: input.generation,
+                ...(context ? { context } : {}), ...(prepared.comparison ? { comparison: prepared.comparison } : {})
+            };
+            const routes = runData.routedInputs ?? [];
+            const roleInput = registration.identity.launchId
+                ? this.roleInputStamp(registration.identity, input.id, 'QUEUED', routes.length, route, text) : undefined;
             this.store.run('UPDATE runs SET data=? WHERE id=?', JSON.stringify({
-                ...runData, routedInputs: [...(runData.routedInputs ?? []), {
-                    inputId: input.id, sourceId: input.source,
-                    generation: input.generation, ...(context ? { context } : {}), ...(prepared.comparison ? { comparison: prepared.comparison } : {})
-                }]
+                ...runData, routedInputs: [...routes, route]
             }), registration.identity.runId);
             attempt.phase = 'delivering';
             this.nativePending.set(id, input.id);
-            this.queuedText.set(id, { inputId: input.id, registration, text, ...(prepared.comparison ? { comparison: prepared.comparison } : {}) });
+            this.queuedText.set(id, {
+                inputId: input.id, registration, text, ...(roleInput ? { roleInput } : {}),
+                ...(prepared.comparison ? { comparison: prepared.comparison } : {})
+            });
             this.store.run('UPDATE conversation_inputs SET state=? WHERE id=?', 'NATIVE_PENDING', input.id);
             attempt.sdkTail = input.mode === 'follow-up' ? registration.session.followUp(text) : registration.session.steer(text);
             const disposition = await attempt.sdkTail;
@@ -956,6 +970,53 @@ export class Interactions {
                 this.clearPending(registration.identity);
         }
     }
+    private roleInputStamp(actor: NativeIdentity, inputId: string, state: 'QUEUED' | 'CONSUMED', index: number, route: unknown, text: string) {
+        const { row, origin, value } = inspectCapturedInputSource(this.store, inputId);
+        if (origin.kind !== 'owner-conversation-input') return;
+        const revision = actor.directionRevision + index + 1;
+        const record = this.store.one(`SELECT d.data FROM conversation_directions d
+            JOIN sources s ON s.id=d.source AND s.conversation=d.conversation
+            WHERE d.conversation=? AND d.revision=? AND d.source=?`, actor.conversationId, revision, row.source);
+        const direction = record && JSON.parse(record.data);
+        const { state: observed, ...input } = row;
+        if (!direction || origin.uid !== process.getuid?.() || (!value && row.source_raw !== row.text) ||
+            observed !== state || row.generation !== actor.generation || row.work !== actor.workId || row.conversation !== actor.conversationId ||
+            !['steer', 'follow-up'].includes(row.mode) || direction.inputId !== inputId ||
+            direction.affectedWorkId !== actor.workId || direction.affectedRunId !== actor.runId ||
+            direction.affectedGeneration !== actor.generation || direction.classification !== 'unknown' || direction.effectHold !== true)
+            throw Error('Original role input source changed before continuation');
+        return jsonSha256([actor, input, revision, record.data, route, sha256(text)]);
+    }
+    /** A live role can answer its own delivered questions. Its original task
+     * snapshot and every effect hold still apply to writes and settlement. */
+    roleContinuationInputs(actor: NativeIdentity, manager: NativeRegistration['sessionManager']): string[] {
+        const live = this.live.get(actor.conversationId);
+        const delivered = live && this.roleMessages.get(live);
+        if (!delivered?.size) return [];
+        if (!live || !actor.launchId || live.sessionManager !== manager || !sameNativeIdentity(actor, live.identity))
+            throw Error('Original role session changed before continuation');
+        const ids = [...delivered.keys()];
+        const { data } = assertCapturedInputRun(this.store, ids[0]!, actor, 'role-continuation');
+        const state = this.store.one('SELECT resource,native_id,direction FROM conversation_state WHERE conversation=?', actor.conversationId);
+        if (state.resource !== 'RUNNING' || state.direction !== actor.directionRevision + ids.length ||
+            state.native_id !== manager.getSessionId() || data.nativeSessionId !== state.native_id ||
+            data.historyRef !== manager.getSessionFile() || !Array.isArray(data.routedInputs) || data.routedInputs.length !== ids.length)
+            throw Error('Original role input history changed before continuation');
+        let index = 0;
+        for (const entry of manager.getBranch()) {
+            const id = ids[index];
+            if (!id) break;
+            const { message, stamp } = delivered.get(id)!;
+            if (entry.type !== 'message' || entry.message !== message) continue;
+            const text = singleText(message);
+            if (message.role !== 'user' || text === undefined ||
+                this.roleInputStamp(actor, id, 'CONSUMED', index, data.routedInputs[index], text) !== stamp)
+                throw Error('Consumed role input changed before continuation');
+            index++;
+        }
+        if (index !== ids.length) throw Error('Consumed role input missing from the original branch');
+        return ids;
+    }
     private nativeBoundary(identity: NativeIdentity, message?: Extract<NativeRegistration['session']['messages'][number], { role: 'user' }>) {
         const id = identity.conversationId;
         if (!this.matches(identity))
@@ -979,6 +1040,12 @@ export class Interactions {
             this.nativePending.delete(id);
             this.queuedText.delete(id);
             this.store.run('UPDATE conversation_inputs SET state=? WHERE id=?', 'CONSUMED', pending);
+            if (message && queued?.inputId === pending && queued.roleInput && singleText(message) === queued.text &&
+                this.live.get(id) === queued.registration) {
+                const delivered = this.roleMessages.get(queued.registration) ?? new Map();
+                delivered.set(pending, { message, stamp: queued.roleInput });
+                this.roleMessages.set(queued.registration, delivered);
+            }
             if (message && queued?.inputId === pending && queued.comparison)
                 observeCapturedInputPresentation(this.store, identity, queued.registration.sessionManager, message, queued.text, queued.comparison);
             this.inputConsumed(identity);
