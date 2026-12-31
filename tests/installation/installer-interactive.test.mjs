@@ -219,18 +219,37 @@ for(const explicit of [false,true])test('actual installer terminal '+(explicit?'
     assert.equal((await fs.readdir(f.root)).some(n=>n.startsWith('gitjig-install-')),false);f.pass();
 });
 
-test('installer live-helper error waits for bounded unknown cleanup and restores terminal before reporting exit2',{timeout:40_000},async t=>{
-    const f=await fixture(t,{denyStop:true}),file=path.join(f.root,'unknown.json');
-    await fs.writeFile(file,JSON.stringify({command:[process.execPath,'--import',f.guard,f.installer,'--prefix',f.prefix,'--setup-runtime'],env:f.env,
-        steps:[{wait:'OWNED_RUNTIME_HELPER_STARTED',terminate:true,send:''}],timeoutSeconds:14,output:file+'.output',gracefulShutdownSeconds:3}));
-    const result=JSON.parse((await execute('python3',['tests/cli/fork-ui-pty.py',file],{timeout:18000,maxBuffer:2**20})).stdout);
-    assert.equal(result.exitCode,2);assert.equal(result.terminalRestored,true);assert.equal(result.stages,1);
-    const ids=JSON.parse(await fs.readFile(f.held)),output=await fs.readFile(file+'.output','utf8');
-    assert.doesNotThrow(()=>process.kill(ids.helper,0),'Unknown-cleanup control must leave the helper live before fixture-owned cleanup');
-    assert.ok(output.includes('original helper PID '+ids.helper));assert.match(output,/Inspect the original helper\/subprocesses and saved runtime before retrying/);
-    const progress=JSON.parse(await fs.readFile(file+'.output.progress.json'));
-    assert.ok(progress.elapsedSeconds>=9.5&&progress.elapsedSeconds<13,'A live helper error cannot settle early or wait forever');
-    await fs.access(path.join(f.prefix,'bin/gitjig'));f.pass();
+test('installer live-helper error waits for bounded unknown cleanup and restores terminal before reporting exit2', { timeout: 40_000 }, async t => {
+    const f = await fixture(t, { denyStop: true });
+    const file = path.join(f.root, 'unknown.json');
+    const output = file + '.output';
+    // Allow startup before the ten-second cleanup and leave time for the PTY to close.
+    await fs.writeFile(file, JSON.stringify({
+        command: [process.execPath, '--import', f.guard, f.installer, '--prefix', f.prefix, '--setup-runtime'],
+        env: f.env, output, expectedExit: 2, timeoutSeconds: 25, gracefulShutdownSeconds: 3,
+        steps: [{ wait: 'OWNED_RUNTIME_HELPER_STARTED', terminate: true, send: '' }],
+    }));
+    const { stdout } = await execute('python3', ['tests/cli/fork-ui-pty.py', file], {
+        timeout: 35_000, maxBuffer: 2 ** 20, killSignal: 'SIGINT',
+    });
+    const result = JSON.parse(stdout);
+    assert.equal(result.exitCode, 2);
+    assert.equal(result.terminalRestored, true);
+    assert.equal(result.stages, 1);
+
+    const ids = JSON.parse(await fs.readFile(f.held));
+    const text = await fs.readFile(output, 'utf8');
+    assert.doesNotThrow(() => process.kill(ids.helper, 0),
+        'Unknown-cleanup control must leave the helper live before fixture-owned cleanup');
+    assert.ok(text.includes('original helper PID ' + ids.helper));
+    assert.match(text, /Inspect the original helper\/subprocesses and saved runtime before retrying/);
+    const progress = JSON.parse(await fs.readFile(output + '.progress.json'));
+    assert.equal(progress.forceKilled, false);
+    const cleanupSeconds = progress.elapsedSeconds - progress.actionElapsedSeconds[0];
+    assert.ok(cleanupSeconds >= 9.5 && cleanupSeconds < 13,
+        'A live helper error cannot settle early or wait forever. Cleanup took ' + cleanupSeconds + ' seconds');
+    await fs.access(path.join(f.prefix, 'bin/gitjig'));
+    f.pass();
 });
 
 for(const explicit of [false,true])test('unwritable '+(explicit?'explicit':'noninteractive default')+' prefix refuses before build and never redirects',{timeout:10000},async t=>{

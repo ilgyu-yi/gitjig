@@ -1,3 +1,4 @@
+import { bundleCaseMs, bundleTimeoutMs } from './bundle-timeouts.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -10,7 +11,9 @@ import { temporaryDirectory } from '../helpers/temporary-directory.mjs';
 
 const execute = promisify(execFile);
 
-test('installed setup and reset preserve exact configuration boundaries through reopen', {timeout: 140000}, async t => {
+test('installed setup and reset preserve exact configuration boundaries through reopen', {
+    timeout: bundleCaseMs({ activations: 4, actions: 32, terminals: 1 }),
+}, async t => {
     const receipt = process.env.GITJIG_CLI_FINAL_BUILD_RECEIPT;
     assert.ok(receipt, 'Explicit frozen current bundle receipt required');
     const built = JSON.parse(await fs.readFile(receipt, 'utf8'));
@@ -21,7 +24,8 @@ test('installed setup and reset preserve exact configuration boundaries through 
     const user = path.join(root, 'user');
     const artifacts = path.join(home, 'artifacts');
     await fs.mkdir(user, {mode: 0o700});
-    const options = {cwd: root, env: {HOME: user, PATH: '/usr/bin:/bin'}, timeout: 60000, maxBuffer: 2 ** 20};
+    const options = {cwd: root, env: {HOME: user, PATH: '/usr/bin:/bin'}, timeout: bundleTimeoutMs.action, maxBuffer: 2 ** 20};
+    const maintenance = {...options, timeout: bundleTimeoutMs.activation};
     const launcher = path.join(home, 'gitjig');
     const installer = path.join(built.destination, 'install');
     let passed = false;
@@ -35,7 +39,7 @@ test('installed setup and reset preserve exact configuration boundaries through 
     });
     const cli = async (...args) => JSON.parse((await execute(launcher, args, options)).stdout);
     const config = path.join(home, 'config');
-    const stage = () => execute(installer, ['stage', '--bundle', built.destination, '--home', home], options);
+    const stage = () => execute(installer, ['stage', '--bundle', built.destination, '--home', home], maintenance);
     assert.equal(JSON.parse((await stage()).stdout).staged, true);
     await assert.rejects(fs.lstat(config), {code: 'ENOENT'});
     await fs.symlink(user, config);
@@ -46,7 +50,7 @@ test('installed setup and reset preserve exact configuration boundaries through 
     });
     assert.equal(await fs.readlink(config), user);
     await fs.unlink(config);
-    const {stdout} = await execute(installer, ['activate', '--bundle', built.destination, '--home', home], options);
+    const {stdout} = await execute(installer, ['activate', '--bundle', built.destination, '--home', home], maintenance);
     assert.equal(JSON.parse(stdout).payloadId, built.payloadId);
     await assert.rejects(fs.lstat(config), {code: 'ENOENT'});
     assert.deepEqual((await cli('settings', 'inspect')).effective, {});
@@ -101,9 +105,10 @@ test('installed setup and reset preserve exact configuration boundaries through 
     await fs.writeFile(terminal, JSON.stringify({
         command: [launcher, 'conversation', 'ui', '--conversation', reopened.conversationId],
         cwd: root, env: {...options.env, TERM: 'xterm-256color', LANG: 'C.UTF-8'},
-        steps, output: terminal + '.terminal', timeoutSeconds: 15, noForceKill: true,
+        steps, output: terminal + '.terminal', timeoutSeconds: bundleTimeoutMs.session / 1000, noForceKill: true,
     }), {mode: 0o600});
-    const {stdout: readiness} = await execute('/usr/bin/python3', [fileURLToPath(new URL('../cli/fork-ui-pty.py', import.meta.url)), terminal], options);
+    const {stdout: readiness} = await execute('/usr/bin/python3', [fileURLToPath(new URL('../cli/fork-ui-pty.py', import.meta.url)), terminal],
+        {...options, timeout: bundleTimeoutMs.driver});
     const result = JSON.parse(readiness);
     assert.deepEqual([result.exitCode, result.stages, result.terminalRestored], [0, steps.length, true]);
     await assert.rejects(fs.lstat(config), {code: 'ENOENT'});

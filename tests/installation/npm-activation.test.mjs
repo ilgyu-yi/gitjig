@@ -24,6 +24,91 @@ async function fixture(t) {
     });
     return {root, prefix, active, bin, options};
 }
+
+async function stagedFiles(t, observe) {
+    const world = await fixture(t);
+    const previous = await activateNpmPayload(world.options());
+    const replacement = world.options('replacement');
+    const install = replacement.install;
+    const original = fs.open;
+    let root;
+    replacement.install = async stage => {
+        root = stage;
+        await install(stage);
+        for (let i = 0; i < 9; i++) await fs.writeFile(path.join(stage, 'asset-' + i), String(i));
+    };
+    t.mock.method(fs, 'open', async (file, flags, ...args) => {
+        const handle = await original(file, flags, ...args);
+        if (root && (file === root || String(file).startsWith(root + path.sep))) {
+            const sync = handle.sync.bind(handle);
+            handle.sync = () => observe(path.relative(root, file), flags, handle, sync);
+        }
+        return handle;
+    });
+    return { ...world, previous, replacement, stagedRoot: () => root };
+}
+
+test('staging flushes every file before directories and leaves the old version untouched', async t => {
+    const files = [], directories = [];
+    const world = await stagedFiles(t, async (file, flags, handle, sync) => {
+        assert.ok(flags & fs.constants.O_NOFOLLOW);
+        if (flags & fs.constants.O_DIRECTORY) {
+            directories.push(file);
+        } else {
+            assert.equal(directories.length, 0);
+            assert.ok((await handle.stat()).isFile());
+            files.push(file);
+        }
+        await sync();
+    });
+    const next = await activateNpmPayload(world.replacement);
+    const assets = await inventoryTree(world.stagedRoot());
+    assert.deepEqual(files.sort(), assets.filter(row => row.kind === 'file').map(row => row.path).sort());
+    const expected = assets.filter(row => row.kind === 'directory').map(row => row.path).reverse();
+    assert.deepEqual(directories, [...expected, '']);
+    assert.equal(await fs.realpath(world.bin), next.entry);
+    assert.equal(await fs.readFile(world.previous.entry, 'utf8'), 'original');
+});
+
+test('a failed flush joins its open peers before releasing the prefix or admitting another batch',
+    { timeout: 10_000 }, async t => {
+        const failure = Promise.withResolvers(), release = Promise.withResolvers();
+        const handles = [];
+        let verified = false, finished = false;
+        const world = await stagedFiles(t, async (file, flags, handle, sync) => {
+            handles.push(handle);
+            if (handles.length === 1) await release.promise;
+            else if (handles.length === 2) {
+                failure.resolve();
+                throw Error('CONTROLLED_FLUSH_FAILURE');
+            }
+            return sync();
+        });
+        world.replacement.verify = async () => { verified = true; };
+        const state = path.join(world.prefix, 'lib/gitjig-versions/state');
+        const prior = (await fs.readdir(state)).sort();
+        const operation = activateNpmPayload(world.replacement).finally(() => { finished = true; });
+        const rejected = assert.rejects(operation, /CONTROLLED_FLUSH_FAILURE/);
+        const timer = setTimeout(() => failure.reject(Error('No other file reached sync while the first was held')), 4000);
+        try {
+            await failure.promise;
+            await assert.rejects(activateNpmPayload(world.options('other')), /OWNER|owner|guard/);
+            assert.equal(finished, false);
+            assert.equal(await fs.realpath(world.bin), world.previous.entry);
+        } finally {
+            clearTimeout(timer);
+            release.resolve();
+            await rejected;
+        }
+        assert.equal(verified, false);
+        assert.equal(handles.length, 4);
+        assert.ok(handles.every(handle => handle.fd === -1));
+        assert.deepEqual((await fs.readdir(state)).sort(), prior);
+        assert.equal(await fs.realpath(world.bin), world.previous.entry);
+        const next = await activateNpmPayload(world.options('retry'));
+        assert.equal(await fs.realpath(world.bin), next.entry);
+    });
+
 test('source activation publishes a complete version and keeps the prior canonical tree intact', async t => {
     const f = await fixture(t), first = await activateNpmPayload(f.options());
     assert.equal(await fs.realpath(f.bin), first.entry);
