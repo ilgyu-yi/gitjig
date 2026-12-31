@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { matchesExternalModel } from '../controller/model-choice.js';
+import { LocalCandidateStale } from '../controller/types.js';
 import { homedir } from 'node:os';
 import { captureSourceGitRoute } from '../effects/source-policy.js';
 import { captureClaudeOperatorEnvironment } from '../app/bridge-connection.js';
@@ -14,7 +15,7 @@ import { commandExitCode } from './command-status.js';
 import { resolveApplicationHome } from '../app/home.js';
 import { initializeApplicationEnvironment } from '../app/environment.js';
 import { assertCompatibleNode } from '../app/runtime-requirements.js';
-import { isRecord } from '../shared/values.js';
+import { isRecord, sameJson } from '../shared/values.js';
 import type { CommandKey } from '../ui/command-key.js';
 
 async function githubCredential(file: string, projectRoots: readonly string[], label = 'GitHub credential profile'): Promise<{
@@ -37,11 +38,20 @@ async function main(args: readonly string[]): Promise<number> {
     if (!args.length && process.stdin.isTTY && process.stdout.isTTY)
         args = ['conversation', 'ui'];
     if (!args.length || (args.length === 1 && args[0] === '--help')) {
-        console.log(usage);
+        const { helpIdentity } = await import('../app/identity.js');
+        console.log(usage(helpIdentity()));
         return 0;
     }
     const invocation = parseInvocation(args);
     const { command, options } = invocation;
+    if (command === 'guide') {
+        const { guideTopics, isGuideTopic, readGuide } = await import('../app/guide.js');
+        const topic = options.get('topic') ?? 'index';
+        if (!isGuideTopic(topic))
+            throw new UsageError('Unknown guide topic. Choose one of: ' + guideTopics.join(', '));
+        process.stdout.write(await readGuide(topic));
+        return 0;
+    }
     if (command === 'setup edit' && (!process.stdin.isTTY || !process.stdout.isTTY))
         throw new UsageError('Setup editing requires an interactive terminal; use setup inspect or setup save --file for noninteractive repair');
     // Retain explicit launch choices before bridge startup changes cwd/HOME.
@@ -102,10 +112,10 @@ async function main(args: readonly string[]): Promise<number> {
     await validateSetup(invocation);
     const { goalCriteria, requestedGoalEndpoint, turnLimit } = await goalOptions(invocation);
     const {
-        repositoryProvider, configurationNetwork, mergeRegistrationRequest, contributionNetwork,
+        repositoryProvider, inspection, configurationNetwork, applyRevision, mergeRegistrationRequest, contributionNetwork,
         contributionNumber, contributionRevision, resourceIds, observedRegistration,
     } = await repositoryOptions(invocation);
-    const { effectProfile, effectDelegations, effectLimit, effectScope, effectMode } = deliveryOptions(invocation);
+    const { effectProfile, effectDelegations, mergeDelegations, effectLimit, effectScope, effectMode } = deliveryOptions(invocation);
     const { developmentPolicy, resolutionLimit, executionLimit, maximumSteps } = changeOptions(invocation);
     const { localRevision, protectionRevision } = localOptions(invocation);
     const {
@@ -115,23 +125,28 @@ async function main(args: readonly string[]): Promise<number> {
     const { cwd, epoch, additional } = resumeOptions(invocation);
     const pagination = paginationOptions(options);
     const invocationRuntime = runtimeProfile(options);
-    const launchMode = startupMode(command), managementOnly = launchMode !== 'full';
+    const launchMode = startupMode(command, options.get('model-source')), managementOnly = launchMode === 'none' || launchMode === 'models';
+    const resumeWorkId = command === 'work resume' ? required(options, 'work') : undefined;
     let preparedStartup: import('../app/startup.js').PreparedStartup | undefined, startupDiagnostic: string | undefined, runtimeRouteVanished = false;
-    const { openController, ControllerError, GoalReviewInputHeld } = await import('../controller/index.js');
+    const { openController, ControllerError } = await import('../controller/index.js');
     const controller = await openController({
         installationHome, sourceGitRoute,
         completedResources: { mode: resourceMode, idleMs: resourceIdleMs, maxRetained: resourceLimit },
         ...(invocationRuntime ? { runtimeProfile: invocationRuntime } : {}),
         ...(effectProfile ? { effectsProfile: effectProfile } : {}), ...(effectDelegations ? { effectDelegations } : {}),
+        ...(mergeDelegations ? { mergeDelegations } : {}),
         ...(delegatedProjects !== undefined || maxAssignments !== undefined ? {
             interactionDelegation: {
                 ...(delegatedProjects === undefined ? {} : { projectIds: delegatedProjects }), ...(maxAssignments === undefined ? {} : { maxAssignments }),
             }
         } : {}),
     }, {
-        managementOnly, prepareStartup: async (context) => {
+        managementOnly, ...(resumeWorkId ? { resumeWorkId } : {}), prepareStartup: async (context) => {
             if (launchMode === 'none')
                 return {};
+            if (context.resumingLocalCheck && (options.has('model-profile') || options.has('message')))
+                throw new ControllerError('RESUME_KIND', 'Local command work cannot accept message/model overrides',
+                    'Resume with command only, or start a new conversation', resumeWorkId);
             const { prepareApplicationStartup, savedRuntimeRouteOnlyDefect } = await import('../app/startup.js');
             const { validateApplicationStartup } = await import('./application-startup.js');
             // The UI opens without a saved runtime whose Docker path vanished; the saved file is kept for automatic repair.
@@ -147,7 +162,10 @@ async function main(args: readonly string[]): Promise<number> {
             }
             try {
                 preparedStartup = await prepareApplicationStartup(context.installationHome, context.projectRoots,
-                    { ...(invocationRuntime ? { runtime: invocationRuntime } : {}), bridge: !options.has('model-profile'), ignoreRuntime: managementOnly });
+                    {
+                        ...(invocationRuntime ? { runtime: invocationRuntime } : {}),
+                        bridge: launchMode === 'runtime' || context.resumingLocalCheck ? 'inactive' : !options.has('model-profile'), ignoreRuntime: managementOnly
+                    });
                 await validateApplicationStartup(preparedStartup, context.installationHome);
                 return preparedStartup.configuration.runtime ? { runtimeProfile: preparedStartup.configuration.runtime } : {};
             }
@@ -167,6 +185,7 @@ async function main(args: readonly string[]): Promise<number> {
     const profile = controller.options.runtimeProfile;
     const abort = new AbortController();
     const onSignal = () => abort.abort();
+    const checkCommand = () => abort.signal.throwIfAborted();
     // SDK dependencies may re-send a signal when no application handler remains.
     // Keep the handler throughout async teardown, including repeated signals.
     process.on('SIGINT', onSignal);
@@ -174,6 +193,10 @@ async function main(args: readonly string[]): Promise<number> {
     // Closing the terminal takes the same abort-and-close path, so close() still settles owned work.
     process.on('SIGHUP', onSignal);
     try {
+        const missing = delegatedProjects && controller.unregisteredDelegationProject();
+        if (missing !== undefined)
+            throw new UsageError('--delegate-projects includes an unregistered project: ' + missing +
+                '. Check gitjig project list in the same home and correct the list or register the project first.');
         if (['local check', 'conversation start', 'work resume', 'change start', 'change run', 'change resume', 'change replan',
             'effect prepare-integration'].includes(command) && !profile)
             throw new UsageError('Execution requires saved setup or complete RUNTIME options; use setup inspect or --help.');
@@ -181,7 +204,7 @@ async function main(args: readonly string[]): Promise<number> {
         await adoptApplicationStartup(preparedStartup, controller, runtimeEnvironment);
         let mergeRegistrationFingerprint: string | undefined;
         const freshMergeRegistration = () => {
-            abort.signal.throwIfAborted();
+            checkCommand();
             if (!mergeRegistrationRequest || controller.inspectMergeRegistration(mergeRegistrationRequest).fingerprint !== mergeRegistrationFingerprint)
                 throw Error('Original PR registration operands changed; inspect their current retained identities before retrying');
         };
@@ -195,23 +218,48 @@ async function main(args: readonly string[]): Promise<number> {
         if (contributionNetwork)
             controller.configureContributionReader(await githubCredential(required(options, 'credential-profile'),
                 controller.listProjects().map(project => project.sourceRoot)));
+        const selectedRepository = command === 'repo guide' || command === 'repo preview'
+            ? controller.inspectRepositoryConfigurationTarget(required(options, 'target')) : undefined;
+        if (selectedRepository?.state === 'UNAVAILABLE') throw Error(selectedRepository.reason);
+        const currentRepositoryId = () => {
+            checkCommand();
+            if (!selectedRepository || !sameJson(selectedRepository, controller.inspectRepositoryConfigurationTarget(selectedRepository.targetId)))
+                throw Error('Selected repository target changed. Inspect registered targets before continuing.');
+            return selectedRepository.targetId;
+        };
         if (configurationNetwork) {
-            await controller.configureRepositoryConfigurationCredential(await githubCredential(required(options, 'credential-profile'),
-                controller.listProjects().map(project => project.sourceRoot)));
+            if (command === 'repo guide' && selectedRepository) {
+                const { isRepositoryGuidanceBranch } = await import('../platform/repository-identity.js');
+                if (!isRepositoryGuidanceBranch(required(options, 'branch'), selectedRepository.target))
+                    throw new UsageError('--branch requires one literal branch name within the provider limit, up to 1024 characters');
+            }
+            const credential = await githubCredential(required(options, 'credential-profile'),
+                controller.listProjects().map(project => project.sourceRoot));
+            checkCommand();
+            controller.configureRepositoryConfigurationCredential(credential);
         }
         if ((command.startsWith('publication ') || command === 'conversation ui') && options.has('credential-profile')) {
             const credential = await githubCredential(required(options, 'credential-profile'), controller.listProjects().map(project => project.sourceRoot));
+            checkCommand();
             await controller.configurePublicationCredential(credential);
             if (command === 'conversation ui') {
+                checkCommand();
                 if (effectProfile)
                     controller.configureHostedIntegrationCredential(credential);
                 controller.configureContributionReader(credential);
-                controller.startContributionRefresh();
             }
         }
         if (['effect register-target', 'effect prepare-integration', 'effect dispatch', 'effect reconcile'].includes(command) && options.has('credential-profile')) {
             controller.configureHostedIntegrationCredential(await githubCredential(required(options, 'credential-profile'),
                 controller.listProjects().map(project => project.sourceRoot)));
+        }
+        const handoffCredential = () => githubCredential(required(options, 'pr-handoff-credential-profile'),
+            controller.listProjects().map(project => project.sourceRoot), 'GitHub PR handoff credential profile');
+        if (command === 'conversation ui' && options.has('pr-handoff-credential-profile')) {
+            checkCommand();
+            const credential = await handoffCredential();
+            checkCommand();
+            controller.configureMergeCredential(credential);
         }
         if (['conversation ui', 'change activate'].includes(command) && options.has('delegate-publications')) {
             const { readPublicationDelegations } = await import('./publication-profile.js');
@@ -254,13 +302,53 @@ async function main(args: readonly string[]): Promise<number> {
             return controller.retainedWorkModelOperation(workId,
                 await selectControllerModel(required(options, 'model-profile'), controller, runtimeEnvironment));
         };
+        const withGoalInputs = (goal: ReturnType<typeof controller.inspectGoal>) => {
+            if (['COMPLETED', 'CANCELLED'].includes(goal.state)) return goal;
+            // The goal's own continuation pointer does not include a newly saved owner answer.
+            try {
+                const pending = controller.pendingGoalInput(goal.goalId);
+                if (pending.length) return { ...goal, pendingConversationInputIds: pending.map(input => input.inputId) };
+            } catch {
+                return { ...goal, conversationInputHold: 'The original conversation queue cannot be verified' };
+            }
+            if (goal.state !== 'WAITING_INPUT') return goal;
+            try {
+                const question = controller.inspectGoalOwnerInput(goal.conversationId);
+                if (question?.goalId === goal.goalId && question.revision === goal.revision)
+                    return { ...goal, ownerQuestion: { attemptId: question.attemptId, fingerprint: question.fingerprint } };
+                return goal;
+            } catch (error) {
+                if (!(error instanceof ControllerError) || error.code !== 'GOAL_OWNER_INPUT_UNAVAILABLE') throw error;
+                return { ...goal, ownerQuestionHold: error.message };
+            }
+        };
+        if (command !== 'goal run' && command !== 'goal resume')
+            checkCommand();
         switch (command) {
             case 'goal list':
                 result = controller.listGoals();
                 break;
-            case 'goal inspect':
-                result = controller.inspectGoal(required(options, 'goal'));
+            case 'goal inspect': {
+                const goal = withGoalInputs(controller.inspectGoal(required(options, 'goal')));
+                const startupGrants = controller.inspectGoalStartupGrants(goal.goalId);
+                result = startupGrants ? { ...goal, startupGrants } : goal;
                 break;
+            }
+            case 'goal answer': {
+                const goal = controller.inspectGoal(required(options, 'goal'));
+                const question = controller.inspectGoalOwnerInput(goal.conversationId);
+                if (question?.goalId !== goal.goalId || question.revision !== nonnegativeInteger(required(options, 'revision'), 'revision') ||
+                    question.fingerprint !== required(options, 'fingerprint'))
+                    throw new ControllerError('GOAL_OWNER_INPUT_CHANGED', 'This goal is no longer waiting for that answer',
+                        'Inspect the current goal and queued conversation inputs before answering');
+                const { generation } = controller.inspectConversation(question.conversationId);
+                const receipt = await controller.queueConversationInputWithContext({
+                    conversationId: question.conversationId, expectedGeneration: generation,
+                    text: required(options, 'message'), mode: 'idle'
+                }, abort.signal, 'retain', false, question);
+                result = { goalId: goal.goalId, revision: goal.revision, attemptId: question.attemptId, ...receipt };
+                break;
+            }
             case 'goal create':
                 result = controller.createGoal({
                     endpoint: requestedGoalEndpoint!, conversationId: required(options, 'conversation'),
@@ -282,6 +370,20 @@ async function main(args: readonly string[]): Promise<number> {
                     units: nonnegativeInteger(required(options, 'units'), 'units'), reason: required(options, 'reason')
                 });
                 break;
+            case 'goal skip-retry':
+                result = await controller.skipGoalRetry({
+                    goalId: required(options, 'goal'),
+                    expectedRevision: nonnegativeInteger(required(options, 'revision'), 'revision'),
+                    fingerprint: required(options, 'fingerprint')
+                }, checkCommand);
+                break;
+            case 'goal restore-scope':
+                result = await controller.restoreGoalScope({
+                    goalId: required(options, 'goal'),
+                    expectedRevision: nonnegativeInteger(required(options, 'revision'), 'revision'),
+                    expectedGeneration: nonnegativeInteger(required(options, 'generation'), 'generation')
+                }, checkCommand);
+                break;
             case 'goal reopen':
                 result = controller.reopenGoal({
                     goalId: required(options, 'goal'),
@@ -298,18 +400,45 @@ async function main(args: readonly string[]): Promise<number> {
                 break;
             case 'goal run':
             case 'goal resume': {
-                const goal = controller.inspectGoal(required(options, 'goal'));
-                const revision = nonnegativeInteger(required(options, 'revision'), 'revision');
-                if (goal.reviewInputHold && goal.revision === revision && goal.state !== 'CANCELLED' && goal.state !== 'COMPLETED')
-                    throw new GoalReviewInputHeld(goal.goalId, goal.reviewInputHold);
+                const selection = {
+                    goalId: required(options, 'goal'),
+                    expectedRevision: nonnegativeInteger(required(options, 'revision'), 'revision'),
+                    ...(options.has('input') ? { reconcileInputId: required(options, 'input') } : {})
+                };
+                if (abort.signal.aborted) {
+                    result = controller.inspectGoal(selection.goalId);
+                    break;
+                }
+                const { conversationId, exhausted } = controller.checkGoalStart(selection);
+                const checkGrantEntry = () => {
+                    if (effectDelegations || mergeDelegations) controller.assertGoalGrantEntry(selection.goalId, selection.expectedRevision);
+                };
+                checkGrantEntry();
+                if (exhausted) {
+                    result = withGoalInputs(controller.inspectGoal(selection.goalId));
+                    break;
+                }
+                if (options.has('credential-profile')) {
+                    const credential = await githubCredential(required(options, 'credential-profile'),
+                        controller.listProjects().map(project => project.sourceRoot), 'GitHub branch credential profile');
+                    if (abort.signal.aborted) { result = controller.inspectGoal(selection.goalId); break; }
+                    controller.configureHostedIntegrationCredential(credential);
+                }
+                if (options.has('pr-handoff-credential-profile')) {
+                    const credential = await handoffCredential();
+                    if (abort.signal.aborted) { result = controller.inspectGoal(selection.goalId); break; }
+                    controller.configureMergeCredential(credential);
+                }
                 const models = await appModels();
                 const request = options.has('model-profile')
                     ? { model: await (await import('./selected-model.js')).selectControllerModel(required(options, 'model-profile'), controller, runtimeEnvironment) }
-                    : models.conversationOperation(goal.conversationId);
-                const started = controller.startGoal({
-                    goalId: goal.goalId, expectedRevision: revision, ...request,
-                    ...(options.has('input') ? { reconcileInputId: required(options, 'input') } : {})
-                });
+                    : models.conversationOperation(conversationId);
+                if (abort.signal.aborted) {
+                    result = controller.inspectGoal(selection.goalId);
+                    break;
+                }
+                checkGrantEntry();
+                const started = controller.startGoal({ ...selection, ...request });
                 // A failed interrupt ends the wait through the ordinary error path so close() still quiesces; never an unhandled rejection.
                 let interruptFailed: (error: unknown) => void = () => {};
                 const failed = new Promise<never>((_, reject) => { interruptFailed = reject; });
@@ -319,7 +448,7 @@ async function main(args: readonly string[]): Promise<number> {
                 if (abort.signal.aborted)
                     interrupt();
                 try {
-                    result = await Promise.race([controller.waitGoal(started.goalId), failed]);
+                    result = withGoalInputs(await Promise.race([controller.waitGoal(started.goalId), failed]));
                 }
                 finally {
                     abort.signal.removeEventListener('abort', interrupt);
@@ -334,13 +463,16 @@ async function main(args: readonly string[]): Promise<number> {
             case 'setup inspect':
                 result = await startup.inspect();
                 break;
-            case 'setup clear':
-                result = await startup.clear();
+            case 'setup check-runtime':
+                result = await startup.checkSavedRuntime(abort.signal);
                 break;
+            case 'setup clear':
             case 'setup save': {
-                const { readOwnerJson } = await import('../app/owner-json.js');
-                result = await startup.save(await readOwnerJson(required(options, 'file'),
-                    controller.listProjects().map(project => project.sourceRoot), 'Startup setup', 128 * 1024));
+                const edit = await startup.prepareEdit();
+                const value = command === 'setup clear' ? { version: 1 }
+                    : await (await import('../app/owner-json.js')).readOwnerJson(required(options, 'file'),
+                        controller.listProjects().map(project => project.sourceRoot), 'Startup setup', 128 * 1024);
+                result = await edit.save(value, checkCommand);
                 break;
             }
             case 'models roles':
@@ -353,7 +485,7 @@ async function main(args: readonly string[]): Promise<number> {
                     const thinking = options.get('thinking') as import('@earendil-works/pi-ai').ModelThinkingLevel | undefined;
                     await models.setRole(role, command === 'models role-reset'
                         ? null
-                        : await models.choice(required(options, 'provider'), required(options, 'model'), thinking));
+                        : await models.choice(required(options, 'provider'), required(options, 'model'), thinking), checkCommand);
                 }
                 const preferences = models.rolePreferences();
                 result = applicationModelRoles.map(role => ({ role, selection: preferences[role] ?? { kind: 'inherited-work-baseline' } }));
@@ -392,7 +524,7 @@ async function main(args: readonly string[]): Promise<number> {
                     result = { ...listing, routes: [{ provider: 'claude-bridge', status }], verification };
                 }
                 else if (command === 'models default')
-                    result = await accounts.setDefault(required(options, 'provider'), required(options, 'model'));
+                    result = await accounts.setDefault(required(options, 'provider'), required(options, 'model'), checkCommand);
                 else if (command === 'models scope') {
                     let patterns: unknown;
                     try {
@@ -403,7 +535,7 @@ async function main(args: readonly string[]): Promise<number> {
                     }
                     if (!Array.isArray(patterns) || !patterns.every(pattern => typeof pattern === 'string'))
                         throw new UsageError('--patterns requires a JSON array of model patterns');
-                    result = await accounts.setScope(patterns);
+                    result = await accounts.setScope(patterns, checkCommand);
                 }
                 else {
                     const { readOwnerJson } = await import('../app/owner-json.js');
@@ -411,7 +543,7 @@ async function main(args: readonly string[]): Promise<number> {
                         'Model configuration', 128 * 1024);
                     if (!isRecord(candidate))
                         throw new UsageError('Model configuration requires a JSON object');
-                    result = await accounts.configure(candidate);
+                    result = await accounts.configure(candidate, checkCommand);
                 }
                 break;
             }
@@ -420,6 +552,7 @@ async function main(args: readonly string[]): Promise<number> {
             case 'settings approve-project': {
                 const { ApplicationSettings } = await import('../app/settings.js');
                 const settings = ApplicationSettings.open(controller);
+                checkCommand();
                 if (command === 'settings approve-project')
                     settings.approveProject(required(options, 'project'));
                 if (command === 'settings set') {
@@ -432,7 +565,7 @@ async function main(args: readonly string[]): Promise<number> {
                     }
                     result = {
                         savedScope: 'application', activeExecutionChanged: false,
-                        settings: await settings.setPreference(required(options, 'key'), value)
+                        settings: await settings.setPreference(required(options, 'key'), value, checkCommand)
                     };
                 }
                 else
@@ -456,9 +589,18 @@ async function main(args: readonly string[]): Promise<number> {
                 },
                     abort.signal);
                 break;
-            case 'repo refresh':
-                result = await controller.refreshContributions({ ...resourceIds ? { resourceIds } : {}, signal: abort.signal });
+            case 'repo refresh': {
+                const catalogue = resourceIds ? [] : controller.listTrackedResources().resources;
+                const rows = await controller.refreshContributions({ ...resourceIds ? { resourceIds } : {}, signal: abort.signal });
+                const attempted = new Set(rows.map(row => row.resourceId));
+                result = [...rows, ...catalogue.filter(row => !attempted.has(row.resourceId)).map(row => ({
+                    resourceId: row.resourceId,
+                    state: 'deferred',
+                    reason: row.state === 'UNAVAILABLE' ? row.reason :
+                        'Outside this refresh round. Select this ID with repo refresh --resources to read it.'
+                }))];
                 break;
+            }
             case 'repo resources':
                 result = controller.listTrackedResources();
                 break;
@@ -485,6 +627,7 @@ async function main(args: readonly string[]): Promise<number> {
                             apiBase: required(options, 'api-base')
                         },
                             input);
+                    checkCommand();
                     result = {
                         ...controller.registerRepositoryConfigurationTarget({ target }), target,
                         scope: 'Observed identity registration only; no write permission or agent standing is established'
@@ -492,7 +635,9 @@ async function main(args: readonly string[]): Promise<number> {
                 }
                 else {
                     const { readConfigurationTarget } = await import('./configuration-profile.js');
-                    result = controller.registerRepositoryConfigurationTarget({ target: await readConfigurationTarget(required(options, 'target-profile'), roots) });
+                    const target = await readConfigurationTarget(required(options, 'target-profile'), roots);
+                    checkCommand();
+                    result = controller.registerRepositoryConfigurationTarget({ target });
                 }
                 break;
             }
@@ -507,9 +652,9 @@ async function main(args: readonly string[]): Promise<number> {
                 break;
             case 'repo preview': {
                 const { readConfigurationProfile } = await import('./configuration-profile.js');
+                const profile = await readConfigurationProfile(required(options, 'profile'), controller.listProjects().map(project => project.sourceRoot));
                 result = await controller.previewRepositoryConfiguration({
-                    targetId: required(options, 'target'),
-                    profile: await readConfigurationProfile(required(options, 'profile'), controller.listProjects().map(project => project.sourceRoot)),
+                    targetId: currentRepositoryId(), profile,
                     ...(options.has('continuation-plan') ? { continuationPlanId: required(options, 'continuation-plan') } : {}),
                     ...(options.has('owned-creation-operation')
                         ? { ownedCreationOperationId: required(options, 'owned-creation-operation') }
@@ -519,7 +664,10 @@ async function main(args: readonly string[]): Promise<number> {
                 break;
             }
             case 'repo apply':
-                result = await controller.applyRepositoryConfiguration({ planId: required(options, 'plan'), signal: abort.signal });
+                result = await controller.applyRepositoryConfiguration({
+                    planId: required(options, 'plan'), signal: abort.signal,
+                    ...applyRevision === undefined ? {} : { expectedRevision: applyRevision }
+                });
                 break;
             case 'repo reconcile':
                 result = await controller.reconcileRepositoryConfiguration({ planId: required(options, 'plan'), signal: abort.signal });
@@ -529,7 +677,7 @@ async function main(args: readonly string[]): Promise<number> {
                 break;
             case 'repo guide':
                 result = await controller.guideRepositoryConfiguration({
-                    targetId: required(options, 'target'), branch: required(options, 'branch'),
+                    targetId: currentRepositoryId(), branch: required(options, 'branch'),
                     signal: abort.signal
                 });
                 break;
@@ -539,43 +687,34 @@ async function main(args: readonly string[]): Promise<number> {
             case 'repo inspect': {
                 const credential = await githubCredential(required(options, 'credential-profile'),
                     controller.listProjects().map(project => project.sourceRoot), 'Repository credential profile');
-                if (repositoryProvider !== 'github') {
-                    const { openRepositoryInspector } = await import('../platform/repository-inspect.js');
-                    const client = openRepositoryInspector({
-                        provider: repositoryProvider as 'gitea' | 'gitlab',
-                        apiBase: required(options, 'api-base'), token: credential.token
-                    });
-                    result = await client.inspect({
-                        owner: required(options, 'owner'), repository: required(options, 'repo'),
-                        ...(options.has('branch') ? { branch: required(options, 'branch') } : {}), signal: abort.signal
-                    });
-                    break;
-                }
-                const { openGitHubReadClient } = await import('../platform/github.js');
-                const { inspectGitHubRepository } = await import('../platform/github-inspect.js');
-                const client = openGitHubReadClient({ token: credential.token });
-                result = await inspectGitHubRepository(client, required(options, 'owner'), required(options, 'repo'), options.get('branch'), abort.signal);
+                const { inspectRepository } = await import('../platform/repository-observation.js');
+                result = await inspectRepository(inspection!, credential.token, abort.signal);
                 break;
             }
             case 'publication register-target': {
                 const { readPublicationTarget } = await import('./publication-profile.js');
-                result = await controller.registerPublicationTarget(await readPublicationTarget(required(options, 'target-profile'),
-                    controller.listProjects().map(project => project.sourceRoot)));
+                const target = await readPublicationTarget(required(options, 'target-profile'), controller.listProjects().map(project => project.sourceRoot));
+                checkCommand();
+                result = controller.registerPublicationTarget(target);
                 break;
             }
             case 'publication delegate': {
                 const { readPublicationGrant } = await import('./publication-profile.js');
-                result = await controller.delegatePublication({
+                const grant = {
                     workId: required(options, 'work'), targetId: required(options, 'target'), operationLimit: effectLimit!,
                     ...await readPublicationGrant(required(options, 'grant-profile'), controller.listProjects().map(project => project.sourceRoot)),
                     ...(effectScope ? { scope: effectScope } : {}),
-                });
+                };
+                checkCommand();
+                result = controller.delegatePublication(grant);
                 break;
             }
             case 'publication prepare': {
                 const { readPublicationAction } = await import('./publication-profile.js');
+                const targetId = required(options, 'target'), action = await readPublicationAction(required(options, 'payload-file'));
+                checkCommand();
                 result = await controller.prepareOwnerPublication({
-                    targetId: required(options, 'target'), action: await readPublicationAction(required(options, 'payload-file')),
+                    targetId, action,
                     ...(options.has('work') ? { workId: required(options, 'work') } : {}),
                     ...(options.has('operation') ? { operationId: required(options, 'operation') } : {}), signal: abort.signal
                 });
@@ -610,10 +749,10 @@ async function main(args: readonly string[]): Promise<number> {
                 if ('kind' in target) {
                     required(options, 'credential-profile');
                     const { kind: _kind, ...hosted } = target;
-                    result = await controller.registerHostedIntegrationTarget(hosted);
+                    result = await controller.registerHostedIntegrationTarget(hosted, { signal: abort.signal });
                 }
                 else {
-                    result = await controller.registerLocalTarget(target);
+                    result = await controller.registerLocalTarget(target, { signal: abort.signal });
                 }
                 break;
             }
@@ -684,6 +823,12 @@ async function main(args: readonly string[]): Promise<number> {
                     inputCapacity: controller.inspectConversationInputCapacity(required(options, 'conversation'))
                 };
                 break;
+            case 'conversation inputs':
+                result = controller.inspectConversationInputs(required(options, 'conversation')).map(input => ({
+                    inputId: input.inputId, state: input.state, text: input.text, workId: input.workId, replyWorkId: input.replyWorkId, runId: input.runId,
+                    goalId: input.unfinishedGoalId, failure: input.failure, explanation: input.explanation, blockingWorkIds: input.blockingWorkIds
+                }));
+                break;
             case 'conversation parent':
                 result = controller.setConversationParent({
                     childId: required(options, 'conversation'), parentId: options.get('parent') ?? null,
@@ -714,21 +859,23 @@ async function main(args: readonly string[]): Promise<number> {
             case 'conversation ui': {
                 const { selectControllerModel } = await import('./selected-model.js');
                 const { ApplicationModels } = await import('../app/models.js');
+                checkCommand();
                 const models = new ApplicationModels(controller);
                 models.install({ resumeAuthorized: false });
                 const model = options.has('model-profile')
-                    ? await selectControllerModel(required(options, 'model-profile'), controller, runtimeEnvironment)
+                    ? await selectControllerModel(required(options, 'model-profile'), controller, runtimeEnvironment, abort.signal)
                     : undefined;
+                const { startConversationUI } = await import('../ui/index.js');
+                checkCommand();
                 const retained = !options.has('conversation') && !options.has('project') && !model ? controller.inspectConversationEntry() : undefined;
                 const conversationId = options.has('conversation')
                     ? controller.inspectConversation(required(options, 'conversation')).conversationId
                     : retained?.conversationId ?? (model
                         ? controller.createConversation({ projectId: options.get('project') ?? null })
-                        : await models.newConversation({ projectId: options.get('project') ?? null })).conversationId;
+                        : await models.newConversation({ projectId: options.get('project') ?? null }, checkCommand)).conversationId;
                 const choice = controller.getConversationModelChoice(conversationId);
                 if (model && (choice.kind === 'managed' || choice.kind === 'legacy-external' && !matchesExternalModel(choice, model)))
                     throw new UsageError('Existing conversation model differs from --model-profile; omit the profile to inspect or supply its matching external profile');
-                const { startConversationUI } = await import('../ui/index.js');
                 let resetRequest: {
                     handoff: import('../ui/reset-commands.js').ResetHandoff;
                     locale: import('../ui/i18n.js').UiLocale;
@@ -739,6 +886,7 @@ async function main(args: readonly string[]): Promise<number> {
                     initialDirectory, operatorClaude, restartArguments, onReset: (handoff, locale, conversation) => {
                         resetRequest = { handoff, locale, conversation, continuation: startup.continuationArguments(restartArguments) };
                     }, controller, ...(model ? { model } : {}), models, conversationId, signal: abort.signal,
+                    ...(options.has('credential-profile') ? { onStart: () => controller.startContributionRefresh() } : {}),
                     ...(options.has('command-key') ? { commandKey: options.get('command-key') as CommandKey } : {}),
                     ...(retained ? { restoreView: true } : {}),
                     ...(runtimeRouteVanished ? { runtimeRouteVanished: true } : {}),
@@ -766,7 +914,9 @@ async function main(args: readonly string[]): Promise<number> {
                 });
                 break;
             case 'change inspect':
-                result = await controller.inspectChange(required(options, 'work'));
+                result = options.has('rules')
+                    ? controller.inspectChangeCriteriaRefresh(required(options, 'work'))
+                    : await controller.inspectChange(required(options, 'work'));
                 break;
             case 'change allowance':
                 result = controller.inspectChangeDevelopmentAllowance(required(options, 'work'));
@@ -781,8 +931,9 @@ async function main(args: readonly string[]): Promise<number> {
             case 'change refresh-criteria':
                 result = await controller.refreshChangeCriteria({
                     workId: required(options, 'work'), reason: required(options, 'reason'),
+                    ...(options.has('fingerprint') ? { expectedFingerprint: required(options, 'fingerprint') } : {}),
                     ...epoch !== undefined ? { expectedEpoch: epoch } : {}
-                });
+                }, checkCommand);
                 break;
             case 'change extend-resolution':
                 result = await controller.extendResolutionAllowance({
@@ -791,13 +942,14 @@ async function main(args: readonly string[]): Promise<number> {
                 });
                 break;
             case 'change prepare': {
+                const directory = controller.changeCaptureDirectory({ projectId: required(options, 'project') });
                 const baseline = options.get('model-source') === 'application' ? await newApplicationBaseline(required(options, 'project')) : undefined;
                 result = {
                     ...await controller.beginChange({
                         projectId: required(options, 'project'), request: required(options, 'message'), signal: abort.signal,
                         ...(baseline ? { applicationModelBaseline: baseline } : {}),
                         ...(resolutionLimit === undefined ? {} : { resolutionLimit }), ...(executionLimit === undefined ? {} : { executionLimit }),
-                    }), modelSource: baseline ? 'application' : 'explicit-profile-required'
+                    }, directory), modelSource: baseline ? 'application' : 'explicit-profile-required'
                 };
                 break;
             }
@@ -809,6 +961,8 @@ async function main(args: readonly string[]): Promise<number> {
             case 'change run':
             case 'change resume': {
                 let operation: import('../controller/change-types.js').ChangeOperation;
+                const directory = controller.changeCaptureDirectory(command === 'change start'
+                    ? { projectId: required(options, 'project') } : { workId: required(options, 'work') });
                 if (command === 'change start') {
                     const baseline = options.has('model-profile') ? undefined : await newApplicationBaseline(required(options, 'project'));
                     // Preserve explicit profile admission before creating work on that legacy route.
@@ -820,16 +974,20 @@ async function main(args: readonly string[]): Promise<number> {
                         projectId: required(options, 'project'), request: required(options, 'message'), signal: abort.signal,
                         ...(baseline ? { applicationModelBaseline: baseline } : {}),
                         ...(resolutionLimit === undefined ? {} : { resolutionLimit }), ...(executionLimit === undefined ? {} : { executionLimit }),
-                    });
+                    }, directory);
+                    if (!work.baseVersion) {
+                        result = work;
+                        break;
+                    }
                     operation = model ? { workId: work.workId, model } : (await appModels()).workOperation(work.workId);
                 }
                 else
                     operation = await retainedChangeOperation(required(options, 'work'));
-                result = await controller.driveChange({ ...operation, signal: abort.signal, ...(maximumSteps === undefined ? {} : { maximumSteps }) });
+                result = await controller.driveChange({ ...operation, signal: abort.signal, ...(maximumSteps === undefined ? {} : { maximumSteps }) }, directory);
                 break;
             }
             case 'project register':
-                result = await controller.registerProject({ id: required(options, 'id'), sourceRoot: required(options, 'root') });
+                result = await controller.registerProject({ id: required(options, 'id'), sourceRoot: required(options, 'root') }, checkCommand);
                 break;
             case 'project list':
                 result = await controller.listProjects();
@@ -859,7 +1017,7 @@ async function main(args: readonly string[]): Promise<number> {
                     result = await controller.setProjectProtection({
                         projectId, expectedRevision: protectionRevision!,
                         ...await readProtectionProfile(required(options, 'policy-profile'), controller.listProjects().map(project => project.sourceRoot))
-                    });
+                    }, abort.signal);
                 }
                 break;
             }
@@ -899,6 +1057,7 @@ async function main(args: readonly string[]): Promise<number> {
                     const { readOwnerJson } = await import('../app/owner-json.js');
                     const value = await readOwnerJson(required(options, 'profile'), controller.listProjects().map(p => p.sourceRoot),
                         'Local convention profile', 32 * 1024);
+                    checkCommand();
                     result = conventions.set(projectId, localRevision!, value);
                 }
                 else {
@@ -913,7 +1072,7 @@ async function main(args: readonly string[]): Promise<number> {
             }
             case 'local candidates': {
                 const { listLocalCandidates } = await import('../controller/local-candidate.js');
-                result = listLocalCandidates(controller, required(options, 'project'));
+                result = listLocalCandidates(controller, required(options, 'project'), pagination);
                 break;
             }
             case 'local candidate-check': {
@@ -1023,6 +1182,7 @@ catch (error) {
         error: failure.code ?? (error instanceof UsageError ? 'USAGE' : 'UNAVAILABLE'),
         message: failure.message, ...(failure.recovery ? { recovery: failure.recovery } : {}),
         ...(failure.workId ? { workId: failure.workId } : {}), ...(failure.runId ? { runId: failure.runId } : {}),
+        ...(error instanceof LocalCandidateStale ? { correspondence: error.correspondence } : {}),
     }));
     process.exitCode = 2;
 }

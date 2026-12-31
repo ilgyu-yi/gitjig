@@ -55,7 +55,8 @@ for(const interruptAt of [0,1,2])test('actual terminal restores the original mer
  admissionMarker=path.join(f.native.root,'explicit-read-admitted');
  entered=path.join(f.native.root,'read-entered');
  stopped=path.join(f.native.root,'read-stopped');
- const draft='KEEP 한국어',list='Retained PR merges · opening does not resume or send';
+ const draft='KEEP 한국어',list='Retained PR merges · no resume or send';
+ const menuSend='Original send · Result uncertain',menuObserved='Reviewed candidate observed on the PR',menuUnobserved='No PR observation recorded';
  const uncertainSend='Original send · Handoff may have occurred; result is uncertain';
  const unobserved='Recorded receiver observation · No PR observation recorded';
  const observed='Recorded receiver observation · Reviewed candidate observed on the PR';
@@ -109,13 +110,13 @@ for(const interruptAt of [0,1,2])test('actual terminal restores the original mer
   const screenBefore=step=>bytes.subarray(offsets[step-1],offsets[step]).toString('utf8');
   for(const [index,step] of steps.entries())if(step===chooseRead){
    const picker=screenBefore(index);
-   for(const line of ['PR merge record',prepared.operationId,uncertainSend,unobserved]) assert.ok(picker.includes(line),'Merge action picker must show '+line+' before opening read review');
+   for(const line of ['PR merge record',prepared.operationId,menuSend,menuUnobserved]) assert.ok(picker.includes(line),'Merge action picker must show '+line+' before opening read review');
   }
   const receipt=screenBefore(steps.indexOf(outcome));
   for(const line of ['Original PR merge read retained · no resend',uncertainSend,observed]) assert.ok(receipt.includes(line),'Read outcome must show '+line);
   const refreshedPicker=screenBefore(steps.indexOf(refreshed));
-  for(const line of ['PR merge record',prepared.operationId,uncertainSend,observed]) assert.ok(refreshedPicker.includes(line),'Refreshed original must show '+line);
-  assert.ok(!refreshedPicker.includes(unobserved));
+  for(const line of ['PR merge record',prepared.operationId,menuSend,menuObserved]) assert.ok(refreshedPicker.includes(line),'Refreshed original must show '+line);
+  assert.ok(!refreshedPicker.includes(menuUnobserved));
   assert.ok(!refreshedPicker.includes('Review original merge send'));
   if(interruptAt){
    const stoppedScreen=screenBefore(steps.indexOf(interrupted));

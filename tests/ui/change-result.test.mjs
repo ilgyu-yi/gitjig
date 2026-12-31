@@ -728,15 +728,19 @@ test('result discovery scopes to selected project, preserves exact selected work
     assert.equal(f.c.inspectConversation(cid).draft.text,'  Keep 한국어\nrequest  ');assert.deepEqual(workLedger(f.c),before);
 });
 
-test('linked original result opens directly and work result returns to original menu without dispatch',async t=>{
-    const f=await managedWorld(t),tasks=[];
+async function startOriginalChange(f) {
+    const tasks=[];
     const starter=new HostCommands(changeCommands({controller:f.c,isCurrent:()=>true,
         choose:async(_title,rows)=>rows.find(row=>row===uiText('en','change.startAccept')),
         show:async(_title,_text,primary)=>{await primary?.run();},
         controls:{models:f.models,input:async()=>undefined,draft:()=>'',notice(){},activateSource:async()=>assert.fail('Unexpected source switch'),launch:(_cid,task)=>tasks.push(task)}}));
     assert.equal(await starter.execute('/change start Preserve original identity',f.cid),'started');
     assert.equal(tasks.length,1);
-    const work=await tasks[0];
+    return tasks[0];
+}
+
+test('linked original result opens directly and work result returns to original menu without dispatch',async t=>{
+    const f=await managedWorld(t),work=await startOriginalChange(f);
     const before=workLedger(f.c),shown=[],h={controller:f.c,isCurrent:()=>true,locale:()=> 'ko',show:async(title,text)=>shown.push({title,text})};
     await new HostCommands(changeCommands({...h,choose:async()=>assert.fail('Linked result should open directly')})).execute('/result',f.cid);
     assert.equal(shown[0].title,'작업 결과');assert.ok(shown[0].text.includes('Preserve original identity'));
@@ -744,6 +748,58 @@ test('linked original result opens directly and work result returns to original 
     const registry=new HostCommands(workCommands({...h,choose:async(title,rows)=>{assert.ok(title.includes(work.workId));menus++;return menus===1?rows.find(row=>row==='결과 보기'):undefined;},input:async()=>assert.fail('No write form'),notice(){},activate:async()=>assert.fail('No navigation')}));
     assert.equal(await registry.execute('/work '+work.workId,f.cid),'cancelled');assert.equal(menus,2);assert.equal(shown.length,2);
     assert.equal(f.calls.length,1);assert.deepEqual(workLedger(f.c),before);f.pass();
+});
+
+for (const locale of ['en','ko']) test(locale+' pending owner instructions preserve the exact original across pages without resuming',async t=>{
+    const f=await managedWorld(t),{workId}=await startOriginalChange(f),{c,cid}=f;
+    const queue=text=>c.queueConversationInputWithContext({
+        conversationId:cid,expectedGeneration:c.inspectConversation(cid).generation,mode:'idle',text
+    });
+    const original='  Keep @file.txt unchanged.\nMention \u202ethe reason.  ';
+    const first=await queue(original);
+    for (let i=1;i<5;i++) await queue('Retain this correction '+i);
+    await queue('Newest instruction '+ 'z'.repeat(32000)+' END');
+    const result=c.inspectChangeResult(workId);
+    assert.equal(result.heldDirections.omitted,2);
+    assert.ok(!JSON.stringify(result).includes('Keep @file.txt'));
+    const before=workLedger(c),directions=c.inspectChangeResumeDirections(workId);
+    const label=locale==='ko'?'보류 중인 내 지시 읽기':'Read my pending instructions';
+    const pages=[];
+    let summaries=0,mutate=false;
+    const host={controller:c,isCurrent:()=>true,locale:()=>locale,controls:{},
+        execute:async()=>assert.fail('Reading must not dispatch'),
+        choose:async(_title,rows)=>{
+            assert.equal(rows[0],uiText(locale,'result.returnToResult'));
+            assert.ok(rows.includes(label),JSON.stringify(rows));
+            return label;
+        },
+        show:async(title,text,primary)=>{
+            if(title===uiText(locale,'result.title')) {
+                assert.ok(!text.includes('Keep @file.txt'));
+                if (++summaries===1) await primary.run();
+                return;
+            }
+            pages.push(text);
+            // This omitted source is outside the four compact rows. Its manifest still binds the original.
+            if(mutate)c.store.run('UPDATE sources SET raw=? WHERE id=?','Changed without a new receipt',first.sourceId);
+            await primary?.run();
+        }};
+    await reviewChangeResult(host,workId,cid,()=>{});
+    assert.equal(summaries,2);
+    assert.equal(pages.length,2);
+    const shown=pages.join('');
+    assert.ok(shown.includes(JSON.stringify(original).replace('\u202e','\\u202e')));
+    assert.ok(!shown.includes(uiText(locale,'result.instructionWithdrawn')));
+    assert.ok(!shown.includes('Owned source'));
+    assert.ok(shown.includes('Newest instruction ')&&shown.includes(' END'));
+    assert.equal(shown.match(/Retain this correction/g)?.length,4);
+    assert.deepEqual(workLedger(c),before);
+    assert.deepEqual(c.inspectChangeResumeDirections(workId),directions);
+    assert.equal(f.calls.length,1);
+    summaries=0;pages.length=0;mutate=true;
+    await assert.rejects(reviewChangeResult(host,workId,cid,()=>{}),{message:uiText(locale,'result.changed')});
+    assert.equal(pages.length,1);
+    f.pass();
 });
 
 test('work recovery opens the exact result actions and Back returns to the same menu without another work route',async t=>{

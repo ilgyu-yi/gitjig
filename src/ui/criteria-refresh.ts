@@ -37,6 +37,7 @@ export async function reviewCriteriaRefresh(host: Host, workId: string, target: 
     };
     sourceCurrent();
     const reviewed = c.inspectChangeCriteriaRefresh(workId);
+    const cancellation = reviewed.cancellationSourceId ? [t('criteria.staysCancelled')] : [];
     const balances = reviewed.eligible && reviewed.sharedAllowance ? limitedSharedAllowanceText(host.locale, reviewed.sharedAllowance) : [];
     const planningAllowance = balances.length ? [...balances, t('criteria.planningAllowanceHint', { work: workId })] : [];
     const current = () => {
@@ -52,6 +53,7 @@ export async function reviewCriteriaRefresh(host: Host, workId: string, target: 
         ...(reviewed.holds.length ? { [t('criteria.held')]: reviewed.holds.map(hold => holdLabels[hold] ?? hold) }
             : { [t('criteria.scope')]: t(reviewed.changed ? 'criteria.explanation' : 'criteria.alreadyCurrent') }),
         ...(planningAllowance.length ? { [t('criteria.nextPlanning')]: planningAllowance } : {}),
+        ...(cancellation.length ? { [t('criteria.cancellation')]: cancellation[0] } : {}),
         ...(reviewed.historicalBaseDiagnostic ? { [t('criteria.historicalDiagnostic')]: reviewed.historicalBaseDiagnostic } : {}),
         [t('criteria.work')]: { workId, projectId: reviewed.projectId, sourceId: reviewed.sourceId, epoch: reviewed.epoch },
         [t('criteria.previous')]: { version: reviewed.fromContractsVersion, hash: reviewed.previousHash },
@@ -125,7 +127,7 @@ export async function reviewCriteriaRefresh(host: Host, workId: string, target: 
             current();
         }
         const reasonPoints = Array.from(reason), preview = reasonPoints.slice(0, 160).join('') + (reasonPoints.length > 160 ? '…' : '');
-        const confirmation = [t('criteria.confirm'), `${t('criteria.work')}: ${workId}`,
+        const confirmation = [t('criteria.confirm'), ...cancellation, `${t('criteria.work')}: ${workId}`,
         t('criteria.epochChange', { from: reviewed.epoch, to: reviewed.epoch + 1 }), `${t('criteria.installed')}: ${reviewed.currentHash}`,
         ...planningAllowance,
         `${t('criteria.reasonPreview')}: ${quoteText(preview)}`].join('\n');
@@ -140,7 +142,8 @@ export async function reviewCriteriaRefresh(host: Host, workId: string, target: 
                 fresh.previousHash !== reviewed.currentHash || fresh.fromContractsVersion === reviewed.fromContractsVersion)
                 throw new Error(t('criteria.changed'));
             sourceCurrent();
-            host.notice(t('criteria.savedNotice', { work: workId, epoch: fresh.epoch, version: fresh.fromContractsVersion, hash: fresh.previousHash }));
+            host.notice([...cancellation, t(saved.baseVersion === null ? 'criteria.savedBeforeCapture' : 'criteria.savedNotice',
+                { work: workId, epoch: fresh.epoch, version: fresh.fromContractsVersion, hash: fresh.previousHash })].join(' '));
         } catch (error) { throw new Error(t('criteria.committed', { work: workId, epoch: saved.epoch, hash: reviewed.currentHash! }), { cause: error }); }
         return 'completed';
     }

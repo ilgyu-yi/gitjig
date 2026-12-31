@@ -19,6 +19,10 @@ to the same available publication. **Back without action** leaves the operation 
 list page or the screen that opened it. No credential, model or execution engine is needed to
 browse.
 
+When you prepare, send or reconcile a publication in `/repo`, the private credential file you
+select applies only to that action. Later actions ask again. This does not configure an agent's
+credentials, change the account selected at startup or grant permission to publish.
+
 Read these facts independently.
 
 - **Recorded phase** is the phase retained in the local journal.
@@ -31,6 +35,10 @@ or completed software work. Inspection does not refresh remote facts. It cannot 
 or reconcile an operation. Sending is a separate explicit reviewed action, available for an unsent
 prepared original. Read-only reconciliation is also available as a separate explicit action in this
 browser.
+
+If you interrupt `publication delegate` while gitjig reads the grant profile, it creates no
+grant. Interrupting `publication prepare` before it saves the request leaves any original
+operation unchanged. If preparation already saved an operation, inspect it before trying again.
 
 Use the same records from the CLI.
 
@@ -94,8 +102,10 @@ remains `uncertain`. A missing or ambiguous resource stays `UNKNOWN`. Historical
 be reconciled where the original controller permits it; the read does not revive that work. After an
 outcome, the list rereads the original facts.
 
-Closing aborts and joins an accepted native read; its consumed allowance and any already recorded
-outcome remain retained. Late navigation does not move the outcome to another conversation.
+Closing stops an accepted read and waits for it to finish. If the application exits unexpectedly,
+reopening records the interrupted read against the same allowance and preserves the original work
+state and any recorded outcome. Check the original before deciding whether to read again.
+Changing conversations leaves that outcome with the original publication.
 
 The corresponding CLI remains
 `gitjig publication reconcile --operation OPERATION_ID --credential-profile FILE --home PATH`. Its
@@ -178,6 +188,12 @@ For an unsent owner contribution summary in `REFUSED`, choose **Resume original 
 preparation · no send**. This route requires the original owner/source/grant relationship, unchanged
 target policy, healthy settled work and remaining allowance. It cannot revive cancelled or
 interrupted work. A possibly sent original requires read-only reconciliation instead.
+
+If the application exits during a standalone summary's preflight, reopen gitjig and inspect the
+original publication. When the records establish that no send began, interrupted preparation
+appears as `REFUSED` and a previously reserved send interrupted during its initial checks stays
+`RESERVED`. An admitted check still counts against the original allowance. Restarting makes no
+publication request.
 
 Review every page of the previous and current local summary, including revision, membership,
 body/hash and original IDs. The current summary must be complete and address the same native parent.

@@ -9,6 +9,9 @@ account. See [requirements](requirements.md) for supported Node versions and pla
 | [Run the source build directly](#run-without-a-global-installation) | You want to launch from the checkout. |
 | [Install a prepared bundle](#use-a-prepared-offline-bundle) | You have an offline bundle for macOS ARM64. |
 
+Once installed, use `gitjig guide` to read the bundled user guide without a checkout or a model.
+If the app cannot start, try `gitjig guide --topic startup` from the same installation.
+
 After launch, follow [your first request](usage.md#send-your-first-request). Project execution can
 be [set up separately](startup.md). For maintenance, see
 [interrupted activation](#recover-an-interrupted-activation),
@@ -231,15 +234,37 @@ private settings directory. On a fresh installation, saving settings creates tha
 
 ### Update or recover an offline bundle
 
-Stage and activate a compatible bundle to update. If activation reports that the pinned bootstrap
-differs, close gitjig, run the bundle's `install remove --home /absolute/gitjig-home`, and activate
-the new bundle at the same home. The removal and activation preserve the retained application data
-and reset backups. Inspect the activation result for confirmed completion. After an interrupted
-activation, run:
+Stage and activate a compatible bundle to update. If the installer says the pinned bootstrap
+differs and displays replacement commands, you can keep using the previous installation.
+To replace it, keep the new bundle outside the installation home and close gitjig. Run the
+displayed `install remove` command. It removes owned versions, including staged copies, and
+keeps your project data, settings and reset backups. Inspect any files listed under `preserved`
+before running the displayed `install activate` command at the same home.
+
+If the installer reports unexpected or changed files, keep the home intact and inspect those
+files before continuing. A missing bootstrap directory can be restored by activating a bundle
+with the original pinned bootstrap. After an interrupted activation, run
 
 ```sh
 /absolute/bundle/install recover --home /absolute/gitjig-home
 ```
+
+If the installer stopped during copying, recovery may report `nothing-pending`. There is no
+activation journal to resolve. Retry the original `stage` or `activate` command with the same
+arguments. An interrupted copy can leave a private `.stage-*` directory under `versions`.
+The installer leaves it in place and never activates it. Inspect retained files before removal.
+
+If recovery reports a missing or changed database or an unexpected SQLite sidecar, keep the
+entire installation home intact, including `activation.json`, the files under `state/` and any
+`-wal`, `-shm` or `-journal` files. An earlier snapshot can lack recent work. Have the original
+database and the reported files inspected before retrying recovery. Do not replace the database
+with a snapshot or delete the activation record to bypass the hold.
+
+If recovery reports `previousInstalledHandshake` as `previously-removed`, it restored the state
+after removal. Your projects and settings remain in the same home. Run the new bundle's
+`install activate` command again at that home before opening gitjig. If recovery reports
+`passed`, the restored version passed its isolated startup check. Run the restored launcher’s
+`gitjig health` command to inspect the full installation.
 
 For a storage-capacity error, check free space for the installation and temporary files. If staging
 reports a full destination during the payload copy and gives the versions directory, free space on

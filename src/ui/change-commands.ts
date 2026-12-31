@@ -1,6 +1,10 @@
 import { matchesExternalModel } from '../controller/model-choice.js';
+import { unescapeLeadingSlash } from '../controller/input-context.js';
+import { isPlainRequest } from './entry-guidance.js';
 import { isRecordedChangeStageSelector } from '../controller/change-next-action.js';
 import { folderCopyLimitation } from './reviewed-folder-copy.js';
+import { openCopiedProject, type CopiedProjectEntry } from './copied-project.js';
+import type { CopyableDraft } from './new-conversation.js';
 import { isDeepStrictEqual } from 'node:util';
 import { stripTerminalSequences, truncateToWidth } from '@earendil-works/pi-tui';
 import { modelContextPresentation } from './model-context-presentation.js';
@@ -29,7 +33,7 @@ import {
     stoppedDelegatedWaitTargets, type DelegatedStop
 } from './recorded-delegated-result.js';
 import { escapeDisplayControls, escapeJsonControls, quoteText } from './inspection-text.js';
-import { ProjectSourceError, readProjectSource, type ProjectSourceIdentity } from './project-source.js';
+import { ProjectSourceError, readProjectSource, sameProjectDirectory, type ProjectSourceIdentity } from './project-source.js';
 import { ownerActivationGuidance } from './startup-guidance.js';
 import { inspectWorkResumeEntry, workOriginLifecycle } from './work-resume-entry.js';
 import { inspectOriginalPrerequisites, workOriginGuidance, workRecoveryGuidance } from './work-recovery-guidance.js';
@@ -40,6 +44,7 @@ import { defaultDevelopmentPolicy } from '../controller/development-allowance.js
 import { developmentAllowanceText, developmentPolicyText } from './development-allowance.js';
 interface ChangeHost extends UiChoiceHost, ReviewPageHost {
     execute?: HostCommandExecutor;
+    copiedProject?: CopiedProjectEntry;
     controller: Controller;
     isCurrent(target: string): boolean;
     locale?(target: string): UiLocale;
@@ -47,8 +52,9 @@ interface ChangeHost extends UiChoiceHost, ReviewPageHost {
         models?: ApplicationModels;
         accounts?: ApplicationAccounts;
         model?: PiModelSelection;
-        input(title: string, value: string, description?: string): Promise<string | undefined>;
+        input(title: string, value: string, description?: string, pasteIssue?: string): Promise<string | undefined>;
         draft(target: string): string;
+        copyableDraft?(target: string, text: string): CopyableDraft | undefined;
         notice(text: string): void;
         prepareProjectSourceCheck?(target: string): (() => void) | undefined;
         activateSource(target: string): Promise<void>;
@@ -111,10 +117,14 @@ export async function reviewChangeResult(host: ResultHost, id: string, target: s
         return { live, allowanceHold, developmentHold };
     };
     const continuation = inspectContinuation();
+    const readInstructions = () => !delegatedPlanning && captured.result.heldDirections
+        ? observeRecovery(() => host.controller.inspectPendingOwnerInstructions(id, target)) : undefined;
+    const instructions = readInstructions();
     const fresh = () => {
         sourceGuard();
         captured.assertCurrent();
-        if (!isDeepStrictEqual(inspectContinuation(), continuation) || !!mergeHistory !== hasMergeHistory())
+        if (!isDeepStrictEqual(inspectContinuation(), continuation) || !!mergeHistory !== hasMergeHistory() ||
+            !isDeepStrictEqual(readInstructions(), instructions))
             throw Error(t('result.changed'));
     };
     const comparisonAvailable = showsCaseComparison(captured.result);
@@ -133,8 +143,11 @@ export async function reviewChangeResult(host: ResultHost, id: string, target: s
     const saveHistory = execute &&
         host.controller.listSourceSnapshotOperations({ workId: id, limit: 1 }).operations.length
         ? item('/save history ' + id, t('save.workHistory')) : undefined;
-    const copyHistory = execute && observeRecovery(() => host.controller.listReviewedFolderCopies(id).length > 0) !== false
+    const copies = execute ? observeRecovery(() => host.controller.listReviewedFolderCopies(id)) : [];
+    const copyHistory = execute && copies?.length !== 0
         ? item('/save folder-history ' + id, t('copy.history')) : undefined;
+    const copiedProject = host.copiedProject && copies?.some(copy => copy.state === 'COPIED') && !delegatedPlanning &&
+        !host.controller.inspectConversation(target).role ? item('copied-project', t('copy.project')) : undefined;
     const deliveryHistory = execute &&
         host.controller.listIntegrations({ workId: id, limit: 1 }).operations.length
         ? item('/repo deliver ' + id + ' history', t('result.deliveryHistory')) : undefined;
@@ -168,6 +181,7 @@ export async function reviewChangeResult(host: ResultHost, id: string, target: s
         : questionStage === 'source-fit' ? 'result.sourceFitClarificationReply' : 'result.planningClarificationReply'));
     const canReply = () => !!controls && !!replyTarget && !host.controller.getNativeHandle(replyTarget);
     const actions = (prepared = false) => delegatedPlanning && execute ? [...(canReply() ? [reply] : []), openWork] : [
+        ...(instructions?.entries.length ? [item('instructions', t('result.readInstructions'))] : []),
         ...(comparisonAvailable
             ? [item('case-values', t('result.check.caseValuesAction'))] : []),
         ...(execute ? [
@@ -176,6 +190,7 @@ export async function reviewChangeResult(host: ResultHost, id: string, target: s
             ...deliveryActions,
             ...(saveHistory ? [saveHistory] : []),
             ...(copyHistory ? [copyHistory] : []),
+            ...(copiedProject ? [copiedProject] : []),
             ...(deliveryHistory ? [deliveryHistory] : []),
             ...(mergeHistory ? [mergeHistory] : []),
             ...(controls && !continuation.live && !continuation.developmentHold && captured.result.replanKind
@@ -197,6 +212,7 @@ export async function reviewChangeResult(host: ResultHost, id: string, target: s
         const directRecovery = soleWorkInspection(offered);
         const text = changeResultText(captured.result, locale, fromWork, comparisonAvailable, {
             ...continuation,
+            instructionsAvailable: !!instructions?.entries.length,
             directRecovery, deliveryAvailable, folderCopyAvailable, saveHistoryAvailable: !!saveHistory,
             preparedDeliveryAvailable: !!offeredPrepared,
             deliveryHistoryAvailable: !!deliveryHistory,
@@ -220,6 +236,27 @@ export async function reviewChangeResult(host: ResultHost, id: string, target: s
         fresh();
         if (!action || action === 'back')
             continue;
+        if (action === 'instructions' && instructions) {
+            const sections = [t('result.instructionScope')];
+            if (instructions.omitted) sections.push(t('result.instructionOmitted', { count: instructions.omitted }));
+            for (const entry of instructions.entries) {
+                sections.push([
+                    t('result.direction.owner', { revision: entry.directionRevision }),
+                    ...(entry.withdrawn ? [t('result.instructionWithdrawn')] : []),
+                    quoteText(entry.text),
+                ].join('\n'));
+            }
+            await showInspectionText(host, t('result.readInstructions'), sections.join('\n\n'), fresh, escapeDisplayControls(id), locale);
+            continue;
+        }
+        if (action === 'copied-project' && copiedProject && host.copiedProject && copies) {
+            const outcome = await openCopiedProject(host, host.copiedProject, target, id, copies, locale, () => {
+                sourceGuard();
+                captured.assertWorkCurrent();
+            });
+            if (outcome === 'cancelled' && host.isCurrent(target)) continue;
+            return outcome;
+        }
         if (action === 'copy-limits') {
             const reason = copyCompatibility === 'supported' ? 'unavailable' : copyCompatibility;
             const limitation = folderCopyLimitation(reason, locale);
@@ -283,7 +320,11 @@ function parseChangeArgument(argument: string) {
         return { kind: 'browse' as const, action: (argument || 'inspect') as 'inspect' | 'result' | 'resume' | 'cancel' };
 }
 
-export function changeCommands(host: ChangeHost): HostCommand[] {
+// Separate form text is local to the terminal. It carries no review or
+// submission authority and must never replace the conversation editor.
+export type WrittenRequests = Map<string, { project: string; generation: number; text: string }>;
+
+export function changeCommands(host: ChangeHost, written: WrittenRequests = new Map()): HostCommand[] {
     const delegatedResult = async (target: string, sourceGuard: () => void, locale: UiLocale, context?: HostCommandContext, showEmpty = false): Promise<HostCommandOutcome | 'registry' | undefined> => {
         const read = () => host.controller.inspectRecordedDelegatedResults(target);
         const readWait = () => observeRecovery(() => host.controller.inspectConversationWait(target));
@@ -809,9 +850,16 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
                     assertCurrent();
                     if (!draftIsCurrent())
                         throw Error(t('change.sourceChanged'));
-                    const { workId: original, allowance } = host.controller.inspectConversationChangeStart(target);
-                    if (original)
+                    const { workId: original, allowance, hold } = host.controller.inspectConversationChangeStart(target);
+                    if (original) {
+                        const copy = !before.role && before.draft.text === draft && (!request || context?.submission?.text === draft)
+                            ? controls.copyableDraft?.(target, draft) : undefined;
+                        if (copy)
+                            throw Error(t(copy.kind === 'request' ? 'change.copyRequestHint' : 'change.copyDraftHint',
+                                { work: original, key: copy.key }));
                         throw Error(t('change.startRetained', { work: original }));
+                    }
+                    if (hold) throw Error(t(hold === 'goal' ? 'change.startGoal' : hold === 'pending' ? 'change.startPending' : 'change.startBusy'));
                     if (!allowance)
                         throw Error(t('change.sourceChanged'));
                     if (allowance.developmentPolicyHold)
@@ -860,18 +908,25 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
                     return allowance;
                 };
                 let writeRequest = false;
+                let previous = written.get(target);
+                if (previous && (previous.project !== before.projectId || previous.generation !== before.generation)) {
+                    written.delete(target);
+                    previous = undefined;
+                }
                 if (!request) {
                     const useDraft = uiText(locale, 'change.useDraft');
                     const write = t('change.writeRequest');
-                    const picked = await host.choose(t('change.requestChoice'),
-                        [...(!draft.trimStart().startsWith('/') && draft.trim() ? [useDraft] : []), write, cancel]);
+                    const picked = await host.choose(t(previous ? 'change.requestChoiceKept' : 'change.requestChoice'),
+                        [...(isPlainRequest(draft) ? [useDraft] : []), write, cancel]);
                     assertStart();
                     if (!picked || picked === cancel)
                         return 'cancelled' as const;
                     if (picked === useDraft)
-                        request = draft;
-                    else if (picked === write)
+                        request = unescapeLeadingSlash(draft);
+                    else if (picked === write) {
                         writeRequest = true;
+                        request = previous?.text;
+                    }
                     else
                         throw Error('Unknown request source');
                 }
@@ -887,32 +942,44 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
                 };
                 while (true) {
                     if (writeRequest) {
-                        const value = await controls.input(t('change.requestInput'), request ?? '', issue);
-                        assertStart();
-                        if (value === undefined)
+                        const value = await controls.input(t('change.requestInput'), request ?? '', issue, t('change.requestSingleLine'));
+                        if (value === undefined) {
+                            if (written.get(target) === previous) written.delete(target);
                             return 'cancelled' as const;
+                        }
                         if (!value.trim() || !acceptsSingleLineInput(value)) {
+                            assertStart();
                             issue = t('change.requestSingleLine');
                             continue;
                         }
+                        // Any subsequent check can fail before a work is retained.
+                        previous = { project: before.projectId, generation: before.generation, text: value };
+                        written.set(target, previous);
+                        assertStart();
                         request = value;
                         issue = undefined;
                     }
                     if (!request?.trim())
                         throw Error('An explicit owner request is required');
-                    if (!reviewedDirectory) {
-                        reviewedDirectory = await checkDirectory();
-                        assertStart();
-                        if (!reviewedDirectory)
-                            continue;
+                    // The request editor can outlive the original directory.
+                    // Model preferences also read that directory asynchronously.
+                    reviewedDirectory = await checkDirectory(reviewedDirectory);
+                    let allowance = assertStart();
+                    if (!reviewedDirectory) continue;
+                    const selection = managed && await managed.models.baseline(before.projectId, managed.choice)
+                        .then(value => ({ value }), error => ({ error }));
+                    if (selection) {
+                        reviewedDirectory = await checkDirectory(reviewedDirectory);
+                        allowance = assertStart();
+                        if (!reviewedDirectory) continue;
+                        if ('error' in selection) throw selection.error;
                     }
-                    const baseline = managed
+                    const baseline = selection
                         ? {
-                            ...await managed.models.baseline(before.projectId, managed.choice),
+                            ...selection.value,
                             source: { kind: 'conversation' as const, conversationId: target, choiceRevision: choice.revision }
                         }
                         : undefined;
-                    const allowance = assertStart();
                     const model = baseline?.choice ?? explicit!, label = model.provider + '/' + model.modelId;
                     const details = t('change.startDetails', {
                         project: before.projectId, model: label, request: quoteText(request),
@@ -946,7 +1013,7 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
                         conversationId: target, expectedGeneration: before.generation,
                         expectedModelRevision: choice.revision, projectId: before.projectId, request,
                         ...(baseline ? { applicationModelBaseline: baseline } : { model: explicit! })
-                    });
+                    }, reviewedDirectory);
                     controls.launch(target, task, undefined, context?.submission);
                     return 'started' as const;
                 }
@@ -977,12 +1044,16 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
                         effects,
                     });
                 const originalSource = JSON.stringify(source);
+                const assertIdentity = (reason: 'change.workChanged' | 'change.originChanged' = 'change.workChanged') => {
+                    const now = host.controller.inspectWork(id);
+                    if (now.epoch !== work.epoch || now.cancellationSourceId !== work.cancellationSourceId ||
+                        now.projectId !== work.projectId || JSON.stringify(now.source) !== originalSource)
+                        throw Error(t(reason));
+                    return now;
+                };
                 const assertWorkSource = () => {
                     assertCurrent();
-                    const now = host.controller.inspectWork(id);
-                    if (now.epoch !== work.epoch || now.projectId !== work.projectId || JSON.stringify(now.source) !== originalSource)
-                        throw Error(t('change.workChanged'));
-                    return now;
+                    return assertIdentity();
                 };
                 if (action === 'cancel') {
                     // Stopping owned work needs its custody and original scope, even if its plan cannot be read.
@@ -1002,6 +1073,13 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
                     await host.controller.cancelWork({ workId: id, expectedEpoch: work.epoch });
                     controls.notice(t('change.cancelled', { id }));
                     return 'completed' as const;
+                }
+                if (action === 'resume' && work.state === 'INTERRUPTED' && source.origin?.conversationId === target &&
+                    before.projectId === work.projectId && host.controller.inspectWorkRecovery(id).predecessorRecovery) {
+                    assertWorkSource();
+                    if (host.execute) return host.execute('/work ' + id, target, context);
+                    await host.show(t('workRecovery.changeSourceHint'), t('error.changeSourceRecovery', { work: id }));
+                    return 'cancelled' as const;
                 }
                 const { change, error } = readAssessment(id);
                 if (!change) {
@@ -1040,7 +1118,13 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
                 };
                 const resuming = action === 'resume';
                 const assertWork = () => { assertWorkSource(); assertReplan(); };
-                if (source.origin?.conversationId && source.origin.conversationId !== target) {
+                const draft = controls.draft(target);
+                const assertPaneDraft = () => {
+                    const current = host.controller.inspectConversation(target);
+                    if (current.workId !== before.workId || current.draft.revision !== before.draft.revision || controls.draft(target) !== draft)
+                        throw Error(t('change.sourceChanged'));
+                };
+                if (source.origin?.conversationId && (source.origin.conversationId !== target || before.projectId !== work.projectId)) {
                     const cid = source.origin.conversationId, view = host.controller.inspectConversation(cid);
                     if (view.deleted || view.archived) {
                         let openWork = false;
@@ -1052,18 +1136,31 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
                         assertWork();
                         return openWork && host.execute ? host.execute('/work ' + id, target, context) : 'cancelled' as const;
                     }
-                    if (view.projectId !== work.projectId)
-                        throw Error(t('change.restoreOriginProject', { project }));
+                    const needsProject = view.projectId !== work.projectId;
+                    const assertProjectOwner = () => {
+                        if (needsProject && (!host.execute || !work.projectId ||
+                            !host.controller.isDirectChangeOwner(id, cid, work.projectId)))
+                            throw Error(t('change.restoreOriginProject', { project }));
+                    };
+                    assertProjectOwner();
                     const modelRevision = host.controller.getConversationModelChoice(cid).revision;
                     const languageRevision = host.controller.getConversationLanguage(cid).revision;
-                    const assertOrigin = () => {
+                    const originDraft = controls.draft(cid);
+                    const originMatches = (switched = false) => {
                         const now = host.controller.inspectConversation(cid);
-                        if (now.deleted || now.archived || now.generation !== view.generation || now.projectId !== view.projectId ||
-                            host.controller.getConversationModelChoice(cid).revision !== modelRevision ||
-                            host.controller.getConversationLanguage(cid).revision !== languageRevision)
-                            throw Error(t('change.originChanged'));
+                        return !now.deleted && !now.archived && now.generation === view.generation + Number(switched) &&
+                            now.projectId === (switched ? work.projectId : view.projectId) && now.workId === view.workId &&
+                            now.draft.revision === view.draft.revision && controls.draft(cid) === originDraft &&
+                            host.controller.getConversationModelChoice(cid).revision === modelRevision &&
+                            host.controller.getConversationLanguage(cid).revision === languageRevision;
                     };
-                    const selected = await chooseUiItem(host,
+                    const selected = needsProject ? await chooseUiItem(host,
+                        t('change.originalProject', { id, project, conversation: cid, current: view.projectId ?? t('value.none') }), [
+                        { value: 'back', label: t('change.reviewBack') },
+                        cid === target
+                            ? { value: 'project', label: t('change.selectOriginalProject', { project }) }
+                            : { value: 'open', label: t('change.openProjectReview') },
+                    ]) : await chooseUiItem(host,
                         t(replan ? `change.${replanKind}ReplanHandoff` : 'change.resumeHandoff', { project, conversation: cid }), [
                         { value: 'back', label: t('change.reviewBack') },
                         {
@@ -1073,17 +1170,27 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
                         },
                     ]);
                     assertWork();
-                    if (selected !== 'open')
+                    if (selected !== 'open' && selected !== 'project')
                         return 'cancelled' as const;
-                    assertOrigin();
-                    await controls.activateSource(cid);
-                    assertOrigin();
+                    assertPaneDraft();
+                    assertProjectOwner();
+                    if (!originMatches()) throw Error(t('change.originChanged'));
+                    if (selected === 'project') {
+                        const outcome = await host.execute!('/project ' + project, cid);
+                        if (outcome !== 'completed') return outcome;
+                        if (!host.isCurrent(cid) || !originMatches(true)) return 'navigated' as const;
+                    }
+                    else {
+                        await controls.activateSource(cid);
+                        if (!host.isCurrent(cid) || !originMatches()) throw Error(t('change.originChanged'));
+                    }
+                    assertIdentity('change.originChanged');
+                    assertProjectOwner();
                     assertReplan();
-                    if (!host.isCurrent(cid) || host.controller.inspectWork(id).epoch !== work.epoch)
-                        throw Error(t('change.originChanged'));
                     // Carry the chosen intent, never the prior form's permission or draft acknowledgement.
                     // The original owner gets a fresh review and final admission checks.
-                    return command.run(action + ' ' + id, cid);
+                    const outcome = await command.run(action + ' ' + id, cid);
+                    return selected === 'project' && outcome !== 'started' ? 'navigated' as const : outcome;
                 }
                 const settlementHeld = () => inspectWorkResumeEntry(host.controller, host.controller.inspectWorkRecovery(id), false).settlementHeld;
                 const cleanupHeld = settlementHeld();
@@ -1098,12 +1205,6 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
                     settlementHeld()]);
                 const originalReview = resuming ? reviewKey(change, baseline, allowanceHold) : undefined;
                 const directions = resuming ? host.controller.inspectChangeResumeDirections(id) : undefined;
-                const draft = resuming || replan ? controls.draft(target) : undefined;
-                const assertPaneDraft = () => {
-                    const current = host.controller.inspectConversation(target);
-                    if (current.workId !== before.workId || current.draft.revision !== before.draft.revision || controls.draft(target) !== draft)
-                        throw Error(t('change.sourceChanged'));
-                };
                 const assertResumeSource = () => {
                     assertWork();
                     assertPaneDraft();
@@ -1120,6 +1221,16 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
                     assertResumeSource();
                     return inspectWork && host.execute ? host.execute('/work ' + id, target) : 'cancelled' as const;
                 }
+                let capture: { root: string; identity: ProjectSourceIdentity } | undefined;
+                if (resuming && change.baseVersion === null && !cleanupHeld && !allowanceHold &&
+                    (canConfigureRuntime || host.controller.options.runtimeProfile)) {
+                    const root = host.controller.listProjects().find(entry => entry.id === work.projectId)?.sourceRoot;
+                    if (!root) throw Error(t('change.workChanged'));
+                    const sourceChecked = controls.prepareProjectSourceCheck?.(target);
+                    capture = { root, identity: await readProjectSource(root, locale) };
+                    assertResumeSource();
+                    sourceChecked?.();
+                }
                 const runtime = resuming ? structuredClone(host.controller.options.runtimeProfile ?? (canConfigureRuntime ? await repairRuntime(assertResumeSource) : undefined))
                     : replanRuntime;
                 if (runtime === 'started')
@@ -1129,6 +1240,8 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
                 const runtimeReview = JSON.stringify(runtime ?? null, null, 2);
                 const assertRuntimeReview = () => {
                     assertResumeSource();
+                    if (capture && !sameProjectDirectory(capture.root, capture.identity))
+                        throw new ProjectSourceError(capture.root, locale, 'replaced');
                     if (!isDeepStrictEqual(host.controller.options.runtimeProfile, runtime))
                         throw Error(t('change.startRuntimeChanged'));
                 };
@@ -1192,7 +1305,8 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
                         await showInspectionText(host, title, text, assertResumeSource, t('review.only'), locale);
                         return 'cancelled' as const;
                     }
-                    if (!await confirmAfterWorkReview(title, details, t('change.openResumeConfirmation'), accept, assertRuntimeReview, { runtimeReview }))
+                    const review = capture ? t('change.resumeCapture', { source: quoteText(capture.root) }) + '\n\n' + details : details;
+                    if (!await confirmAfterWorkReview(title, review, t('change.openResumeConfirmation'), accept, assertRuntimeReview, { runtimeReview }))
                         return 'cancelled' as const;
                 }
                 if (!runtime)
@@ -1200,14 +1314,17 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
                 const task = host.controller.resumeConversationChange({
                     conversationId: target, expectedGeneration: before.generation, expectedModelRevision: choice.revision, workId: id,
                     expectedEpoch: work.epoch,
-                    expectedReview: { runtime, draftRevision: before.draft.revision, execution: allowance.execution, resolution: allowance.resolution },
+                    expectedReview: {
+                        runtime, draftRevision: before.draft.revision, execution: allowance.execution, resolution: allowance.resolution,
+                        ...(work.state === 'CANCELLED' ? { cancellationSourceId: work.cancellationSourceId ?? null } : {})
+                    },
                     ...(replan?.kind === 'scope' ? { expectedScopeReplan: replan.fingerprint }
                         : replan?.kind === 'verification' ? { expectedVerificationReplan: replan.fingerprint }
                             : replan
                                 ? { expectedCheckReplan: replan.fingerprint }
                                 : { resumeCancelled: recover, expectedResumeDirections: directions!.fingerprint }),
                     ...(!baseline && controls.model ? { model: controls.model } : {})
-                });
+                }, capture?.identity);
                 controls.launch(target, task, id, context?.submission);
                 return 'started' as const;
             };
@@ -1406,7 +1523,7 @@ export function changeCommands(host: ChangeHost): HostCommand[] {
                 const outcome = action === 'result'
                     ? await reviewChangeResult(host, chosen.workId, target, assertCurrent, { context })
                     : await act(action, chosen.workId);
-                if (outcome === 'started' || outcome === 'completed' || !host.isCurrent(target))
+                if (outcome && outcome !== 'cancelled' || !host.isCurrent(target))
                     return outcome ?? 'cancelled';
             }
         }

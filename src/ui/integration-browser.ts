@@ -351,6 +351,7 @@ export async function browseIntegrations(host: Host, controller: Controller, ini
                 const { reviewed } = context, { execution, holds } = context.context;
                 const blockers = availableWorkAllowance(execution) > 0 ? holds
                     : [...holds, uiText(locale, 'integration.reviewAllowanceExhausted')];
+                const worktreeOnly = context.checkout !== undefined && blockers.length === 1;
                 if (!blockers.length && !context.context.gitProfile)
                     suggested = await controller.suggestIntegrationGitProfile(selected.operationId);
                 fresh();
@@ -364,7 +365,9 @@ export async function browseIntegrations(host: Host, controller: Controller, ini
                     field(uiText(locale, 'integration.sendReviewCommit'), reviewed.integrationCommit),
                 ];
                 const detail = [
-                    ...(blockers.length ? [uiText(locale, 'integration.sendReviewHeld'), ...blockers.map(quoteText)] : []),
+                    ...(blockers.length ? [uiText(locale, 'integration.sendReviewHeld'), ...blockers.map(hold =>
+                        hold === context.checkout?.message ? uiText(locale, context.checkout.kind === 'busy'
+                            ? 'integration.receiverCheckedOut' : 'integration.receiverWorktreesUnavailable') : quoteText(hold))] : []),
                     uiText(locale, 'integration.sendReviewEffect'),
                     field(uiText(locale, 'integration.field.ref'), original.entry.ref),
                     field(uiText(locale, 'integration.field.receiver'), original.entry.endpoint),
@@ -375,9 +378,10 @@ export async function browseIntegrations(host: Host, controller: Controller, ini
                 const continueReview = await showReviewText(host, uiText(locale, 'integration.sendReviewTitle'), detail, fresh,
                     uiText(locale, 'integration.reviewSuffix'), locale, {
                     next: uiText(locale, 'integration.reviewNext'),
-                    finish: uiText(locale, blockers.length ? 'integration.reviewRecovery' : 'integration.sendReviewProceed'),
+                    finish: uiText(locale, worktreeOnly ? 'integration.returnToOriginal'
+                        : blockers.length ? 'integration.reviewRecovery' : 'integration.sendReviewProceed'),
                 });
-                if (!continueReview) {
+                if (!continueReview || worktreeOnly) {
                     current();
                     continue;
                 }

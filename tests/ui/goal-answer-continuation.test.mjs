@@ -35,7 +35,6 @@ async function settledAnswer(t) {
     controller.startGoal({goalId:goal.goalId,expectedRevision:goal.revision,model});
     const waiting = await controller.waitGoal(goal.goalId);
     assert.equal(waiting.state, 'WAITING_INPUT', waiting.reason);
-    await Promise.allSettled([...controller.goals.tasks]);
     const view = controller.inspectConversation(id);
     const text = 'Use dark, please';
     const draft = controller.setDraft({conversationId:id,expectedRevision:view.draft.revision,text});

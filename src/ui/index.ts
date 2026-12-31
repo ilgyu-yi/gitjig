@@ -1,4 +1,4 @@
-import { noticeResultPresentation } from './notice-result.js';
+import { noticePriority, noticeResultPresentation, roleNoticeText } from './notice-result.js';
 import { isDeepStrictEqual } from 'node:util';
 import {
     delegatedStopText, delegatedWaitStatus, hasRecordedDelegatedStop,
@@ -7,25 +7,27 @@ import {
 import { sourceSaveCommands } from './source-save-commands.js';
 import { resetCommands, type ResetHandoff } from './reset-commands.js';
 import { errorCommands } from './error-commands.js';
+import type { PrepareQueuedInvestigation } from './queued-assignment-recovery.js';
 import type { UiChoice } from './choices.js';
 import { uiText, hostUiLanguage, resolveUiLanguage, translator, type UiLocale } from './i18n.js';
 import { managedModelGuidance } from './managed-model-guidance.js';
 import { matchesExternalModel } from '../controller/model-choice.js';
 import { entryIssues, entrySetupSummary, isCommandDraft, isPlainRequest } from './entry-guidance.js';
 import {
-    inputCommands, isClosedRoleFeedback, reviewConversationInputs, type RetainedInput, type RetainedInputHost,
+    inputCommands, isClosedRoleFeedback, reviewChangeFeedback, reviewConversationInputs, type RetainedInput, type RetainedInputHost,
     type ReviewRetainedInput
 } from './input-commands.js';
 import { modelCommands } from './model-commands.js';
 import { languageCommands } from './language-commands.js';
 import { localCommands } from './local-commands.js';
 import { repositoryCommands, type RepositoryInterruptHint } from './repository-commands.js';
-import { newConversationAction, type NewConversationScope } from './new-conversation.js';
-import { commandDiscovery } from './command-discovery.js';
+import { newConversationAction, type CopyableDraft, type NewConversationScope } from './new-conversation.js';
+import type { CopiedProjectEntry } from './copied-project.js';
+import { commandDiscovery, guideCommand } from './command-discovery.js';
 import { workCommands } from './work-commands.js';
 import type { ChangeView } from '../controller/change-types.js';
-import { changeCommands } from './change-commands.js';
-import { projectSourceUnavailableCode, readProjectSource } from './project-source.js';
+import { changeCommands, type WrittenRequests } from './change-commands.js';
+import { ProjectSourceError, projectSourceUnavailableCode, readProjectSource, sameProjectDirectory } from './project-source.js';
 import { InspectionDetails } from './inspection-details.js';
 import type { ReviewPageHost } from './exact-review.js';
 import { readinessCommands } from './readiness-commands.js';
@@ -53,13 +55,16 @@ import { NativePane } from './native-pane.js';
 import { hasCleanCleanup, responseOutcome, shellOutcome, preparationLabel, providerActivityLabel, type RequestPreparationStatus } from './conversation-activity.js';
 import type { ConversationProgress } from '../controller/conversation-progress.js';
 import { conversationRequestFailurePresentation } from './conversation-failure.js';
-import { managedChangeCompletionNotice } from './task-presentation.js';
-import { observeConversationTasks, readConversationGoal } from './task-observation.js';
+import { isActiveTaskConversation, managedChangeCompletionNotice, resumedWork, type ManagedResume } from './task-presentation.js';
+import { captureManagedResume, observeConversationTasks, readConversationGoal } from './task-observation.js';
 import { presentInputs } from './input-presentation.js';
 import { PreparationProgress } from './preparation-progress.js';
 import { createNativeScreen, NativeTerminal } from './native-screen.js';
 import { NativeDialogs } from './native-dialogs.js';
-import { ConversationNavigator, compactConversationPath, conversationRelations, isNavigationTarget, type ConversationNavigationMode } from './conversation-navigator.js';
+import {
+    ConversationNavigator, compactConversationPath, conversationRelations, initialNavigationFocus, isNavigationTarget,
+    type ConversationNavigationMode, type projectRecoveryVisit
+} from './conversation-navigator.js';
 import { CommandMenu } from './command-menu.js';
 import { commandKeyLabel, defaultCommandKey, displayKeys, isCommandKey, type CommandKey, type ConversationCommand } from './command-key.js';
 import {
@@ -87,6 +92,7 @@ interface StartConversationUIOptions {
     restoreView?: boolean;
     /** The saved runtime was not applied because its Docker path no longer exists. */
     runtimeRouteVanished?: boolean;
+    onStart?: () => void;
     onReset?: (handoff: ResetHandoff, locale: UiLocale, conversation: string) => void;
     commandKey?: CommandKey;
     signal?: AbortSignal;
@@ -155,7 +161,6 @@ interface ViewCache {
     startingInputId?: string | undefined;
     recentAcceptedInputId?: string;
     responseStatus?: (Pick<LiveConversationTurnResult, 'status' | 'cleanup' | 'workId' | 'runId' | 'generation'> & { directionRevision?: number }) | undefined;
-    standaloneOutcome?: { text: string; generation: number; projectId: string | null } | undefined;
 }
 function matchesRunAttempt(candidate: Pick<RetainedInput, 'workId' | 'runId'>,
     attempt: { workId?: string; runId?: string } | null): candidate is { workId: string; runId: string } {
@@ -206,6 +211,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
     const { controller, model } = options;
     const applicationSettings = options.models ? ApplicationSettings.open(controller) : undefined;
     const applicationAccounts = options.models ? (await import('../app/accounts.js')).ApplicationAccounts.open(controller) : undefined;
+    options.signal?.throwIfAborted();
     const bridgeRecoveryAvailable = !!applicationAccounts;
     const resolveTargetModel = async (target: string): Promise<PiModelSelection> => {
         const view = controller.inspectConversation(target);
@@ -222,6 +228,17 @@ export async function startConversationUI(options: StartConversationUIOptions): 
             return options.models.resolve(target);
         throw new Error('Choose a model before sending input');
     };
+    const prepareRequestSource = async (target: string, projectId: string) => {
+        const project = controller.listProjects().find(entry => entry.id === projectId);
+        if (!project) throw Error(uiText(localeFor(target), 'change.sourceChanged'));
+        const identity = await readProjectSource(project.sourceRoot, localeFor(target));
+        return () => {
+            if (controller.inspectConversation(target).projectId !== projectId)
+                throw Error(uiText(localeFor(target), 'change.sourceChanged'));
+            if (!sameProjectDirectory(project.sourceRoot, identity))
+                throw new ProjectSourceError(project.sourceRoot, localeFor(target), 'replaced');
+        };
+    };
     const resolveTargetRequest = async (target: string): Promise<import('../controller/interaction-types.js').ConversationModelRequest> => {
         const choice = controller.getConversationModelChoice(target);
         // Readiness preflight keeps setup errors in the editor; actual admission resolves afresh.
@@ -234,9 +251,10 @@ export async function startConversationUI(options: StartConversationUIOptions): 
         }
         return { model: explicit };
     };
-    const newConversation = async (projectId: string | null = null, validate?: () => void) => {
+    const newConversation = async (projectId: string | null = null, validate?: () => void, initialDraft?: string) => {
         validate?.();
-        return options.models ? options.models.newConversation({ projectId }, validate) : controller.createConversation({ projectId });
+        const entry = { projectId, ...(initialDraft === undefined ? {} : { initialDraft }) };
+        return options.models ? options.models.newConversation(entry, validate) : controller.createConversation(entry);
     };
     const commandKey = options.commandKey ?? defaultCommandKey;
     if (!isCommandKey(commandKey))
@@ -252,7 +270,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
     type ManagedTask = {
         task: Promise<void>;
         workId?: string;
-        standalone?: { workId: string; projectId: string | null };
+        resume?: ManagedResume | undefined;
         priorWork: string | null;
         generation: number;
         boundGeneration: number | undefined;
@@ -264,6 +282,13 @@ export async function startConversationUI(options: StartConversationUIOptions): 
         };
     };
     const managedTasks = new Map<string, ManagedTask>();
+    const writtenRequests: WrittenRequests = new Map();
+    // A background result must survive reclamation of the editor and its history.
+    const resumeOutcomes = new Map<string, {
+        text: string;
+        resume: ManagedResume;
+        activity: NonNullable<ReturnType<Controller['inspectChangeActivity']>>;
+    }>();
     const label = (view: ConversationView) => 'label' in view && typeof view.label === 'string' ? view.label : 'Conversation';
     const hostLanguage = hostUiLanguage();
     const localeFor = (id: string) => resolveUiLanguage(controller.getConversationLanguage(id).replyLanguage, hostLanguage).locale;
@@ -276,21 +301,11 @@ export async function startConversationUI(options: StartConversationUIOptions): 
     const initialView = controller.inspectConversation(options.conversationId);
     if (initialView.deleted || initialView.archived)
         throw Error('Restore an archived conversation or choose a nondeleted conversation before UI entry');
-    const presentation = new Map<string, ReturnType<ApplicationSettings['manager']>>();
+    const presentation = new Map<string, ReturnType<ApplicationSettings['retainedPreferences']>>();
     const loadPresentation = (view: ConversationView) => {
         if (!applicationSettings)
             return;
-        let manager;
-        try {
-            manager = applicationSettings.manager(view.projectId ?? undefined);
-        }
-        catch (error) {
-            const failure = error as NodeJS.ErrnoException;
-            if (failure?.code !== 'ENOENT' || !view.projectId || !controller.listProjects().some(project =>
-                project.id === view.projectId && project.sourceRoot === failure.path))
-                throw error;
-            manager = applicationSettings.manager();
-        }
+        const manager = applicationSettings.retainedPreferences(view.projectId ?? undefined);
         presentation.set(view.conversationId, manager);
         return manager;
     };
@@ -351,14 +366,15 @@ export async function startConversationUI(options: StartConversationUIOptions): 
             ...(account ? { account } : {}),
             ...(model ? { externalModel: model } : {}),
         }, localeFor(view.conversationId));
-        if (managed && view.workId && idleOwner) {
+        const managedId = resumedWork(view, managedTasks.get(view.conversationId)?.resume) ?? view.workId;
+        if (managed && managedId && idleOwner) {
             try {
                 const assessment = managedModelGuidance({
                     controller,
                     ...(options.models ? { models: options.models } : {}),
                     ...(applicationAccounts ? { accounts: applicationAccounts } : {}),
                     ...(model ? { externalModel: model } : {}),
-                }, view.workId, localeFor(view.conversationId));
+                }, managedId, localeFor(view.conversationId));
                 issues.push(...assessment.messages.map(message => ({ kind: 'recovery' as const, message })));
             }
             catch {
@@ -385,14 +401,8 @@ export async function startConversationUI(options: StartConversationUIOptions): 
             throw error;
         }
     };
-    const standaloneManagedWork = (view: ConversationView) => {
-        const entry = managedTasks.get(view.conversationId);
-        return entry?.standalone && entry.generation === view.generation && entry.standalone.projectId === view.projectId &&
-            view.workId === null && view.state === 'IDLE' && !view.role && !view.inputNeeded && !view.archived && !view.deleted
-            ? entry.standalone.workId : undefined;
-    };
     const observeTasks = (settledConversation?: string) => observeConversationTasks(controller, {
-        localeFor, standaloneManagedWork,
+        localeFor, resume: id => managedTasks.get(id)?.resume,
         managed: id => managedTasks.has(id),
         isSelected: id => id === selected,
         inputState: id => views.get(id),
@@ -450,6 +460,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
     let noticeRevision = 0, wrapNotice = !!options.runtimeRouteVanished;
     const setNotice = (message: string, wrap = false) => { noticeMessage = message; wrapNotice = wrap; noticeRevision++; render(); };
     let selected = options.conversationId, second: string | null = null, closing = false, sequence = 0, terminalStarted = false;
+    let projectVisit: ReturnType<typeof projectRecoveryVisit> | undefined;
     let delegatedInputVisit: { child: string; parent: string; parentProject: ConversationView['projectId'] } | undefined;
     const delegatedInputReturn = () => {
         const visit = delegatedInputVisit;
@@ -627,6 +638,18 @@ export async function startConversationUI(options: StartConversationUIOptions): 
             return failurePresentation({
                 code: error.code, message: uiText(localeFor(cache.pane.conversationId), 'error.draftAdmission'),
                 recovery: error.recovery
+            });
+        if (error instanceof ControllerError && error.code === 'MANAGED_REPLY_CHANGED' && error.workId)
+            return failurePresentation({
+                code: error.code, workId: error.workId,
+                message: uiText(localeFor(cache.pane.conversationId), 'input.changedReply'),
+                recovery: uiText(localeFor(cache.pane.conversationId), 'error.changedReplyRecovery', { work: error.workId }),
+            });
+        if (error instanceof ControllerError && error.code === 'CHANGE_SOURCE_RECOVERY_REQUIRED' && error.workId)
+            return failurePresentation({
+                code: error.code, workId: error.workId,
+                message: uiText(localeFor(cache.pane.conversationId), 'workRecovery.changeSourceHint'),
+                recovery: uiText(localeFor(cache.pane.conversationId), 'error.changeSourceRecovery', { work: error.workId }),
             });
         if (error instanceof ContextWorkSettlementHeld) return failurePresentation({
             code: error.code, workId: error.workId,
@@ -881,6 +904,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
             pane.editor.setText(view.draft.text);
             const autocomplete = projectAutocomplete({
                 controller, conversationId: view.conversationId, slash: slash.autocompleteFor(() => localeFor(view.conversationId)),
+                getExpandedText: () => pane.editor.getExpandedText(),
                 locale: () => localeFor(pane.conversationId), isCurrent: () => ownsRequestNotice(cache!) && !!editorKeyOwner(cache!),
                 revision: () => cache!.localRevision,
                 captureNotice: () => {
@@ -900,8 +924,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
                 if (captured.applying)
                     return;
                 captured.localRevision++;
-                const hadNotice = !!noticeMessage || !!captured.standaloneOutcome;
-                captured.standaloneOutcome = undefined;
+                const hadNotice = resumeOutcomes.delete(pane.conversationId) || !!noticeMessage;
                 noticeMessage = '';
                 noticeRevision++;
                 persist(captured);
@@ -969,7 +992,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
         const { goal, unavailable: goalUnavailable } = goalObservation;
         const delegated = observations.recorded(view);
         const managed = managedTasks.get(view.conversationId), preparingTask = task.preparationStatus;
-        const notices = observeRecovery(() => controller.inspectNotifications(view.conversationId, { unreadOnly: true }));
+        const unread = observeRecovery(() => controller.unreadNotificationCount(view.conversationId));
         const roster = observations.roster;
         const related = !!view.parentId || roster.some(other => !other.archived && !other.deleted && other.parentId === view.conversationId);
         const simpleEntry = !related && !view.workId && !goal && !view.historyRef && !view.role &&
@@ -995,11 +1018,11 @@ export async function startConversationUI(options: StartConversationUIOptions): 
             const context = other ? observations.summary(other, paneLocale) : undefined;
             return context?.idleStatus ?? context?.resourceLabel ?? '';
         }, paneLocale).map(text => chrome('context', text)) : [];
-        if (!notices) {
+        if (unread === undefined) {
             relations.push(chrome('context', truncateToWidth(uiText(paneLocale, 'notice.listUnavailable'), paneWidth(), '…')));
-        } else if (notices.length) {
+        } else if (unread) {
             const key = view.conversationId === selected ? 'pane.noticeShortcut' : 'pane.notifications';
-            relations.push(chrome('context', truncateToWidth(uiText(paneLocale, key, { count: notices.length }), paneWidth(), '…')));
+            relations.push(chrome('context', truncateToWidth(uiText(paneLocale, key, { count: unread }), paneWidth(), '…')));
         }
         cache.plainDraft = isPlainRequest(cache.pane.editor.getExpandedText());
         cache.commandDraft = isCommandDraft(cache.pane.editor.getExpandedText());
@@ -1037,10 +1060,11 @@ export async function startConversationUI(options: StartConversationUIOptions): 
         const cancellingHistory = !!cache.manualAbort?.signal.aborted;
         const safePreview = (text: string) => stripTerminalSequences(text).replace(/[\x00-\x1f\x7f-\x9f]/gu, ' ');
         cache.pane.outgoing.setText(outgoing);
-        cache.roleFeedbackEntry = cache.roleFeedbackDraft && !!view.role && !!view.workId && view.state === 'IDLE' && !view.archived && !view.deleted &&
+        cache.roleFeedbackEntry = cache.roleFeedbackDraft && !!view.workId && view.state === 'IDLE' && !view.archived && !view.deleted &&
             !registration && !pendingInputs && !cache.submitting && !cache.dispatching && !cache.preparingSend && !cache.startingResponse &&
             !cache.cancellingResponse && !cache.manualPending && !cache.manualAbort && !preparingTask && !view.inputNeeded &&
-            !cache.dialogs.requestIds.length && !cache.dialogs.component && !cache.error && !cache.draftError;
+            !cache.dialogs.requestIds.length && !cache.dialogs.component && !cache.error && !cache.draftError &&
+            (!!view.role || managedWork && controller.isAssignedChangeTarget(view.conversationId, view.workId));
         const question = !goalUnavailable && (cache.plainDraft || !cache.pane.editor.getExpandedText().trim()) && !view.role &&
             view.state === 'IDLE' && !pendingInputs && !processing &&
             !cache.preparingSend && !cache.startingResponse && !cache.manualPending && !cache.manualAbort &&
@@ -1239,10 +1263,10 @@ export async function startConversationUI(options: StartConversationUIOptions): 
         } else clearHostWait();
         const observations = observeTasks(), selectedView = controller.inspectConversation(selected), primary = cacheFor(selectedView, observations);
         // The send can own the response before the controller exposes its queued state.
+        const split = visibleSecond();
         const trackProgress = managedTasks.size > 0 || observations.roster.some(view => !view.archived && !view.deleted &&
-            (!!views.get(view.conversationId)?.startingResponse || ['QUEUED', 'RUNNING', 'SETTLING'].includes(view.state) ||
-                [selected, visibleSecond()].includes(view.conversationId) &&
-                (!!observations.change(view.workId) || observations.activeChildWorks(view).size > 0)));
+            (!!views.get(view.conversationId)?.startingResponse || isActiveTaskConversation(view) ||
+                (view.conversationId === selected || view.conversationId === split) && observations.hasLiveChange(view)));
         if (trackProgress && !progressTimer)
             progressTimer = setInterval(() => { if (!closing) { try { updateManaged(); } catch (error) { report(views.get(selected)!, error); } } }, 1000);
         else if (!trackProgress && progressTimer) {
@@ -1255,7 +1279,6 @@ export async function startConversationUI(options: StartConversationUIOptions): 
         primary.pane.setActive(true);
         const primaryComponent = primary.dialogs.component ?? primary.pane.layout;
         let component: Component = primaryComponent;
-        const split = visibleSecond();
         if (split) {
             const alternate = cacheFor(controller.inspectConversation(split), observations);
             alternate.pane.setActive(false);
@@ -1308,10 +1331,11 @@ export async function startConversationUI(options: StartConversationUIOptions): 
                 ...(keyOwner === 'composer' && !shortcutOwner && primary.pane.hasToolDetails ? [uiText(locale, 'footer.toolDetails')] : []),
                 uiText(locale, 'footer.leave', { key: keyLabel })];
         };
-        const paneOutcome = primary.standaloneOutcome;
-        const standaloneNotice = paneOutcome && selectedView.generation === paneOutcome.generation && selectedView.projectId === paneOutcome.projectId &&
-            selectedView.workId === null && selectedView.state === 'IDLE' && !selectedView.inputNeeded ? paneOutcome.text : '';
-        const visibleNotice = noticeMessage || standaloneNotice, wraps = noticeMessage ? wrapNotice : !!standaloneNotice;
+        const paneOutcome = resumeOutcomes.get(selected);
+        const resumeNotice = paneOutcome && resumedWork(selectedView, paneOutcome.resume) &&
+            isDeepStrictEqual(paneOutcome.activity, observeRecovery(() => observations.change(paneOutcome.resume.changeId)))
+            ? paneOutcome.text : '';
+        const visibleNotice = noticeMessage || resumeNotice, wraps = noticeMessage ? wrapNotice : !!resumeNotice;
         const noticeText = (wraps ? visibleNotice.split('\n') : [visibleNotice])
             .map(line => line.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')).join('\n');
         notice.setText(chrome('attention', wraps ? noticeText : truncateToWidth(noticeText, Math.max(1, terminal.columns), '…')));
@@ -1421,6 +1445,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
         if (!nextSecond || leftId === selected && second !== id)
             leftId = id;
         if (selected !== id) {
+            projectVisit = undefined;
             if (delegatedInputVisit?.child !== id) delegatedInputVisit = undefined;
             noticeMessage = '';
             noticeRevision++;
@@ -1444,6 +1469,14 @@ export async function startConversationUI(options: StartConversationUIOptions): 
         if (strictHistory)
             await loading;
     };
+    const refreshProject = async (target: string) => {
+        const cache = views.get(target);
+        if (cache?.failure && (isProjectChangeHold(cache.failure.code) || cache.failure.code === projectSourceUnavailableCode)) {
+            if (failureIsActive(cache)) setError(cache, null);
+            cache.failure = null;
+        }
+        await selectConversation(target);
+    };
     // These callers continue with an acknowledged notice or a governed action.
     const openHistoryBoundConversation = (id: string) => selectConversation(id, true);
     const activateDelegatedReply = async (id: string, source: string, strictHistory = false) => {
@@ -1454,8 +1487,16 @@ export async function startConversationUI(options: StartConversationUIOptions): 
             render();
         }
     };
+    const copyableDraft = (target: string, text: string): CopyableDraft | undefined => {
+        const cache = views.get(target);
+        if (!cache || cache.draftError || cache.pane.editor.getExpandedText() !== text ||
+            managedTasks.get(target)?.command?.text === text) return;
+        if (isPlainRequest(text)) return { kind: 'request', key: keyLabel };
+        if (slash.commandName(text) === 'change' && /^\/\S+[ \t]+start\s+\S/u.test(text.trimStart()))
+            return { kind: 'change', key: keyLabel };
+    };
     const createAndSelectConversation = (argument: NewConversationScope = '', target = selected) => newConversationAction({
-        controller, hostLanguage, chooseItems: chooseHost, isCurrent: id => !closing && selected === id,
+        controller, hostLanguage, chooseItems: chooseHost, show: showInspection, isCurrent: id => !closing && selected === id,
         ready: () => {
             if (closing || hostDialog || switchPending)
                 return false; const cache = views.get(target); if (cache) {
@@ -1465,11 +1506,12 @@ export async function startConversationUI(options: StartConversationUIOptions): 
                 } return true;
         },
         choose: chooseHost, activate: selectConversation, notice: setNotice,
-        create: async (projectId, validate) => {
+        copyableDraft,
+        create: async (projectId, validate, initialDraft) => {
             if (closing || hostDialog || switchPending)
                 throw Error('Finish the current conversation operation first'); switchPending = true; try {
                     validate();
-                    return await newConversation(projectId, validate);
+                    return await newConversation(projectId, validate, initialDraft);
                 }
             finally {
                 switchPending = false;
@@ -1655,8 +1697,11 @@ export async function startConversationUI(options: StartConversationUIOptions): 
             cache.manualStatus = 'Preparing shell command';
             render();
             try {
+                const checkSource = setupView.projectId ? await prepareRequestSource(target, setupView.projectId) : undefined;
+                preparation.signal.throwIfAborted();
                 const selectedModel = await resolveTargetRequest(target);
                 preparation.signal.throwIfAborted();
+                checkSource?.();
                 cache.manualStatus = 'Running shell command';
                 render();
                 const outcome = await controller.executeConversationBash({
@@ -1733,13 +1778,26 @@ export async function startConversationUI(options: StartConversationUIOptions): 
         const answerModel = paintedAnswer?.modelRevision;
         const answerLanguage = paintedAnswer?.languageRevision;
         const retainForReview = !!goalAnswer || retainInputForReview(cache, setupView);
-        const newRequest = mode === 'idle' && !retainForReview;
-        if (newRequest) {
+        let feedbackTarget: ReturnType<Controller['inspectChangeFeedbackTarget']>;
+        if (mode === 'idle' && !retainForReview) {
             try { controller.assertConversationRequestContext(target); }
-            catch (error) { report(cache, error); return; }
+            catch (error) {
+                if (!(error instanceof ControllerError) || error.code !== 'MANAGED_REPLY_CHANGED' || !plainIdleRequest ||
+                    !controller.inspectChangeFeedbackTarget(target)) {
+                    report(cache, error);
+                    return;
+                }
+                const language = controller.getConversationLanguage(target).revision;
+                const current = () => currentDraft()?.state === 'IDLE' && language === controller.getConversationLanguage(target).revision;
+                feedbackTarget = await runHostInteraction(() => reviewChangeFeedback(retainedInputHost, target, text, current),
+                    uiText(localeFor(target), 'input.changedReply'), target);
+                if (!feedbackTarget || !current()) return;
+            }
         }
+        const newRequest = mode === 'idle' && !retainForReview && !feedbackTarget;
         const inputMode = retainForReview ? 'idle' : mode;
         const preparation = prepareSend(cache);
+        let checkSource: (() => void) | undefined;
         let acknowledgedErrorRevision: number | undefined;
         let acceptedInputId: string | undefined;
         const retainPreReceiptCancellation = () => {
@@ -1758,22 +1816,21 @@ export async function startConversationUI(options: StartConversationUIOptions): 
             }
         };
         try {
-            if (newRequest && setupView.projectId && canOfferRequestSetup(setupView)) {
-                const project = controller.listProjects().find(project => project.id === setupView.projectId);
+            if (newRequest && setupView.projectId && !setupView.role) {
+                const setupEligible = canOfferRequestSetup(setupView);
                 const choice = controller.getConversationModelChoice(target);
                 const language = controller.getConversationLanguage(target);
                 const currentSource = () => {
                     const view = currentDraft();
-                    return view && canOfferRequestSetup(view) && controller.getConversationModelChoice(target).revision === choice.revision &&
+                    return view && view.state === setupView.state && (!setupEligible || canOfferRequestSetup(view)) &&
+                        controller.getConversationModelChoice(target).revision === choice.revision &&
                         controller.getConversationLanguage(target).revision === language.revision;
                 };
                 const sourceChecked = prepareProjectSourceCheck(target);
                 preparation.stage = 'source';
                 render();
                 try {
-                    if (!project)
-                        throw Error(uiText(localeFor(target), 'change.sourceChanged'));
-                    await readProjectSource(project.sourceRoot, localeFor(target));
+                    checkSource = await prepareRequestSource(target, setupView.projectId);
                     preparation.signal.throwIfAborted();
                     if (!currentSource())
                         return;
@@ -1821,7 +1878,8 @@ export async function startConversationUI(options: StartConversationUIOptions): 
             // Additional input belongs to the original session. Only a fresh
             // owner request selects a producer; a late addition stays retained.
             const source = controller.inspectConversation(target);
-            const sourceOnly = !!source.role && !controller.getNativeHandle(target);
+            const sourceOnly = !controller.getNativeHandle(target) &&
+                (!!source.role || controller.isAssignedChangeTarget(target, source.workId));
             const resolvesModel = newRequest && !sourceOnly;
             if (resolvesModel) {
                 if (source.projectId && !controller.options.runtimeProfile)
@@ -1874,16 +1932,21 @@ export async function startConversationUI(options: StartConversationUIOptions): 
                     try { if (controller.hasLiveInputTarget(target)) preparation.stage = 'routing'; }
                     catch { /* Keep the exact receipt label when the live target is unavailable to inspect. */ }
             };
+            checkSource?.();
             const received = await controller.queueConversationInputWithContext({
                 conversationId: target, expectedGeneration: generation,
                 text, draftRevision: revision, mode: inputMode
             },
-                preparation.signal, newRequest ? 'dispatch' : 'retain', true, goalAnswer);
+                preparation.signal, feedbackTarget ?? (newRequest ? 'dispatch' : 'retain'), true, goalAnswer);
             if (!retainForReview) {
                 setError(cache, null);
                 cache.responseStatus = undefined;
             }
             releasePreparation();
+            if (feedbackTarget) {
+                requestNotice(cache, uiText(localeFor(target), 'input.changeFeedbackSaved', { work: feedbackTarget.workId }));
+                return;
+            }
             if (preparation.signal.aborted) {
                 receivedCancellationNotice(cache, received.inputId);
                 return;
@@ -1922,18 +1985,19 @@ export async function startConversationUI(options: StartConversationUIOptions): 
                 return;
             }
             if (!cache.dispatching && !controller.getNativeHandle(target)) {
-                // A role view cannot start an ordinary owner response. Keep the
-                // exact feedback and use the Controller's existing recovery proof.
+                // An ordinary reply would replace the assigned task's cursor.
+                // Route the original feedback to review without starting a run.
                 if (sourceOnly || controller.inspectConversation(target).role) {
                     const input = controller.inspectConversationInputs(target).find(row => row.inputId === received.inputId);
                     if (ownsRequestNotice(cache) && controller.inspectConversation(target).generation === generation && !preparation.signal.aborted) {
                         const feedback = isClosedRoleFeedback(input) ? input : undefined;
-                        requestNotice(cache, uiText(localeFor(target), feedback ? 'input.feedbackReceived' : 'input.receivedReview'));
+                        requestNotice(cache, uiText(localeFor(target), feedback || input?.assignmentFeedback ? 'input.feedbackReceived' : 'input.receivedReview'));
                         if (acknowledgedEditorRevision !== undefined && cache.localRevision === acknowledgedEditorRevision &&
                             cache.pane.editor.getExpandedText() === '')
                             await runHostInteraction(() => feedback
                                 ? reviewConversationInputs(retainedInputHost, target, { submittedFeedback: feedback })
-                                : slash.execute('/inputs', target),
+                                : input?.assignmentFeedback ? reviewConversationInputs(retainedInputHost, target, { originalInput: input })
+                                    : slash.execute('/inputs', target),
                                 feedback ? uiText(localeFor(target), 'input.recoveryReview') : '/inputs', target);
                     }
                     return;
@@ -1950,6 +2014,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
                     requestNotice(cache, uiText(localeFor(target), 'input.receivedReview'));
                     return;
                 }
+                checkSource?.();
                 dispatchResponse(cache, preparation, received.inputId, () =>
                     controller.runConversation({ conversationId: target, initialInputId: received.inputId, ...selectedModel, signal: preparation.signal }));
             }
@@ -1986,7 +2051,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
         const target = selected;
         const candidates = controller.listConversations();
         const locale = localeFor(target);
-        const initialFocus = mode === 'select' ? target : candidates.find(view => isNavigationTarget(view, target, mode))?.conversationId;
+        const initialFocus = initialNavigationFocus(candidates, target, mode, projectVisit);
         if (!initialFocus) {
             setNotice(mode === 'split' ? uiText(locale, 'navigation.splitUnavailable') : uiText(locale, 'navigation.childrenUnavailable', { key: keyLabel }));
             return 'cancelled';
@@ -2151,6 +2216,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
                 cache.pane.dispose();
                 views.delete(captured.conversationId);
                 presentation.delete(captured.conversationId);
+                resumeOutcomes.delete(captured.conversationId);
                 second = null;
                 await selectConversation(destination);
             }
@@ -2186,7 +2252,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
         if (hostDialog || switchPending || closing)
             return;
         const source = selected, locale = localeFor(source);
-        const notices = observeRecovery(() => controller.inspectNotifications(source, { unreadOnly: true }));
+        const notices = observeRecovery(() => controller.inspectNotifications(source, { unreadOnly: true, presentRoles: true }));
         if (!notices) {
             setNotice(uiText(locale, 'notice.listUnavailable'));
             return;
@@ -2197,10 +2263,13 @@ export async function startConversationUI(options: StartConversationUIOptions): 
         }
         const conversations = new Map(controller.listConversations().map(view => [view.conversationId, view]));
         const available = (view: ConversationView | undefined): view is ConversationView => !!view && !view.archived && !view.deleted;
-        const items = notices.map(notice => {
+        const items = notices.sort((a, b) => noticePriority(a) - noticePriority(b)).map(notice => {
             if (notice.unavailable)
                 return { value: notice.id, label: `${uiText(locale, 'notice.recordUnavailable')} · #${notice.id.slice(-6)}` };
             const destination = conversations.get(notice.conversationId);
+            const linked = roleNoticeText(notice.id, notice.linkedRole, locale);
+            if (linked && available(destination))
+                return { value: notice.id, label: destination.userLabel ? linked + ' · ' + destination.userLabel : linked };
             const kind = notice.resultId ? 'notice.result' : notice.kind === 'parent-changed' ? 'notice.parent' :
                 notice.kind === 'owner-direction-changed' ? 'notice.direction' : 'notice.event';
             const name = available(destination) ? label(destination) : uiText(locale, 'notice.unavailable');
@@ -2733,8 +2802,12 @@ export async function startConversationUI(options: StartConversationUIOptions): 
             if (!entry.workId && current.workId && (current.workId !== entry.priorWork || current.generation !== entry.generation))
                 entry.workId = current.workId;
             if (entry.workId) {
-                if (entry.boundGeneration === undefined && current.workId === entry.workId)
+                if (entry.boundGeneration === undefined && current.workId === entry.workId) {
                     entry.boundGeneration = current.generation;
+                    const written = writtenRequests.get(cid);
+                    if (written && written.generation === entry.generation && current.generation !== entry.generation &&
+                        written.project === current.projectId) writtenRequests.delete(cid);
+                }
                 if (entry.command && entry.cache.localRevision === entry.command.revision && entry.cache.pane.editor.getExpandedText() === entry.command.text) {
                     try {
                         const receipt = controller.setDraft({ conversationId: cid, expectedRevision: entry.cache.revision, text: '' });
@@ -2758,11 +2831,16 @@ export async function startConversationUI(options: StartConversationUIOptions): 
         const view = controller.inspectConversation(target), cache = cacheFor(view), text = cache.pane.editor.getExpandedText();
         const command = submission?.conversationId === target && submission.text === text && submission.revision === cache.localRevision
             ? { text: submission.text, revision: submission.revision } : undefined;
-        cache.standaloneOutcome = undefined;
+        resumeOutcomes.delete(target);
+        if (workId)
+            for (const [id, outcome] of resumeOutcomes)
+                if (outcome.resume.changeId === workId) resumeOutcomes.delete(id);
+        const draftRevision = cache.localRevision;
+        const resume = workId ? observeRecovery(() => captureManagedResume(controller, view, workId)) : undefined;
         const entry: ManagedTask = {
             task: undefined as unknown as Promise<void>, ...(workId ? { workId } : {}), priorWork: view.workId, generation: view.generation,
             boundGeneration: undefined as number | undefined, noticeRevision, cache,
-            ...(workId && !view.workId ? { standalone: { workId, projectId: view.projectId } } : {}),
+            resume,
             ...(!workId && command ? { command } : {})
         };
         const ownsTask = () => !closing && managedTasks.get(target) === entry;
@@ -2772,24 +2850,28 @@ export async function startConversationUI(options: StartConversationUIOptions): 
         // Attach both outcomes to this exact owned task before any UI yield.
         entry.task = task.then(result => {
             entry.workId = result.workId;
+            const unchangedDraft = cache.localRevision === draftRevision;
             // A retained work ID belongs to the original task. Only this attempt's result acknowledges its command.
             if (workId && command)
                 entry.command = command;
             updateManaged();
             const currentResource = controller.inspectConversation(target);
-            if (ownsTask() && (standaloneManagedWork(currentResource) === result.workId || canShowLinked(currentResource, result.workId))) {
+            // A submitted navigation command changes the revision but leaves an empty editor.
+            // Only the exact captured submission can be acknowledged by updateManaged.
+            const emptyDraft = !cache.draftError && currentResource.draft.text === '' && cache.pane.editor.getExpandedText() === '';
+            const showResume = (unchangedDraft || emptyDraft) && resumedWork(currentResource, resume) === result.workId;
+            if (ownsTask() && (showResume || canShowLinked(currentResource, result.workId))) {
                 // A single rich current inspection belongs to settlement, not hot rendering.
                 const current = controller.inspectChange(result.workId), activity = controller.inspectChangeActivity(result.workId);
                 const resource = controller.inspectConversation(target);
                 const locale = localeFor(target);
-                const standaloneWork = standaloneManagedWork(resource);
-                const notice = managedChangeCompletionNotice(result, current, activity, resource, locale, standaloneWork);
+                const notice = managedChangeCompletionNotice(result, current, activity, resource, locale, resume);
                 // The settled pane already carries its recorded status. A footer notice adds only distinct guidance.
-                if (notice && standaloneWork === result.workId && ownsTask()) {
-                    cache.standaloneOutcome = {
+                if (notice && resume && activity && resumedWork(resource, resume) === result.workId && ownsTask()) {
+                    resumeOutcomes.set(target, {
                         text: uiText(locale, 'task.change.standaloneOutcome', { outcome: notice, work: result.workId }),
-                        generation: resource.generation, projectId: resource.projectId
-                    };
+                        resume, activity
+                    });
                 } else if (notice && canShowLinked(resource, result.workId) && !observeTasks(target).summary(resource, locale).lines.includes(notice)) {
                     setNotice(notice);
                 }
@@ -2821,11 +2903,18 @@ export async function startConversationUI(options: StartConversationUIOptions): 
         show: showInspection, notice: setNotice, locale: localeFor, withActivity: withHostActivity, runPreparation,
         isCurrent: target => !closing && selected === target
     });
+    const copiedProject: CopiedProjectEntry = {
+        copyableDraft,
+        input: inputHost, notice: message => setNotice(message, true),
+        openProject: (target, project, validateSource) => createAndSelectConversation({ project, validateSource }, target)
+    };
     sourceSaveUI = sourceSaveCommands({
-        controller, locale: localeFor, isCurrent: target => !closing && selected === target, choose: chooseHost,
+        inputSize: () => terminal,
+        controller, copiedProject, locale: localeFor, isCurrent: target => !closing && selected === target, choose: chooseHost,
         chooseItems: chooseHost, input: inputHost, show: showInspection, notice: message => setNotice(message, true), runPreparation
     });
     repositoryUI = repositoryCommands({
+        inputSize: () => terminal,
         controller, uiLocale: localeFor, chooseItems: chooseHost, execute: executeHostCommand,
         ...model ? { model } : {}, choose: chooseHost, input: inputHost, show: showInspection, notice: setNotice, withActivity: withHostActivity,
         isCurrent: target => !closing && selected === target
@@ -2834,6 +2923,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
         await executeHostCommand('/setup runtime', target, focus ? { runtimeSetupFocus: focus } : undefined) === 'completed' : undefined;
     const retainedInputHost: RetainedInputHost = {
         controller, choose: chooseHost, chooseItems: chooseHost, show: showInspection, notice: setNotice, locale: localeFor,
+        openCoordinator: openHistoryBoundConversation,
         inspectWork: (target, workId, context) => executeHostCommand('/work ' + workId, target, context),
         isCurrent: target => !closing && selected === target,
         ...(configureRuntime ? { configureRuntime } : {}),
@@ -2871,11 +2961,15 @@ export async function startConversationUI(options: StartConversationUIOptions): 
             releaseHostInteraction(hostInteraction);
             render();
             try {
+                const { projectId } = controller.inspectConversation(target);
+                const checkSource = projectId ? await prepareRequestSource(target, projectId) : undefined;
+                preparation.signal.throwIfAborted();
                 const choice = interruptedFingerprint ? controller.getConversationModelChoice(target) : undefined;
                 const selectedModel = choice?.kind === 'managed' && options.models ? options.models.conversationOperation(target)
                     : choice && model ? { model } : await resolveTargetRequest(target);
                 preparation.signal.throwIfAborted();
                 requireRuntime();
+                checkSource?.();
                 cache.preparingSend = undefined;
                 const request = { conversationId: target, ...selectedModel, signal: preparation.signal };
                 dispatchResponse(cache, preparation, inputId, () => {
@@ -2897,6 +2991,26 @@ export async function startConversationUI(options: StartConversationUIOptions): 
     };
     const reviewInput: ReviewRetainedInput = (target, originalInput, context) =>
         reviewConversationInputs(retainedInputHost, target, { context, originalInput });
+    const prepareInvestigation: PrepareQueuedInvestigation = ({ review, choice, fingerprint }) => {
+        const target = review.targetConversationId;
+        if (choice.kind === 'managed' ? !options.models : !matchesExternalModel(choice, model)) return;
+        return () => {
+            const cache = views.get(target);
+            if (closing || target !== selected || !cache) throw Error(uiText(localeFor(target), 'queuedTask.changed'));
+            const preparation = prepareSend(cache);
+            cache.preparingSend = undefined;
+            try {
+                dispatchResponse(cache, preparation, review.inputId, () => controller.startQueuedInvestigation({
+                    conversationId: target, expectedGeneration: review.generation, assignmentId: review.assignmentId,
+                    expectedFingerprint: fingerprint, signal: preparation.signal,
+                    ...(choice.kind === 'legacy-external' && model ? { model } : {}),
+                }));
+            } finally {
+                cache.submitting = false;
+                render();
+            }
+        };
+    };
     const slash: HostCommands = new HostCommands([
         ...modelUI.commands,
         ...(options.onReset ? resetCommands({
@@ -2916,29 +3030,29 @@ export async function startConversationUI(options: StartConversationUIOptions): 
         ...sourceSaveUI.commands,
         ...inputCommands(retainedInputHost),
         ...workCommands({
-            controller, locale: localeFor, execute: executeHostCommand, choose: chooseHost, chooseItems: chooseHost, input: inputHost,
+            controller, copiedProject, locale: localeFor, execute: executeHostCommand, choose: chooseHost, chooseItems: chooseHost, input: inputHost,
             show: showInspection, notice: setNotice, activate: selectConversation, isCurrent: target => !closing && selected === target
         }),
         ...changeCommands({
-            controller, execute: executeSelectedCommand, locale: localeFor, choose: chooseHost, chooseItems: chooseHost, show: showInspection,
+            controller, copiedProject, execute: executeSelectedCommand, locale: localeFor, choose: chooseHost, chooseItems: chooseHost, show: showInspection,
             isCurrent: target => !closing && selected === target,
             controls: {
                 ...(options.models ? { models: options.models } : {}), ...(applicationAccounts ? { accounts: applicationAccounts } : {}),
                 ...(model ? { model } : {}), input: inputHost,
                 draft: target => views.get(target)?.pane.editor.getExpandedText() ?? controller.inspectConversation(target).draft.text,
-                notice: setNotice, prepareProjectSourceCheck, activateSource: openHistoryBoundConversation,
+                copyableDraft, notice: setNotice, prepareProjectSourceCheck, activateSource: openHistoryBoundConversation,
                 activateDelegatedReply: (target, source) => activateDelegatedReply(target, source, true),
                 activateDelegatedReview: activateDelegatedReply, launch: launchManaged
             }
-        }),
+        }, writtenRequests),
         ...readinessCommands({
-            controller, reviewInput, localRequest: localRequestStatus, restartArguments: options.restartArguments, hostLanguage,
+            controller, reviewInput, prepareInvestigation, localRequest: localRequestStatus, restartArguments: options.restartArguments, hostLanguage,
             chooseItems: chooseHost, ...externalModel, ...(applicationAccounts ? { accounts: applicationAccounts } : {}),
             ...(options.models ? { models: options.models } : {}),
             isCurrent: target => !closing && selected === target, choose: chooseHost, show: showInspection, notice: setNotice, execute: executeSelectedCommand
         }),
         ...errorCommands({
-            controller, commandKeyLabel: keyLabel, isCurrent: target => !closing && selected === target,
+            controller, prepareInvestigation, commandKeyLabel: keyLabel, isCurrent: target => !closing && selected === target,
             ...applicationAccounts ? {
                 renewableSignIn: async (provider: string) => {
                     const account = (await applicationAccounts.status()).find(entry => entry.provider === provider);
@@ -2970,24 +3084,20 @@ export async function startConversationUI(options: StartConversationUIOptions): 
             },
             reportProjectHold: (target, error) => report(views.get(target)!, error),
             choose: chooseHost, showReview: showInspection, notice: setNotice, execute: executeHostCommand,
-            openConversation: selectConversation,
+            openConversation: async (id, visit) => {
+                await selectConversation(id);
+                if (selected === id) projectVisit = visit;
+            },
             reviewInput,
-            openProject: (target, project, validateSource) => createAndSelectConversation({ project, validateSource }, target)
+            openProject: copiedProject.openProject
         }),
         ...projectCommands({
             controller, initialDirectory: options.initialDirectory, show: showInspection, hostLanguage, chooseItems: chooseHost, choose: chooseHost,
-            input: inputHost, notice: setNotice,
-            isCurrent: target => !closing && selected === target, refresh: async target => {
-                const cache = views.get(target);
-                if (cache?.failure && (isProjectChangeHold(cache.failure.code) || cache.failure.code === projectSourceUnavailableCode)) {
-                    if (failureIsActive(cache)) setError(cache, null);
-                    cache.failure = null;
-                }
-                await selectConversation(target);
-            }
+            input: inputHost, inputSize: () => terminal, notice: setNotice,
+            isCurrent: target => !closing && selected === target, refresh: refreshProject
         }),
         ...goalCommands({
-            controller, show: showInspection, locale: localeFor, isCurrent: target => !closing && selected === target, input: inputHost,
+            controller, refreshProject, show: showInspection, locale: localeFor, isCurrent: target => !closing && selected === target, input: inputHost,
             choose: chooseHost, resolve: resolveTargetRequest, notice: setNotice, ...(configureRuntime ? { configureRuntime } : {}),
             work: (target, context, workId) => executeHostCommand(workId ? '/work ' + workId : '/work', target, context),
             setupRequired: target => guidance(controller.inspectConversation(target), false).some(issue => issue.kind === 'setup'),
@@ -3005,6 +3115,10 @@ export async function startConversationUI(options: StartConversationUIOptions): 
                 await selectConversation(id);
                 return 'completed';
             }
+        }),
+        guideCommand({
+            controller, hostLanguage, choose: chooseHost, chooseItems: chooseHost, show: showInspection,
+            isCurrent: target => !closing && selected === target
         }),
         commandDiscovery({
             controller, hostLanguage, registry: () => slash, choose: chooseHost,
@@ -3046,7 +3160,7 @@ export async function startConversationUI(options: StartConversationUIOptions): 
                 return 'completed';
             }
         },
-        { name: 'new', descriptionId: 'command.description.new', argumentHint: '[project|root]', run: createAndSelectConversation },
+        { name: 'new', descriptionId: 'command.description.new', argumentHint: '[project [PROJECT_ID]|root]', run: createAndSelectConversation },
         { name: 'tree', descriptionId: 'command.description.tree', run: async () => manualHistory('tree') },
         { name: 'compact', descriptionId: 'command.description.compact', run: async () => manualHistory('compact') },
         { name: 'notifications', descriptionId: 'command.description.notifications', run: async () => notificationDialog() },
@@ -3447,6 +3561,8 @@ export async function startConversationUI(options: StartConversationUIOptions): 
         terminalStarted = true;
         if (options.signal?.aborted)
             onAbort();
+        else
+            options.onStart?.();
         await leaving;
         if (forcedDraftFailure)
             throw forcedDraftFailure;

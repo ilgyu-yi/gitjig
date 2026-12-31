@@ -17,6 +17,29 @@ async function fixture(t,provider,options={}){
  const {targetId}=controller.registerRepositoryConfigurationTarget({target:server.target});
  return {server,home,targetId,get controller(){return controller;},async reopen(){await controller.close();controller=await openController({installationHome:home},{managementOnly:true});configure();return controller;},preview:profile=>controller.previewRepositoryConfiguration({targetId,profile:profile??server.profile}),writes:()=>server.requests.filter(r=>r.method!=='GET')};
 }
+for (const [provider, repository, protection] of [
+    ['gitea', 'allow_squash_merge', 'block_on_rejected_reviews'],
+    ['gitlab', 'merge_method', 'code_owner_approval_required'],
+]) test(provider + ' review separates matching fields from sparse requests in the same step', async t => {
+    const f = await fixture(t, provider), { profile, state } = f.server;
+    profile.repository[repository] = state.repository[repository];
+    profile.protection.fields[protection] = state.protection[protection];
+    const preview = await f.preview();
+    assert.equal(preview.plan.steps.length, 2);
+    const summary = repositoryPlanText(preview, true).split('Original observation · details')[0];
+    const [changes, matched] = summary.split('Selected settings that already matched at preview');
+    assert.ok(matched?.includes('repository.' + repository + ': ' + JSON.stringify(state.repository[repository])));
+    assert.ok(matched.includes('protection.' + protection + ': false'));
+    assert.ok(!changes.includes('repository.' + repository + ':') && !changes.includes('protection.' + protection + ':'));
+    assert.equal(f.writes().length, 0);
+    assert.equal((await f.controller.applyRepositoryConfiguration({ planId: preview.planId })).phase, 'CONFIRMED');
+    assert.equal(f.writes().length, 2);
+    for (const { body } of f.writes()) {
+        assert.ok(!Object.hasOwn(body, repository) && !Object.hasOwn(body, protection));
+        for (const key of Object.keys(body)) assert.ok(changes.includes('.' + key + ': '));
+    }
+});
+
 test('original model-free owner engine applies native provider plans, preserves work/budget and audits exact settings after reopening',async t=>{
  for(const provider of ['gitea','gitlab']){
   const f=await fixture(t,provider),plan=await f.preview();assert.equal(plan.phase,'PREVIEWED',JSON.stringify(plan));assert.equal(f.writes().length,0);const applied=await f.controller.applyRepositoryConfiguration({planId:plan.planId});assert.equal(applied.phase,'CONFIRMED',JSON.stringify(applied));assert.equal(f.writes().length,2);assert.ok(applied.steps.every(s=>s.state==='CONFIRMED'));assert.equal(f.server.state.repository.description,'preserve-unrelated');

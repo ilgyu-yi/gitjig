@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fixture, run } from './entry-fixture.mjs';
+import { criteriaWorld } from '../controller/criteria-refresh-fixture.mjs';
 
 test('owner publication profile reports the exact invalid field and range before activation', async t => {
   const { root, home, accept } = await fixture(t);
@@ -28,7 +29,15 @@ test('owner publication profile reports the exact invalid field and range before
 test('CLI syntax refusals do not allocate state; help loads no Pi', async t => {
   const { home, accept } = await fixture(t);
   assert.equal((await run(['--help'])).code, 0);
+  const goal = ['goal', 'run', '--home', home, '--goal', 'g', '--revision', '1'];
   for (const args of [
+    [...goal, '--delegate-pr-handoffs', 'P:T:1'],
+    [...goal, '--credential-profile', '/unused'],
+    ...['P:T', 'P:T:0', 'P:T:101', 'P:T:1,P:T:2', 'P:T:1.5'].map(value =>
+      [...goal, '--pr-handoff-credential-profile', '/unused', '--delegate-pr-handoffs', value]),
+    ['conversation', 'ui', '--home', home, '--delegate-pr-handoffs', 'P:T:1', '--pr-handoff-credential-profile', '/unused'],
+    ['setup', 'check-runtime', '--home', home, '--docker-context', 'other'],
+    ['setup', 'check-runtime', '--home', home, '--image', 'sha256:' + '0'.repeat(64)],
     ['local', 'check', '--home', home, '--project', 'p'],
     ['local', 'git', '--home', home, '--project', 'p'],
     ['local', 'git', '--home', home, '--project', 'p', '--git-binary', 'git'],
@@ -103,6 +112,10 @@ test('CLI syntax refusals do not allocate state; help loads no Pi', async t => {
 });
 test('list commands validate the same page bounds before opening state', async t => {
   const { home, accept } = await fixture(t);
+  const invalid = await run(['local', 'candidates', '--home', home, '--project', 'p', '--before', '../missing']);
+  assert.equal(invalid.code, 2);
+  assert.match(JSON.parse(invalid.stderr).message, /--before.*nextCursor/);
+  await assert.rejects(fs.stat(home), { code: 'ENOENT' });
   const commands = [
     'repo plans', 'repo targets', 'change list', 'publication list',
     'effect list', 'effect targets', 'merge list', 'merge targets',
@@ -127,6 +140,9 @@ test('list commands validate the same page bounds before opening state', async t
 
 test('valid execution syntax without saved runtime opens owned setup but allocates no work or execution', async t => {
   const { home, accept } = await fixture(t);
+  const check = await run(['setup', 'check-runtime', '--home', home]);
+  assert.equal(check.code, 2);
+  assert.equal(JSON.parse(check.stderr).error, 'SAVED_RUNTIME_REQUIRED');
   for (const args of [
     ['work', 'resume', '--home', home, '--work', 'w', '--message', 'new instruction'],
     ['change', 'start', '--home', home, '--project', 'p', '--message', 'intent'],
@@ -150,6 +166,52 @@ test('valid execution syntax without saved runtime opens owned setup but allocat
     db.close();
   }
   accept();
+});
+
+test('shell rule review on cancelled owner work requires the latest stop and stays cancelled', async t => {
+  const f = await criteriaWorld(t);
+  // Start under the isolated previous selection. All subsequent commands use the actual CLI.
+  await f.change();
+  const {workId} = await f.c.beginChange({projectId: 'P', request: 'Keep the original owner task'});
+  const stopped = await f.c.cancelWork({workId});
+  const initial = f.c.inspectChange(workId);
+  await f.c.close();
+  const select = ['--home', path.join(f.root, 'home'), '--work', workId];
+  const inspect = async () => {
+    const result = await run(['change', 'inspect', ...select, '--rules']);
+    assert.equal(result.code, 0, result.stderr);
+    const view = JSON.parse(result.stdout);
+    assert.equal(view.state, 'CANCELLED');
+    assert.ok(view.assets.find(asset => asset.name === 'DESIGN.md').selectedChanged);
+    assert.equal(view.eligible, true);
+    assert.equal(view.epoch, stopped.epoch);
+    return view;
+  };
+  const first = await inspect();
+  const refresh = ['change', 'refresh-criteria', ...select, '--reason', 'Accept these rules without starting work'];
+  const values = ({epoch, fingerprint}) => ['--epoch', String(epoch), '--fingerprint', fingerprint];
+  const refused = await run(refresh);
+  assert.equal(refused.code, 2);
+  assert.match(refused.stderr, /epoch and fingerprint/);
+  await run(['work', 'cancel', ...select, '--epoch', String(first.epoch)]);
+  const latest = await inspect();
+  assert.notEqual(latest.cancellationSourceId, first.cancellationSourceId);
+  assert.notEqual(latest.fingerprint, first.fingerprint);
+  const stale = await run([...refresh, ...values(first)]);
+  assert.equal(stale.code, 2);
+  assert.match(stale.stderr, /changed/);
+  assert.deepEqual(await inspect(), latest);
+  const saved = await run([...refresh, ...values(latest)]);
+  assert.equal(saved.code, 0, saved.stderr);
+  const view = JSON.parse(saved.stdout);
+  assert.equal(view.state, 'CANCELLED');
+  assert.equal(view.epoch, latest.epoch + 1);
+  assert.equal(view.baseVersion, initial.baseVersion);
+  assert.deepEqual(view.execution, {...initial.execution});
+  assert.deepEqual(view.resolution, {...initial.resolution});
+  assert.equal(view.recordCounts.launches, 0);
+  assert.equal(view.workflowCriteriaHold, undefined);
+  f.pass();
 });
 
 test('CLI governed preparation and resolution allowance are offline, source-preserving and do not imply review-ready', async t => {

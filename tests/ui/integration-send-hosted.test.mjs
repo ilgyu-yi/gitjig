@@ -1,6 +1,7 @@
 import '../normal-hosted/no-external.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { waitForStep } from './integration-command-fixture.mjs';
 import { hostedPreparedSendWorld as prepared } from './integration-send-hosted-fixture.mjs';
 import { snapshot } from '../controller/integration-registry-fixture.mjs';
 import { readSendCommand as readCommand } from './integration-send-fixture.mjs';
@@ -48,18 +49,25 @@ test('registered collaborator can send the original ordinary branch update with 
     f.pass();
 });
 
-test('hosted reviewed original uses private UI credential and original conditional native writer', hostedSend, async t => {
+for (const configured of [true, false]) test('hosted reviewed original uses its own private credential and conditional writer, startup=' + configured, hostedSend, async t => {
     const f = await prepared(t), before = snapshot(f.c), cancel = readCommand(f, [...choices]);
     await cancel.run();
     await cancel.ui.close();
     assert.equal(snapshot(f.c), before);
     f.c.effects.h.options.effectsProfile = undefined;
+    // The retained preparation has a session ID even if this sender did not configure a credential.
+    if (!configured) f.c.effects.hostedSession = undefined;
+    const startup = f.c.effects.hostedSession;
     const context = f.c.inspectIntegrationDispatch(f.op.operationId), accepted = readCommand(f, [...choices], [f.credential]);
     await accepted.run();
     await accepted.ui.close();
     const result = f.c.inspectEffect(f.op.operationId);
     assert.equal(result.phase, 'CONFIRMED', JSON.stringify(result));
     assert.equal(result.transportOutcome, 'native-success');
+    const retained = JSON.parse(f.c.store.one('SELECT data FROM effect_operations WHERE id=?', f.op.operationId).data);
+    assert.ok(retained.authority.credentialSessionId);
+    assert.notEqual(retained.authority.credentialSessionId, startup?.identity);
+    assert.equal(f.c.effects.hostedSession, startup);
     assert.equal(f.c.effects.h.options.effectsProfile, undefined);
     assert.equal(String(await f.native.command(['rev-parse', 'refs/heads/main'])).trim(), f.integration);
     assert.equal(f.native.requests.filter(row => row.path.endsWith('/git-receive-pack')).length, 1);
@@ -71,7 +79,7 @@ test('hosted reviewed original uses private UI credential and original condition
     f.pass();
 });
 
-test('hosted reviewed send rejects replaced credential during executable trust before admission', hostedSend, async t => {
+for (const owner of [false, true]) test('hosted send rejects startup credential replacement during Git validation, owner credential=' + owner, hostedSend, async t => {
     const f = await prepared(t), trusted = f.c.effects.trustedProfile.bind(f.c.effects);
     let enter, release;
     const entered = new Promise(resolve => enter = resolve), held = new Promise(resolve => release = resolve);
@@ -84,9 +92,9 @@ test('hosted reviewed send rejects replaced credential during executable trust b
     const context = f.c.inspectIntegrationDispatch(f.op.operationId),
         before = snapshot(f.c),
         native = f.native.requests.length,
-        task = f.c.dispatchRetainedIntegration({ operationId: f.op.operationId, expectedContext: context.contextFingerprint });
-    void task.catch(() => {});
-    await entered;
+        task = f.c.dispatchRetainedIntegration({ operationId: f.op.operationId, expectedContext: context.contextFingerprint },
+            undefined, owner ? { token: f.native.token } : undefined);
+    await waitForStep(task, entered);
     f.configure({ token: f.native.token });
     release();
     await assert.rejects(task, /session changed/);

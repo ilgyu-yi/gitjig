@@ -19,7 +19,10 @@ const moduleGuard = process.env.GITJIG_UI_MODULE_GUARD ? ['--import', process.en
 
 for (const locale of ['en', 'ko']) for (const scenario of ['malformed sibling', 'publication drift']) {
     test(`actual notifications keep the original receipts across ${scenario} in ${locale}`, {timeout: 20000}, async t => {
-        const f = await recordedResultWorld(t), {c, root, home, parent} = f;
+        const f = await recordedResultWorld(t, {beforeAssignment({c,parent}) {
+            const childId = c.createConversation().conversationId;
+            c.setConversationParent({childId,parentId:parent,expectedRevision:0});
+        }}), {c, root, home, parent} = f;
         const tr = (key, params) => uiText(locale, key, params);
         const draft = 'Keep this parent draft · 한국어';
         const childDraft = 'Keep this child draft · 별도';
@@ -28,6 +31,10 @@ for (const locale of ['en', 'ko']) for (const scenario of ['malformed sibling', 
         assert.equal(result.conversationId, child);
         const notice = c.inspectNotifications(parent).find(row => row.resultId === result.resultId);
         assert.equal(notice.state, 'PENDING');
+        const unread = c.inspectNotifications(parent,{unreadOnly:true});
+        assert.equal(unread[0].kind,'parent-changed');
+        assert.equal(unread.find(row=>row.kind==='result-ready').id,notice.id);
+        assert.equal(c.unreadNotificationCount(parent),unread.length);
         for (const [conversationId, text] of [[parent, draft], [child, childDraft]]) {
             const view = c.inspectConversation(conversationId);
             c.setConversationLanguage({conversationId, expectedGeneration: view.generation, expectedRevision: 0, replyLanguage: locale});
@@ -100,7 +107,9 @@ for (const locale of ['en', 'ko']) for (const scenario of ['malformed sibling', 
                 frame: {editorFocused: true, contains: [unavailable], selected: parent},
             });
         }
-        steps.push(step(tr('notice.title'), '#' + notice.id.slice(-6) + '\r'));
+        // Enter reaches the result ahead of the earlier relationship notice.
+        // Also keep selection by exact notice suffix under publication drift.
+        steps.push(step(tr('notice.title'), scenario === 'malformed sibling' ? '\r' : '#' + notice.id.slice(-6) + '\r'));
         if (scenario === 'malformed sibling') {
             const acknowledged = notices.map(row => row[0] === notice.id ? [row[0], row[1], 'ACKNOWLEDGED', row[3]] : row);
             const after = [...workflow, parentDraft, childDraftQuery, noticeRows(acknowledged), unchangedPublications];

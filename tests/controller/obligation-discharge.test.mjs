@@ -6,8 +6,11 @@ import {fileURLToPath} from 'node:url';
 import ts from 'typescript';
 import {Store} from '../../dist/controller/store.js';
 import {ChangeCore} from '../../dist/controller/change-core.js';
+import {loadCriteriaSync} from '../../dist/controller/criteria.js';
+import {initializeWorkAllowances} from '../../dist/controller/work-recovery.js';
 import {hash} from '../../dist/controller/change-files.js';
 import {openController} from '../../dist/controller/index.js';
+import {changeResultText} from '../../dist/ui/change-result.js';
 import {scripted} from './effect-fixture.mjs';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
 
@@ -62,14 +65,16 @@ function fixture({phase = 'CANDIDATE_CAPTURED'} = {}) {
     s.run('INSERT INTO projects(id,root,profile) VALUES(?,?,?)', 'P', '/unused', '{}');
     s.run('INSERT INTO sources VALUES(?,?,?,?)', 'S', null, '{}', 'Owner request');
     s.run('INSERT INTO works VALUES(?,?,?,?,?,?,?,?,?,?)', 'W', 'P', 'S', null, 'W', 'ACTIVE', 1, 1, null, '{}');
+    initializeWorkAllowances(s, 'W');
+    const criteria=loadCriteriaSync();
+    s.run('INSERT INTO change_versions VALUES(?,?,?,?,?,?,?)', 'K','W','contracts',null,null,criteria.hash,JSON.stringify({text:criteria.text,assets:criteria.assets}));
     const check = {id: 'doc', fixturePaths: ['doc.md']};
-    for (const [id, kind, data] of [['K', 'contracts', {}], ['B', 'base', {manifest: {files: [], directories: []}}], ['PL', 'plan', {plan: {verification: {checks: [check], reviewRoles: []}}}], ['V', 'verification', {verification: {checks: [check], reviewRoles: []}}], ['C0', 'candidate', {manifest: {files: [], directories: []}}]])
+    for (const [id, kind, data] of [['B', 'base', {manifest: {files: [], directories: []}}], ['PL', 'plan', {plan: {requirements: [], verification: {checks: [check], reviewRoles: []}}}], ['V', 'verification', {verification: {checks: [check], reviewRoles: []}}], ['C0', 'candidate', {manifest: {files: [], directories: []}}]])
         s.run('INSERT INTO change_versions VALUES(?,?,?,?,?,?,?)', id, 'W', kind, null, null, hash(id), JSON.stringify(data));
     s.run('INSERT INTO change_state VALUES(?,?,?,?,?,?,?,?)', 'W', phase, 'B', 'C0', 'PL', 'V', 1, JSON.stringify({contractsVersion: 'K', selection: {}, blocked: [], nextAction: 'checkChange'}));
     s.run('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)', 'RR', 'W', 1, 1, 'SETTLED', 'fixture', 'consumed', '{}');
     s.run('INSERT INTO check_runs VALUES(?,?,?,?,?,?,?,?)', 'R1', 'W', 'RR', 'C0', 'V', 'doc', 'stale', JSON.stringify({check}));
-    const core = new ChangeCore({store: s, sourceImpacts: () => [], assertOpen() {}, options: {}});
-    core.inspect = work => ({phase: core.row(work).phase, blocked: core.row(work).data.blocked});
+    const core = new ChangeCore({store: s, sourceImpacts: () => [], busy: () => false, assertOpen() {}, options: {}});
     return {s, core, check, close: () => s.close()};
 }
 
@@ -118,7 +123,7 @@ async function nativeFixture(t, role, findings) {
     f.s.run('INSERT INTO role_launches VALUES(?,?,?,?,?,?,?,?)',launch,'W','RR',role,1,publication?'RUNNING':'COMPLETE','none',JSON.stringify(ld));
     f.core.h.settleBudget=()=>{};
     f.core.h.patchRun=(run,phase,patch)=>f.s.run('UPDATE runs SET phase=?,data=? WHERE id=?',phase,JSON.stringify({...rd,...patch}),run);
-    Object.assign(f.core.h,{busy:()=>false,register(){},unregister(){}});
+    Object.assign(f.core.h,{register(){},unregister(){}});
     return {...f,root,history,raw,checkpoint,contents,launch,entryId};
 }
 const claim=n=>({requirementId:'R',severity:'blocking',repair:'unknown',description:'Original claim '+n,evidence:['Original source']});
@@ -128,22 +133,36 @@ test('only the original restored interrupted publication history discharges its 
     await f.core.recoverPublicationJudgment(f.s.one("SELECT * FROM runs WHERE id='RR'"));
     const obligation=()=>JSON.parse(f.s.one('SELECT data FROM obligations WHERE id=?','diagnostic-'+f.launch).data);
     assert.equal(obligation().kind,'raw-findings-incomplete');
+    assert.match(f.core.inspect('W').nextAction,/Work is interrupted.*exact native history/);
     f.s.run("UPDATE works SET state='CANCELLED' WHERE id='W'");
     const withdrawn=f.s.one("SELECT * FROM works WHERE id='W'");
-    f.core.workflowCriteriaHold=()=>false;
+    assert.match(f.core.inspect('W').nextAction,/Work is cancelled.*exact native history/);
     await f.core.drive({workId:'W',model:scripted(()=>assert.fail('Withdrawn material cannot dispatch')),maximumSteps:1});
     assert.deepEqual(f.s.one("SELECT * FROM works WHERE id='W'"),withdrawn);
     f.s.run("UPDATE works SET state='ACTIVE',epoch=epoch+1,generation=generation+1 WHERE id='W'");
     await fs.writeFile(f.history,f.contents.replace('Original claim','Altered claim '));
     assert.equal(await f.core.restoreSettledRoleMaterial({workId:'W'},true),false);
     assert.equal(obligation().state,'pending');
+    const blocked=f.core.row('W');
+    assert.match(f.core.inspect('W').nextAction,/Restore the exact native history/);
     await fs.writeFile(f.history,f.contents);
     assert.equal(await f.core.restoreSettledRoleMaterial({workId:'W'},true),true);
+    // Simulate interruption after recollection, before the next operation.
+    const current=f.core.inspect('W');
+    assert.doesNotMatch(current.nextAction,/Restore the exact native history/);
+    assert.match(current.nextAction,/change resume --work W/);
+    assert.doesNotMatch(current.blocked.join(' '),/history remain unavailable/);
+    assert.deepEqual(current.recordedBlocked,blocked.data.blocked);
+    assert.equal(current.recordedNextAction,blocked.data.nextAction);
+    assert.equal(current.reviewReady,false);
+    assert.deepEqual(f.core.row('W'),blocked);
     assert.equal(obligation().method,'publication-history-recollected');
     assert.deepEqual(f.core.pending('W').map(o=>o.kind),['finding']);
     assert.equal(f.s.one("SELECT status FROM role_launches WHERE id=?",f.launch).status,'UNUSABLE');
     assert.equal(await f.core.restoreSettledRoleMaterial({workId:'W'},true),true);
     assert.equal(f.s.one('SELECT COUNT(*) AS n FROM finding_occurrences').n,1);
+    f.s.run("UPDATE obligations SET data=json_remove(data,'$.checkpoint') WHERE id=?",'diagnostic-'+f.launch);
+    assert.deepEqual(f.core.inspect('W').blocked,blocked.data.blocked);
 });
 
 test('a complete original oversized finding roster is recovered exactly once with each finding still pending',async t=>{
@@ -188,7 +207,8 @@ test('a fresh owner request can cite a withdrawn change without inheriting its m
     const root=await temporaryDirectory('withdrawn-source'), source=path.join(root,'project');
     await fs.mkdir(source);
     await fs.writeFile(path.join(source,'test.cjs'),'module.exports=1');
-    const c=await openController({installationHome:path.join(root,'home')});
+    const c=await openController({installationHome:path.join(root,'home'),
+        runtimeProfile:{dockerBinary:'/usr/bin/false',dockerContext:'unused',image:'sha256:'+'0'.repeat(64)}});
     t.after(async()=>{await c.close();await fs.rm(root,{recursive:true,force:true});});
     await c.registerProject({id:'P',sourceRoot:source});
     const original=await c.beginChange({projectId:'P',request:'Original review target'});
@@ -197,11 +217,27 @@ test('a fresh owner request can cite a withdrawn change without inheriting its m
         JSON.stringify({kind:'raw-findings-incomplete',state:'pending',launchId:'old',nativeEntryId:'entry'}));
     await c.cancelWork({workId:original.workId,expectedEpoch:oldWork.epoch});
     const withdrawn=c.store.one('SELECT * FROM works WHERE id=?',original.workId);
+    const result=c.inspectChangeResult(original.workId);
+    for(const view of [c.inspectChange(original.workId),c.inspectWorkRecovery(original.workId),result]){
+        assert.match(view.nextAction,/Work is cancelled/);
+        assert.match(view.nextAction,/Restore the exact native history/);
+        assert.ok(view.nextAction.includes('change resume --work '+original.workId));
+    }
+    assert.match(changeResultText(result,'en'),/exact native history/);
+    const {conversationId}=c.createConversation({projectId:'P'});
+    const held=await c.resumeConversationChange({conversationId,workId:original.workId,expectedEpoch:withdrawn.epoch,
+        expectedGeneration:c.inspectConversation(conversationId).generation,
+        expectedModelRevision:c.getConversationModelChoice(conversationId).revision,
+        resumeCancelled:true,model:scripted(),maximumSteps:1});
+    assert.equal(held.state,'CANCELLED');
+    assert.match(held.nextAction,/Restore the exact native history/);
+    assert.deepEqual(c.store.one('SELECT * FROM works WHERE id=?',original.workId),withdrawn);
     const request='Fresh implementation scope after withdrawal of '+original.workId+'; original source '+originalSource.id;
     const replacement=await c.beginChange({projectId:'P',request});
     const next=c.inspectWork(replacement.workId);
     assert.notEqual(next.lineageRoot,oldWork.lineageRoot);
     assert.equal(next.source.raw,request);assert.equal(next.currentResult,null);
+    assert.doesNotMatch(c.inspectChange(replacement.workId).nextAction,/exact native history/);
     assert.deepEqual(c.store.one('SELECT * FROM works WHERE id=?',original.workId),withdrawn);
     assert.deepEqual(c.inspectWork(original.workId).source,originalSource);
     assert.equal(JSON.parse(c.store.one("SELECT data FROM obligations WHERE id='raw-incomplete-old-entry'").data).state,'pending');

@@ -9,6 +9,7 @@ import { Input, SelectList, fuzzyFilter, getKeybindings, stripTerminalSequences,
 export class HostPicker implements Component, Focusable {
     private readonly input: Input;
     private readonly options: UiChoice[];
+    private readonly contexts = new Map<string, string>();
     private list: SelectList;
     private filtered: UiChoice[];
     private maximum: number;
@@ -21,6 +22,8 @@ export class HostPicker implements Component, Focusable {
         if (labels.some(item => typeof item !== 'string') && new Set(this.options.map(item => item.value)).size !== labels.length)
             throw Error('Duplicate picker value');
         this.filtered = this.options;
+        for (const item of this.options)
+            if (item.selectedContext) this.contexts.set(item.value, item.selectedContext);
         this.maximum = this.rows();
         this.list = this.makeList(initialValue);
     }
@@ -90,29 +93,35 @@ export class HostPicker implements Component, Focusable {
     invalidate(): void { this.input.invalidate(); this.list.invalidate(); }
     render(width: number): string[] {
         const available = this.visibleRows();
-        const [heading, ...paragraphs] = plainTerminalText(this.title).replace(/[\u2028\u2029]/gu, ' ').split('\n');
-        // Keep Back, recovery and the saved result visible with long status
-        // context. Compact views keep one context row when space permits.
-        const choiceRows = Math.min(3, Math.max(1, this.filtered.length), Math.max(1, available - 1));
-        const context: string[] = [], contextLimit = Math.max(0, available - choiceRows);
+        const paragraphs = plainTerminalText(this.title).replace(/[\u2028\u2029]/gu, ' ').split('\n');
+        const focused = this.list.getSelectedItem();
+        const details = focused && this.contexts.get(focused.value);
+        if (details)
+            paragraphs.push(...plainTerminalText(details).replace(/[\u2028\u2029]/gu, ' ').split('\n'));
+        // Wrap a standalone prompt into spare rows without displacing choices.
+        // With authored or selected details keep a one-line heading, reserving
+        // room for Back, recovery and the saved result alongside the context.
+        const header: string[] = paragraphs.length > 1 ? [paragraphs.shift()!] : [];
+        const choiceRows = header.length ? Math.min(3, Math.max(1, this.filtered.length), Math.max(1, available - 1))
+            : this.rows(this.filtered.length);
+        const headerLimit = 1 + Math.max(0, available - choiceRows);
         let shortened = false;
         for (const paragraph of paragraphs) {
             const lines = wrapTextWithAnsi(paragraph, width);
-            const remaining = contextLimit - context.length;
+            const remaining = headerLimit - header.length;
             if (lines.length > remaining) {
-                context.push(...lines.slice(0, remaining));
+                header.push(...lines.slice(0, remaining));
                 shortened = true;
                 break;
             }
-            context.push(...lines);
+            header.push(...lines);
         }
-        const maximum = this.rows(available - context.length);
+        const maximum = this.rows(available + 1 - header.length);
         if (maximum !== this.maximum) {
             const selected = this.list.getSelectedItem()?.value;
             this.maximum = maximum;
             this.list = this.makeList(selected);
         }
-        const header = [heading ?? '', ...context];
         if (shortened) {
             const last = header.length - 1;
             header[last] = header[last]! + ' …';

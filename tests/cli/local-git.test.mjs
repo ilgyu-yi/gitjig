@@ -1,3 +1,4 @@
+import {localGitEnvironment} from '../helpers/local-git.mjs';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,8 +11,12 @@ import {DatabaseSync} from 'node:sqlite';
 const execute=promisify(execFile),git=(await execute('/usr/bin/which',['git'])).stdout.trim();
 async function fixture(t){
  const root=await temporaryDirectory('local-git'),source=path.join(root,'source'),home=path.join(root,'home');
- await fs.mkdir(source);t.after(()=>fs.rm(root,{recursive:true,force:true}));
- const native=async(...args)=>(await execute(git,args,{cwd:source,env:{...process.env,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'}})).stdout;
+ t.after(async()=>{
+  if(t.passed && !t.signal.aborted) await fs.rm(root,{recursive:true,force:true});
+  else t.diagnostic('Retained local Git fixture: '+root);
+ });
+ await fs.mkdir(source);
+ const native=async(...args)=>(await execute(git,args,{cwd:source,env:localGitEnvironment(root)})).stdout;
  await native('init','-b','main');await native('config','user.name','Local Developer');await native('config','user.email','local@example.invalid');
  const cli=async(args,env={})=>{try{return {code:0,...await execute(process.execPath,['--import',path.resolve('tests/cli/no-sdk-loader.mjs'),path.resolve('dist/cli/main.js'),...args],{timeout:15000,env:{...process.env,...env}})};}catch(e){if(typeof e.code==='number')return {code:e.code,stdout:e.stdout,stderr:e.stderr};throw e;}};
  assert.equal((await cli(['project','register','--home',home,'--id','p','--root',source])).code,0);
@@ -70,12 +75,38 @@ test('unborn worktree, actual conflict and linked worktree retain their distinct
  const view=await f.cli(['local','git','--home',f.home,'--project','linked','--git-binary',git]);assert.equal(view.code,0,view.stderr);assert.equal(JSON.parse(view.stdout).branch,'linked');
  const nested=path.join(f.source,'nested');await fs.mkdir(nested);assert.equal((await f.cli(['project','register','--home',f.home,'--id','nested','--root',nested])).code,0);const refused=await f.cli(['local','git','--home',f.home,'--project','nested','--git-binary',git]);assert.equal(refused.code,2);assert.match(refused.stderr,/exact Git worktree root/);
 });
+async function editFilteredFile(f,filter){
+ const file=path.join(f.source,'file');
+ await fs.writeFile(file,'initial');
+ await fs.writeFile(path.join(f.source,'.gitattributes'),'file filter='+filter+'\n');
+ await f.native('add','.');
+ await f.native('commit','-m','base');
+ // Git may skip the filter for either a cached stat match or an obvious size change.
+ // Keep the byte length and give the edit a distinct whole-second modification time.
+ await fs.writeFile(file,'changed');
+ const stamp=new Date('2000-01-01T00:00:00Z');
+ await fs.utimes(file,stamp,stamp);
+}
 test('actual helper control executes, but local entry refuses included filters and missing promisor objects before helper/fetch',async t=>{
- const f=await fixture(t),marker=path.join(f.root,'helper-ran');await fs.writeFile(path.join(f.source,'file'),'initial');await fs.writeFile(path.join(f.source,'.gitattributes'),'file filter=canary\n');
+ const f=await fixture(t),marker=path.join(f.root,'helper-ran');
  const included=path.join(f.root,'filters');await fs.writeFile(included,`[filter "canary"]\n clean = "printf ran > '${marker}'; cat"\n`);await f.native('config','include.path',included);
- await f.native('add','.');await f.native('commit','-m','base');await fs.rm(marker,{force:true});await fs.writeFile(path.join(f.source,'file'),'changed');await f.native('status','--porcelain');assert.equal(await fs.readFile(marker,'utf8'),'ran');await fs.rm(marker);
+ await editFilteredFile(f,'canary');
+ await fs.rm(marker,{force:true});
+ assert.equal(await f.native('status','--porcelain'),' M file\n');
+ assert.equal(await fs.readFile(marker,'utf8'),'ran');
+ await fs.rm(marker);
  const refused=await f.inspect();assert.equal(refused.code,2);assert.match(refused.stderr,/clean\/process filters/);await assert.rejects(fs.access(marker),{code:'ENOENT'});
- await f.native('config','--unset','include.path');const blob=(await f.native('rev-parse','HEAD:file')).trim();await fs.unlink(path.join(f.source,'.git/objects',blob.slice(0,2),blob.slice(2)));
+ await f.native('config','--unset','include.path');
+ // Reference an unwritten blob in both the index and HEAD, regardless of how Git packed the earlier commit.
+ const promised=path.join(f.root,'promised');
+ await fs.writeFile(promised,'missing from the object database');
+ const blob=(await f.native('hash-object','--no-filters',promised)).trim();
+ await f.native('update-index','--cacheinfo','100644,'+blob+',file');
+ const tree=(await f.native('write-tree','--missing-ok')).trim();
+ const commit=(await f.native('commit-tree',tree,'-p','HEAD','-m','promised file')).trim();
+ await f.native('update-ref','HEAD',commit);
+ assert.equal(await f.native('rev-parse',':file','HEAD:file'),blob+'\n'+blob+'\n');
+ await assert.rejects(f.native('cat-file','-e',blob),{code:1});
  await f.native('config','remote.origin.promisor','true');await f.native('config','remote.origin.url',`ext::sh -c touch% ${marker}`);
  const partial=await f.inspect();assert.equal(partial.code,2);assert.match(partial.stderr,/Partial-clone\/promisor/);await assert.rejects(fs.access(marker),{code:'ENOENT'});
 });
@@ -87,7 +118,7 @@ test('a complete index and commit tree can each exceed one MiB of Git metadata',
  const input=names.map(n=>'100644 '+blob+' 0\t'+n+'\0').join('');
  assert.ok(Buffer.byteLength(input)>1024*1024);
  execFileSync(git,['update-index','-z','--index-info'],{cwd:f.source,input,
-   env:{...process.env,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'}});
+   env:localGitEnvironment(f.root)});
  await f.native('checkout-index','--all');
  await f.native('commit','-q','-m','Large tree');
  const view=await inspectLocalGit({project:{id:'p',sourceRoot:f.source},gitBinary:git,projectRoots:[f.source],
@@ -105,6 +136,10 @@ test('unsafe executable, undecodable Git output and excessive subprocess output 
  const encoding=await f.cli(['local','git','--home',f.home,'--project','p','--git-binary',invalid]);assert.equal(encoding.code,2);assert.match(encoding.stderr,/Non-UTF-8/);assert.match(encoding.stderr,/recovery/);
  const loud=path.join(f.root,'loud-git');await fs.writeFile(loud,`#!${process.execPath}\nprocess.stdout.write('x'.repeat(16*1024*1024+1));\n`,{mode:0o700});
  const overflow=await f.cli(['local','git','--home',f.home,'--project','p','--git-binary',loud]);assert.equal(overflow.code,2);assert.match(overflow.stderr,/No complete observation/);assert.equal(overflow.stdout,'');
+ const failure = JSON.parse(overflow.stderr);
+ assert.match(failure.message, /16 MiB of combined output during git config/);
+ assert.doesNotMatch(failure.message, /cancelled|deadline/);
+ assert.match(failure.recovery, /smaller parts/);
 });
 test('changing only branch attachment between observations refuses an otherwise identical status',async t=>{
  const f=await fixture(t);
@@ -122,7 +157,7 @@ process.stdout.write(bytes);
 });
 test('late configuration replacement can execute a helper; original CLI refuses the observation and explains possible effects',async t=>{
  const f=await fixture(t),marker=path.join(f.root,'late-helper'),once=path.join(f.root,'changed-config');
- await fs.writeFile(path.join(f.source,'file'),'initial');await fs.writeFile(path.join(f.source,'.gitattributes'),'file filter=late\n');await f.native('add','.');await f.native('commit','-m','base');await fs.writeFile(path.join(f.source,'file'),'changed');
+ await editFilteredFile(f,'late');
  const driver=path.join(f.root,'racing-git.cjs');
  await fs.writeFile(driver,`#!${process.execPath}\nconst {spawnSync}=require('node:child_process'),fs=require('node:fs');const args=process.argv.slice(2),r=spawnSync(${JSON.stringify(git)},args,{env:process.env});if(args.includes('config')&&!fs.existsSync(${JSON.stringify(once)})){fs.writeFileSync(${JSON.stringify(once)},'changed');const c=spawnSync(${JSON.stringify(git)},['config','filter.late.clean',${JSON.stringify("printf ran > '"+marker+"'; cat")}],{env:process.env});if(c.status!==0)process.exit(89);}process.stdout.write(r.stdout);process.stderr.write(r.stderr);process.exitCode=r.status;\n`,{mode:0o700});
  const result=await f.cli(['local','git','--home',f.home,'--project','p','--git-binary',driver]);assert.equal(result.code,2);assert.equal(result.stdout,'');assert.match(result.stderr,/configuration or observed status changed/);assert.match(result.stderr,/does not prove that no helper ran/);assert.equal(await fs.readFile(marker,'utf8'),'ran');
@@ -155,7 +190,7 @@ test('a folder below a repository Git cannot open keeps the generic refusal inst
 });
 test('a folder inside a repository that contains the home folder suggests git init, not registering that repository',async t=>{
  const f=await fixture(t),dotHome=path.join(f.root,'dot-home'),project=path.join(dotHome,'projects','app');await fs.mkdir(project,{recursive:true});
- await execute(git,['init','-q',dotHome],{env:{...process.env,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'}});
+ await execute(git,['init','-q',dotHome],{env:localGitEnvironment(f.root)});
  assert.equal((await f.cli(['project','register','--home',f.home,'--id','app','--root',project])).code,0);
  const refused=await f.cli(['local','git','--home',f.home,'--project','app','--git-binary',git],{HOME:dotHome});assert.equal(refused.code,2);
  const error=JSON.parse(refused.stderr);assert.equal(error.error,'LOCAL_GIT_UNAVAILABLE');

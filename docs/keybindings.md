@@ -109,6 +109,8 @@ repeat the failed operation.
 
 Ctrl+G then T opens setup and next actions. Product forms place the cursor after a printable
 single-line default. The configured delete-to-line-start action (Ctrl+U by default) can replace that
-default. Enter keeps an unchanged default; Escape cancels. Defaults containing control characters or
-line breaks require the explicit CLI or advanced configuration path. Initial values use the public
-Pi paste behavior; Undo can remove that initial insertion.
+default. Enter keeps an unchanged default and Escape cancels. In terminals that support bracketed
+paste, a single-line field rejects an entire paste containing a control character or line break.
+The previous text stays editable. Change the text or paste a valid line before confirming.
+Defaults containing control characters or line breaks require the explicit CLI or advanced
+configuration path. Undo can remove the initial insertion.

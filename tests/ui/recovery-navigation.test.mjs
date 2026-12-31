@@ -42,7 +42,7 @@ for(const action of ['Cancel goal coordination','Start this goal'])test('goal in
 });
 test('unchanged goal inspection can cancel the original goal',async t=>{
  const f=await fixture(t),cid=f.c.createConversation().conversationId,goal=f.c.createGoal({endpoint:'response',conversationId:cid,objective:'Original goal',criteria:['Explicit owner cancellation'],turnLimit:2});
- const choices=['More goal options','Cancel goal coordination','End this goal coordination permanently'];
+ const choices=['More goal options','Cancel goal coordination','End goal coordination permanently'];
  const result=await goalCommands({controller:f.c,isCurrent:()=>true,input:async()=>assert.fail('Cancellation opened a form'),notice(){},resolve:async()=>assert.fail('Cancellation resolved a model'),choose:async(_title,rows)=>{
   const choice=choices.shift();assert.ok(rows.includes(choice),'Choose only an action actually offered by this screen');return choice;
  }})[0].run('inspect',cid);

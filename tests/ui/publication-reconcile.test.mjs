@@ -1,11 +1,46 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {repositoryCommands} from '../../dist/ui/repository-commands.js';
+import fs from 'node:fs/promises';
+import {openController} from '../../dist/controller/index.js';
+import {command, prepareCompetingRefresh, snapshot} from './publication-command-fixture.mjs';
 import {reconciliationFixture} from './publication-reconcile-fixture.mjs';
-import {resource} from '../contributions/fixture.mjs';
-const snapshot=c=>JSON.stringify(c.store.all("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").map(({name})=>[name,c.store.all('SELECT * FROM "'+name+'" ORDER BY rowid')]));
-function command(f,choices,inputs=[f.credential],extra={}){const shown=[],ui=repositoryCommands({controller:f.c,isCurrent:()=>true,choose:async(title,rows)=>{const next=choices.shift();if(typeof next==='function')return next(title,rows);if(next===undefined)return;const pick=rows.find(row=>row.startsWith(next));assert.ok(pick,'Missing '+next+' in '+JSON.stringify(rows));return pick;},input:async()=>{const next=inputs.shift();return typeof next==='function'?next():next;},show:async(title,text,primary)=>{shown.push({title,text});await primary?.run();},notice(){},...extra});return {ui,shown,run:()=>ui.commands[0].run('',f.source)};}
 const choices=['Retained publications','owner/repo','Reconcile original publication','Reconcile original with read requests','Back without action','Back','Close'];
+for(const startup of [true,false]){
+    test('terminal reconciliation preserves '+(startup?'the configured credential':'an unconfigured session after restart'),async t=>{
+        const f=await reconciliationFixture(t),posts=f.posts.length;
+        f.comments.length=0;
+        await fs.writeFile(f.credential,JSON.stringify({token:'fixture-read-only'}));
+        const requests=[];
+        f.server.prependListener('request',req=>requests.push([req.method,req.headers.authorization]));
+        const {installationHome}=f.c.options;
+        if(!startup) await f.c.close();
+        const c=startup?f.c:await openController({installationHome});
+        if(!startup) c.publicationEngine.openSession=f.c.publicationEngine.openSession;
+        const h=command({...f,c},[...choices]);
+        try{
+            await h.run();
+            assert.equal(c.inspectPublication(f.op.operationId).phase,'UNKNOWN');
+            assert.ok(requests.length);
+            for(const request of requests)assert.deepEqual(request,['GET','Bearer fixture-read-only']);
+            requests.length=0;
+            const read=()=>c.reconcilePublication({operationId:f.op.operationId});
+            if(startup){
+                await read();
+                assert.ok(requests.length);
+                for(const request of requests)assert.deepEqual(request,['GET','Bearer fixture-original']);
+            }else{
+                await assert.rejects(read,/HOSTED_PUBLICATION_DISABLED/);
+                assert.equal(requests.length,0);
+            }
+            assert.equal(f.posts.length,posts);
+            assert.ok(!snapshot(c).includes('fixture-read-only'));
+            f.pass();
+        }finally{
+            await h.ui.close();
+            if(!startup)await c.close();
+        }
+    });
+}
 test('read-only reconciliation preserves original identity/payload/grants and transport uncertainty while consuming one original allowance',async t=>{
     const f=await reconciliationFixture(t),before=f.c.inspectPublicationReconciliation(f.op.operationId),raw=f.c.store.one('SELECT data FROM effect_operations WHERE id=?',f.op.operationId).data,grants=f.c.store.all('SELECT * FROM effect_delegations'),posts=f.posts.length;
     const h=command(f,[...choices]);assert.equal(await h.run(),'completed');await h.ui.close();const result=f.c.inspectPublication(f.op.operationId),after=f.c.inspectPublicationReconciliation(f.op.operationId);assert.equal(result.phase,'CONFIRMED');assert.equal(result.transportOutcome,'uncertain');assert.equal(result.observedOutcome,'resource-matches');assert.equal(result.operationId,f.op.operationId);assert.equal(result.payloadHash,JSON.parse(raw).payloadHash);assert.equal(after.execution.consumed,before.execution.consumed+1);assert.equal(after.execution.reserved,0);assert.equal(after.execution.limit,before.execution.limit);assert.deepEqual(f.c.store.all('SELECT * FROM effect_delegations'),grants);assert.equal(f.posts.length,posts);assert.ok(h.shown[0].text.includes('consumes the original'));assert.equal(f.c.store.one('SELECT COUNT(*) n FROM effect_operations').n,1);f.pass();
@@ -39,8 +74,8 @@ test('interrupted reserved/quarantined producers and retained capacity holds ref
     assert.equal(f.c.inspectPublicationReconciliation(f.op.operationId).unsettled,false);const h=command(f,[...choices]);await h.run();await h.ui.close();assert.equal(f.c.inspectPublication(f.op.operationId).phase,'CONFIRMED');assert.equal(f.c.inspectWork(f.op.workId).state,'UNKNOWN');f.pass();
 });
 test('shared credential ownership excludes competing actions and close joins accepted native reads',async t=>{
-    const f=await reconciliationFixture(t);await f.c.trackRepositoryResource(resource(1));const held=f.holdRead(),h=command(f,[...choices]),task=h.run();void task.catch(()=>{});await held.entered;const posts=f.posts.length,calls=f.requests.length;
-    const other=command(f,['Tracked issues','github','Refresh selected']);await assert.rejects(other.run(),/owns the credential session/);await other.ui.close();assert.equal(f.requests.length,calls);await h.ui.close();await Promise.allSettled([task]);held.release();const context=f.c.inspectPublicationReconciliation(f.op.operationId);assert.equal(context.unsettled,false);assert.equal(context.execution.reserved,0);assert.equal(f.posts.length,posts);assert.equal(f.c.inspectPublication(f.op.operationId).phase,'UNKNOWN');f.pass();
+    const f=await reconciliationFixture(t);const assertRefreshExcluded=await prepareCompetingRefresh(f);const held=f.holdRead(),h=command(f,[...choices]),task=h.run();void task.catch(()=>{});await held.entered;const posts=f.posts.length;
+    await assertRefreshExcluded();await h.ui.close();await Promise.allSettled([task]);held.release();const context=f.c.inspectPublicationReconciliation(f.op.operationId);assert.equal(context.unsettled,false);assert.equal(context.execution.reserved,0);assert.equal(f.posts.length,posts);assert.equal(f.c.inspectPublication(f.op.operationId).phase,'UNKNOWN');f.pass();
 });
 test('late navigation preserves accepted original outcome without presenting it in another view',async t=>{
     const f=await reconciliationFixture(t);let current=true;f.onRead(()=>{current=false;});const h=command(f,[...choices],[f.credential],{isCurrent:()=>current});await assert.rejects(h.run(),error=>error.message.includes(f.op.operationId));await h.ui.close();assert.equal(f.c.inspectPublication(f.op.operationId).phase,'CONFIRMED');assert.equal(h.shown.length,1);assert.equal(f.posts.length,1);f.pass();

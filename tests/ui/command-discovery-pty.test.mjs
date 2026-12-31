@@ -34,6 +34,8 @@ for (const locale of ['en', 'ko']) for (const columns of [40, 80]) {
         const argumentHint = uiText(locale, 'command.discovery.arguments').slice(0, 17);
         const login = '/login openai';
         const setupSelection = '→ /ready —';
+        const guide = locale === 'ko' ? '사용 안내서' : 'User guide';
+        const chapter = locale === 'ko' ? '결과 전달' : 'Deliver results';
         const description = locale === 'ko' ? '실행 환경을 확인' : 'Inspect project, account';
         const editor = {editorFocused: true, draft, unchanged: true};
         const search = {...editor, editorFocused: false};
@@ -52,6 +54,14 @@ for (const locale of ['en', 'ko']) for (const columns of [40, 80]) {
             {...search, contains: [palette], send: description},
             {...search, contains: [description, setupSelection], send: '\r'},
             {...search, contains: [setup], send: '\x1b'},
+            {...editor, send: '\x07/'},
+            {...search, contains: [palette], send: '/guide'},
+            {...search, contains: ['→ /guide —'], send: '\r'},
+            {...search, contains: [guide], send: 'integrations'},
+            {...search, contains: ['→ ' + chapter], send: '\r'},
+            {...search, contains: ['# Deliver reviewed results', locale === 'ko' ? '1/2쪽' : 'page 1 of 2'], send: '\r'},
+            {...search, contains: [locale === 'ko' ? '2/2쪽' : 'page 2 of 2'], send: '\x1b'},
+            {...search, contains: [guide, '→ ' + chapter], send: '\x1b'},
             {...editor, send: '\x15' + login},
             {...editor, draft: login, unchanged: false, send: '\x1b[13u'},
             {...search, draft: login, unchanged: false, contains: [uiText(locale, 'account.method', {provider: 'openai'})], send: '\x1b'},

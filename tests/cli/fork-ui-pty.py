@@ -181,7 +181,11 @@ class Transcript:
             for key, marker in step.get('observe', {}).items():
                 if key not in self.observed and marker.encode() in self.pending:
                     self.observed[key] = now - self.started
-        return step['wait'].encode() in self.pending
+        # A heading and its exact identity can occupy separate terminal rows.
+        markers = step['wait']
+        if isinstance(markers, list):
+            return bool(markers) and all(marker and marker.encode() in self.pending for marker in markers)
+        return markers.encode() in self.pending
 
     def advance(self, now):
         self.offsets.append(len(self.output))

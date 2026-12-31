@@ -1,4 +1,5 @@
-import { isDelegationLimit, isOwnerRecoveryReason } from '../shared/delegation.js';
+import { isOwnerRecoveryReason } from '../shared/delegation.js';
+import { readDelegationLimit } from './delegation-limit.js';
 import type { UiLocale } from './i18n.js';
 import { openWorkRecovery, type RecoveryNavigation } from './recovery-navigation.js';
 import type { Controller } from '../controller/controller.js';
@@ -120,17 +121,10 @@ export async function browseIntegrationDelegation(host: Host, c: Controller, tar
             if (pinnedWorkId) return completed;
             continue;
         }
-        let operationLimit = context.existing?.operationLimit;
+        const operationLimit = context.existing?.operationLimit ?? await readDelegationLimit(host, 'integration', fresh);
         if (operationLimit === undefined) {
-            const value = await host.input('Finite integration operation limit · 1..100 · this work only', '4');
-            fresh();
-            if (value === undefined) {
-                if (pinnedWorkId) return completed;
-                continue;
-            }
-            if (!/^[1-9][0-9]{0,2}$/u.test(value) || !isDelegationLimit(Number(value)))
-                throw Error('Enter a finite integration operation limit between 1 and 100');
-            operationLimit = Number(value);
+            if (pinnedWorkId) return completed;
+            continue;
         }
         if (!await showExactReview(host, 'Review exact owner integration delegation',
             {

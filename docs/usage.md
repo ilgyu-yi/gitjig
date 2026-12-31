@@ -17,7 +17,9 @@ account. Open `/project` when you want to work with files.
 | Keep working toward an objective | [Goals](goals.md) · `/goal` |
 | Diagnose a startup or submission failure | [Entry errors and recovery](#entry-errors-and-recovery) |
 
-Run `gitjig --help` for the command reference. For a source build use `node dist/cli/entry.js` in
+Run `gitjig --help` for the command reference or `gitjig guide` for the offline user guide.
+You can read `gitjig guide --topic startup` even before setting up a model or opening a conversation.
+For a source build use `node dist/cli/entry.js` in
 place of `gitjig`. A prepared installation supplies its launcher. See
 [installation](installation.md).
 
@@ -29,9 +31,11 @@ Use `/project` or Ctrl+G then J. Selection applies to this conversation and pres
 the draft. Keep the canonical application home outside registered projects. Selecting a project
 grants no execution or repository permissions.
 
-- **Existing folder.** Choose a registered project or **Register a project**. Registration starts in
-  the directory where you launched gitjig, even if the Claude bridge has a private working
-  directory. Correct invalid paths or project IDs in place. Closing before validation finishes
+- **Existing folder.** Choose a registered project or **Register a project**. Type or paste the
+  full path, or leave it blank to use the launch directory shown in the prompt. A private Claude
+  bridge directory does not change this suggestion. Type your own project ID or leave it blank to
+  accept the suggested name. If a suggestion cannot fit, review the full value before accepting it.
+  Correct invalid paths or project IDs in place. Closing before validation finishes
   cancels the pending registration and returns to the list.
 - **New folder.** Choose **Create an empty project folder**. Enter a valid name and review the
   destination. The default is under the launch directory or, inside a Git repository, beside the
@@ -39,8 +43,12 @@ grants no execution or repository permissions.
   ID for the name, including Korean names. **Edit project ID** accepts letters, digits, hyphens and
   underscores. Confirm creation and registration, then let the normal selection checks attach the
   folder.
-- **New conversation in this project.** Use `/new project`. This keeps the project and creates no
-  folder or Git repository.
+- **New conversation in a registered project.** Use `/new project` for the current project or
+  `/new project my-app` for the project registered as `my-app`. Neither creates a folder or Git
+  repository.
+
+Keep project folders separate from [registered local Git receivers](integrations.md#select-or-register-a-local-bare-receiver).
+Neither folder can contain the other.
 
 Cancelling before creation makes no folder. If a later step fails, inspect the named folder and
 registration before trying again. Gitjig leaves both in place and starts no work. A successful
@@ -130,8 +138,9 @@ execution preflight.
 Invalid explicit runtime options are refused. Save execution setup once with
 `gitjig setup save --file /absolute/private/setup.json`; see
 [Application startup setup](startup.md). A complete invocation override requires an absolute trusted
-`--docker-binary`, an explicit `--docker-context`, and an immutable `--image sha256:…`. Optional
-`--docker-config-directory` selects its Docker configuration directory.
+`--docker-binary`, an explicit `--docker-context`, and an immutable `--image sha256:…`. Use
+`--docker-config-directory` to select its Docker configuration directory. A saved Claude bridge
+requires this directory even for a local check that runs without a model.
 
 The override replaces the whole saved runtime. The selected backend must enforce the required
 work/scratch mounts, protected paths, execution restrictions and cleanup. The separate Interactive
@@ -140,7 +149,10 @@ create an engine. See [execution images](runtime-image.md).
 
 `doctor` reports missing prerequisites. It does not provision a daemon or certify restriction
 enforcement. Without an engine context, `doctor` checks application prerequisites. With
-`--docker-context NAME`, it also requires a reachable engine. Colima is one tested backend;
+`--docker-context NAME`, it also requires a reachable engine through `docker` on PATH. To check
+the client, context and image saved for your application home, use
+[`gitjig setup check-runtime`](startup.md#check-the-saved-runtime-from-the-command-line).
+Colima is one tested backend;
 Docker-compatible backends must satisfy the same execution restrictions. See
 [Capabilities and limits](capabilities.md).
 
@@ -148,6 +160,11 @@ When a command names a retained checkpoint, use its original operation and proje
 continues through `local check` or `work resume`. A project investigation continues through
 `conversation start` with its original project and retained model route. The error identifies which
 checkpoint rule failed.
+
+Plain `change prepare` captures the request without selecting a model. The CLI can also manage
+conversations, cancel work, extend allowances and refresh the workflow criteria without starting
+the saved model bridge. These actions retain normal startup recovery and private-path checks.
+`change prepare --model-source application` selects the application model at preparation time.
 
 ## Models and credentials
 
@@ -322,23 +339,38 @@ create one.
 `--conversation ID` selects an exact existing conversation; `--project ID` or an external
 `--model-profile FILE` without a conversation creates a new context. An existing external-model
 conversation can be inspected without its profile; execution requires the matching profile or
-deliberate model selection.
+deliberate model selection. If you interrupt profile loading before the conversation is created,
+gitjig keeps your previous selection, including both panes of a split view.
 
-Use `/new` or Ctrl+G N to open an independent conversation. From a project conversation, choose
-Current project or Unbound control conversation; `/new project` and `/new root` select these
-directly. Without a current project, `/new` opens an unbound context and `/new project` asks you to
-select a project first. New conversations use the selected scope's saved model defaults.
+Use `/new` or Ctrl+G N to open an independent conversation. Choose **Current project** or
+**Unbound control conversation**. Use `/new project` and `/new root` to select these directly.
+In a project conversation, **Another registered project…** lists the other projects by ID and
+folder. You can also use `/new project PROJECT_ID` from any owner conversation. When choosing a
+destination from the list or naming it by ID, its registered folder must be available.
+The new conversation uses the destination's saved model defaults. Switching projects in an
+existing conversation with `/project` keeps that conversation's model selection.
 
-Their header shows the actual project/model before execution. Existing histories, drafts, work,
+With a plain request or `/change start REQUEST` in your project editor, Ctrl+G N also offers
+[a copy of the draft](managed-changes.md#make-the-next-change) in the same project or another
+registered project. Both copies stay unsent. Shell commands and other slash commands are excluded.
+Without a current project, `/new` opens an unbound context and `/new project`
+asks you to select a project or specify its ID.
+
+The header shows the actual project and model before execution. Existing histories, drafts, work,
 goals and obligations remain with their original conversations. If existing work or a result wait
 holds a project change, open `/error` and choose the action that names your selected project, such
-as **Open my-app in an independent conversation**. To choose a different project, open `/new root`
-and then use `/project`.
+as **Open my-app in an independent conversation**. To register a new folder separately, open
+`/new root` and then use `/project`.
 
 Opening an independent conversation does not acknowledge results, clear cleanup obligations, retry
 work or cancel it.
 
 ### Find or correct a command
+
+Use `/guide` to read the English documentation included with your installation. Search by
+topic name or filename without `.md`. Use `index` for the opening page.
+Escape returns to the selected topic, then closes the
+guide. Examples and links are plain text. Reading the guide starts no work.
 
 Use `/help` or Ctrl+G then `/` to search by command name or description in the current interface
 language. Command names and literal arguments stay the same in both languages. Enter runs the
@@ -458,8 +490,8 @@ and the remaining commit boundary.
 
 ### Repository management
 
-Use [Repository inspection](repository-inspection.md) for model-free GitHub.com, Gitea and GitLab
-native observations. For native existing-setting updates and explicit protection creation, use
+Use [`/repo inspect`](repository-inspection.md) to check current GitHub.com, Gitea or GitLab
+rules without registering a target. For native existing-setting updates and explicit protection creation, use
 [Gitea/GitLab configuration](repository-configuration.md). Those native profiles remain separate
 from the GitHub configuration paths below.
 
@@ -501,15 +533,29 @@ See
 [configuration discovery and recovery](repository-configuration.md#find-retained-targets-and-plans).
 
 GitHub `repo recommend --branch NAME` prints an editable recommendation without credentials or
-mutation. Customize its supported settings, then use the owner-only `repo preview`, `repo apply`,
-`repo audit`, `repo reconcile` and `repo guide` commands. Preview, observed state and effective
-guidance remain distinct. Private configuration and credential profiles stay outside registered
-projects.
+mutation. For an existing registered target, use [`repo guide`](repository-inspection.md) to
+read visible branch requirements with the registered account. This read needs no repository
+administration rights. To manage settings, customize the supported fields and use the owner's
+`repo preview`, `repo apply`, `repo audit` and `repo reconcile` commands. Keep private configuration
+and credential profiles outside registered projects.
 
 The GitHub native mutation adapter is limited to the declared public, personal-user-owned, nonfork
 GitHub.com profile. Private, organization and app profiles retain their explicit read/preview or
 unavailable limitations. In the ordinary credential route, private GitHub plans with proposed
 changes remain inspectable and link through Registered targets to **Inspect current branch policy**.
+
+If GitHub ruleset creation is interrupted, run `repo reconcile` on the original plan.
+Gitjig keeps the ruleset ID and node ID from the creation response. A same-name replacement
+cannot satisfy that request. If the response was lost, a matching generated name and settings
+can confirm the current values and let you finish the remaining merge settings. They cannot
+authorize editing the rule. To change a rule with verified creation evidence, pass its original
+plan ID to `repo preview --owned-creation-operation` with the revised profile.
+
+When reconciliation leaves a confirmed rule and a pending merge setting, review the same plan
+and explicitly apply the remaining setting. Recovery sends no writes. If an older interrupted
+plan still shows `PARTIAL`, choose **Reconcile original request (read only)** in `/repo` or run
+`repo reconcile` again. If the criteria changed, keep the confirmed result and use
+`repo preview --continuation-plan` with a profile for the remaining settings.
 
 Plans with no proposed changes can still confirm the current values through a read-only Apply.
 Internal same-account review is not a separate-account GitHub approval. Ordinary landing and

@@ -24,6 +24,49 @@ async function runtimeRoot(prefix) {
   return fs.realpath(await fs.mkdtemp(path.join(parent, prefix)));
 }
 
+test('a blocked change start spends a single capture and explicit resume reuses that work', async t => {
+  const root = await runtimeRoot('cli-capture-');
+  const home = path.join(root, 'home'), project = path.join(root, 'project'), profile = path.join(root, 'model.json');
+  t.after(async () => {
+    if (t.passed) await fs.rm(root, {recursive: true, force: true});
+    else t.diagnostic('Retained CLI capture ' + root);
+  });
+  await fs.mkdir(project, {mode: 0o700});
+  await fs.writeFile(path.join(project, 'original.txt'), 'Owner source');
+  const link = path.join(project, 'unsupported-link');
+  await fs.symlink('original.txt', link);
+  await fs.writeFile(profile, JSON.stringify({provider: 'capture-only', modelId: 'fixture', definition: {
+    baseUrl: 'http://127.0.0.1:1/v1', apiKey: 'unused', api: 'openai-completions',
+    models: [{id: 'fixture', name: 'Unused', reasoning: false, input: ['text'], contextWindow: 100000, maxTokens: 10000,
+      cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}}]
+  }}), {mode: 0o600});
+  const registered = await run(['project', 'register', '--home', home, '--id', 'P', '--root', project]);
+  assert.equal(registered.code, 0, registered.stderr);
+  const change = async (...args) => {
+    const result = await run(['change', ...args, '--details', '--home', home, '--maximum-steps', '1', '--model-profile', profile,
+      '--docker-binary', process.env.GITJIG_DOCKER_BINARY ?? '/opt/homebrew/bin/docker', '--docker-context', process.env.GITJIG_DOCKER_CONTEXT,
+      '--docker-config-directory', process.env.GITJIG_DOCKER_CONFIG_DIRECTORY, '--image', process.env.GITJIG_RUNTIME_IMAGE],
+      {...process.env, TMPDIR: path.join(home, 'artifacts')});
+    assert.equal(result.code, 2, result.stdout + result.stderr);
+    const view = JSON.parse(result.stdout);
+    assert.equal(view.execution.reserved, 0);
+    assert.deepEqual(view.launches, []);
+    return view;
+  };
+  const blocked = await change('start', '--project', 'P', '--message', 'Retain and resume this exact change.');
+  assert.equal(blocked.phase, 'BLOCKED');
+  assert.equal(blocked.baseVersion, null);
+  assert.match(blocked.blocked.join(' '), /unsupported-link/);
+  assert.equal(blocked.execution.consumed, 1);
+  await fs.unlink(link);
+  const resumed = await change('resume', '--work', blocked.workId);
+  assert.equal(resumed.workId, blocked.workId);
+  assert.equal(resumed.phase, 'BASE_CAPTURED');
+  assert.equal(resumed.execution.consumed, 2);
+  const base = resumed.versions.find(v => v.id === resumed.baseVersion);
+  assert.equal(await fs.readFile(path.join(base.artifact, 'original.txt'), 'utf8'), 'Owner source');
+});
+
 test('public governed CLI reviews and conditionally integrates exact projection through owned HTTP and native Git', {timeout: 90000}, async t => {
   const root = await runtimeRoot('cli-change-');
   const home = path.join(root, 'home'), project = path.join(root, 'project'), profile = path.join(root, 'model.json');

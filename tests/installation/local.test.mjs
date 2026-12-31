@@ -22,7 +22,8 @@ test('installed local entry preserves original synthetic check through stale ref
         'dist/cli/entry.js', 'dist/controller/local-candidate.js',
         'dist/controller/local-evidence.js', 'dist/controller/capture.js',
         'dist/controller/capture-worker.js', 'dist/ui/local-commands.js',
-        'dist/ui/local-check-commands.js', 'dist/ui/local-evidence-commands.js', 'MISSION.md',
+        'dist/ui/local-check-commands.js', 'dist/ui/local-check-result.js', 'dist/ui/work-commands.js',
+        'dist/ui/local-evidence-commands.js', 'MISSION.md',
         'PRINCIPLES.md', 'DESIGN.md', 'CONTRACTS.md', 'docs/local-development.md', 'LICENSE'
     ]) assert.deepEqual(await fs.readFile(path.join(payload, file)), await fs.readFile(path.join(source, file)), file + ' current installed bytes');
     await assertInstalledDependencies(installed);
@@ -126,13 +127,13 @@ test('installed local entry preserves original synthetic check through stale ref
         { wait: 'Retained candidates', send: 'Candidate\r' },
         { wait: 'Original candidate', send: 'Inspect original candidate\r' },
         { wait: 'Original candidate · historical preparation', queries: stableQueries, send: '\x1b' },
-        { wait: 'Original candidate · ' + id, queries: stableQueries, send: 'Audit native commit\r' },
+        { wait: ['Original candidate',id], queries: stableQueries, send: 'Audit native commit\r' },
         { wait: 'Trusted Git executable', send: '\x15' + git + '\r' },
         { wait: 'Explicit native commit reference', send: '\x15HEAD\r' },
         { wait: 'Review historical commit audit', send: '\r' },
         { wait: 'Explicit commit audit', send: 'Audit selected commit\r' },
         { wait: 'Historical native commit correspondence · MATCH', queries: stableQueries, send: '\x1b' },
-        { wait: 'Original candidate · ' + id, queries: stableQueries, send: 'Back\r' },
+        { wait: ['Original candidate',id], queries: stableQueries, send: 'Back\r' },
         { wait: 'Retained candidates', send: 'Back\r' },
         { wait: 'Local development', send: 'Close\r' },
         { wait: 'Esc closes suggestions', assertDraft: '/local', send: '\x1b' },
@@ -168,6 +169,15 @@ test('installed local entry preserves original synthetic check through stale ref
     assert.deepEqual((await fs.readdir(path.join(home, 'inputs'))).filter(name => name.startsWith('local-evidence-')), []);
     const koreanSteps = [
         { wait: '모델: 선택되지 않음', send: '\x07/' },
+        { wait: 'gitjig 명령 검색', send: '/work\r' },
+        { wait: '원래 작업과 한도 · 프로젝트 p', send: seed.ids.workId + '\r' },
+        { wait: '작업 복구 · DELIVERED', send: '저장된 로컬 검사 열기\r' },
+        { wait: '원래 로컬 검사 · DELIVERED', send: '원래 검사와 실행 한도 보기\r' },
+        { wait: '원래 검사 명령 관찰 기록', queries: stableQueries, send: '\x1b' },
+        { wait: '원래 로컬 검사 · DELIVERED', send: '원래 작업으로 돌아가기\r' },
+        { wait: '작업 복구 · DELIVERED', send: '\x1b' },
+        { wait: '원래 작업과 한도 · 프로젝트 p', send: '\x1b' },
+        { wait: 'Ctrl+G q 종료', assertDraft: '/local', send: '\x07/' },
         { wait: 'gitjig 명령 검색', send: '/local\r' },
         { wait: '로컬 개발 · p ·', send: '보존된 로컬 검사\r' },
         { wait: '보존된 로컬 검사 · p · 조회 전용', send: 'DELIVERED\r' },

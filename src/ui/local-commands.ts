@@ -1,30 +1,31 @@
 import { chooseRecoveryEntry } from './recovery-navigation.js';
 import { localEvidenceCommands } from './local-evidence-commands.js';
 import { localCheckCommands } from './local-check-commands.js';
-import { lstatSync, realpathSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
+import { projectDirectoryIdentity, sameProjectDirectory } from '../shared/project-directory.js';
 import type { Controller } from '../controller/controller.js';
 import type { HostCommand, HostCommandExecutor } from './host-commands.js';
 import { commandTasks } from './command-tasks.js';
 import { ApplicationLocalConventions, recommendedLocalConventions } from '../app/local-conventions.js';
-import { inspectLocalGit } from '../controller/local-git.js';
-import { LocalMessageInputUnavailable, prepareLocalChange } from '../controller/local-preparation.js';
+import { inspectRuntimeConfiguration } from '../app/startup.js';
+import { inspectProjectCheckout, localOperand, runLocalObservation } from './local-observation.js';
+import { inspectLocalConfiguration } from '../controller/local-inspection.js';
+import { prepareLocalChange } from '../controller/local-preparation.js';
 import { editLocalConventions } from './local-conventions-editor.js';
-import { localConventionsSummary, localGitSummary, localPreparationSummary } from './local-presentation.js';
+import { localConventionsSummary, localGitSummary, localPreparationSummary, localRulesSummary } from './local-presentation.js';
 import { translator, type UiLocale } from './i18n.js';
 import { showReviewAction, type ReviewPageHost, type ReviewPrimaryAction } from './exact-review.js';
 import type { UiChoice } from './choices.js';
-import { readSingleLineInput } from './product-input.js';
 interface Host extends ReviewPageHost {
     execute?: HostCommandExecutor;
     controller: Controller;
     isCurrent(target: string): boolean;
     choose(title: string, labels: string[]): Promise<string | undefined>;
-    chooseItems?(title: string, items: readonly UiChoice[]): Promise<string | undefined>;
+    chooseItems?(title: string, items: readonly UiChoice[], initialValue?: string): Promise<string | undefined>;
     input(title: string, value: string, description?: string): Promise<string | undefined>;
     notice(text: string): void;
     locale?(target: string): UiLocale;
-    withActivity?<T>(source: string, describe: (locale: UiLocale) => string, task: () => Promise<T>): Promise<T>;
+    withActivity?<T>(source: string, describe: (locale: UiLocale) => string, task: () => Promise<T>,
+        interrupt?: AbortController, hint?: 'interaction.interruptibleObservation'): Promise<T>;
     runPreparation?<T>(title: string, task: (signal: AbortSignal) => Promise<T>, presentation: { running: string; cancelling: string; cancelHint: string }): Promise<T>;
 }
 const display = (value: unknown) => {
@@ -40,9 +41,12 @@ export function localCommands(host: Host) {
         message: 'Local cleanup remains uncertain: ',
     });
     const commands: HostCommand[] = [{
-        name: 'local', descriptionId: 'command.description.local', run: async (_argument, source) => {
+        name: 'local', descriptionId: 'command.description.local', run: async (_argument, source, context) => {
             let before = c.inspectConversation(source);
             const language = c.getConversationLanguage(source), locale = host.locale?.(source) ?? 'en', t = translator(locale);
+            const original = context?.localCheckFromWork;
+            if (original && (!before.projectId || original.projectId !== before.projectId))
+                throw Error(t('workRecovery.sourceChanged'));
             if (!before.projectId) {
                 if (!host.execute)
                     throw Error(t('local.projectRequired'));
@@ -69,14 +73,9 @@ export function localCommands(host: Host) {
             const project = c.listProjects().find(p => p.id === before.projectId);
             if (!project)
                 throw Error('Selected registered project is unavailable; reopen /project');
-            const directory = () => {
-                try {
-                    const root = lstatSync(project.sourceRoot, { bigint: true });
-                    if (root.isDirectory() && realpathSync(project.sourceRoot) === project.sourceRoot) return root;
-                } catch { /* Retained history can be read with the worktree offline. */ }
-            };
-            const rootIdentity = directory();
-            let completed = false, savedRevision: number | undefined, gitBinary = '/usr/bin/git', messageFile = '';
+            const rootIdentity = projectDirectoryIdentity(project.sourceRoot);
+            let completed = false, savedRevision: number | undefined, gitBinary = '';
+            const messageDraft = { path: '' };
             const guard = () => {
                 abort.signal.throwIfAborted();
                 const now = c.inspectConversation(source), current = c.listProjects().find(p => p.id === project.id);
@@ -87,11 +86,7 @@ export function localCommands(host: Host) {
                         ? ''
                         : ' Saved conventions remain at revision ' + savedRevision + '.'));
             };
-            const hasSource = () => {
-                if (!rootIdentity) return false;
-                const root = directory();
-                return !!root && root.dev === rootIdentity.dev && root.ino === rootIdentity.ino;
-            };
+            const hasSource = () => !!rootIdentity && sameProjectDirectory(project.sourceRoot, rootIdentity);
             const guardSource = () => {
                 guard();
                 if (!hasSource())
@@ -110,82 +105,131 @@ export function localCommands(host: Host) {
                 guard();
             };
             const notice = (text: string) => { guard(); host.notice(text); };
-            const readOperand = (title: string, initial: string, kind: 'path' | 'commit', fresh = guardSource, failure?: string) =>
-                readSingleLineInput(async (value, issue) => {
-                    fresh();
-                    const entered = await input(title, value, issue ?? failure);
-                    fresh();
-                    return entered;
-                }, initial, t('local.operandSingleLine'), kind === 'path'
-                    ? value => isAbsolute(value) ? undefined : t('local.absolutePathRequired')
-                    : value => value.trim() ? undefined : t('localEvidence.commitRefRequired'));
-            const inputGit = async (fresh = guardSource) => {
-                const selected = await readOperand(t('local.gitInput'), gitBinary, 'path', fresh);
-                if (selected !== undefined) gitBinary = selected;
-                return selected;
+            const observe = async <T>(task: (signal: AbortSignal) => Promise<T>, title?: string) => {
+                const run = (interrupt: AbortSignal) => runLocalObservation({
+                    locale, signal: abort.signal, guard: guardSource, notice,
+                }, interrupt, signal => track(task(signal)));
+                if (title && host.runPreparation) return host.runPreparation(title, run, {
+                    running: t('localEvidence.running'), cancelling: t('localCheck.cancelling'), cancelHint: t('localEvidence.cancelHint')
+                });
+                const interrupt = new AbortController();
+                const start = () => run(interrupt.signal);
+                return host.withActivity ? host.withActivity(source, () => title ?? t('local.reading', { project: project.id }),
+                    start, interrupt, 'interaction.interruptibleObservation') : start();
             };
-            const withMessageFile = async <T>(title: string, initial: string, fresh: () => void, attempt: (file: string) => Promise<T | undefined>) => {
-                let previous = initial, failure: string | undefined;
-                while (true) {
-                    const file = await readOperand(title, previous, 'path', fresh, failure);
-                    if (file === undefined)
-                        return;
-                    fresh();
-                    try {
-                        return await attempt(file);
-                    } catch (error) {
-                        if (!(error instanceof LocalMessageInputUnavailable))
-                            throw error;
-                        previous = file;
-                        failure = error.message;
-                    }
-                }
-            };
+            const withOperand = localOperand(locale, input);
+            const withGit = <T>(fresh: () => void, attempt: (file: string) => Promise<T>) =>
+                withOperand('git', t('local.gitInput'), gitBinary, fresh, file => {
+                    gitBinary = file;
+                    return attempt(file);
+                });
             const localHost = {
-                ...host.execute
-                    ? { navigate: async (command: string) => { guard(); return host.execute!(command, source); } }
-                    : {},
-                controller: c, projectId: project.id, signal: abort.signal, guard, hasSource, guardSource, choose, input, inputGit, show, notice, track
-            };
-            const editConventions = async (conventions: ApplicationLocalConventions) => {
-                const edit = conventions.prepare(project.id);
-                const rules = await editLocalConventions({ choose, input, guard: guardSource, notice },
-                    edit.view.rules ?? recommendedLocalConventions(), edit.view.revision);
-                if (!rules) return false;
-                guardSource();
-                edit.assertCurrent();
-                const saved = conventions.set(project.id, edit.view.revision, rules);
-                savedRevision = saved.revision;
-                completed = true;
-                notice('Local conventions saved · ' + project.id + ' · revision ' + saved.revision + ' · no repository or agent policy changed');
-                await show('Saved local conventions', localConventionsSummary(saved));
-                return true;
-            };
-            const evidence = localEvidenceCommands({ ...localHost, locale, readOperand, withMessageFile }), checks = localCheckCommands({
-                ...localHost, locale, evidence: evidence.check,
                 ...host.chooseItems ? {
-                    chooseItems: async (title, items) => {
+                    chooseItems: async (title: string, items: readonly UiChoice[], initialValue?: string) => {
                         guard();
-                        const selected = await host.chooseItems!(title, items);
+                        const selected = await host.chooseItems!(title, items, initialValue);
                         guard();
                         return selected;
                     }
                 } : {},
+                ...host.execute
+                    ? { navigate: async (command: string) => { guard(); return host.execute!(command, source); } }
+                    : {},
+                controller: c, projectId: project.id, signal: abort.signal, guard, hasSource, guardSource, choose, input, withGit, withOperand, show, notice, track
+            };
+            const editConventions = async (conventions: ApplicationLocalConventions, fresh = guardSource) => {
+                fresh();
+                const edit = conventions.prepare(project.id);
+                const rules = await editLocalConventions({ ...localHost, guard: fresh },
+                    edit.view.rules ?? recommendedLocalConventions(), edit.view.revision, locale);
+                if (!rules) return;
+                fresh();
+                edit.assertCurrent();
+                const saved = conventions.set(project.id, edit.view.revision, rules);
+                savedRevision = saved.revision;
+                completed = true;
+                notice(t('localConventions.savedNotice', { project: project.id, revision: saved.revision }));
+                await show(t('localConventions.savedTitle'), localConventionsSummary(saved, locale));
+                fresh();
+                return saved;
+            };
+            const requireConventions = async (conventions: ApplicationLocalConventions, fresh: () => void, recording = false) => {
+                fresh();
+                const current = conventions.prepare(project.id);
+                if (current.view.rules) return current;
+                const open = await showReviewAction({ show }, t('localConventions.prerequisiteTitle'),
+                    t(recording ? 'localConventions.recordPrerequisite' : 'localConventions.preparationPrerequisite'), t('localConventions.review'));
+                if (!open) return;
+                fresh();
+                current.assertCurrent();
+                const saved = await editConventions(conventions, fresh);
+                if (!saved) return;
+                const configured = conventions.prepare(project.id);
+                if (configured.view.revision !== saved.revision || configured.view.hash !== saved.hash)
+                    throw Error(t('localConventions.changed'));
+                return configured;
+            };
+            const reviewPreparation = async () => {
+                const conventions = new ApplicationLocalConventions(c);
+                if (!await requireConventions(conventions, guardSource)) return false;
+                return withGit(guardSource, async binary => {
+                    const title = t('localPreparation.title');
+                    while (true) {
+                        const observed = await withOperand('message', t('localPreparation.message'),
+                            messageDraft.path, guardSource, async message => {
+                                const result = await observe(signal => prepareLocalChange({
+                                    conventions, projectId: project.id, messageFile: message,
+                                    gitBinary: binary, projectRoots: c.listProjects().map(p => p.sourceRoot), installationHome: c.applicationHome(), signal
+                                }));
+                                if (result) messageDraft.path = message;
+                                return result;
+                            });
+                        if (!observed) return false;
+                        guardSource();
+                        completed = true;
+                        const result = localPreparationSummary(observed, locale);
+                        if (observed.status === 'PASS')
+                            return showReviewAction({ show }, title, result, t('localConventions.reviewCheck'));
+                        if (observed.status === 'UNAVAILABLE') {
+                            await show(title, result);
+                            return false;
+                        }
+                        if (!await showReviewAction({ show }, title, result, t('localConventions.reviewAnotherPreparation'))) return false;
+                    }
+                });
+            };
+            const evidence = localEvidenceCommands({
+                ...localHost, locale, observe, messageDraft,
+                recordingConventions: fresh => requireConventions(new ApplicationLocalConventions(c), fresh, true),
+            }), checks = localCheckCommands({
+                ...localHost, locale, evidence: evidence.check, fromWork: !!original,
                 ...host.runPreparation ? {
                     runCheck: <T>(task: (signal: AbortSignal) => Promise<T>) => host.runPreparation!(t('localCheck.progress', { project: project.id }), task,
                         { running: t('localCheck.running'), cancelling: t('localCheck.cancelling'), cancelHint: t('localCheck.cancelHint') })
                 } : {},
             });
+            if (original) return checks.openOriginal(original.workId);
             while (true) {
                 const available = hasSource();
                 const candidates = available ? t('local.candidates') : t('local.retainedCandidates');
-                const readOnly = [t('localCheck.entry.retained'), candidates, t('local.close')];
+                const readOnly = [t('localCheck.entry.retained'), candidates, t('local.rules'), t('local.close')];
                 const treeActions = [t('local.git'), t('local.conventions'), t('local.editConventions'), t('local.prepare'), t('localCheck.entry.new')];
                 const action = await choose(t('local.menu', { project: project.id, root: project.sourceRoot }) +
                     (available ? '' : '\n' + t('local.sourceUnavailable')),
                     available ? [...treeActions, ...readOnly] : readOnly);
                 if (!action || action === t('local.close'))
                     return completed ? 'completed' : 'cancelled';
+                if (action === t('local.rules')) {
+                    const saved = await inspectRuntimeConfiguration(c.applicationHome(), c.listProjects().map(p => p.sourceRoot));
+                    guard();
+                    const view = await inspectLocalConfiguration({
+                        project, protection: c.inspectProjectProtection(project.id), runtimeConfiguration: saved,
+                    });
+                    guard();
+                    completed = true;
+                    await show(t('local.rules'), localRulesSummary(view, c.options.runtimeProfile, hasSource(), locale));
+                    continue;
+                }
                 if (action === t('localCheck.entry.retained')) {
                     const outcome = await checks.browse();
                     if (outcome)
@@ -197,69 +241,33 @@ export function localCommands(host: Host) {
                     continue;
                 }
                 guardSource();
-                if (action === t('localCheck.entry.new')) {
-                    const outcome = await checks.newCheck();
-                    if (typeof outcome === 'string')
-                        return outcome;
-                    completed = outcome || completed;
-                    continue;
-                }
                 if (action === t('local.conventions')) {
-                    await show('Local conventions · inspection does not apply recommendations',
-                        localConventionsSummary(new ApplicationLocalConventions(c).inspect(project.id)));
+                    await show(t('localConventions.inspect'),
+                        localConventionsSummary(new ApplicationLocalConventions(c).inspect(project.id), locale));
                     continue;
                 }
                 if (action === t('local.editConventions')) {
                     await editConventions(new ApplicationLocalConventions(c));
                     continue;
                 }
-                if (![t('local.git'), t('local.prepare')].includes(action))
-                    throw Error('Unknown local action');
-                const conventions = action === t('local.prepare') ? new ApplicationLocalConventions(c) : undefined;
-                if (conventions?.inspect(project.id).rules === null) {
-                    const open = await showReviewAction({ show }, 'Preparation unavailable · configure local conventions first',
-                        t('localConventions.preparationPrerequisite'), t('localConventions.review'));
-                    if (!open || !await editConventions(conventions)) continue;
-                }
-                const binary = await inputGit();
-                if (binary === undefined)
-                    continue;
-                const reading = t('local.reading', { project: project.id });
-                const read = <T>(task: () => Promise<T>) => track(host.withActivity ? host.withActivity(source, () => reading, task) : task());
-                if (conventions) {
-                    const title = 'Staged preparation · rules only, not tested candidate or commit approval';
-                    while (true) {
-                        const prepared = await withMessageFile('Owned UTF-8 commit message file · canonical absolute path', messageFile, guardSource,
-                            async message => {
-                                const observed = await read(() => prepareLocalChange({
-                                    conventions, projectId: project.id, messageFile: message,
-                                    gitBinary: binary, projectRoots: c.listProjects().map(p => p.sourceRoot), installationHome: c.applicationHome(),
-                                    signal: abort.signal
-                                }));
-                                return { message, observed };
-                            });
-                        if (!prepared) break;
+                if (action === t('local.git')) {
+                    await withGit(guardSource, async binary => {
+                        const result = await observe(signal => inspectProjectCheckout(c, project, binary, signal));
+                        if (!result) return;
                         guardSource();
-                        const { message, observed } = prepared;
-                        messageFile = message;
                         completed = true;
-                        const result = localPreparationSummary(observed);
-                        if (observed.status !== 'FAIL') {
-                            await show(title, result);
-                            break;
-                        }
-                        if (!await showReviewAction({ show }, title, result, t('localConventions.reviewAnotherPreparation'))) break;
-                    }
+                        await show(t('local.gitTitle'), localGitSummary(result, locale));
+                    });
                     continue;
                 }
-                const result = localGitSummary(await read(() => inspectLocalGit({
-                    project, projectRoots: c.listProjects().map(p => p.sourceRoot),
-                    installationHome: c.applicationHome(), gitBinary: binary, signal: abort.signal
-                })),
-                    locale);
-                guardSource();
-                completed = true;
-                await show(t('local.gitTitle'), result);
+                if (action === t('local.prepare')) {
+                    if (!await reviewPreparation()) continue;
+                } else if (action !== t('localCheck.entry.new')) {
+                    throw Error('Unknown local action');
+                }
+                const outcome = await checks.newCheck();
+                if (typeof outcome === 'string') return outcome;
+                completed = outcome || completed;
             }
         }
     }];

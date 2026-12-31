@@ -13,8 +13,9 @@ engine. For GitHub, use the [GitHub configuration profile](usage.md#github-targe
 Source checks use controlled HTTP and TLS services. A fresh npm installation also exercises
 recommendations, customization, separate preview, default Back, explicit application, native
 readback, audit and developer guidance. GitLab reconciliation covers a lost response after a
-repository setting changed or protection was created. Live server compatibility, immutable offline
-bundles and other installation combinations remain unverified.
+repository setting changed or protection was created. With the offline launcher, controlled
+GitLab checks cover retaining the rule ID across interruption of creation, reconciliation and
+audit. Live server compatibility and broader offline coverage remain unverified.
 
 ## Use the terminal interface
 
@@ -23,30 +24,53 @@ Repository targets are global owner configuration records, independent of the co
 selected project. Inspect the displayed provider, API base, repository and actor. Choosing a
 conversation does not retarget an existing plan.
 
+When several targets or plans appear together, a short ID distinguishes similar rows. Move the
+selection to see the full ID and account. To find an original on the current page, type its full
+ID. A plan also shows its recorded phase and revision.
+
 During an accepted request, the waiting screen identifies the activity, such as checking identity,
 reading policy, preparing a preview, applying settings or checking the result.
 
 An empty target list offers **Register repository** directly. Preview and outcome screens show the
-recorded status, next menu action and selected before → intended values first. Audit screens
+recorded status, next menu action and selected before → intended values first. For GitHub,
+each step also lists the unchanged values included in its request. Settings that already
+matched and are omitted from the requests appear separately, including individual fields
+in Gitea and GitLab updates. Audit screens
 distinguish fresh matching, conflicting or unavailable observations from the historical operation
-status. Scroll to **Original observation · details** for the captured record.
+status. A GitHub audit also checks selected fields that already matched at preview. If one
+changed later, the audit identifies it without rewriting the original journal. Scroll to
+**Original observation · details** for the captured record.
 
 Native setting names and explicit false, zero and empty values remain intact; an unavailable field
 never means an unrestricted policy.
 
 ### Register and preview
 
-- **Register repository** asks for provider, explicit native API base, owner/namespace, repository
-  and the canonical path to a private credential file. It observes identity without a model turn or
-  policy write. Enter the file path, never token text.
+- **Register repository** asks for the provider, owner or namespace and repository name.
+  GitHub uses GitHub.com. For Gitea or GitLab, paste the full trusted HTTPS API address into the
+  empty field, including `/api/v1` or `/api/v4` respectively. Correct invalid entries in place.
+  Check the API address and repository before entering the canonical path to your private
+  credential file. If the address does not fit, review it on the preceding screen. The token goes
+  to this API to verify identity. Registration starts no model turn or policy write.
 - **Registered targets** offers identity inspection, **Inspect current branch policy**, a new
   configuration preview and plans for that exact target. **Retained configuration plans** finds
   original work without typing internal IDs. Opening either list does not recover work, consume
   allowance or contact a hosting service. Closing or completing an action returns to the selected
   repository menu. Choose **Back** or press Escape in that menu to return to the target list.
+  When several repositories share a server, search by repository path or target ID. Check the
+  registered account and API address before selecting a credential file. If a narrow prompt shows
+  only the server or target ID, return to **Inspect target identity** for the full address.
 - **New configuration preview** can start from editable recommendation fields or import an existing
-  private desired-profile file. The field editor stages changes in memory. Invalid numbers and
-  status contexts can be corrected in the same field. If a pasted value or credential path contains
+  private desired-profile file. Type the full branch name or leave it blank to use `main`. Correct a
+  rejected literal branch name in place. The selected
+  repository and choice to update or create a rule stay the same. If a profile file is missing,
+  invalid or for another provider, correct the path or press Escape to return to the selected
+  repository. These corrections need no credentials and create no plan.
+- The field editor stages changes in memory. The editor and preview actions follow your interface
+  language. Keep native field names, literal values and status check names in their original form.
+  Type a new number or ruleset name to replace the staged value. Leave the field blank to keep
+  an existing value. You can correct invalid numbers and status contexts in the same field.
+  If a pasted value or credential path contains
   control characters or line separators, the field keeps its last editable value. An invalid preview
   returns to the staged profile with the reason. `Leave unmanaged` omits a setting; `false`, zero
   and an empty status-context list are explicit values. Cancelling does not change native policy or
@@ -90,6 +114,10 @@ never means an unrestricted policy.
 
 ### Inspect the outcome and handle interruptions
 
+If this revision proposes writes and none has started, inspect the saved preview or choose
+**Review settings for another preview** to refresh it. The menu offers **Audit selected settings**
+after a write attempt or when the preview needed no changes. An audit never applies pending steps.
+
 After a matching audit, choose **Inspect current branch policy** to check a branch of that same
 registered repository. Enter the branch and select a private credential file for its registered
 identity. Close the result to return to the original plan. The same action remains available from
@@ -115,6 +143,20 @@ selected settings** to stop the active read and keep the observations already re
 result may be incomplete even when the original plan was confirmed. Each started audit read uses an
 execution unit.
 
+After closing the editor or restarting, open **Retained configuration plans** and select the plan.
+If a preview stopped or failed, check the recorded reason and resolve any problems. If another
+administrator changed a selected setting after your preview, review the earlier steps and any
+confirmed changes. Reconcile an uncertain write on its original plan first.
+
+Choose **Review settings for another preview** to review the exact settings from that attempt,
+including any imported values. You do not need the original file. Review all pages, then choose
+a credential file. A new read uses one execution unit on the original work and creates the next
+revision of the same plan. It preserves earlier records and does not apply any settings. Check
+the new differences before starting a separate Apply review.
+
+You can close the review or cancel credential entry without starting a read. If gitjig cannot
+confirm the original request and target, it keeps the failure visible without offering this retry.
+
 Press **Esc** during a current branch-policy read to stop it and return to the same branch field.
 Submitting it again opens a new credential prompt. This read uses no work execution allowance.
 
@@ -127,14 +169,23 @@ Normal shutdown aborts and joins owned requests before disposing the UI; a post-
 can remain UNKNOWN and must use original-plan reconciliation. Closing the screen is not rollback.
 File-read failures do not echo file contents or mistaken secret input.
 
-If the branch name is empty or exceeds the input limit, correct it in the same field before
-selecting credentials. Escape returns to the selected repository.
+Use one literal branch name such as `feature/search`. The terminal and `repo guide` check
+the name before reading credentials. Spaces, wildcards and ref expressions such as `main~1`
+are invalid. Names are limited to 1024 characters. Gitea and GitLab also limit this input to
+2048 UTF-8 bytes. Correct an invalid name in the same field or press Esc to return to the
+selected repository. If the registered destination changes while `repo guide` or `repo preview`
+reads your files, inspect the registered targets again before continuing.
 
 ### Terminal support and coverage
 
-Revised previews and GitHub created-rule ownership continuations still use their existing CLI/API
-options (`--continuation-plan` and `--owned-creation-operation`). The terminal does not silently
-allocate a replacement plan to resolve uncertain work.
+Use `repo preview --continuation-plan` to supply a different profile or revise an already
+confirmed plan. GitHub created-rule ownership continuations still use the CLI/API with
+`--owned-creation-operation`. Reconcile uncertain writes on their original plan first.
+
+A revision takes effect when gitjig reserves the preview attempt on the original work. If that
+reservation fails, the existing plan, requested settings and operation history stay unchanged.
+Applying settings still requires the usual review and authorization.
+Once admitted, a stopped or failed preview remains on the new revision with its recorded outcome.
 
 The terminal journey has actual source UI coverage against an owned HTTPS API with synthetic
 responses and process/model tripwires. It includes missing-rule creation with typed initial role
@@ -255,10 +306,11 @@ lookup, 404 or partial inventory cannot establish absence. Creation uses POST an
 same-name rival rule. Another administrator can still create or change a rule after preflight; the
 endpoint decides the outcome, which can remain UNKNOWN.
 
-GitLab's validated returned rule ID is retained even if subsequent readback fails. Later audit and
-reconciliation pin that ID and refuse a replacement with the same name. After a lost response, a
-first validated read can record the currently observed identity. Matching names and values account
-for current configuration; they do not prove that gitjig created or owns the rule.
+Gitjig saves GitLab's validated rule ID before the next read. If the creation response was lost,
+the first validated read records the observed ID. Later audit and reconciliation reject a
+replacement with the same name. If an older creation receipt and the recorded rule disagree,
+keep the original plan and both records for inspection. Matching names and values describe
+the current configuration. They do not prove that gitjig created or owns the rule.
 
 Gitea's name-based resource path cannot distinguish same-name recreation. Never replay an uncertain
 POST or delete a rule to compensate. Use original-plan read-only reconciliation.
@@ -286,25 +338,44 @@ gitjig repo preview --home /absolute/gitjig-home --target TARGET_ID \
   --profile /absolute/private/desired.json \
   --credential-profile /absolute/private/token.json
 
-gitjig repo apply --home /absolute/gitjig-home --plan PLAN_ID \
+gitjig repo apply --home /absolute/gitjig-home --plan PLAN_ID --revision N \
   --credential-profile /absolute/private/token.json
 
 gitjig repo audit --home /absolute/gitjig-home --plan PLAN_ID \
   --credential-profile /absolute/private/token.json
 ```
 
-Registration returns TARGET_ID; preview returns PLAN_ID and the original work ID. Inspect selected
-before/intended values, sparse request payload, preserved settings and limitations before applying.
+Registration returns TARGET_ID. Use the `planId` and `revision` from the preview you reviewed for
+PLAN_ID and N. Check the selected settings, intended changes, request payload, preserved values and
+limitations before applying.
+
+A revised preview can keep the same plan ID. With `--revision N`, a different revision stops the
+command before any server request or execution charge, even if the newer plan already completed.
+Inspect the current plan and review its settings before issuing another command. The terminal
+applies the revision you reviewed. Omitting `--revision` on the CLI selects the current revision,
+so include it when saving a command for later.
+
 The existing controller journal retains the operation, work, finite execution allowance and
 per-field observations across commands.
 
 `repo plan --home /absolute/gitjig-home --plan PLAN_ID` reads that retained plan without credentials
 or dispatch. Invalid saved model/runtime setup does not block these commands.
 
-Requests omit unselected native fields. They do not claim atomic compare-and-swap: another
-administrator can change settings between preflight and update, and a Gitea rule recreated with the
-same name cannot be distinguished atomically. Known relevant drift refuses the old plan. Readback
-reports current selected values; it does not prove causation or complete effective policy.
+Before each write, gitjig checks that the remaining changes still match the preview and that
+earlier confirmed settings still match the plan. If another administrator changes a selected
+setting, review a new preview. Audit also checks settings that already matched at preview, even if
+the plan only needed to write another group of settings.
+
+For an existing GitLab protection rule, gitjig checks the numeric rule ID even when every
+selected rule setting already matched. If the rule was replaced under the same name, or an
+older preview lacks that ID, review a revised preview on the same plan before applying.
+Resolve any uncertain write first. Audit reports the identity gap separately from the
+recorded outcome of the write.
+
+Requests omit unselected fields. Another administrator can still change settings between the
+check and the write. Gitea can also reuse a deleted rule's name. Readback reports the selected
+values observed at that time. It cannot prove which request set them or establish the complete
+effective policy.
 
 Native HTTP rejection, lost response or incomplete readback after handoff retains UNKNOWN rather
 than claiming no effect.
@@ -324,8 +395,8 @@ or contradictory recognized records are UNAVAILABLE.
 
 Both lists default to 50 entries. Select `--limit 1..100`; pass the returned `nextCursor` as
 `--before` on the same list and target filter. Newer records do not reorder older pages. An invalid
-or out-of-scope cursor refuses rather than silently restarting. Listing a pending operation never
-settles its allowance or transmits its request.
+or out-of-scope cursor is rejected. Listing a pending operation or opening it with `repo plan`
+leaves its execution reservation and request untouched.
 
 The `/repo` terminal command uses the same paged records and supports common field edits; these CLI
 commands remain available for automation.
@@ -349,9 +420,25 @@ steps, use reconciliation for unresolved transmissions. If all transmissions are
 `repo plan --plan PLAN_ID` to inspect the retained preview. Confirmed step records stay intact when
 current settings drift.
 
+An interrupted plan can still show `APPLYING` in the retained list. Check the steps on the
+original plan. If every sent step is confirmed, Audit can recover the recorded outcome and
+compare it with current settings. When only some steps were sent, review the same plan and
+explicitly apply the remaining changes. Recovery never sends the next write on its own.
+If a preflight read stopped before the first write intent was recorded, the original preview
+and any diagnostics remain available for a fresh Apply review.
+
+If gitjig stops during an audit, the interrupted read still counts against the original work
+allowance. The plan keeps its recorded status, including any unresolved writes. Run `repo audit`
+again for current observations. Reopening does not resend a request.
+
 Matching current fields can confirm the original step. If that resolves all uncertainty, a later
 explicit apply can perform remaining unstarted steps; it never resends an uncertain original
-request. Partial or unavailable observations remain UNKNOWN. A pending native intent blocks other
+request. If gitjig stopped during a write or the subsequent read, use `repo reconcile` with the
+original plan ID. Review the recorded steps before choosing Apply. An interrupted plan that has
+no unresolved transmission and still cannot continue needs a revised preview with
+`--continuation-plan PLAN_ID` after you resolve its recorded blockers.
+
+Partial or unavailable observations remain UNKNOWN. A pending native intent blocks other
 writes and no-op confirmation for the same provider, API base and repository ID, including
 operations opened with another actor target.
 

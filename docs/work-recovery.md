@@ -7,6 +7,7 @@ original project, work ID, candidate and input until you know which step stopped
 | --- | --- |
 | A saved request or unclear delivery | [Retained requests](usage.md#choose-recovery-after-an-error) in `/inputs` and `/error` |
 | An unavailable runtime or unconfirmed cleanup | [Execution status](#reconcile-execution-and-cleanup) in `/ready` and `/work` |
+| A stopped local command or a check whose output you need | **Open retained local check** in [the original work](#find-and-inspect-the-original-work) |
 | A rejected plan, failed check or missing review | [Plan and evidence](#review-a-blocked-change) in `/result` |
 | Updated rules | [Rule changes](#review-updated-workflow-rules) on the original work |
 | A limit reached | [Allowances](#identify-the-exhausted-allowance) on the affected work or [goal](goals.md#recover-a-stopped-goal) |
@@ -26,6 +27,11 @@ Open `/work`, **Work recovery** in `/ready`, or **Inspect linked work** in `/goa
   cancellation option. **View result** opens the full diagnostic. Earlier blockers remain visible as
   historical evidence while an operation is running or settling. Wait for it to settle before
   reviewing Resume or Replan.
+- For a [local check](local-development.md#run-and-inspect-isolated-checks), choose **Open
+  retained local check** to read attempt history and available output, even if the source or
+  runtime is unavailable. If another project is active, switch to the indicated project with
+  `/project` and reopen `/work WORK_ID`. Running again requires a separate review and confirmation.
+  It uses the active runtime and keeps the original work ID and spent allowance.
 - **More work options** opens detailed evidence, allowance controls and browsing. **Browse work
   registry** returns to the list from a direct work entry. Back or Escape returns to the menu, list,
   error, result or goal details you came from.
@@ -38,11 +44,20 @@ the last page. Back or Cancel is selected by default. Escape returns to the work
 change or extension needs a recorded reason. Restart and retry preserve spent allowances and
 unresolved findings. Reconcile unknown external outcomes before sending again.
 
+If you cancel the same work again during a recovery or resume review, the earlier confirmation
+expires even when the status still reads **Cancelled**. Reopen the original work to review the
+current state before resuming.
+
 ## Reconcile execution and cleanup
 
 When the editor shows **Status unknown**, open `/ready` to find the original recovery action. An
 ordinary request with unresolved delivery leads to **Retained requests**. When execution needs
 reconciliation and the request is still reserved, readiness leads to the original work.
+
+For an interrupted local check, reopen the app so it can reconcile the original execution.
+Use [the retained check](local-development.md#inspect-check-correspondence) to see whether the
+attempt counted or its queued reservation was released. If cleanup remains uncertain, keep the
+original work and restore access to its runtime before trying again.
 
 If `/ready` cannot read retained requests or delegated tasks, it shows the warning and keeps **More
 settings and details** available. When it can still verify the original work, it offers to open that
@@ -66,9 +81,19 @@ Reopening a record does not certify that the execution scope stopped. Restore th
 configuration/context route before reopening to reconcile its owned journal. Keep the original work
 and its partial staging/history.
 
-Missing or changed checkpointed native history still holds execution. Restore the exact retained
-session rather than substituting another producer. Then explicitly resume that same managed work
-through `/change resume` or `gitjig change resume --work WORK_ID`.
+Missing or changed native history can prevent gitjig from recovering omitted findings or an
+interrupted publication decision. Restore the exact retained session. Check `/work WORK_ID` and
+use `/change resume WORK_ID` or `gitjig change resume --work WORK_ID` to recheck the original
+evidence. A replacement response cannot clear this requirement. Cancelled work stays cancelled
+while the required history is missing.
+
+If the original history is lost, you can withdraw the task with `/change cancel WORK_ID`.
+For a separate request, use `/change start` and cite the original work ID and source.
+The original findings remain on the withdrawn task.
+
+If the shell reports `BLOCKED`, read `blocked` and `nextAction`. Use
+`gitjig change inspect --work WORK_ID` to inspect the original work without starting another
+attempt. A value such as `recover` in `recordedNextAction` identifies the stage that stopped.
 
 Once the interrupted first author is accounted for, a work with no accepted candidate runs normal
 planning again before implementation, effective checks and independent review. These are new charged
@@ -143,8 +168,8 @@ successful assessment can leave the work blocked because code findings, checks o
 need their normal workflow. Inspect the updated next action and remaining allowance, then resume the
 same work to continue.
 
-Newly reported findings remain available for a later explicit assessment. Unavailable or damaged
-original history requires restoring that evidence first.
+Newly reported findings remain available for a later explicit assessment. If the original session
+is missing or damaged, [restore its history first](#recover-a-stopped-runtime).
 
 ### Inspect repeated check failures
 
@@ -229,6 +254,28 @@ execution or resolution allowance after cleanup settles, then explicitly use
 Rule review and inspection preserve earlier findings and consumed usage. They do not retry or
 resolve them.
 
+If you cancelled your own change before upgrading gitjig, you can review updated rules while the
+task stays cancelled. This requires a settled task with completed owner activation and its original
+cancellation record. Cancelling again invalidates an open review even when the work version stays
+the same. A delegated task still needs its original admission recovery.
+
+In the shell, run `gitjig change inspect --work WORK_ID --rules` to compare the selected text and
+check eligibility. To save the reviewed update, use the returned `epoch` and `fingerprint`.
+
+```sh
+gitjig change refresh-criteria --work WORK_ID --epoch EPOCH --fingerprint HASH --reason "Reason for accepting the updated rules"
+```
+
+If the review expires, inspect the changes again. Saving the rules starts no execution.
+Resume the original task separately when you want to continue.
+
+If the rules change again before planning finishes, check the original work in `/work`. For a
+change that reuses verified observations from before editing, a replacement review can show both
+the pending rules and the last rules adopted by planning. This requires a recorded planning attempt
+under the pending rules. A [project protection update](local-development.md#protect-project-paths)
+or a refusal before planning starts cannot supply that attempt. If the review reports no such
+attempt, restore the selected rules, resolve the blocker and resume the original work.
+
 ## Identify the exhausted allowance
 
 The work overview shows the candidate, host activity, episode counts and retained diagnosis. If a
@@ -282,6 +329,10 @@ diagnosis is disabled. On a stop, inspect the host diagnosis and original work b
 
 When **Extend shared allowance** appears next to **Back**, open that review for the original work.
 After confirming an extension, reopen the work to review resumption.
+
+For a local check with no remaining attempts, `/work WORK_ID` offers the execution extension or
+the reason it is held. **Open retained local check** still opens history. After an extension,
+choose it to review the original command. Starting another attempt requires separate confirmation.
 
 1. In `/work WORK_ID`, choose **Extend shared execution allowance** or, for governed work, **Extend
    shared resolution allowance**. If another item blocks the change, **Inspect related work** opens
@@ -337,12 +388,15 @@ drafts.
 
 If a dependency or related conversation cannot be read, use **Refresh recovery choices** to read the
 same hold again. The requested project stays in recovery even when the first lookup fails. You can
-still open the related conversations that are readable. In the related conversation, copy the ID
-shown in the hint.
+still open the related conversations that are readable.
 
-Use the displayed shortcut to open the conversation navigator, paste the ID in its search field, and
-select the original conversation. Once the hold is resolved, you can retry the switch there. If the
-delegated task has not started and has no work ID, open `/error` in its coordinator or task
+In the related conversation, use the displayed shortcut to open the conversation navigator.
+It highlights the original conversation while both conversations remain in their original scope.
+Check the selection and confirm to return, or press Escape to stay. After leaving the related
+conversation, you can still search by the ID in the hint. Once the hold is resolved, you can retry
+the switch in the original conversation.
+
+If the delegated task has not started and has no work ID, open `/error` in its coordinator or task
 conversation. **Review cancellation of unstarted delegated task** shows the exact task, queued
 request and result wait.
 
@@ -362,6 +416,26 @@ independent conversation, or retry the switch to check the current hold again.
 
 ## Recover a conversation or assignment
 
+### Start an investigation after restoring its folder
+
+If the project folder disappears or is replaced before a delegated investigation starts, the
+original request and any result wait stay queued. Restore the original folder at its registered
+path. Creating another folder at that path won't work. Restoration alone starts nothing.
+
+1. Open the original task conversation with `/resume TASK_CONVERSATION_ID`. The coordinator's
+   cancellation review shows the task ID and the command to open its conversation.
+2. In the task, open `/ready` and choose **Review the unstarted delegated task**, or open `/error`
+   and choose **Review unstarted investigation**.
+3. Choose **Review original investigation**. Check the project path, instructions, model, runtime
+   and coordinator. Gitjig will read a fresh snapshot of the restored folder.
+4. Choose **Start original investigation**. This runs the original queued request and consumes
+   execution allowance. Back leaves it queued. The editor keeps your draft. An authorized waiting coordinator
+   may continue automatically after receiving the result and make further model requests.
+
+This action is for a task with no prior work or history. It requires the original model binding,
+an active runtime and a current delegation. If the coordinator has changed direction, inspect
+the original conversation. You can still review cancellation separately when the task is unstarted.
+
 ### Inspect the coordinator and original result
 
 Coordinator status distinguishes an idle conversation from its cancelled work or assigned task. A
@@ -373,11 +447,43 @@ task.
 Restoring admission does not start the task. It still needs explicit reentry before waiting for its
 result. An idle conversation alone does not establish readiness to resume it.
 
+If gitjig stopped during the first project snapshot, reopen the original coordinator conversation
+and inspect the stopped assignment in `/result --delegated`. When there is no published result,
+give the coordinator a follow-up such as “Continue this same assignment with its original
+instructions.” A saved baseline stays in use. If no baseline was saved, check the project folder
+first. Capturing it again uses one more execution attempt. Reopening alone starts no work.
+
+If the controller stopped before a role received its input, the reserved attempt still counts.
+Check the original task in `/result --delegated`. Give the same coordinator updated instructions
+for that assignment. If you sent a correction in the task conversation, ask the coordinator to
+apply it without retyping it. The coordinator can use the current `reentry` from
+`conversation_status` with those instructions. The next attempt uses the original task's remaining
+allowance and checks the correction independently.
+
+If gitjig closes after the coordinator accepts your instructions but before the task starts,
+the instructions stay with the task for assessment. Check the same task ID in
+`/result --delegated`. If your next message is already in `/inputs`, review and retry it there.
+Otherwise, ask the coordinator to continue that assignment. Reopening alone does not send
+either message.
+
+If you interrupted the coordinator after it assigned the change, open `/inputs` in that
+conversation. Check the listed `/work` IDs before retrying the original message. To give
+different instructions, withdraw the message and ask to continue the same task. If you already
+queued the new instructions, select them in `/inputs` after withdrawing the first message. Withdrawal
+leaves the task, earlier results, pending obligations and spent allowance in place. If a task
+is still running or its cleanup cannot be verified, recovery stays on hold.
+
 For a blocked delegated change, give follow-up instructions in its original coordinator
 conversation. If the original instructions still apply, ask the coordinator to resume the exact
 assignment using the resume entry from `conversation_status`. If you have new evidence or a
 correction, include it in the follow-up and ask the coordinator to reenter the same assignment using
 its reentry entry.
+
+If you already sent the correction in the assigned task conversation, open its receipt in
+`/inputs` and choose **Open original coordinator** when available. Ask it to continue that same
+assignment. You do not need to retype the correction. Opening the coordinator starts no work.
+After independent assessment, the original feedback stays in history and no longer holds a
+project switch. Missing or changed evidence keeps the request pending.
 
 The new direction goes to independent assessment. For example, if a passing check also passes with a
 faulty implementation, describe both observations and the missing assertion. The original pass stays
@@ -425,6 +531,37 @@ Existing ordinary lineage ceilings have a separate reviewed
 [grant-renewal route](integrations.md#renew-authority-after-original-work-recovery). Restoring
 admission does not renew them. Owner-route reauthorization of native-origin integrations remains
 unsupported. Renewing a ceiling does not restore old native, assignment or context authority.
+
+### Reconnect a change after editing project protection
+
+If you asked a question and then started a change in the same project conversation,
+editing [project protection](local-development.md#protect-project-paths) can interrupt both
+the conversation work and the change. Keep the original change ID, even if you received
+another ordinary reply afterward.
+
+If you switched this conversation to a different project, use `/work WORK_ID` to
+review returning to the original project. You can also select it with `/project PROJECT_ID`.
+If the switch is held by an unsent message, open `/inputs` first. Withdraw only messages
+you no longer want delivered. A message submitted for the other project stays separate
+from the original change. Returning preserves your draft and starts no work.
+
+1. Open `/work WORK_ID` for the change and choose **Review the original conversation after a protection change**.
+2. Enter a reason and check the original request, project, current protected paths and pending
+   message IDs. Back leaves the work unchanged. **Reconnect this change** verifies the retained
+   conversation history. It leaves the earlier work interrupted and starts no execution.
+3. If messages are waiting in `/inputs`, review them in the original conversation. Withdrawing
+   delivery keeps the instructions attached to the change for independent assessment.
+4. Use `/change resume WORK_ID` to continue the same change. The new policy applies.
+   A protected path that already differs from the original capture still blocks planning.
+
+This route is for a change you started directly after your own ordinary work. The project,
+original sources and session history must still match. Restore missing history and settle any
+active work or cleanup first. For a [delegated change with pending feedback](managed-changes.md#resume-or-cancel),
+open `/inputs` in its task conversation. A separate cancellation or unfinished goal needs its
+own recovery. Reconnecting preserves spent allowances and grants no new delivery authority.
+Another protection edit requires a new review. If a later reply still belongs to an earlier
+version of the change, use `/new project` for a separate question. The original draft stays
+in the earlier conversation.
 
 ### Recover a clone, fork or inherited assignment
 
@@ -476,6 +613,12 @@ current authority before mutation.
 Only a direct, non-context task of the same root, with settled producers and cleanup and no pending
 input or goal, qualifies. Recovery keeps the original task, model and allowance use, and it does not
 run the task.
+
+If you sent feedback in the assigned conversation before cancellation, open that conversation in
+its original project and check `/inputs`. An independently assessed message can still have an
+undelivered copy there. Review each such message and choose **Withdraw conversation delivery only**
+to settle that copy. The original message, files and any assessment stay on the task. Back leaves
+delivery unchanged. The task stays cancelled until the coordinator separately restores it.
 
 Your messages to the root since the coordinator turn that made the original assignment are attached
 to the task exactly as you wrote them, and they stay held until an independent source-fit decision

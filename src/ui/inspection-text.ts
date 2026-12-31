@@ -6,6 +6,17 @@ export const escapeJsonControls = (text: string): string => text.replace(/[\u007
 /** Preserve control-bearing native field names as visible text rather than terminal input. */
 export const escapeDisplayControls = (text: string): string => escapeJsonControls(text.replace(/[\u0000-\u001f]/gu, unicodeEscape));
 
+/** Distinguish clipped history rows, including records sharing an ID prefix on this page. */
+export function historyTag(ids: readonly string[], index: number) {
+    const prefix = ids[index]!.slice(0, 8);
+    const shared = ids.some((id, other) => other !== index && id.startsWith(prefix));
+    return '#' + escapeDisplayControls(prefix) + (shared ? '/' + (index + 1) : '');
+}
+
+/** Keep source line breaks. A literal escape must look different from the character it describes. */
+export const escapeFileText = (text: string): string => escapeJsonControls(text.replace(/[\\\u0000-\u0009\u000b-\u001f]/gu,
+    c => c === '\\' ? '\\\\' : c === '\t' ? '\\t' : unicodeEscape(c)));
+
 export const quoteText = (value: string): string => escapeJsonControls(JSON.stringify(value));
 
 /** An oversized identity is omitted whole, never abbreviated into another identity. */

@@ -33,7 +33,7 @@ test('repo track and refresh require a current observation with no missing facet
     const home = path.join(root, 'home');
     const profile = path.join(root, 'repository.json');
     const credential = path.join(root, 'credential.json');
-    await fs.writeFile(profile, JSON.stringify(repository), { mode: 0o600 });
+    await fs.writeFile(profile, JSON.stringify(Object.fromEntries(Object.entries(repository).reverse())), { mode: 0o600 });
     await fs.writeFile(credential, JSON.stringify({ token: 'fixture-only' }), { mode: 0o600 });
     const options = {
         cwd: root,
@@ -51,6 +51,8 @@ test('repo track and refresh require a current observation with no missing facet
     }
     const track = expected => inspect(expected, 'track', '--repository-profile', profile, '--kind', 'pull-request', '--number', '1');
     const first = await track(0);
+    // The same four fields in the terminal's order must refresh the original registration.
+    await fs.writeFile(profile, JSON.stringify(repository));
     const refresh = async expected => {
         const rows = await inspect(expected, 'refresh', '--resources', first.resourceId);
         assert.equal(rows.length, 1);
@@ -75,6 +77,35 @@ test('repo track and refresh require a current observation with no missing facet
     const restored = await track(0);
     assert.deepEqual(restored.missing, []);
     assert.deepEqual((await refresh(0)).view.missing, []);
+
+    const ids = [first.resourceId];
+    for (const number of ['3', '4', '5']) {
+        const issue = await inspect(0, 'track', '--repository-profile', profile, '--kind', 'issue', '--number', number);
+        ids.push(issue.resourceId);
+    }
+    const latest = await inspect(0, 'track', '--repository-profile', profile, '--kind', 'pull-request', '--number', '2');
+    assert.equal(latest.merged, false);
+    server.merged.add(2);
+    const start = server.requests.length;
+    const round = await inspect(2, 'refresh');
+    assert.deepEqual(new Set(round.filter(row => row.state === 'observed').map(row => row.resourceId)), new Set(ids));
+    const deferred = round.filter(row => row.state === 'deferred');
+    assert.equal(deferred.length, 1);
+    assert.equal(deferred[0].resourceId, latest.resourceId);
+    assert.match(deferred[0].reason, /--resources/);
+    assert.ok(server.requests.slice(start).every(request => !request.path.includes('/pulls/2')));
+    const unknown = '00000000-0000-4000-8000-000000000000';
+    const beforeMixed = server.requests.length;
+    const mixed = await inspect(2, 'refresh', '--resources', unknown + ',' + latest.resourceId);
+    assert.deepEqual(mixed.map(row => [row.resourceId, row.state]), [[unknown, 'unavailable'], [latest.resourceId, 'observed']]);
+    assert.match(mixed[0].reason, /Unknown tracked resource/);
+    assert.equal(mixed[1].view.merged, true);
+    const beforeSingle = server.requests.length;
+    const selected = await inspect(0, 'refresh', '--resources', latest.resourceId);
+    assert.equal(selected.length, 1);
+    assert.equal(selected[0].view.merged, true);
+    assert.deepEqual(server.requests.slice(beforeMixed, beforeSingle).map(request => request.path),
+        server.requests.slice(beforeSingle).map(request => request.path));
 
     server.replace();
     const failed = await track(2);

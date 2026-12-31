@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {stopFixtureGroup} from '../helpers/fixture-group.mjs';
 import {runtimeOptions} from '../helpers/runtime-options.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -117,9 +118,8 @@ test('UI preserves unknown native cleanup diagnostics and original process group
     try{
         f.expectCleanupUnknown();const closed=f.startup.close();void closed.catch(()=>{});await assert.rejects(pending,error=>error.code==='RUNTIME_DISCOVERY_CLEANUP_UNKNOWN'&&error.recovery.includes(String(ids.group)));await assert.rejects(closed,error=>error.code==='RUNTIME_DISCOVERY_CLEANUP_UNKNOWN'&&error.recovery.includes(String(ids.group)));
     }finally{
-        process.kill=kill;kill(-ids.group,'SIGKILL');const until=Date.now()+2000;
-        while(Date.now()<until){try{kill(-ids.group,0);}catch(error){if(error.code==='ESRCH')break;throw error;}await new Promise(resolve=>setTimeout(resolve,10));}
-        assert.throws(()=>kill(-ids.group,0),error=>error.code==='ESRCH');
+        process.kill=kill;
+        await stopFixtureGroup(ids.group, 2000);
     }
     assert.deepEqual(await fs.readFile(f.file),before);assert.ok(!h.shown.some(row=>row.title.includes('discovery unavailable')));f.pass();
 });

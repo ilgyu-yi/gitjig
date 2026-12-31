@@ -6,6 +6,7 @@ import { commandInputNotice, HostCommandInputError, HostCommands } from '../../d
 import { initTheme } from '@earendil-works/pi-coding-agent';
 import { TuiAltScreen } from '@earendil-works/pi-tui';
 import { createNativeEditorFactory, handleHostEditorConfirmation } from '../../dist/ui/native-editor.js';
+import { projectAutocomplete } from '../../dist/ui/project-autocomplete.js';
 
 test('closing a command host waits for work added by a settling command', async () => {
     const tasks = commandTasks();
@@ -71,6 +72,39 @@ async function completionReady(editor) {
     while (!editor.isShowingAutocomplete() && Date.now() < deadline) await new Promise(resolve=>setImmediate(resolve));
     assert.equal(editor.isShowingAutocomplete(),true);
 }
+
+test('a collapsed paste keeps its expanded command or request mode for file completion', async () => {
+    for (const start of [' !notes', '/help', 'read']) {
+        const editor = hostEditor([]);
+        const pasted = start + '\nline'.repeat(12);
+        editor.handleInput('\x1b[200~' + pasted + '\x1b[201~');
+        editor.handleInput(' @ag');
+        assert.equal(editor.getExpandedText(), pasted + ' @ag');
+        const lines = editor.getLines(), { line, col } = editor.getCursor();
+        assert.equal(lines.length, 1);
+        const reads = [];
+        const controller = {
+            inspectConversation: () => ({ projectId: 'P', generation: 0, draft: { revision: 0 } }),
+            async completeConversationFiles({ prefix }) {
+                reads.push(prefix);
+                return { paths: [{ path: 'agenda.txt', directory: false }], bounded: false };
+            },
+        };
+        const provider = projectAutocomplete({ controller, conversationId: 'C', slash: new HostCommands([]).autocomplete,
+            getExpandedText: () => editor.getExpandedText(), locale: () => 'en', isCurrent: () => true,
+            revision: () => 0, captureNotice: () => assert.fail });
+        const result = await provider.getSuggestions(lines, line, col, { signal: new AbortController().signal, force: true });
+        if (start === 'read') {
+            const applied = provider.applyCompletion(lines, line, col, result.items[0], result.prefix);
+            assert.deepEqual(applied.lines, [lines[0].slice(0, -3) + '@agenda.txt ']);
+            assert.deepEqual(reads, ['ag']);
+        } else {
+            assert.equal(result, null);
+            assert.deepEqual(reads, []);
+        }
+        assert.equal(provider.shouldTriggerFileCompletion(lines, line, col), start === 'read');
+    }
+});
 
 test('original public slash completion and host dispatch share explicit commands without file discovery', async () => {
     const calls = [], registry = new HostCommands([

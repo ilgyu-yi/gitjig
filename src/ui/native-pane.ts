@@ -7,6 +7,7 @@ import type { NativeInputPresentation } from '../controller/captured-input-prese
 import { coordinationNoticeType, type inspectCoordinationNoticePresentation } from '../controller/conversation-results.js';
 import { uiText, type UiLocale } from './i18n.js';
 import { plainTerminalText } from './chrome.js';
+import { roleNoticeText } from './notice-result.js';
 type NativeHistory = Pick<SessionManager, 'buildSessionProjection' | 'getCwd' | 'getBranch' | 'getSessionId'>;
 type UserMessage = Extract<AgentSession['messages'][number], { role: 'user' }>;
 type CustomMessage = Extract<AgentSession['messages'][number], { role: 'custom' }>;
@@ -181,7 +182,9 @@ export class NativePane {
                     this.noticeViews.set(message, cached);
                 }
                 const notice = cached.summary;
-                return notice ? uiText(this.locale, timelineNotice[notice.kind], { id: notice.id.slice(-6) }) : undefined;
+                if (!notice) return;
+                return roleNoticeText(notice.id, notice.linkedRole, this.locale) ??
+                    uiText(this.locale, timelineNotice[notice.kind], { id: notice.id.slice(-6) });
             }, this.locale, this.toolExpansion, (message, ordinal) => {
                 const entry = toolEntries.get(message);
                 return entry === undefined ? undefined : `${entry}:${ordinal}`;

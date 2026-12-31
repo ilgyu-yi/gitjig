@@ -1,9 +1,44 @@
 import type { ApplicationLocalConventions } from '../app/local-conventions.js';
 import type { inspectLocalGit } from '../controller/local-git.js';
+import type { inspectLocalConfiguration } from '../controller/local-inspection.js';
+import type { RuntimeProfile } from '../controller/types.js';
 import type { prepareLocalChange } from '../controller/local-preparation.js';
 
-import { appendObservation, quoteIdentity, summarizeRows } from './inspection-text.js';
+import { appendObservation, escapeDisplayControls, quoteIdentity, summarizeRows } from './inspection-text.js';
 import { translator, type UiLocale } from './i18n.js';
+
+type LocalRules = Awaited<ReturnType<typeof inspectLocalConfiguration>>;
+
+/** Saved settings describe the next launch. Only the open menu's original tree and active route can be used here. */
+export function localRulesSummary(view: LocalRules, active: RuntimeProfile | undefined, hasSource: boolean, locale: UiLocale): string {
+    const t = translator(locale), [capture, criteria] = view.discoveredRules;
+    const { configuredRuntime: saved, runtimeConfiguration, protectedSubpaths: policy } = view.enforcement;
+    const available = hasSource && view.source.state === 'matches-registration';
+    const next = !available ? 'local.sourceUnavailable' : active ? 'localRules.preflight'
+        : runtimeConfiguration.state === 'unavailable' ? 'localRules.inactive' : 'localRules.setup';
+    const paths = policy.protectedPaths.map(name => quoteIdentity(name));
+    const activeRuntime = active ? { dockerBinary: active.dockerBinary, dockerContext: active.dockerContext, image: active.image } : null;
+    return appendObservation([
+        t('localGit.project', { project: quoteIdentity(view.projectId) }),
+        t(next),
+        t('localRules.scope'),
+        t('localRules.isolation'),
+        '', t('localRules.capture', capture.values),
+        policy.configured ? t('localRules.protected', { revision: policy.revision, count: paths.length }) : t('localRules.unconfigured'),
+        ...(paths.length ? [summarizeRows(paths)] : []),
+        t('localRules.bindings', { count: policy.boundRuns.length }),
+        t('localRules.protectionUpdate'),
+        '', ...(active ? [t('localRules.active', { context: quoteIdentity(active.dockerContext) })] :
+            !available ? [t('localRules.inactive')] : []),
+        saved ? t('localRules.saved', { context: quoteIdentity(saved.dockerContext) }) :
+            t(runtimeConfiguration.state === 'unavailable' ? 'localRules.savedUnavailable' : 'localRules.unsaved'),
+        t('localGit.source', { source: quoteIdentity(view.sourceRoot) }),
+        t('localRules.criteria', { hash: criteria.hash }),
+    ].join('\n'), {
+        projectId: view.projectId, sourceRoot: view.sourceRoot, discoveredRules: view.discoveredRules,
+        protectedSubpaths: policy, activeRuntime, savedRuntime: saved, savedConfiguration: runtimeConfiguration,
+    }, t('localRules.full'));
+}
 
 type GitObservation = Awaited<ReturnType<typeof inspectLocalGit>>;
 function changes(rows: GitObservation['changes'], locale: UiLocale = 'en'): string {
@@ -29,6 +64,8 @@ export function localGitSummary(value: GitObservation, locale: UiLocale = 'en'):
         t('localGit.title'),
         t('localGit.project', { project: quoteIdentity(value.projectId) }),
         t('localGit.branch', { branch }) + (value.head === '(initial)' ? t('localGit.initial') : ''),
+        ...value.head === '(initial)' ? [] : [t('localGit.head', { commit: value.head })],
+        t('localGit.source', { source: quoteIdentity(value.sourceRoot) }),
         t('localGit.upstream', { upstream: value.upstream === null ? t('localGit.none') : quoteIdentity(value.upstream) + t('localGit.localOnly') }),
         '', changes(value.changes, locale), '',
         t(value.changes.length ? 'localGit.nextChanges' : 'localGit.nextClean'),
@@ -38,49 +75,61 @@ export function localGitSummary(value: GitObservation, locale: UiLocale = 'en'):
             ? summarizeRows(value.commits.map(commit => `${commit.commit} · ${quoteIdentity(commit.subject, 1024)} · ${quoteIdentity(commit.author, 512)}`),
                 4000)
             : t('localGit.noCommits'),
-        '', t('localGit.source', { source: quoteIdentity(value.sourceRoot) }),
-        t('localGit.observed', { at: value.observedAt }),
+        '', t('localGit.observed', { at: value.observedAt }),
     ].join('\n'), value);
 }
 
-export function localConventionsSummary(value: ReturnType<ApplicationLocalConventions['inspect']>): string {
-    const rules = value.rules;
+export function localConventionsSummary(value: ReturnType<ApplicationLocalConventions['inspect']>, locale: UiLocale = 'en'): string {
+    const rules = value.rules, t = translator(locale);
+    const lists = ['protectedBranches', 'branchPrefixes', 'commitTypes'] as const;
     return appendObservation([
-        rules ? 'Local conventions are saved · revision ' + value.revision : 'Local conventions are not configured (NOT_CONFIGURED).',
-        'Project: ' + quoteIdentity(value.projectId), '',
+        rules ? t('localConventions.saved', { revision: value.revision }) : t('localConventions.notConfigured'),
+        t('localGit.project', { project: quoteIdentity(value.projectId) }), '',
         ...(rules ? [
-            'Protected branch names: ' + (rules.protectedBranches.length
-                ? summarizeRows(rules.protectedBranches.map(name => quoteIdentity(name)), 4000)
-                : 'none'),
-            'Allowed branch prefixes: ' + (rules.branchPrefixes.length ? summarizeRows(rules.branchPrefixes.map(name => quoteIdentity(name)), 4000) : 'any'),
-            'Allowed commit types: ' + (rules.commitTypes.length ? summarizeRows(rules.commitTypes.map(name => quoteIdentity(name)), 4000) : 'any'),
-            'Maximum subject length: ' + rules.subjectMaxLength + ' characters',
-            'Message body required: ' + (rules.requireBody ? 'yes' : 'no'), '',
-            'Next: stage the intended change with trusted Git, save your exact message file, then choose Prepare staged change.',
-        ] : ['Next: choose Edit local conventions, review the recommended values, then explicitly Save staged conventions.']),
-        'These are developer-local preferences. Hosting rules and agent procedures remain separate; recommendations are never saved by inspection.',
+            ...lists.map(key => t(`localConventions.${key}`) + ' · ' + (rules[key].length
+                ? summarizeRows(rules[key].map(name => quoteIdentity(name)), 4000)
+                : t(key === 'protectedBranches' ? 'localConventions.none' : 'localConventions.any'))),
+            t('localConventions.length', { count: rules.subjectMaxLength }),
+            t('localConventions.body', { required: t(rules.requireBody ? 'localConventions.required' : 'localConventions.optional') }), '',
+            t('localConventions.next'),
+        ] : [t('localConventions.configure')]),
+        t('localConventions.scope'),
     ].join('\n'), value);
 }
 
-const ruleNames: Record<string, string> = {
-    'branch-attached': 'Named branch', 'protected-branch': 'Protected branch', 'branch-prefix': 'Branch prefix',
-    'unmerged-paths': 'Conflicts', 'staged-change': 'Staged change', 'message-format': 'Message format',
-    'subject-length': 'Subject length', 'commit-type': 'Commit type', 'message-body': 'Message body',
-};
-export function localPreparationSummary(value: Awaited<ReturnType<typeof prepareLocalChange>>): string {
+
+const preparationRules = ['branch-attached', 'protected-branch', 'branch-prefix', 'unmerged-paths', 'staged-change',
+    'message-format', 'subject-length', 'commit-type', 'message-body'] as const;
+
+export function localPreparationSummary(value: Awaited<ReturnType<typeof prepareLocalChange>>, locale: UiLocale = 'en'): string {
+    const t = translator(locale), rules = value.policy.rules;
+    const checks = value.checks.flatMap(check => {
+        const rule = preparationRules.find(key => key === check.rule);
+        const name = rule ? t(`localPreparation.rule.${rule}`) : escapeDisplayControls(check.rule);
+        if (check.status === 'PASS')
+            return [t('localPreparation.passed') + ' · ' + name];
+        const failed = check.status === 'FAIL';
+        const status = t(failed ? 'localPreparation.failed' : 'localPreparation.unknown');
+        const tip = !rule ? escapeDisplayControls(check.reason) : t(`localPreparation.tip.${failed ? rule : 'unavailable'}`);
+        const rows = [status + ' · ' + name + ': ' + tip];
+        if (!failed || !rules) return rows;
+        const list = rule === 'branch-prefix' ? 'branchPrefixes' : rule === 'commit-type' ? 'commitTypes' : undefined;
+        if (list && rules[list].length)
+            rows.push(t(`localConventions.${list}`) + ' · ' + summarizeRows(rules[list].map(item => quoteIdentity(item))));
+        if (rule === 'subject-length' && value.message)
+            rows.push(t('localPreparation.limits', { used: value.message.subjectCodePoints, limit: rules.subjectMaxLength }));
+        return rows;
+    });
+    const next = value.status === 'PASS' ? 'localPreparation.next' : value.status === 'FAIL' ? 'localPreparation.retry' : 'localConventions.configure';
     return appendObservation([
-        value.status === 'PASS'
-            ? 'Preparation passed (PASS) · configured rules only.'
-            : value.status === 'FAIL' ? 'Preparation needs changes (FAIL).' : 'Preparation is unavailable (UNAVAILABLE).',
-        'Project: ' + quoteIdentity(value.policy.projectId) + ' · conventions revision ' + value.policy.revision, '',
-        ...value.checks.map(check => `${check.status === 'PASS'
-            ? 'Passed'
-            : check.status === 'FAIL' ? 'Failed' : 'Unavailable'} · ${ruleNames[check.rule] ?? check.rule}${check.status === 'PASS' ? '' : ': ' + check.reason}`),
-        '',
-        'Next: ' + value.nextAction,
-        ...('observation' in value && value.observation
-            ? ['', value.observation.detached ? 'Detached HEAD' : 'Branch: ' + quoteIdentity(value.observation.branch), changes(value.observation.changes)]
-            : []),
-        'No check, hook or commit ran. This is not test evidence, review or commit approval. Your private message body is not displayed.',
+        t(value.status === 'PASS' ? 'localPreparation.pass' : value.status === 'FAIL' ? 'localPreparation.fail' : 'localPreparation.unavailable'),
+        t('localGit.project', { project: quoteIdentity(value.policy.projectId) }) + ' · ' +
+        t('localPreparation.revision', { revision: value.policy.revision }), '',
+        ...checks, '',
+        locale === 'en' ? 'Next: ' + value.nextAction : t(next),
+        ...(value.observation
+            ? ['', value.observation.detached ? t('localPreparation.detached') : t('localGit.branch', { branch: quoteIdentity(value.observation.branch) }),
+                changes(value.observation.changes, locale)] : []),
+        t('localPreparation.scope'),
     ].join('\n'), value);
 }

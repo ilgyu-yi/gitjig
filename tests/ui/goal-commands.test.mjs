@@ -6,6 +6,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {openController} from '../../dist/controller/index.js';
 import {goalCommands} from '../../dist/ui/goal-commands.js';
+import {workCommands} from '../../dist/ui/work-commands.js';
 import {uiText} from '../../dist/ui/i18n.js';
 import {defaultGoalTurns,maximumGoalTurns} from '../../dist/controller/goal-allowance.js';
 
@@ -37,6 +38,42 @@ function command(f, overrides = {}) {
         }})[0];
 }
 const ledger = c => Object.fromEntries(['goals','goal_attempts','goal_events','conversation_inputs','works','runs'].map(table=>[table,c.store.all('SELECT * FROM '+table)]));
+
+for (const locale of ['en', 'ko']) test('goal details distinguish saved delivery settings, spent limits and missing usage · '+locale, async t => {
+    const f = await world(t, 'PAUSED'), before = ledger(f.c);
+    const branch = {kind: 'branch', projectId: 'P', targetId: 'source', operationLimit: 1};
+    const pr = {kind: 'pr-handoff', projectId: 'P', targetId: 'review', operationLimit: 2};
+    const text = (key, args) => uiText(locale, 'goal.grants.'+key, args);
+    for (const snapshot of [
+        {state: 'pending', inputId: 'start', targets: [branch, pr]},
+        {state: 'recorded', workId: 'root', targets: [
+            {...branch, usage: {used: 1, remaining: 0, currentEpoch: false}}, {...pr, usage: null}
+        ]},
+        {state: 'unavailable'}
+    ]) {
+        let reads = 0, opened = false;
+        f.c.inspectGoalStartupGrants = id => {assert.equal(id, f.goal.goalId); reads++; return snapshot;};
+        await command(f, {locale: () => locale, choose: async () => {
+            if (!opened) { assert.equal(reads, 0); return uiText(locale, 'goal.details'); }
+        }, show: async (_title, body) => {
+            opened = true;
+            if (snapshot.state === 'unavailable') return assert.ok(body.includes(text('unavailable')));
+            for (const target of snapshot.targets) assert.ok(body.includes(JSON.stringify(target.targetId)));
+            if (snapshot.state === 'pending') {
+                assert.ok(body.includes(text('pending', {input: '"start"'})));
+                assert.ok(body.includes(text('limit', {limit: 2})));
+            } else {
+                assert.ok(body.includes(text('recorded', {work: '"root"'})));
+                assert.ok(body.includes(text('usage', {used: 1, limit: 1, remaining: 0})));
+                assert.ok(body.includes(text('stale')));
+                assert.ok(body.includes(text('unknown', {limit: 2})));
+            }
+        }}).run('', f.cid);
+        assert.equal(opened, true);
+        assert.equal(reads, 1);
+        assert.deepEqual(ledger(f.c), before);
+    }
+});
 
 for (const locale of ['en','ko']) test('goal setup returns to the retained goal without resolving or starting · '+locale,async t=>{
     const f=await world(t,'PAUSED',1),before=ledger(f.c),draft=f.c.inspectConversation(f.cid).draft;
@@ -238,9 +275,35 @@ test('exhausted goal adds its own turns without resetting consumed turns or star
     assert.equal(outcome,'completed');
     assert.equal(after.turnLimit,6); assert.equal(after.startedAttempts,4);
     assert.equal(after.state,'BUDGET_EXHAUSTED');
+    await command(f,{choose:async(title,rows)=>{
+        assert.match(title,/turns added/i);
+        assert.doesNotMatch(title,/turns exhausted/i);
+        assert.ok(rows.includes(uiText('en','goal.resume')));
+    }}).run('',f.cid);
     assert.deepEqual(f.c.inspectConversation(f.cid).draft,draft);
     assert.equal(f.c.store.one('SELECT COUNT(*) n FROM conversation_inputs').n,0);
     assert.equal(f.c.store.one('SELECT COUNT(*) n FROM runs').n,0);
+});
+
+for (const locale of ['en','ko']) test('one more goal turn is allowed with its review limit explained · ' + locale, async t => {
+    const f = await world(t,'BUDGET_EXHAUSTED',4), before = ledger(f.c);
+    const reason = uiText(locale,'goal.extensionReason');
+    let warned = false;
+    const one = command(f,{locale:()=>locale,input:async(title,_value,description)=>{
+        if (title !== reason) return '1';
+        assert.match(description,locale === 'en' ? /independent review/i : /독립 검토/);
+        assert.deepEqual(ledger(f.c),before);
+        warned = true;
+        return 'One more author attempt';
+    }});
+    assert.equal(await one.run('extend',f.cid),'completed');
+    assert.equal(warned,true);
+    await command(f,{locale:()=>locale,choose:async(title,rows)=>{
+        assert.match(title,locale === 'en' ? /one turn remains/i : /1회 남/);
+        assert.ok(rows.includes(uiText(locale,'goal.resume')));
+    }}).run('',f.cid);
+    assert.equal(f.c.inspectGoal(f.goal.goalId).turnLimit,5);
+    assert.equal(ledger(f.c).runs.length,0);
 });
 
 for (const locale of ['en', 'ko']) test(`blocked goal with no turns shows available recovery in ${locale}`, async t => {
@@ -268,6 +331,24 @@ for (const locale of ['en', 'ko']) test(`blocked goal with no turns shows availa
     }).run('', f.cid);
     assert.equal(readDetails, true);
     assert.deepEqual(ledger(f.c), before);
+});
+
+test('the final possible extension cannot cover a new proposal and independent review', async t => {
+    const f = await world(t, 'BUDGET_EXHAUSTED', maximumGoalTurns - 1);
+    const near = f.c.extendGoal({goalId:f.goal.goalId, expectedRevision:f.goal.revision, units:maximumGoalTurns - 5, reason:'Fixture total'});
+    assert.match(near.turnGuidance, /only one turn can be added/i);
+    await command(f, {choose:async(title,rows)=>{
+        assert.match(title,/only one turn can be added/i);
+        assert.ok(rows.includes(uiText('en','goal.extend')));
+        assert.doesNotMatch(title,/add at least two/i);
+    }}).run('',f.cid);
+    const last = f.c.extendGoal({goalId:f.goal.goalId,expectedRevision:near.revision,units:1,reason:'Final author turn'});
+    assert.match(last.turnGuidance,/one turn remains/i);
+    await command(f,{optional:true,choose:async(title,rows)=>{
+        assert.match(title,/one turn remains/i);
+        assert.ok(rows.includes(uiText('en','goal.resume')));
+        assert.ok(!rows.includes(uiText('en','goal.extend')));
+    }}).run('',f.cid);
 });
 
 test('goal at the hard limit shows evidence without offering additional turns', async t => {
@@ -401,10 +482,98 @@ for (const mode of ['open', 'close', 'changed', 'ambiguous', 'refreshed', 'revis
     assert.deepEqual(f.c.inspectConversation(f.cid).draft, draft);
 });
 
+for(const count of [1,2])test('blocked goal keeps linked recovery beside retained owner requests · '+count,async t=>{
+    const f=await world(t,'BLOCKED',2),linked=['original','another'];
+    for(const text of ['Preserve current work','Also check delivery'])
+        await f.c.queueConversationInput({conversationId:f.cid,expectedGeneration:0,text,mode:'idle'});
+    const before=ledger(f.c),draft=f.c.inspectConversation(f.cid).draft;
+    f.c.inspectGoalWorkRecovery=()=>({linked,pending:linked.slice(0,count)});
+    let opened=0;
+    await command(f,{
+        choose:async(_title,rows)=>{
+            assert.equal(rows[1],uiText('en','goal.inspectInputs'));
+            const label=uiText('en',count===1?'goal.openPendingWork':'goal.work');
+            assert.ok(rows.includes(label),rows.join(' / '));
+            return opened?undefined:label;
+        },
+        inputs:async()=>assert.fail('Opening linked work must preserve the owner requests'),
+        work:async(target,_context,id)=>{
+            assert.equal(target,f.cid);assert.equal(id,count===1?linked[0]:undefined);
+            opened++;return 'cancelled';
+        }
+    }).run('',f.cid);
+    assert.equal(opened,1);
+    assert.deepEqual(ledger(f.c),before);
+    assert.deepEqual(f.c.inspectConversation(f.cid).draft,draft);
+});
+
+for(const [locale,drift] of [['en'],['ko'],['en','goal'],['ko','registry'],['en','unavailable']])
+test(`blocked goal identifies multiple pending works without choosing one · ${locale} · ${drift??'inspect'}`,async t=>{
+    const f=await world(t,'BLOCKED',3,'P'),{c,cid}=f,linked=[];
+    const text=(key,args)=>uiText(locale,key,args);
+    // Controlled goal membership, real governed changes and retained requests.
+    for(let i=0;i<3;i++){
+        const {workId}=await c.beginChange({projectId:'P',request:'Original change '+i});
+        linked.push(workId);
+        if(!i)continue;
+        const {id:runId}=c.store.one('SELECT id FROM runs WHERE work=?',workId);
+        const role=c.interactions.allocateRole({workId,runId,launchId:'role-'+i,role:'implementer'});
+        await c.queueConversationInput({conversationId:role.conversationId,expectedGeneration:role.generation,
+            text:'Retained follow-up '+i,mode:'follow-up'});
+    }
+    c.goalRecoveryWorkIds=()=>linked;
+    const before=ledger(c),draft=c.inspectConversation(cid).draft;
+    assert.equal(c.goalPendingSourceWork(f.goal.goalId),undefined);
+    const impacts=c.interactions.impacts.bind(c.interactions);
+    let changed=false,overview=0,registry=0,inspected=0;
+    c.interactions.impacts=(work,...args)=>{
+        if(work===linked[2]){
+            if(drift==='unavailable')throw Error('Controlled unavailable input record');
+            if(changed)return [];
+        }
+        return impacts(work,...args);
+    };
+    const [work]=workCommands({controller:c,isCurrent:()=>true,locale:()=>locale,choose:async(title,rows)=>{
+        if(title.includes(text('workRecovery.title',{id:linked[2],state:'ACTIVE'}))){inspected++;return;}
+        if(registry++)return;
+        const relation=text('workRecovery.goalRelation');
+        const marked=linked.slice(1).map(id=>text('workRecovery.pendingLinked',{id,relation}));
+        const records=rows.filter(row=>linked.some(id=>row.includes(id)));
+        assert.equal(records.length,3);
+        assert.ok(marked.every((prefix,i)=>records[i].startsWith(prefix)));
+        assert.ok(records[2].startsWith(text('workRecovery.linked',{id:linked[0],relation})));
+        if(drift==='registry')changed=true;
+        return records[1];
+    }});
+    const run=command(f,{locale:()=>locale,choose:async(title,rows)=>{
+        if(drift==='unavailable'){
+            assert.ok(title.includes(text('goal.workLinksUnavailable')));
+            assert.ok(!rows.includes(text('goal.openPendingWork')));
+            assert.ok(!title.includes('Controlled unavailable'));
+            return;
+        }
+        assert.ok(title.includes(text('goal.pendingWorkCount',{count:2})));
+        assert.equal(rows[1],text('goal.work'));
+        if(overview++)return;
+        if(drift==='goal')changed=true;
+        return rows[1];
+    },work:async(target,context,id)=>{
+        assert.equal(target,cid);assert.equal(id,undefined);
+        return work.run('',target,context);
+    }}).run('',cid);
+    if(drift==='goal'||drift==='registry')
+        await assert.rejects(run,{message:text(drift==='goal'?'goal.pendingWorkChanged':'workRecovery.selectionChanged')});
+    else assert.equal(await run,'cancelled');
+    assert.equal(inspected,drift?0:1);
+    assert.equal(registry,drift==='registry'?1:drift?0:2);
+    assert.deepEqual(ledger(c),before);
+    assert.deepEqual(c.inspectConversation(cid).draft,draft);
+});
+
 for (const locale of ['en','ko']) for (const changed of [false,true]) test(`blocked goal offers its exact pending work directly · ${locale} · changed=${changed}`,async t=>{
     const f=await world(t,'BLOCKED',4),before=ledger(f.c),draft=f.c.inspectConversation(f.cid).draft;
     let source='original-pending-work',opened=0,menus=0;
-    f.c.goalPendingSourceWork=()=>source;
+    f.c.inspectGoalWorkRecovery=()=>({linked:[source],pending:[source]});
     const label=uiText(locale,'goal.openPendingWork');
     const run=command(f,{
         locale:()=>locale,
@@ -432,7 +601,7 @@ for(const dismiss of ['Back','Escape'])test(dismiss+' from scoped cancellation r
         if(++calls===1)return 'Cancel goal coordination';
         if(calls===3){assert.match(title,/Goal · Running/);return 'Return without action';}
         assert.match(title,/Any linked work remains separately managed/);
-        assert.equal(rows[0],'Back without cancellation');
+        assert.equal(rows[0],'Back without changes');
         return dismiss==='Back'?rows[0]:undefined;
     }}).run('',f.cid);
     assert.equal(outcome,'cancelled'); assert.equal(calls,3); assert.deepEqual(ledger(f.c),before);
@@ -463,7 +632,7 @@ for(const mode of ['typed','new goal'])test('cancelled creation respects its cal
 test('explicit cancellation ends coordination without admitting any turn or changing the draft',async t=>{
     const f=await world(t,'ACTIVE',1), draft=f.c.inspectConversation(f.cid).draft;
     let calls=0;
-    assert.equal(await command(f,{optional:true,choose:async()=>++calls===1?'Cancel goal coordination':'End this goal coordination permanently'}).run('',f.cid),'completed');
+    assert.equal(await command(f,{optional:true,choose:async()=>++calls===1?'Cancel goal coordination':'End goal coordination permanently'}).run('',f.cid),'completed');
     assert.equal(f.c.inspectGoal(f.goal.goalId).state,'CANCELLED');
     assert.equal(f.c.inspectGoal(f.goal.goalId).startedAttempts,1);
     assert.deepEqual(f.c.inspectConversation(f.cid).draft,draft);
@@ -586,10 +755,15 @@ for(const action of ['escape','back','continue','request changed while resolving
     });
 }
 test('unsettled retained input routes to original inspection before resolving a model',async t=>{
-    const f=await world(t,'PAUSED',1,'P');
+    const f=await world(t,'PAUSED',3,'P');
     const {inputId}=await f.c.queueConversationInput({conversationId:f.cid,expectedGeneration:0,text:'Delivery still needs reconciliation',mode:'idle'});
     f.c.store.run("UPDATE conversation_inputs SET state='NATIVE_PENDING' WHERE id=?",inputId);
     const before=ledger(f.c);
+    await command(f,{inputs:async()=>assert.fail('Opening the overview cannot choose an action'),choose:async(title,rows)=>{
+        assert.ok(rows.includes(uiText('en','goal.inspectInputs')));
+        assert.ok(!rows.includes(uiText('en','goal.resume')));
+        assert.doesNotMatch(title,/one turn remains/i);
+    }}).run('',f.cid);
     await assert.rejects(command(f,{show:async()=>assert.fail('Unsettled input offered a continue review')}).run('resume',f.cid),/Open \/inputs/);
     let inspections=0;
     assert.equal(await command(f,{

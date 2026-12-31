@@ -9,6 +9,38 @@ const conversation = c.createConversation(), goal = c.createGoal({
     endpoint: 'response', conversationId: conversation.conversationId, objective: 'Retain intent through a process crash',
     criteria: ['Attempt and spend are retained'], ...(cfg.review ? {turnLimit:2} : {})
 });
+if (cfg.automatic) {
+    const { scripted } = await import('./effect-fixture.mjs');
+    const capacity = c.ordinary.h.capacity, acquire = capacity.acquire.bind(capacity);
+    const model = scripted(() => ({text: 'Continue to verification.'}));
+    const pauses = cfg.automatic === 'missing reservation' ? 3 : cfg.automatic === 'retry' ? 1 : 0;
+    let pause;
+    capacity.acquire = async request => {
+        const lease = await acquire(request);
+        const view = c.inspectGoal(goal.goalId);
+        if (view.startedAttempts < 2 || view.attempts.at(-1).runId !== request.runId) return lease;
+        if (view.startedAttempts <= pauses + 1) {
+            pause = c.pauseGoal({goalId: goal.goalId, expectedRevision: view.revision, reason: 'Pause before delivery'});
+        } else {
+            await fs.writeFile(cfg.entered, JSON.stringify(view));
+            if (cfg.automatic === 'cancel in flight') {
+                void c.pauseGoal({goalId: goal.goalId, expectedRevision: view.revision, cancel: true, reason: 'End the automatic turn'});
+                if (c.inspectGoal(goal.goalId).state !== 'CANCELLED') throw Error('Cancellation did not commit');
+            }
+            process.kill(process.pid, 'SIGKILL');
+        }
+        return lease;
+    };
+    c.startGoal({goalId: goal.goalId, expectedRevision: goal.revision, model});
+    let stopped = await c.waitGoal(goal.goalId);
+    while (pause) {
+        const paused = await pause;
+        pause = undefined;
+        c.startGoal({goalId: goal.goalId, expectedRevision: paused.revision, model});
+        stopped = await c.waitGoal(goal.goalId);
+    }
+    throw Error('Expected interruption before the automatic prompt, got ' + stopped.state);
+}
 const replies = cfg.review ? [
     {tool:{name:'goal_progress',arguments:{disposition:'propose-completion',plan:'Inspect',nextAction:'Review',reason:'Fixture answer',resultIds:[]}}},
     {text:'Fixture answer'},

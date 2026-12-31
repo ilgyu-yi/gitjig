@@ -1,4 +1,5 @@
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
+import { localGitEnvironment } from '../helpers/local-git.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -14,7 +15,7 @@ test('public local target needs no hosted credential and refuses owner override 
   await fs.mkdir(source); await fs.writeFile(path.join(source, 'consumer.cjs'), 'module.exports=1;\n');
   const git = '/opt/homebrew/bin/git', env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', NODE_OPTIONS: '', NODE_PATH: '', PI_PACKAGE_DIR: '' };
   delete env.NODE_TEST_CONTEXT;
-  const command = args => execute(git, ['-c', 'core.hooksPath=/dev/null', ...args], { env, timeout: 5000 });
+  const command = args => execute(git, ['-c', 'core.hooksPath=/dev/null', ...args], { env: localGitEnvironment(root), timeout: 5000 });
   await command(['init', '--quiet', '--template=', '--initial-branch=main', source]);
   await command(['-C', source, 'add', '--', 'consumer.cjs']);
   await command(['-C', source, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '--no-gpg-sign', '--no-verify', '-m', 'Synthetic baseline']);

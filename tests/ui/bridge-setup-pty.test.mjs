@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {stopFixtureGroup} from '../helpers/fixture-group.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -73,15 +74,7 @@ syncBuiltinESMExports();`,{mode:0o600});
     } catch(error) { t.diagnostic((await fs.readFile(output,'utf8').catch(()=> '')).slice(-6500)); throw error; }
     finally {
         const ids=await fs.readFile(held,'utf8').then(JSON.parse,()=>[]);
-        if(ids.length) {
-            try{process.kill(-ids[0],'SIGKILL');}catch(error){if(error.code!=='ESRCH')throw error;}
-            const deadline=Date.now()+2400;
-            while(Date.now()<deadline) {
-                try{process.kill(-ids[0],0);}catch(error){if(error.code==='ESRCH')break;throw error;}
-                await new Promise(resolve=>setTimeout(resolve,20));
-            }
-            assert.throws(()=>process.kill(-ids[0],0),{code:'ESRCH'});
-        }
+        if (ids.length) await stopFixtureGroup(ids[0], 2400, {allowAbsent: true});
         await fs.rm(root,{recursive:true,force:true});
     }
 });

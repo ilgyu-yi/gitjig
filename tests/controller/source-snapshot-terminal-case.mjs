@@ -91,10 +91,10 @@ export async function qualifySourceSaveTerminal({
                 ? '\x1b[200~\u2028extra\x1b[201~\r' : '\x15' + (kind === 'healthy' ? 'temporary-destination' : branch) + '\r'
         },
         ...cancelReview ? [
-            { wait: t('save.fieldSingleLine'), assertDraft: draft, queries: beforePreparation, send: '\x15temporary-destination\r' },
+            { wait: t('common.singleLine'), assertDraft: draft, queries: beforePreparation, send: '\x15temporary-destination\r' },
             { wait: gitContext, queries: beforePreparation, send: t('save.editGit') + '\r' },
             { wait: t('save.git'), send: '\x1b[200~\u0085extra\x1b[201~\r' },
-            { wait: t('save.fieldSingleLine'), assertDraft: draft, queries: beforePreparation, send: '\x15git\r' },
+            { wait: t('common.singleLine'), assertDraft: draft, queries: beforePreparation, send: '\x15git\r' },
             { wait: t('save.gitInvalid'), send: '\x15' + options.effectsProfile.gitBinary + '\r' },
         ] : [],
         ...kind === 'healthy' ? [
@@ -191,6 +191,13 @@ export async function qualifySourceSaveTerminal({
         retainedStep(t('result.openActions'), '\r'),
         retainedStep(t('result.nextTitle'), t('save.workHistory') + '\r'),
         retainedStep(t(kind === 'cancel' ? 'save.history.uncertain' : 'save.history.confirmed') + ' · ' + JSON.stringify('refs/heads/' + branch), branch + '\r'),
+        ...kind === 'healthy' ? [
+            retainedStep(t('save.confirmed'), t('save.followUp') + '\r'),
+            retainedStep(t('save.compare'), '\r'),
+            retainedStep(t('local.gitInput'), '\x1b'),
+            retainedStep(t('save.confirmed'), t('save.followUp') + '\r'),
+            retainedStep('/new project', '\x1b'),
+        ] : [],
         retainedStep(t(kind === 'cancel' ? 'save.uncertain' : 'save.confirmed'), '\x1b'),
         retainedStep(t('save.workHistoryTitle', { work: workId, project: 'P' }).split(' · ')[0], '\r'),
         retainedStep(t(kind === 'cancel' ? 'save.uncertain' : 'save.confirmed'), '\x1b'),

@@ -7,10 +7,12 @@ import { chooseUiItem, type UiChoiceHost } from './choices.js';
 import { uiText, type UiLocale } from './i18n.js';
 import { integrationStatus } from './integration-presentation.js';
 import { sameJson } from '../shared/values.js';
+import { contributionDestination } from './repository-presentation.js';
+import type { ContributionResource } from '../platform/github-contributions.js';
 interface Host extends UiChoiceHost, ReviewPageHost {
     locale?: UiLocale;
     guard(): void;
-    refresh?(resourceId: string, fresh: () => void): Promise<unknown | undefined>;
+    refresh?(resourceId: string, fresh: () => void, request: ContributionResource): Promise<unknown | undefined>;
     preparePublication(request: SummaryPublicationRequest, fresh: () => void): Promise<PublicationView | undefined>;
     reviewPublication(operationId: string): Promise<boolean | HostCommandOutcome>;
     setParent?(input: {
@@ -31,7 +33,7 @@ export async function browseContributions(host: Host, controller: Controller) {
         host.guard();
         const page = controller.listTrackedResources();
         const labels = page.resources.map(row => row.state === 'RETAINED'
-            ? `github · ${row.input.repository.owner}/${row.input.repository.repository} · ${row.input.kind} #${row.input.number} · ${row.merged ? 'merge observed' : 'no merge observed'} · missing ${row.missingCount} · ${row.resourceId}`
+            ? `${contributionDestination(row.input, locale).label} · ${row.merged ? 'merge observed' : 'no merge observed'} · missing ${row.missingCount} · ${row.resourceId}`
             : `Unavailable retained resource · ${row.resourceId}`);
         const selected = await host.choose('Tracked issues and pull requests · retained GitHub observations, opening does not refresh', [...labels, 'Back']);
         host.guard();
@@ -58,7 +60,7 @@ export async function browseContributions(host: Host, controller: Controller) {
                 if (!sameJson(controller.inspectContributions({ resourceId: row.resourceId }), original))
                     throw Error('Original contribution observations changed; inspect the retained resource again');
             };
-            const action = await host.choose(`Retained ${row.input.kind} #${row.input.number} · ${row.input.repository.owner}/${row.input.repository.repository}`,
+            const action = await host.choose(contributionDestination(row.input, locale).title,
                 ['Inspect retained observations', ...host.refresh ? ['Refresh selected native observations · read requests'] : [],
                     ...host.setParent ? ['Edit summary parent · local routing'] : [], 'Prepare local summary revision · no publication',
                     'Prepare publication from current local summary · no send', 'Back']);
@@ -110,7 +112,7 @@ export async function browseContributions(host: Host, controller: Controller) {
                 }
             }
             else if (action === 'Refresh selected native observations · read requests' && host.refresh) {
-                const result = await host.refresh(row.resourceId, fresh);
+                const result = await host.refresh(row.resourceId, fresh, row.input);
                 host.guard();
                 if (result !== undefined) {
                     completedAction = true;

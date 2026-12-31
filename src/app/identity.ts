@@ -20,3 +20,14 @@ export function applicationIdentity(): {
         throw new Error('Application/runtime package identity unavailable');
     return { application: 'gitjig', version: own.version, piSdkVersion: pi.version };
 }
+
+/** Keep command discovery available even if the runtime dependency is missing. */
+export function helpIdentity(): string {
+    try {
+        const { application, version, piSdkVersion } = applicationIdentity();
+        return `${application} ${version} · Pi SDK ${piSdkVersion}`;
+    }
+    catch {
+        return 'gitjig or Pi SDK version unavailable. Run gitjig --version to diagnose the installation.';
+    }
+}

@@ -9,9 +9,9 @@ import { nativeConfigurationFixture, createdProtection } from '../platform/repos
 
 // Real npm snapshot and original installed launcher. Only hosting responses are synthetic.
 // No source import hook, execution engine, model, personal prefix or live hosting service.
-export async function installedRepositoryJourney(t, { fixtureRoot, branchHeads = {}, afterGuide, retain = false } = {}) {
+export async function installedRepositoryJourney(t, { fixtureRoot, prepareRepository, afterGuide } = {}) {
     const servers = [];
-    const f = await offlineSourceInstallation(t, 'repository', { fixtureRoot, retain, beforeCleanup: async () => { for (const server of servers) await server.close(); } });
+    const f = await offlineSourceInstallation(t, 'repository', { fixtureRoot, beforeCleanup: async () => { for (const server of servers) await server.close(); } });
     const { root, home, invocations, groups, payload, command } = f, credential = path.join(root, 'credential.json');
     const tls = await repositoryTlsFixture(t), env = { ...f.env, NODE_EXTRA_CA_CERTS: tls.cert };
     const run = (file, args, label, { environment = env, ...options } = {}) =>
@@ -36,6 +36,8 @@ export async function installedRepositoryJourney(t, { fixtureRoot, branchHeads =
         budget = work => dbRead(db => db.prepare("SELECT lineage,kind,lim,consumed,reserved FROM budgets WHERE lineage=? AND kind='execution'").get(work));
     const plans = {}, marker = path.join(root, 'gitlab-request-count');
     for (const provider of ['gitea', 'gitlab']) {
+        const repository = await prepareRepository?.({ provider, root, run });
+        const branchHead = repository?.basis ?? '1'.repeat(40);
         const requestMarker = path.join(root, provider + '-staging-request-count');
         const activityMarker = path.join(root, provider + '-activity-entered'), activityRelease = activityMarker + '.release';
         const readEntered = path.join(root, provider + '-reconcile-read-entered'),
@@ -78,7 +80,7 @@ export async function installedRepositoryJourney(t, { fixtureRoot, branchHeads =
                 if (provider === 'gitea' && relative === '/repos/owner/repo/branches/main') {
                     send({
                         name: 'main',
-                        commit: { id: branchHeads[provider] ?? '1'.repeat(40) },
+                        commit: { id: branchHead },
                         protected: true,
                         ...state.guidePartial ? {} : { effective_branch_protection_name: 'main' },
                         required_approvals: state.protection?.required_approvals ?? 0
@@ -88,7 +90,7 @@ export async function installedRepositoryJourney(t, { fixtureRoot, branchHeads =
                 if (provider === 'gitlab' && relative === '/projects/9/repository/branches/main') {
                     send({
                         name: 'main',
-                        commit: { id: branchHeads[provider] ?? '1'.repeat(40) },
+                        commit: { id: branchHead },
                         protected: true,
                         developers_can_push: false,
                         developers_can_merge: true,
@@ -128,7 +130,7 @@ export async function installedRepositoryJourney(t, { fixtureRoot, branchHeads =
             { wait: 'Use a whole number from 0 to 100', send: '\x153\r' },
             { wait: 'Repository profile', send: 'protection.initial.priority\r' },
             { wait: 'staged value', send: 'Edit value\r' },
-            { wait: 'whole number', send: '\x152\r' },
+            { wait: 'leave blank to use 1', send: '2\r' },
         ] : [
             { wait: 'Repository profile', send: 'protection.initial.merge_access_level\r' },
             { wait: 'staged value', send: '30\r' },
@@ -248,7 +250,7 @@ export async function installedRepositoryJourney(t, { fixtureRoot, branchHeads =
                 { wait: '설정 적용 확인 · 원래 계획', queries: untouched, send: '\r' },
                 { wait: '저장소 설정 계획 · owner/repo', queries: untouched, send: '적용할 설정 변경 검토\r' },
                 { wait: '적용 확인 열기', send: '\r' },
-                { wait: '설정 적용 확인 · 원래 계획', queries: untouched, send: 'owner/repo에 원래 설정 적용\r' },
+                { wait: '설정 적용 확인 · 원래 계획', queries: untouched, send: '원래 설정 적용 · owner/repo\r' },
                 { wait: '저장소 자격 증명 JSON 파일', send: path.join(root, 'missing-credential.json') + '\r' },
                 { wait: '다른 자격 증명 파일 선택', queries: untouched, send: '\x1b' },
                 { wait: '저장소 설정 계획 · owner/repo', queries: untouched, send: '뒤로\r' },
@@ -414,7 +416,7 @@ export async function installedRepositoryJourney(t, { fixtureRoot, branchHeads =
             assert.match(policyScreen, /Selected branch is protected: OBSERVED true/);
         }
         assert.deepEqual(budget(plan.workId), policyBudget);
-        plans[provider] = { target, plan, server, readEntered, readStopped, armStopRead: () => { stopNextRead = true; } };
+        plans[provider] = { target, plan, server, repository, readEntered, readStopped, armStopRead: () => { stopNextRead = true; } };
     }
     const decoyProfile = path.join(root, 'separate-preview.json');
     await fs.writeFile(decoyProfile, JSON.stringify(plans.gitea.server.profile), { mode: 0o600 });
@@ -522,7 +524,7 @@ export async function installedRepositoryJourney(t, { fixtureRoot, branchHeads =
     assert.equal(budget(plan.workId).reserved, 0);
     assert.equal(server.requests.filter(r => r.method === 'POST').length, 1);
     const guidance = [];
-    for (const [provider, { target, plan, server }] of Object.entries(plans)) {
+    for (const [provider, { target, plan, server, repository }] of Object.entries(plans)) {
         const ledger = () => dbRead(db => JSON.stringify([
             'works', 'runs', 'budgets', 'effect_operations', 'effect_delegations', 'effect_receipts',
             'effect_targets', 'sources', 'requirements'
@@ -604,7 +606,7 @@ export async function installedRepositoryJourney(t, { fixtureRoot, branchHeads =
         guidance.push({ provider, targetId: target.targetId, planId: plan.planId, observation: guide.observation, partial: partial.observation });
         if (afterGuide) {
             const nativeBefore = JSON.stringify({ repository: server.state.repository, protection: server.state.protection });
-            await afterGuide({ provider, guide, partial, plan: await cli('plan', ['--plan', plan.planId]), target, root, payload, command, run, env });
+            await afterGuide({ provider, repository, guide, partial, plan: await cli('plan', ['--plan', plan.planId]), target, root, payload, command, run, env });
             assert.equal(ledger(), beforeGuide, 'Developer local work cannot change the administrator ledger');
             assert.equal(server.requests.filter(request => request.method !== 'GET').length, writes, 'Developer local work cannot apply native hosting settings');
             assert.equal(JSON.stringify({ repository: server.state.repository, protection: server.state.protection }), nativeBefore);

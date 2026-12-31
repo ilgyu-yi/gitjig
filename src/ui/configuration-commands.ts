@@ -1,4 +1,5 @@
 import { chooseUiItem, type UiChoiceHost } from './choices.js';
+import { readSuggestedInput } from './product-input.js';
 import { translator, uiText, type UiLocale } from './i18n.js';
 import { parseUniqueJson } from '../workflow/json.js';
 import { editRuntimeFields } from './runtime-fields.js';
@@ -346,7 +347,7 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
             name: 'settings', descriptionId: 'command.description.settings', argumentHint: '[inspect|limits|key [JSON value]]', run: async (argument, target) => {
                 const edit = preferenceEdit(target), inspected = edit.view;
                 const inspect = 'Inspect effective values and sources';
-                const t = translator(host.uiLocale?.(target) ?? 'en');
+                const locale = host.uiLocale?.(target) ?? 'en', t = translator(locale);
                 const limits = t('settings.limits'), reset = t('reset.settingsEntry');
                 const match = /^(\S+)(?:\s+([\s\S]+))?$/u.exec(argument);
                 const key = match?.[1] || await host.choose('Application preferences · values may be overridden by approved project preferences',
@@ -429,7 +430,7 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
                     value = choices[key]!.find(v => String(v) === selected);
                 }
                 else {
-                    const raw = await host.input(`${key} · application value · ${key === 'fullscreenWheelScrollLines'
+                    const raw = await readSuggestedInput(host, locale, `${key} · application value · ${key === 'fullscreenWheelScrollLines'
                         ? '1..100 or auto'
                         : key === 'editorPaddingX' ? 'whole number 0..3' : 'whole number 3..20'} · effective source ${inspected.sources[key] ?? 'product default'}`,
                         String(current));

@@ -64,7 +64,7 @@ test('reading an empty catalogue succeeds unless the owner requested a particula
     assert.equal(exit('repo contributions', { kind: 'issue' }), 0);
     assert.equal(exit('publication inspect', { kind: 'create-issue', phase: 'UNKNOWN' }), 0);
     assert.equal(exit('repo inspect', { repository: 'owned' }), 0);
-    for (const repositoryProvider of ['gitea', 'gitlab']) {
+    for (const repositoryProvider of ['github', 'gitea', 'gitlab']) {
         assert.equal(exit('repo inspect', { status: 'PARTIAL' }, { repositoryProvider }), 1);
         assert.equal(exit('repo inspect', { status: 'OBSERVED' }, { repositoryProvider }), 0);
     }

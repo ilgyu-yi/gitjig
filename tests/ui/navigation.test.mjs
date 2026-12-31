@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {initTheme} from '@earendil-works/pi-coding-agent';
 import {TuiAltScreen, HStack, VStack, Text, matchesKey, visibleWidth} from '@earendil-works/pi-tui';
-import {ConversationNavigator, conversationPath, compactConversationPath, conversationRelations} from '../../dist/ui/conversation-navigator.js';
+import {ConversationNavigator, conversationPath, compactConversationPath, conversationRelations,
+    initialNavigationFocus, projectRecoveryVisit} from '../../dist/ui/conversation-navigator.js';
 import {CommandMenu} from '../../dist/ui/command-menu.js';
 import {displayKey,displayKeys} from '../../dist/ui/command-key.js';
 import {NativePane} from '../../dist/ui/native-pane.js';
@@ -10,6 +11,27 @@ import {createNativeEditorFactory} from '../../dist/ui/native-editor.js';
 import {taskPresentation} from '../../dist/ui/task-presentation.js';
 initTheme('dark',false); createNativeEditorFactory();
 const view=(id,parentId=null,label=id)=>({conversationId:id,parentId,label,projectId:'project',state:'IDLE',inputNeeded:false});
+
+test('a project recovery visit highlights only its original accessible source on the same visit', () => {
+ const source = {...view('source'), generation: 1}, related = {...view('related', 'source'), generation: 2};
+ const roster = [view('other'), source, related, view('child', 'related')];
+ const visit = projectRecoveryVisit(source, related);
+ const focus = (list, mode = 'select') => initialNavigationFocus(list, 'related', mode, visit);
+ assert.equal(focus(roster), 'source');
+ assert.equal(focus(roster, 'split'), 'other');
+ assert.equal(focus(roster, 'children'), 'child');
+ assert.equal(initialNavigationFocus(roster, 'other', 'select', visit), 'other');
+ for (const endpoint of [source, related]) {
+  assert.equal(focus(roster.filter(row => row !== endpoint)), 'related');
+  for (const change of [{generation: 3}, {projectId: 'moved'}, {deleted: true}, {archived: true}])
+   assert.equal(focus(roster.map(row => row === endpoint ? {...row, ...change} : row)), 'related');
+ }
+ const opened = [];
+ const selector = new ConversationNavigator(roster, 'related', 10, id => opened.push(id), () => {}, {initialFocusId: focus(roster)});
+ selector.updateRoster(roster.filter(row => row !== source), new Map());
+ selector.handleInput('\r');
+ assert.deepEqual(opened, [], 'A removed return target cannot open another row');
+});
 
 test('conversation selector opens at current in its real hierarchy; search retains ancestors and uses exact IDs',()=>{
  const roster=[view('old'),view('root',null,'Same name'),view('child','root','Same name'),view('grandchild','child')];

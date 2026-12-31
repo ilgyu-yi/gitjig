@@ -813,10 +813,77 @@ for (const locale of ['en', 'ko']) test('unreadable retained request keeps both 
     passed = true;
 });
 
-for (const locale of ['en', 'ko']) test(`retained request returns from its original execution allowance review in ${locale}`, { timeout: 30000 }, async t => {
-    const root = await temporaryDirectory('retained-execution-allowance');
+async function inspectRetainedRequest(root, cid, steps) {
     const home = path.join(root, 'home'), observation = path.join(root, 'observation');
     const output = path.join(root, 'terminal'), file = path.join(root, 'driver.json');
+    const entry = process.env.GITJIG_TEST_CLI_ENTRY ?? path.resolve('dist/cli/entry.js');
+    const guard = process.env.GITJIG_UI_MODULE_GUARD ? ['--import', process.env.GITJIG_UI_MODULE_GUARD] : [];
+    await fs.writeFile(file, JSON.stringify({
+        cid, observation, output, steps, columns: 120, timeoutSeconds: 20,
+        command: [process.execPath, ...guard, '--import', path.resolve('tests/ui/readiness-no-execution.mjs'),
+            '--import', path.resolve('tests/ui/inspection-pty-observer.mjs'), entry, 'conversation', 'ui', '--home', home, '--conversation', cid],
+        env: { PATH: path.dirname(process.execPath), HOME: root, GITJIG_HOME: home, TERM: 'xterm-256color', LANG: 'C.UTF-8',
+            NODE_OPTIONS: '', NODE_PATH: '', GITJIG_RESULT_OBSERVATION: observation },
+    }));
+    const result = JSON.parse((await execute('/usr/bin/python3', ['tests/ui/inspection-pty.py', file], { timeout: 25000, maxBuffer: 2 ** 20 })).stdout);
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.stages, steps.length);
+    assert.equal(result.terminalRestored, true);
+}
+
+test('a retained history action offers withdrawal without sending the instructions or the newer draft', {timeout: 30000}, async t => {
+    const root = await temporaryDirectory('retained-manual');
+    const home = path.join(root, 'home'), original = 'KEEP_LOCAL', draft = '새 요청은 보내지 마세요';
+    const controller = await openController({installationHome: home});
+    const previousTmp = process.env.TMPDIR;
+    let cid, inputId;
+    t.after(async () => {
+        if (t.passed) await fs.rm(root, {recursive: true, force: true});
+        else t.diagnostic('Retained manual terminal ' + root);
+    });
+    try {
+        process.env.TMPDIR = path.join(home, 'artifacts');
+        cid = controller.createConversation().conversationId;
+        controller.setConversationLanguage({conversationId: cid, expectedGeneration: 0, expectedRevision: 0, replyLanguage: 'ko'});
+        const model = scripted(() => ({text: 'First reply'}));
+        await controller.queueConversationInput({conversationId: cid, expectedGeneration: 0, text: 'First message', mode: 'idle'});
+        assert.equal((await controller.runConversation({conversationId: cid, model})).status, 'delivered');
+        controller.store.run("UPDATE budgets SET lim=consumed WHERE kind='execution'");
+        await assert.rejects(controller.compactConversation({conversationId: cid, expectedGeneration: 1,
+            instructions: original, model}), /allowance exhausted/);
+        [{inputId}] = controller.inspectConversationInputs(cid);
+        controller.setDraft({conversationId: cid, expectedRevision: 0, text: draft});
+    } finally {
+        if (previousTmp === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = previousTmp;
+        await controller.close();
+    }
+    const copy = (key, params) => uiText('ko', key, params);
+    const step = (editorFocused, contains, send, extra = {}) => ({editorFocused, draft, contains, send, unchanged: true, ...extra});
+    const withdraw = copy('input.recoveryWithdraw');
+    await inspectRetainedRequest(root, cid, [
+        step(true, [copy('input.reviewBeforeSend', {submit: 'Enter'})], '\x07/', {baseline: true, unchanged: false}),
+        step(false, [copy('command.discovery.title').split(' · ')[0]], '/inputs\r'),
+        step(false, [copy('input.recoveryList'), original], '\r'),
+        step(false, [copy('input.recoveryOpenActions'), original, copy('input.recoveryManualNext').split('.')[0]], '\r'),
+        step(false, [copy('input.recoveryChoose'), withdraw], withdraw + '\r', {
+            absent: [copy('input.recoveryRetry'), copy('input.recoveryChooseModel'), copy('input.keepFeedback')],
+        }),
+        step(true, [copy('input.recoveryWithdrawn')], '\x07q', {unchanged: false}),
+    ]);
+    const reopened = await openController({installationHome: home});
+    try {
+        assert.equal(reopened.inspectConversation(cid).draft.text, draft);
+        assert.deepEqual(reopened.inspectConversationInputs(cid), []);
+        const preserved = reopened.store.one('SELECT text FROM conversation_inputs WHERE id=?', inputId).text;
+        assert.deepEqual(JSON.parse(preserved), {kind: 'compact', instructions: original});
+        assert.equal(reopened.store.one('SELECT count(*) n FROM runs').n, 1);
+    } finally { await reopened.close(); }
+});
+
+for (const locale of ['en', 'ko']) test(`retained request returns from its original execution allowance review in ${locale}`, { timeout: 30000 }, async t => {
+    const root = await temporaryDirectory('retained-execution-allowance');
+    const home = path.join(root, 'home');
     const original = 'Earlier request from original work', draft = 'Separate draft 한국어';
     const controller = await openController({ installationHome: home });
     let cid, workId, inputId, receipt, allowance, passed = false;
@@ -887,19 +954,7 @@ for (const locale of ['en', 'ko']) test(`retained request returns from its origi
         step(false, [copy('input.recoveryList'), original], '\x1b'),
         step(true, [draftHint], '\x07q'),
     ];
-    const entry = process.env.GITJIG_TEST_CLI_ENTRY ?? path.resolve('dist/cli/entry.js');
-    const guard = process.env.GITJIG_UI_MODULE_GUARD ? ['--import', process.env.GITJIG_UI_MODULE_GUARD] : [];
-    await fs.writeFile(file, JSON.stringify({
-        cid, observation, output, steps, columns: 120, timeoutSeconds: 20,
-        command: [process.execPath, ...guard, '--import', path.resolve('tests/ui/readiness-no-execution.mjs'),
-            '--import', path.resolve('tests/ui/inspection-pty-observer.mjs'), entry, 'conversation', 'ui', '--home', home, '--conversation', cid],
-        env: { PATH: path.dirname(process.execPath), HOME: root, GITJIG_HOME: home, TERM: 'xterm-256color', LANG: 'C.UTF-8',
-            NODE_OPTIONS: '', NODE_PATH: '', GITJIG_RESULT_OBSERVATION: observation },
-    }));
-    const result = JSON.parse((await execute('/usr/bin/python3', ['tests/ui/inspection-pty.py', file], { timeout: 25000, maxBuffer: 2 ** 20 })).stdout);
-    assert.equal(result.exitCode, 0);
-    assert.equal(result.stages, steps.length);
-    assert.equal(result.terminalRestored, true);
+    await inspectRetainedRequest(root, cid, steps);
     const reopened = await openController({ installationHome: home });
     try {
         assert.equal(reopened.inspectConversation(cid).draft.text, draft);

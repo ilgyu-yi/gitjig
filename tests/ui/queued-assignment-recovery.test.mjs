@@ -78,7 +78,7 @@ for (const mode of ['dismiss','back','hold','changed hold']) test('queued task '
         },notice:text=>notices.push(text),execute:async()=>assert.fail('Queued task inspection dispatched a command')})[0];
     assert.equal(await command.run('',target),'cancelled');
     assert.equal(menus,mode==='changed hold'?1:2);assert.equal(confirms,mode==='back'?1:0);assert.equal(shown,1);
-    if(mode==='changed hold')assert.match(notices[0],/Queued task changed/u);else assert.deepEqual(notices,[]);
+    assert.deepEqual(notices,mode==='changed hold'?['The queued task changed. Open /error to review it again.']:[]);
     assert.deepEqual(f.c.store.one('SELECT * FROM conversation_assignments WHERE id=?',f.assignment.id),before);
     if(held)f.c.store.run('DELETE FROM conversation_dependencies WHERE id=?',extraWait);
     await finish(f);

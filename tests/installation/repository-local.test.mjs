@@ -3,14 +3,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { installedRepositoryJourney } from './repository-journey.mjs';
 import { sourceTimeoutMs } from './source-timeouts.mjs';
 import { runtimeFixtureProfile, runtimeFixtureConfig } from '../runtime/profile.mjs';
 
-const execute = promisify(execFile), sha = bytes => createHash('sha256').update(bytes).digest('hex');
+const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 
 test('installed administrator guidance and separately owned developer checks reach the same project commit and audit', { timeout: sourceTimeoutMs.repositoryLocal }, async t => {
     const runtime = { ...runtimeFixtureProfile(), dockerConfigDirectory: runtimeFixtureConfig() },
@@ -21,22 +19,26 @@ test('installed administrator guidance and separately owned developer checks rea
         const stat = await fs.stat(directory);
         assert.ok(stat.isDirectory() && stat.uid === process.getuid() && (stat.mode & 0o777) === 0o700);
     }
-    const root = await fs.realpath(await fs.mkdtemp(path.join(shared, 'repository-developer-'))),
-        git = await fs.realpath(process.env.GITJIG_TEST_GIT_BINARY ?? '/opt/homebrew/bin/git');
-    const nativeEnv = {
-        PATH: '/usr/bin:/bin',
-        HOME: root,
-        LANG: 'C.UTF-8',
-        GIT_CONFIG_NOSYSTEM: '1',
-        GIT_CONFIG_GLOBAL: '/dev/null',
-        GIT_AUTHOR_NAME: 'Owned repository administrator',
-        GIT_AUTHOR_EMAIL: 'admin@example.invalid',
-        GIT_COMMITTER_NAME: 'Owned repository administrator',
-        GIT_COMMITTER_EMAIL: 'admin@example.invalid'
-    };
-    const native = async (...args) => (await execute(git, args, { env: nativeEnv, timeout: sourceTimeoutMs.repositoryGit, signal: t.signal })).stdout;
-    const projects = {}, branchHeads = {};
-    for (const provider of ['gitea', 'gitlab']) {
+    const git = await fs.realpath(process.env.GITJIG_TEST_GIT_BINARY ?? '/opt/homebrew/bin/git');
+    async function prepareRepository({ provider, root: adminRoot, run }) {
+        const root = path.join(adminRoot, provider + '-workspace');
+        await fs.mkdir(root, { mode: 0o700 });
+        const nativeEnv = {
+            PATH: '/usr/bin:/bin',
+            HOME: root,
+            LANG: 'C.UTF-8',
+            GIT_CONFIG_NOSYSTEM: '1',
+            GIT_CONFIG_GLOBAL: '/dev/null',
+            GIT_AUTHOR_NAME: 'Owned repository administrator',
+            GIT_AUTHOR_EMAIL: 'admin@example.invalid',
+            GIT_COMMITTER_NAME: 'Owned repository administrator',
+            GIT_COMMITTER_EMAIL: 'admin@example.invalid'
+        };
+        let invocation = 0;
+        const runGit = (environment, args) => run(git, args, provider + '-git-' + invocation++, {
+            environment, timeout: sourceTimeoutMs.repositoryGit, workdir: root
+        });
+        const native = (...args) => runGit(nativeEnv, args);
         const seed = path.join(root, provider + '-seed'), bare = path.join(root, provider + '.git');
         await fs.mkdir(seed, { mode: 0o700 });
         await fs.writeFile(path.join(seed, 'consumer.cjs'), 'module.exports=2;\n');
@@ -45,28 +47,25 @@ test('installed administrator guidance and separately owned developer checks rea
         await native('-C', seed, '-c', 'commit.gpgsign=false', 'commit', '-m', 'Original administrator repository basis');
         await native('clone', '--bare', '--template=', seed, bare);
         await native('--git-dir=' + bare, 'config', '--remove-section', 'remote.origin');
-        branchHeads[provider] = (await native('--git-dir=' + bare, 'rev-parse', 'refs/heads/main')).trim();
-        projects[provider] = { bare, basis: branchHeads[provider] };
+        const basis = (await native('--git-dir=' + bare, 'rev-parse', 'refs/heads/main')).trim();
+        return { root, bare, basis, native, nativeEnv, runGit };
     }
-    t.after(() => t.diagnostic('Retained administrator/developer world: ' + root));
     await installedRepositoryJourney(t, {
-        fixtureRoot: root, branchHeads, retain: true, afterGuide: async ({ provider, guide, partial, plan, target, root: adminRoot, payload, command, run, env }) => {
-            const project = projects[provider],
+        fixtureRoot: shared, prepareRepository,
+        afterGuide: async ({ provider, repository: project, guide, partial, plan, target, root: adminRoot, payload, command, run, env }) => {
+            const { root, native, nativeEnv, runGit } = project,
                 projectRoot = path.join(root, provider + '-developer-project'),
                 developerHome = path.join(root, provider + '-developer-home'),
                 user = path.join(root, provider + '-developer-user');
             await fs.mkdir(user, { mode: 0o700 });
             await native('clone', '--template=', project.bare, projectRoot);
-            const localGit = async (...args) => (await execute(git, ['-C', projectRoot, ...args], {
-                env: {
-                    ...nativeEnv,
-                    GIT_AUTHOR_NAME: 'Independent local developer',
-                    GIT_AUTHOR_EMAIL: 'developer@example.invalid',
-                    GIT_COMMITTER_NAME: 'Independent local developer',
-                    GIT_COMMITTER_EMAIL: 'developer@example.invalid'
-                },
-                timeout: sourceTimeoutMs.repositoryGit, signal: t.signal
-            })).stdout;
+            const localGit = (...args) => runGit({
+                ...nativeEnv, HOME: user,
+                GIT_AUTHOR_NAME: 'Independent local developer',
+                GIT_AUTHOR_EMAIL: 'developer@example.invalid',
+                GIT_COMMITTER_NAME: 'Independent local developer',
+                GIT_COMMITTER_EMAIL: 'developer@example.invalid'
+            }, ['-C', projectRoot, ...args]);
             await localGit('config', 'user.name', 'Independent local developer');
             await localGit('config', 'user.email', 'developer@example.invalid');
             const developerEnv = {
