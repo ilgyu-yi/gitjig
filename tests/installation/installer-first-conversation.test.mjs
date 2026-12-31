@@ -5,11 +5,12 @@ import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {pathToFileURL} from 'node:url';
 import {checkout, inventory, offlineSourceInstallation} from './offline-source-fixture.mjs';
+import { sourceTimeoutMs } from './source-timeouts.mjs';
 
-test('offline Korean installer hands off from optional runtime to an unsent first conversation', {timeout: 420_000}, async t => {
+test('offline Korean installer hands off from optional runtime to an unsent first conversation', {timeout: sourceTimeoutMs.firstConversation}, async t => {
     // After the initial installation, the terminal performs another full
     // installation and opens setup and the first conversation.
-    const terminalSeconds = 150 + 60;
+    const terminalSeconds = sourceTimeoutMs.firstConversationTerminal / 1000;
     const f = await offlineSourceInstallation(t, 'installer-handoff');
     const initialOutput = f.invocations.find(entry => entry.label === 'install').out;
     assert.doesNotMatch(initialOutput, /Prepare a Docker\/Colima|Launch gitjig now/u);

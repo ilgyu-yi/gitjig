@@ -6,12 +6,15 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { openController } from '../../dist/controller/index.js';
 import { subject, initial } from '../controller/hosted-core-fixture.mjs';
+import { runtimeFixtureRoot } from '../runtime/profile.mjs';
 import { modelServer } from './normal-hosted-model.mjs';
 const execute = promisify(execFile);
 
 test('public normal hosted CLI registers, checks and reviews through HTTP SDK, then renews the same operation in a distinct dispatch process', { timeout: 90000 }, async t => {
   assert.ok(process.env.GITJIG_DOCKER_CONTEXT && process.env.GITJIG_RUNTIME_IMAGE, 'Explicit actual engine required');
-  const f = await subject({ normalNative: true, retainSuccess: true }), model = await modelServer();
+  const fixtureRoot = await runtimeFixtureRoot();
+  const f = await subject({ normalNative: true, retainSuccess: true, native: { fixtureRoot } });
+  const model = await modelServer();
   const home = path.join(f.native.root, 'home'), calls = [], env = {
     ...process.env, TMPDIR: path.join(home, 'artifacts'), NODE_OPTIONS: '', NODE_PATH: '', PI_PACKAGE_DIR: '',
     TEST_NORMAL_REST_ORIGIN: f.rest.origin,

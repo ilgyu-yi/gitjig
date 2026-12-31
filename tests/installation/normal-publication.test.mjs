@@ -1,54 +1,37 @@
-import {installedQualificationModule} from './qualification-sidecar.mjs';
-import { installedFixtureIO, copyEffectFixture } from './normal-installed-fixtures.mjs';
-/** Prepared installed-A composition; never runs against a checkout Controller/SDK.
- * Requires a fresh final A+B installation. No product source edits or DB resets. */
+// The publication checks start with an empty, freshly activated home.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import { createHash } from 'node:crypto';
-const execute = promisify(execFile), sha = value => createHash('sha256').update(value).digest('hex');
+import { installedQualificationModule } from './qualification-sidecar.mjs';
+import { copyEffectFixture } from './normal-installed-fixtures.mjs';
+import { assertCurrentBinding, installedSession, readInstalledTarget, sha } from './normal-installed-session.mjs';
 
-
-test('final installed normal PUBLIC A: SDK-free owner CLI and real SDK parents WAIT on retained same home', { timeout: 30000 }, async t => {
-    if (!process.env.GITJIG_INSTALL_RECEIPT) throw Error('Explicit final installed A+B receipt required; installed09 lacks A');
-    const receiptPath = await fs.realpath(process.env.GITJIG_INSTALL_RECEIPT), selected = JSON.parse(await fs.readFile(receiptPath, 'utf8'));
-    const { home, payloadId } = selected;
-    assert.ok(path.isAbsolute(home) && await fs.realpath(home) === home, 'Canonical actual installed home required');
-    assert.match(payloadId, /^[a-f0-9]{64}$/);
-    const binding = JSON.parse(await fs.readFile(path.join(home, 'binding.json'), 'utf8'));
-    assert.equal(binding.payloadId, payloadId, 'Receipt must match current immutable binding');
-    const payload = path.join(home, 'versions', payloadId), node = path.join(home, 'bootstrap/node');
-    const nodeInfo = await fs.lstat(node); assert.ok(nodeInfo.isFile() && !nodeInfo.isSymbolicLink());
-    const root = await fs.realpath(await fs.mkdtemp(path.resolve('.runtime-fixtures/installed normal A ')));
-    t.diagnostic('Retained installed normal PUBLIC A harness: ' + root);
-    await fs.mkdir(path.join(root, '.runtime-fixtures')); await fs.mkdir(path.join(root, 'cli')); await fs.mkdir(path.join(root, 'agent'));
-    const env = { ...process.env, TMPDIR: path.join(home, 'artifacts'), NODE_OPTIONS: '', NODE_PATH: '', PI_PACKAGE_DIR: '' };
-    delete env.NODE_TEST_CONTEXT; delete env.TEST_OWNED_NORMAL_ORIGIN; delete env.GITJIG_UI_MODULE_GUARD;
-    env.GITJIG_TEST_CLI_ENTRY = path.join(payload, 'dist/cli/main.js');
-    const originals = {}, generated = {}, substitutions = [];
-    const io = installedFixtureIO({ lane: 'publication', root, originals, generated, substitutions });
+test('installed publication shares one home across the SDK-free owner CLI and coordinator waits', { timeout: 30000 }, async t => {
+    const target = await readInstalledTarget();
+    const { home, payloadId, receiptPath, payload, node } = target;
+    const session = await installedSession('publication', target);
+    const { root, io, url, adaptations, run, recordRuntime, readLedger, retain } = session;
     const { read, write, replace } = io;
-    const url = relative => pathToFileURL(path.join(payload, relative)).href;
+    const { substitutions } = adaptations;
+    t.diagnostic('Retained installed publication harness: ' + root);
+    await fs.mkdir(path.join(root, 'cli'));
+    await fs.mkdir(path.join(root, 'agent'));
     const files = {};
-    const run = async (label, args, timeout = 15000) => {
-        try { const result = await execute(node, args, { cwd: root, env, timeout, maxBuffer: 3 * 2 ** 20 }); await fs.writeFile(path.join(root, label + '.log'), result.stdout + result.stderr); return result; }
-        catch (error) { await fs.writeFile(path.join(root, label + '.log'), String(error.stdout ?? '') + String(error.stderr ?? '') + '\n' + String(error.message)); throw error; }
+    const evidence = {
+        status: 'PREPARED', home, payloadId, receiptPath, root, node, ...adaptations,
+        scope: 'Installed normal PUBLIC A over exact owned localhost native transport; no acceptance context, account operation, paid model, B landing or P7 claim',
     };
-    const evidence = { status: 'PREPARED', home, payloadId, receiptPath, root, node, originals, generated, substitutions,
-        scope: 'Installed normal PUBLIC A over exact owned localhost native transport; no acceptance context, account operation, paid model, B landing or P7 claim' };
+
     try {
-        const resolve = await run('bound-asset-resolve', [path.join(home, 'bootstrap/bootstrap.js'), '--resolve']);
-        assert.equal(resolve.stdout.trim(), payloadId);
-        const critical = ['dist/cli/main.js', 'dist/controller/index.js', 'dist/controller/controller.js', 'dist/controller/publication.js', 'dist/controller/configuration.js', 'dist/platform/github-publication-session.js', 'dist/platform/github-publication.js', 'dist/platform/github-configuration.js', 'dist/platform/github-capability.js', 'node_modules/@earendil-works/pi-ai/dist/compat.js'];
-        evidence.installedModules = Object.fromEntries(await Promise.all(critical.map(async file => [file, sha(await fs.readFile(path.join(payload, file)))])));
-        evidence.nodeSha256 = sha(await fs.readFile(node));
-        const beforeFile = path.join(root, 'before.json');
-        const before = await write('before.mjs', `import fs from 'node:fs';import assert from 'node:assert/strict';import{DatabaseSync}from'node:sqlite';\nconst file=${JSON.stringify(path.join(home, 'state/controller.sqlite'))};let counts={works:0,effect_operations:0,change_state:0,role_launches:0,projects:0};if(fs.existsSync(file)){const d=new DatabaseSync(file,{readOnly:true});try{for(const key of Object.keys(counts))counts[key]=d.prepare('SELECT COUNT(*) n FROM '+key).get().n;}finally{d.close();}}for(const[key,value]of Object.entries(counts))assert.equal(value,0,'Run normal A FIRST on a fresh home: '+key);fs.writeFileSync(${JSON.stringify(beforeFile)},JSON.stringify({...counts,runtimeNode:process.execPath}));\n`);
-        await run('fresh-home-prerequisite', [before]); evidence.before = JSON.parse(await fs.readFile(beforeFile, 'utf8'));
+        await recordRuntime(evidence, [
+            'dist/cli/main.js', 'dist/controller/index.js', 'dist/controller/controller.js',
+            'dist/controller/publication.js', 'dist/controller/configuration.js',
+            'dist/platform/github-publication-session.js', 'dist/platform/github-publication.js',
+            'dist/platform/github-configuration.js', 'dist/platform/github-capability.js',
+            'node_modules/@earendil-works/pi-ai/dist/compat.js',
+        ]);
+        evidence.before = await readLedger('before', 'fresh-home-prerequisite');
 
         // Distinct canonical synthetic repository identities prevent independent HTTP
         // worlds from pretending to reuse the same native resource IDs in this home.
@@ -59,7 +42,10 @@ test('final installed normal PUBLIC A: SDK-free owner CLI and real SDK parents W
             s = replace(label + ': target numeric ID', s, 'repositoryId:9', 'repositoryId:' + id);
             s = replace(label + ': native numeric ID', s, 'id:9,', 'id:' + id + ',', null);
             s = replace(label + ': native node ID', s, "'R9'", JSON.stringify(nodeId), null);
-            if (numericResources) { s = replace(label + ': native resource IDs', s, 'id=100+n', 'id=' + (id * 1000) + '+n'); s = replace(label + ': native resource nodes', s, "node_id:'N'+n", 'node_id:' + JSON.stringify(nodeId + '-resource-') + '+n'); }
+            if (numericResources) {
+                s = replace(label + ': native resource IDs', s, 'id=100+n', 'id=' + (id * 1000) + '+n');
+                s = replace(label + ': native resource nodes', s, "node_id:'N'+n", 'node_id:' + JSON.stringify(nodeId + '-resource-') + '+n');
+            }
             return s;
         };
         const fixture = await read('tests/normal-hosted/fixture.mjs'), configurationFixture = await read('tests/controller/configuration-fixture.mjs');
@@ -72,10 +58,20 @@ test('final installed normal PUBLIC A: SDK-free owner CLI and real SDK parents W
         files.noSDK = await write('no-sdk-loader.mjs', await read('tests/cli/no-sdk-loader.mjs'));
         let adapter = await read('tests/normal-hosted/cli-adapter.mjs');
         adapter = replace('CLI adapter actual installed Controller', adapter, "'../../dist/controller/controller.js'", JSON.stringify(url('dist/controller/controller.js')));
-        adapter = replace('CLI adapter actual installed testing seam', adapter, "'../../.qualification/controller-testing.js'", JSON.stringify(installedQualificationModule(payload,'controller-testing.js')));
+        adapter = replace('CLI adapter actual installed testing seam', adapter, "'../../.qualification/controller-testing.js'", JSON.stringify(installedQualificationModule(payload, 'controller-testing.js')));
         const cliRuntime = path.join(root, 'cli-runtime.jsonl');
-        const adapterTrace = `\nimport {appendFileSync as recordInstalledCLI} from 'node:fs';recordInstalledCLI(${JSON.stringify(cliRuntime)},JSON.stringify({node:process.execPath,command:process.argv.slice(2,4),controllerModule:${JSON.stringify(url('dist/controller/controller.js'))},testingModule:${JSON.stringify(installedQualificationModule(payload,'controller-testing.js'))}})+'\\n',{mode:0o600});\n`;
-        substitutions.push({ label: 'CLI child actual loaded-node/module receipt', operation: 'append', from: null, to: adapterTrace, count: 1 }); adapter += adapterTrace;
+
+        const adapterTrace = `
+import { appendFileSync as recordInstalledCLI } from 'node:fs';
+recordInstalledCLI(${JSON.stringify(cliRuntime)}, JSON.stringify({
+    node: process.execPath,
+    command: process.argv.slice(2, 4),
+    controllerModule: ${JSON.stringify(url('dist/controller/controller.js'))},
+    testingModule: ${JSON.stringify(installedQualificationModule(payload, 'controller-testing.js'))},
+}) + '\\n', { mode: 0o600 });
+`;
+        substitutions.push({ label: 'CLI child actual loaded-node/module receipt', operation: 'append', from: null, to: adapterTrace, count: 1 });
+        adapter += adapterTrace;
         files.adapter = await write('cli/cli-adapter.mjs', adapter);
 
         const ownerResult = path.join(root, 'owner-publication.json'), configResult = path.join(root, 'owner-configuration.json');
@@ -86,14 +82,29 @@ test('final installed normal PUBLIC A: SDK-free owner CLI and real SDK parents W
         cli = replace('CLI configuration native fixture import', cli, "'../controller/configuration-fixture.mjs'", "'./configuration-fixture.mjs'");
         cli = replace('CLI same actual installed home, no replacement home', cli, "home:path.join(root,'home')", 'home:' + JSON.stringify(home));
         cli = replace('CLI nested process strips test context and ambient preloads', cli, 'env:{...process.env,TEST_OWNED_NORMAL_ORIGIN:origin}', 'env:installedCLIEnv(origin)');
-        const cliEnvHelper = "function installedCLIEnv(origin){const env={...process.env,TMPDIR:" + JSON.stringify(path.join(home, 'artifacts')) + ",NODE_OPTIONS:'',NODE_PATH:'',PI_PACKAGE_DIR:'',TEST_OWNED_NORMAL_ORIGIN:origin};delete env.NODE_TEST_CONTEXT;return env;}\n";
-        substitutions.push({ label: 'CLI nested process env helper', operation: 'prepend', from: null, to: cliEnvHelper, count: 1 }); cli = cliEnvHelper + cli;
-        cli = replace('owner exact outcome receipt only; original assertions retained', cli,
-            "assert.equal(JSON.parse(recovered.stdout).transportOutcome,'uncertain');assert.equal(f.rows.length,1);",
-            "assert.equal(JSON.parse(recovered.stdout).transportOutcome,'uncertain');assert.equal(f.rows.length,1);await fs.writeFile(" + JSON.stringify(ownerResult) + ",JSON.stringify({prepared:p,recovered:JSON.parse(recovered.stdout),postAttempts:f.requests.filter(r=>r.method==='POST').length,nativeRows:f.rows}));");
-        cli = replace('owner configuration receipt only; original assertions retained', cli,
-            "assert.equal(f.requests.filter(r=>r.method==='PATCH').length,1);",
-            "assert.equal(f.requests.filter(r=>r.method==='PATCH').length,1);await fs.writeFile(" + JSON.stringify(configResult) + ",JSON.stringify({planId:p.planId,applied:JSON.parse(apply.stdout),audit:JSON.parse(audit.stdout),nativeRepo:f.repo,nativeRules:[...f.rules.values()]}));");
+        const cliEnvHelper = `function installedCLIEnv(origin) {
+    const env = {
+        ...process.env, TMPDIR: ${JSON.stringify(path.join(home, 'artifacts'))},
+        NODE_OPTIONS: '', NODE_PATH: '', PI_PACKAGE_DIR: '', TEST_OWNED_NORMAL_ORIGIN: origin,
+    };
+    delete env.NODE_TEST_CONTEXT;
+    return env;
+}
+`;
+        substitutions.push({ label: 'CLI nested process env helper', operation: 'prepend', from: null, to: cliEnvHelper, count: 1 });
+        cli = cliEnvHelper + cli;
+        const uncertain = "assert.equal(JSON.parse(recovered.stdout).transportOutcome,'uncertain');assert.equal(f.rows.length,1);";
+        cli = replace('owner exact outcome receipt only; original assertions retained', cli, uncertain, uncertain + `
+await fs.writeFile(${JSON.stringify(ownerResult)}, JSON.stringify({
+    prepared: p, recovered: JSON.parse(recovered.stdout),
+    postAttempts: f.requests.filter(r => r.method === 'POST').length, nativeRows: f.rows,
+}));`);
+        const applied = "assert.equal(f.requests.filter(r=>r.method==='PATCH').length,1);";
+        cli = replace('owner configuration receipt only; original assertions retained', cli, applied, applied + `
+await fs.writeFile(${JSON.stringify(configResult)}, JSON.stringify({
+    planId: p.planId, applied: JSON.parse(apply.stdout), audit: JSON.parse(audit.stdout),
+    nativeRepo: f.repo, nativeRules: [...f.rules.values()],
+}));`);
         files.cli = await write('cli/consumer.test.mjs', cli);
         // Owner CLI runs first. All sources/logs and the live installed home remain.
         await fs.writeFile(path.join(root, 'adaptations.json'), JSON.stringify(evidence, null, 2));
@@ -102,7 +113,10 @@ test('final installed normal PUBLIC A: SDK-free owner CLI and real SDK parents W
         evidence.ownerConfiguration = JSON.parse(await fs.readFile(configResult, 'utf8'));
         evidence.cliRuntime = (await fs.readFile(cliRuntime, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
         assert.equal(evidence.cliRuntime.length, 9);
-        assert.deepEqual(evidence.cliRuntime.map(row=>row.command.join(' ')), ['publication register-target','publication prepare','publication dispatch','publication dispatch','publication reconcile','repo register-target','repo preview','repo apply','repo audit']);
+        assert.deepEqual(evidence.cliRuntime.map(row => row.command.join(' ')), [
+            'publication register-target', 'publication prepare', 'publication dispatch', 'publication dispatch',
+            'publication reconcile', 'repo register-target', 'repo preview', 'repo apply', 'repo audit',
+        ]);
         for (const observed of evidence.cliRuntime) assert.equal(await fs.realpath(observed.node), await fs.realpath(node));
 
         let model = await read('tests/normal-hosted/agent-model.mjs');
@@ -113,13 +127,22 @@ test('final installed normal PUBLIC A: SDK-free owner CLI and real SDK parents W
         const agentResult = path.join(root, 'agent-publication.json');
         let agent = await read('tests/normal-hosted/agent.test.mjs');
         agent = replace('agent actual installed Controller', agent, "'../../dist/controller/index.js'", JSON.stringify(url('dist/controller/index.js')));
-        agent = replace('agent actual installed normal profile transport seam', agent, "'../../.qualification/controller-testing.js'", JSON.stringify(installedQualificationModule(payload,'controller-testing.js')));
+        agent = replace('agent actual installed normal profile transport seam', agent, "'../../.qualification/controller-testing.js'", JSON.stringify(installedQualificationModule(payload, 'controller-testing.js')));
         agent = replace('agent unchanged actual settlement helper import', agent, "'../controller/effect-fixture.mjs'", "'./effect-fixture.mjs'");
         agent = replace('agent same actual installed home', agent, "home=path.join(root,'home')", 'home=' + JSON.stringify(home));
-        agent = replace('agent current empty software-state prerequisite, no reset', agent, "const c=await openController({installationHome:home});", "const c=await openController({installationHome:home});assert.equal(c.store.one('SELECT COUNT(*) n FROM change_state').n,0,'Normal A must precede B; no DB reset is permitted');");
+        const opened = "const c=await openController({installationHome:home});";
+        agent = replace('agent current empty software-state prerequisite, no reset', agent, opened,
+            opened + "assert.equal(c.store.one('SELECT COUNT(*) n FROM change_state').n,0,'Publication must precede integration');");
+        const settled = "'resolution').consumed,1);}";
         agent = replace('agent outcome receipt only; all original budget/J/settlement assertions retained', agent,
-            "'resolution').consumed,1);}}finally",
-            "'resolution').consumed,1);}await fs.writeFile(" + JSON.stringify(agentResult) + ",JSON.stringify({parents:parents.map(p=>p.conversationId),works:runs.map(r=>r.workId),operations:c.store.all('SELECT id,work,phase FROM effect_operations WHERE work IN (?,?)',...runs.map(r=>r.workId)),judgments:c.store.all('SELECT id,work,role,status FROM role_launches WHERE work IN (?,?)',...runs.map(r=>r.workId)),postAttempts:f.requests.filter(r=>r.method==='POST').length,nativeRows:f.rows}));}finally");
+            settled + "}finally", settled + `
+await fs.writeFile(${JSON.stringify(agentResult)}, JSON.stringify({
+    parents: parents.map(p => p.conversationId), works: runs.map(r => r.workId),
+    operations: c.store.all('SELECT id,work,phase FROM effect_operations WHERE work IN (?,?)', ...runs.map(r => r.workId)),
+    judgments: c.store.all('SELECT id,work,role,status FROM role_launches WHERE work IN (?,?)', ...runs.map(r => r.workId)),
+    postAttempts: f.requests.filter(r => r.method === 'POST').length, nativeRows: f.rows,
+}));
+}finally`);
         files.agent = await write('agent/consumer.test.mjs', agent);
         await fs.writeFile(path.join(root, 'adaptations.json'), JSON.stringify(evidence, null, 2));
         await run('actual-native-sdk-agent', ['--import', files.guard, '--test', files.agent]);
@@ -128,17 +151,22 @@ test('final installed normal PUBLIC A: SDK-free owner CLI and real SDK parents W
         assert.equal(evidence.agentPublication.postAttempts, 2);
         assert.equal(evidence.agentPublication.judgments.length, 2);
         assert.ok(evidence.agentPublication.judgments.every(j => j.role === 'adjudicator' && j.status === 'COMPLETE'));
-        // Read retained live rows with copied installed Node after all joined closes.
-        const afterFile = path.join(root, 'after.json'), after = await write('after.mjs', `import fs from'node:fs';import{DatabaseSync}from'node:sqlite';import assert from'node:assert/strict';const d=new DatabaseSync(${JSON.stringify(path.join(home, 'state/controller.sqlite'))},{readOnly:true});try{const workIds=${JSON.stringify([evidence.ownerPublication.prepared.workId, evidence.ownerConfiguration.applied.workId, ...evidence.agentPublication.works])};for(const id of workIds)assert.ok(d.prepare('SELECT id FROM works WHERE id=?').get(id),'Earlier actual work must survive');assert.equal(d.prepare('SELECT COUNT(*) n FROM change_state').get().n,0);fs.writeFileSync(${JSON.stringify(afterFile)},JSON.stringify({runtimeNode:process.execPath,works:d.prepare('SELECT id,state,epoch FROM works').all(),operations:d.prepare('SELECT id,work,phase FROM effect_operations').all(),budgets:d.prepare('SELECT * FROM budgets').all(),activeRuns:d.prepare("SELECT COUNT(*) n FROM runs WHERE phase NOT IN ('SETTLED','INTERRUPTED')").get().n}));}finally{d.close();}\n`);
-        await run('retained-actual-live-ledger', [after]); evidence.after = JSON.parse(await fs.readFile(afterFile, 'utf8'));
+
+        const workIds = [
+            evidence.ownerPublication.prepared.workId,
+            evidence.ownerConfiguration.applied.workId,
+            ...evidence.agentPublication.works,
+        ];
+        evidence.after = await readLedger('after', 'retained-actual-live-ledger', { workIds });
         assert.equal(evidence.after.activeRuns, 0);
         assert.equal(await fs.realpath(evidence.after.runtimeNode), await fs.realpath(node));
-        assert.equal(JSON.parse(await fs.readFile(path.join(home, 'binding.json'), 'utf8')).payloadId, payloadId);
+        await assertCurrentBinding(target);
         evidence.status = 'PASSED OWNED INSTALLED NORMAL A';
-    } catch (error) { evidence.status = 'FAILED; retained for diagnosis, no state reset'; evidence.error = String(error.message); throw error; }
-    finally {
-        await fs.writeFile(path.join(root, 'receipt.json'), JSON.stringify(evidence, null, 2));
-        await fs.writeFile(path.join(root, 'adaptations.json'), JSON.stringify({ originals, generated, substitutions }, null, 2));
-        if (process.env.GITJIG_INSTALLED_NORMAL_PUBLICATION_RECEIPT) await fs.writeFile(process.env.GITJIG_INSTALLED_NORMAL_PUBLICATION_RECEIPT, JSON.stringify(evidence, null, 2));
+    } catch (error) {
+        evidence.status = 'FAILED; retained for diagnosis, no state reset';
+        evidence.error = String(error.message);
+        throw error;
+    } finally {
+        await retain(evidence, process.env.GITJIG_INSTALLED_NORMAL_PUBLICATION_RECEIPT);
     }
 });

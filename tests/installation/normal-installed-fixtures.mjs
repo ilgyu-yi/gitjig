@@ -4,31 +4,61 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { installedQualificationModule } from './qualification-sidecar.mjs';
+import { temporaryDirectory } from '../helpers/temporary-directory.mjs';
+import { installedSourceDigests } from './normal-installed-sources.mjs';
 
 const checkout = fileURLToPath(new URL('../../', import.meta.url));
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 
-// Review the exact fixture sources and their installed adaptations before changing a pin.
-const sourceDigests = {
-    "tests/cli/no-sdk-loader.mjs": "d5e1e6eb3e0e719c45f8a58e5f97ea608ba8edcdeec78d7717f55ad8550dcb0f",
-    "tests/cli/normal-hosted-adapter.mjs": "f75a5409c168c31fb35ede585b001e76278cec87d443eae75ae5fc78f18346a7",
-    "tests/cli/normal-hosted-integration.test.mjs": "a798651adcada602702dfa550ebbe988243801c4ad83e277f22110d71f64c0e0",
-    "tests/cli/normal-hosted-model.mjs": "0ccd6cf257dbcbde85289d00cfa7eb6a2cd76555831690e8d720c86a1b1d9627",
-    "tests/controller/configuration-fixture.mjs": "3296556e64e851a1009e33ce27786ccde760ca0e0676001531346369785a004b",
-    "tests/controller/effect-fixture.mjs": "16c6a692a8547210c95e7dc82915ca60db5b742a82d2036518bfd1665e01f9c8",
-    "tests/controller/hosted-core-fixture.mjs": "e744f9f4fda86a1b7e613aac668b26b391c207a39e2b635a140423c740d8f9b3",
-    "tests/controller/hosted-integration-fixture.mjs": "467abf8a6252cb407eb80af5347e063969c873254adafdbe718072ebcd2c6e47",
-    "tests/controller/normal-landing-agent.test.mjs": "bf1f1328adc82261d205b7d496b6c87c92e69928c722cf45b92530dddbb0bc3c",
-    "tests/normal-hosted/agent-model.mjs": "54752797e7500a62c7aba9a9d70ef0d15dc9641fd3836c26c5b17b0697d8616f",
-    "tests/normal-hosted/agent.test.mjs": "7e3f0d5dcb4b28831544ec3ebefb40532eff7773a708fa09f3c0b365156d80ac",
-    "tests/normal-hosted/cli-adapter.mjs": "5c38c05a7bb9a6674709c20a6542897686d8e6743970cffabef9114bae41cc8c",
-    "tests/normal-hosted/cli.test.mjs": "8a19b93255d2ba4c543164f579b8a5102e49b6537d30c5898cc65c1b35a424f3",
-    "tests/normal-hosted/fixture.mjs": "45072d459bb83cb7cc6b4761b5968a6b5b9ac50aa72dabd9e652104853901ea7",
-    "tests/normal-hosted/no-external.mjs": "df429cdb08a39e5e1f20adfb9c12a39089f1516beb1ed4a2ba767933b4496d3c",
-    "tests/workflow/current-verification-fixture.mjs": "21093167ed09923397cdff9cf9baebdb4a7b93aac618b65ddf5b6f0ded8a7ed8"
-};
+const controllerWorker = [
+    'tests/normal-hosted/no-external.mjs',
+    'tests/installation/normal-installed-trace.mjs',
+];
+const amendmentWorker = [
+    ...controllerWorker,
+    'tests/controller/check-amendment-fixture.mjs',
+    'tests/workflow/current-verification-fixture.mjs',
+];
+const engineCase = [
+    ...controllerWorker,
+    'tests/installation/controller-case-worker.mjs',
+    'tests/controller/effect-fixture.mjs',
+    'tests/workflow/current-verification-fixture.mjs',
+    'tests/runtime/profile.mjs',
+    'tests/helpers/temporary-directory.mjs',
+];
+
 const sourceFiles = {
+    'provider': new Set([
+        'tests/pi/builtin-provider-profiles.test.mjs',
+        'tests/controller/builtin-provider-ordinary.test.mjs',
+        'tests/pi/provider-wire-fixture.mjs',
+        'tests/normal-hosted/no-external.mjs',
+        'tests/pi/owned-runtime-auxiliary-protocol.mjs',
+        'tests/pi/claude-auxiliary-owned-child.mjs',
+        'tests/pi/owned-runtime-auxiliary-eof-child.mjs',
+        'tests/installation/installed-provider-guard.mjs',
+    ]),
+    'workflow': new Set([...amendmentWorker, 'tests/installation/workflow-worker.mjs']),
+    'criteria-upgrade': new Set([...amendmentWorker, 'tests/installation/criteria-upgrade-worker.mjs']),
+    'local-integration': new Set([
+        ...engineCase,
+        'tests/helpers/local-git.mjs',
+        'tests/controller/local-integration-case.mjs',
+        'tests/controller/local-integration-fixture.mjs',
+        'tests/controller/assignment-steps-fixture.mjs',
+    ]),
+    'protection': new Set([...engineCase, 'tests/controller/protection-case.mjs']),
+    'derived-reprepare': new Set([
+        ...engineCase,
+        'tests/controller/dirty-reprepare-case.mjs',
+        'tests/platform/acceptance-fixture.mjs',
+        'tests/platform/acceptance-git-fixture.mjs',
+    ]),
+    'contributions': new Set([...controllerWorker, 'tests/installation/contributions-worker.mjs']),
+    'publication-crash': new Set([...controllerWorker, 'tests/installation/publication-crash-worker.mjs']),
     'publication': new Set([
+        'tests/installation/normal-installed-ledger.mjs',
         'tests/normal-hosted/fixture.mjs',
         'tests/controller/configuration-fixture.mjs',
         'tests/normal-hosted/no-external.mjs',
@@ -41,6 +71,8 @@ const sourceFiles = {
         'tests/workflow/current-verification-fixture.mjs',
     ]),
     'integration': new Set([
+        'tests/installation/normal-installed-ledger.mjs',
+        'tests/installation/normal-installed-trace.mjs',
         'tests/cli/normal-hosted-integration.test.mjs',
         'tests/cli/normal-hosted-adapter.mjs',
         'tests/cli/normal-hosted-model.mjs',
@@ -52,6 +84,8 @@ const sourceFiles = {
         'tests/workflow/current-verification-fixture.mjs',
     ]),
     'agent-integration': new Set([
+        'tests/installation/normal-installed-ledger.mjs',
+        'tests/installation/normal-installed-trace.mjs',
         'tests/controller/normal-landing-agent.test.mjs',
         'tests/controller/hosted-core-fixture.mjs',
         'tests/controller/hosted-integration-fixture.mjs',
@@ -61,15 +95,18 @@ const sourceFiles = {
     ]),
 };
 
+export const installedFixtureLanes = Object.freeze(Object.keys(sourceFiles));
+
 export function installedFixtureIO({ lane, root, originals, generated, substitutions }) {
     const allowed = sourceFiles[lane];
     assert.ok(allowed, 'Unknown installed fixture lane');
     return {
+        sources: [...allowed],
         async read(file) {
             assert.ok(allowed.has(file), 'Fixture is not in the reviewed ' + lane + ' roster: ' + file);
             const bytes = await fs.readFile(path.join(checkout, file));
             originals[file] = sha(bytes);
-            assert.equal(originals[file], sourceDigests[file], 'Reviewed fixture changed: ' + file);
+            assert.equal(originals[file], installedSourceDigests[file], 'Reviewed fixture changed: ' + file);
             return bytes.toString('utf8');
         },
         async write(relative, contents) {
@@ -89,6 +126,20 @@ export function installedFixtureIO({ lane, root, originals, generated, substitut
             return parts.join(to);
         },
     };
+}
+
+/** Keep a space in the harness path to exercise quoting. The installed home owns engine input. */
+export async function installedFixtureRoot() {
+    const root = path.join(await temporaryDirectory('installed'), 'normal operations');
+    await fs.mkdir(path.join(root, '.runtime-fixtures'), { recursive: true, mode: 0o700 });
+    return root;
+}
+
+export async function readIntegrationConsumer({ read, replace }, root) {
+    const text = await read('tests/cli/normal-hosted-integration.test.mjs');
+    return replace('consumer private receiver directory', text,
+        "import { runtimeFixtureRoot } from '../runtime/profile.mjs';",
+        'const runtimeFixtureRoot = async () => ' + JSON.stringify(path.join(root, '.runtime-fixtures')) + ';');
 }
 
 export async function copyEffectFixture({ read, write, replace }, relative, sdk) {

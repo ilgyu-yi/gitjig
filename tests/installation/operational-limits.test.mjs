@@ -6,10 +6,11 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {checkout,offlineSourceInstallation,inventory} from './offline-source-fixture.mjs';
+import { sourceTimeoutMs } from './source-timeouts.mjs';
 
-// The installer can use 150s. The serial consumers include the 540s
-// historical refresh journey. Keep time for the remaining seven and final inventories.
-test('owner limit customization and the development/result journey reach the actual private installation', {timeout:960_000},async t=>{
+// The serial consumers include a 540-second historical refresh. Keep the installation
+// and final inventories outside the consumer deadline.
+test('owner limit customization and the development/result journey reach the actual private installation', {timeout: sourceTimeoutMs.limits},async t=>{
  const f=await offlineSourceInstallation(t,'operational-limits',{retain:process.env.GITJIG_RETAIN_INSTALLATION_FIXTURE==='1'});
  const harness=path.join(f.root,'installed consumers');await fs.mkdir(harness);
  await fs.cp(path.join(checkout,'tests'),path.join(harness,'tests'),{recursive:true});
