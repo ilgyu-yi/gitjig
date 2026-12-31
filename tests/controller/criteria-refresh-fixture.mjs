@@ -21,11 +21,11 @@ export async function copyCriteriaPayload(payload, source = process.cwd()) {
 }
 
 /** Actual copied product/controller and owned rule assets; no model or engine. */
-export async function criteriaWorld(t) {
+export async function criteriaWorld(t, runtimeProfile) {
     const root = await temporaryDirectory('criteria-ui'), payload = path.join(root, 'payload');
     await copyCriteriaPayload(payload);
     const { openController } = await import(pathToFileURL(path.join(payload, 'dist/controller/index.js')).href);
-    const c = await openController({ installationHome: path.join(root, 'home') }), source = path.join(root, 'project');
+    const c = await openController({ installationHome: path.join(root, 'home'), runtimeProfile }), source = path.join(root, 'project');
     await fs.mkdir(source); await fs.writeFile(path.join(source, 'file.txt'), 'Original owner bytes');
     await c.registerProject({ id: 'P', sourceRoot: source });
     const work = await c.beginChange({ projectId: 'P', request: 'Preserve original project purpose and owner task requirements' });

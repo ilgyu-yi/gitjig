@@ -82,6 +82,90 @@ for(const [name,options,missing,expectedPages] of [
  });
 }
 
+test('automatic collection reads history only once when foreground callers join', async t=>{
+ const {f,paths}=await pagedContribution(t,{pages:2});
+ const {resourceId}=await f.c.trackRepositoryResource(resource(1));
+ const core=f.c.contributionsCore,inspect=t.mock.method(core,'inspect');
+ const settled=()=>Promise.all(core.activeReads.jobs.values());
+ t.mock.timers.enable({apis:['setInterval']});
+ const start=paths.length;
+ f.c.startContributionRefresh();
+ await settled();
+ const requests=paths.length-start;
+ assert.ok(requests>0);
+ assert.equal(inspect.mock.callCount(),0);
+
+ t.mock.timers.tick(60000);
+ const stop=new AbortController(),pending=settled();
+ const cancelled=f.c.refreshContributions({resourceIds:[resourceId],signal:stop.signal});
+ stop.abort();
+ await assert.rejects(cancelled,{message:'GitHub read cancelled'});
+ await pending;
+ assert.equal(inspect.mock.callCount(),0);
+
+ const before=paths.length;
+ t.mock.timers.tick(60000);
+ const [[joined],tracked]=await Promise.all([
+  f.c.refreshContributions({resourceIds:[resourceId]}), f.c.trackRepositoryResource(resource(1))
+ ]);
+ assert.equal(joined.state,'observed');
+ assert.equal(paths.length-before,requests);
+ assert.equal(inspect.mock.callCount(),1);
+ assert.deepEqual(joined.view,f.c.inspectContributions({resourceId}));
+ assert.deepEqual(tracked,{observation:'observed',...joined.view});
+});
+
+test('automatic collection keeps the startup reader after a different credential refreshes one resource', {timeout:15000}, async t=>{
+ const f=await fixture();
+ t.after(()=>f.close());
+ const resourceIds=[];
+ for (const number of [1,2]) resourceIds.push((await f.c.trackRepositoryResource(resource(number))).resourceId);
+ t.mock.timers.enable({apis:['setInterval']});
+ const automaticReads=before=>{
+  const reads=f.requests.slice(before);
+  for (const n of [1,2]) assert.ok(reads.some(read=>read.path.endsWith('/pulls/'+n)));
+  assert.deepEqual([...new Set(reads.map(read=>read.authorization))],['Bearer fixture-only']);
+ };
+ const startup=f.calls;
+ f.c.startContributionRefresh();
+ const joined=await f.c.refreshContributions({resourceIds});
+ assert.deepEqual(joined.map(result=>result.state),['observed','observed']);
+ automaticReads(startup);
+ configureOwnedContributionFixture(f.c,{origin:f.origin,token:'one-resource'});
+ const before=f.calls,entered=Promise.withResolvers(),gate=Promise.withResolvers();
+ f.onReview(entered.resolve);
+ f.setWait(gate.promise);
+ const manual=f.c.refreshContributions({resourceIds:[resourceIds[0]]});
+ try {
+  await entered.promise;
+  t.mock.timers.tick(60000);
+ } finally {
+  gate.resolve();
+ }
+ const [result]=await manual;
+ assert.equal(result.state,'observed');
+ const reads=f.requests.slice(before);
+ assert.ok(reads.some(read=>read.path.endsWith('/pulls/1')));
+ assert.ok(!reads.some(read=>read.path.includes('/pulls/2')));
+ assert.deepEqual([...new Set(reads.map(read=>read.authorization))],['Bearer one-resource']);
+ const next=f.calls,both=Promise.withResolvers(),release=Promise.withResolvers();
+ let count=0;
+ f.onReview(()=>{if(++count===2)both.resolve();});
+ f.setWait(release.promise);
+ t.mock.timers.tick(60000);
+ try {
+  await both.promise;
+  automaticReads(next);
+  const calls=f.calls;
+  await assert.rejects(f.c.refreshContributions({resourceIds:[resourceIds[0]]}),/reader busy/);
+  await assert.rejects(f.c.trackRepositoryResource(resource(2)),/reader busy/);
+  await assert.rejects(f.c.trackRepositoryResource({repository,kind:'issue',number:8}),/reader busy/);
+  assert.equal(f.calls,calls);
+ } finally {
+  release.resolve();
+ }
+});
+
 for(const [budget,options,requests] of [['request',{pages:10},16],['byte',{pages:4,bytes:650*1024},6]]){
  test('automatic contribution '+budget+' cap stays small and a later explicit refresh reaches the same PR',async t=>{
   const {f,paths}=await pagedContribution(t,options);
@@ -286,6 +370,13 @@ test('known merge cannot be retracted by stale open; malformed sibling is missin
 test('limit is enforced inside commit for two concurrent native tracks at15; owner link source history survives reparent',{timeout:5000},async()=>{const f=await fixture();try{
  const ids=[];for(let n=1;n<=15;n++)ids.push((await f.c.trackRepositoryResource({repository,kind:'issue',number:n})).resourceId);
  const outcomes=await Promise.allSettled([16,17].map(number=>f.c.trackRepositoryResource({repository,kind:'issue',number})));assert.equal(outcomes.filter(r=>r.status==='fulfilled').length,1);assert.equal(outcomes.filter(r=>r.status==='rejected').length,1);
+ const full=f.calls;
+ await assert.rejects(f.c.trackRepositoryResource(resource(1)),/up to 16 resources/);
+ assert.equal(f.calls,full,'a full registry refuses a new PR before its first read');
+ const refreshed=await f.c.trackRepositoryResource({repository,kind:'issue',number:1});
+ assert.equal(refreshed.resourceId,ids[0]);
+ assert.equal(refreshed.observation,'observed');
+ assert.ok(f.calls>full);
  const first=await f.c.setResourceSummaryParent({childId:ids[0],parentId:ids[1],expectedRevision:0});const second=await f.c.setResourceSummaryParent({childId:ids[0],parentId:ids[2],expectedRevision:first.revision});assert.equal(second.revision,2);
  const db=new DatabaseSync(path.join(f.root,'home/state/controller.sqlite'));assert.equal(db.prepare('SELECT COUNT(*) n FROM tracked_resources').get().n,16);const history=db.prepare("SELECT raw FROM sources WHERE json_extract(origin,'$.kind')='owner-resource-parent' ORDER BY rowid").all().map(r=>JSON.parse(r.raw));assert.equal(history.length,2);assert.equal(history[1].oldParentId,ids[1]);assert.equal(history[1].newParentId,ids[2]);assert.ok(history[1].predecessorSource);db.close();
  }finally{await f.close();}});

@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import { openController } from '../../dist/controller/index.js';
+import { assignmentDispatchToken } from '../../dist/controller/assignment-authority.js';
 import { structuredAssignmentWorld } from './structured-assignment-fixture.mjs';
 import { prepareGovernedResult, readGovernedDetail } from '../../dist/controller/governed-result.js';
 import { inspectConversationResultDetail } from '../../dist/controller/conversation-results.js';
@@ -59,7 +60,16 @@ function selectedReading(c,child){
 
 test('original governed dispatch publishes compact inline outcome and exact immutable rich detail', async t => {
     const f=await structuredAssignmentWorld(t);let original;
-    f.onGoverned((child,result)=>{Object.assign(result,rich(result));original=JSON.parse(JSON.stringify({...result,state:'ACTIVE',recordedResult:f.c.inspectChangeResult(child.workId),selectedEvidence:{selectionIdsDigest:hash(JSON.stringify({})),sourceImpactsDigest:hash(JSON.stringify(f.c.interactions.impacts(child.workId))),checkIds:[],reviewLaunchIds:[]}}));});
+    f.onGoverned((child, result) => {
+        Object.assign(result, rich(result));
+        const selectedEvidence = {
+            assignmentDispatchDigest: assignmentDispatchToken(f.c.store, child.assignmentId),
+            selectionIdsDigest: hash(JSON.stringify({})),
+            sourceImpactsDigest: hash(JSON.stringify(f.c.interactions.impacts(child.workId))),
+            checkIds: [], reviewLaunchIds: [],
+        };
+        original = structuredClone({...result, state: 'ACTIVE', recordedResult: f.c.inspectChangeResult(child.workId), selectedEvidence});
+    });
     await f.assign();
     const assignment=f.c.store.one('SELECT * FROM conversation_assignments WHERE id=?',f.child.assignmentId),data=JSON.parse(assignment.data),pub=f.c.inspectConversationResult(data.resultId);
     assert.notEqual(f.c.inspectConversation(f.child.conversationId).generation,f.c.store.one('SELECT generation FROM works WHERE id=?',f.child.workId).generation,'Conversation/work counters are distinct authority domains');

@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import { openController } from '../../dist/controller/index.js';
 import { scopeJournalsRemoved } from '../runtime/fixture-cleanup.mjs';
 
-test('application models reach original roles, child targets and genuine WAIT across restart', { timeout: 55000 }, async t => {
+test('application models reach offline planning roles, child targets and genuine WAIT across restart', { timeout: 55000 }, async t => {
     const runtime = runtimeFixtureProfile(), dockerConfig = runtimeFixtureConfig();
     const parent = await fs.realpath(process.env.GITJIG_RUNTIME_FIXTURE_ROOT);
     assert.ok(path.isAbsolute(process.env.GITJIG_RUNTIME_FIXTURE_ROOT));

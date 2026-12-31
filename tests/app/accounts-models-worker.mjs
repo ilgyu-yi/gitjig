@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import {readdirSync} from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
 import { promisify } from 'node:util';
@@ -60,6 +61,12 @@ try {
     assert.match(firstId, /^[a-f0-9-]{36}$/); await accounts.logout('openai');
     await accounts.login('openai', 'oauth', interaction); assert.equal(loginOptions.id, firstId); await accounts.logout('openai');
     const prior = await fs.readFile(path.join(home, 'config/models.json'), 'utf8');
+    const staged = () => readdirSync(path.join(home, 'config')).filter(name => /^models\..+\.tmp$/.test(name));
+    await assert.rejects(accounts.configure({providers: {}}, () => {
+        if (staged().length) throw Error('Stopped before replacement');
+    }), /Stopped before replacement/);
+    assert.deepEqual(staged(), []);
+    assert.equal(await fs.readFile(path.join(home, 'config/models.json'), 'utf8'), prior);
     for (const mutate of [p => { p.apiKey = '!must-not-run'; }, p => { p.headers.bad = '$SECRET'; }, p => { p.models[0].headers.bad = '!must-not-run'; }, p => { p.modelOverrides['managed-fixture'].headers.bad = '${SECRET}'; }]) {
         const bad = structuredClone(config); mutate(bad.providers.openai);
         await assert.rejects(accounts.configure(bad), /literal/);

@@ -62,7 +62,7 @@ const scenarios = [
     'ready', 'ci-recovery', 'stale-source-wait', 'queued-source-retry', 'ci-to-source',
     'ci-to-source-restart', 'goal-queued-source', 'goal-refusal-before-wait',
     'cancel-before-diagnostic-dispatch', 'pause-before-diagnostic-dispatch',
-    'cancel-paused-diagnostic', 'cancel-goal-before-reservation',
+    'cancel-paused-diagnostic', 'supersede-paused-diagnostic', 'cancel-goal-before-reservation',
     'cancel-diagnostic-waiting-capacity', 'cold-goal-before-prompt',
     'cold-goal-waiting-capacity', 'cold-goal-new-owner-direction',
     'cold-goal-new-owner-direction-mixed', 'cold-goal-after-prompt', 'cold-goal-cancel'
@@ -91,7 +91,9 @@ for (const scenario of isolatedScenario ? [isolatedScenario] : scenarios) {
         configureOwnedMergeFixture(c, { token: 'owned-native-merge-only', origin: f.native.origin, limits: { requestTimeoutMs: 2000 } });
         process.env.TMPDIR = path.join(f.home, 'artifacts');
         t.after(() => { if (oldTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = oldTmp; });
-        const cid = c.createConversation().conversationId,
+        const waitingCapacity = scenario === 'cold-goal-new-owner-direction' || scenario === 'cold-goal-waiting-capacity';
+        const initial = c.createConversation(waitingCapacity ? { projectId: 'P' } : {}),
+            cid = initial.conversationId,
             provider = 'merge-sdk-' + randomUUID(),
             api = 'merge-sdk-api-' + randomUUID();
         let action = async () => ({ text: 'Retained original owner root' }), identity, child, queued, result, calls = 0;
@@ -159,11 +161,13 @@ for (const scenario of isolatedScenario ? [isolatedScenario] : scenarios) {
             return observed;
         }
         const coldGoal = scenario.startsWith('cold-goal-');
-        const pauseBeforeDispatch = scenario === 'pause-before-diagnostic-dispatch' || scenario === 'cancel-paused-diagnostic' || coldGoal;
+        const pauseBeforeDispatch = ['pause-before-diagnostic-dispatch', 'cancel-paused-diagnostic', 'supersede-paused-diagnostic'].includes(scenario) || coldGoal;
         const cancelGoalBeforeReservation = scenario === 'cancel-goal-before-reservation';
         const early = scenario === 'goal-refusal-before-wait';
         const inGoal = early || scenario === 'goal-queued-source' || pauseBeforeDispatch || cancelGoalBeforeReservation;
-        const root = inGoal ? null : await turn('Owner explicitly permits one existing PR merge under the configured original finite grant');
+        // Model a prior scope restoration on the host. All admissions must retain the actual conversation generation.
+        if (waitingCapacity) await c.changeScope({ conversationId: cid, expectedGeneration: initial.generation, projectId: null });
+        const root = inGoal && !waitingCapacity ? null : await turn('Owner explicitly permits one existing PR merge under the configured original finite grant');
         function rootGrant(id) {
             const grant = c.store.one('SELECT * FROM effect_delegations WHERE root=? AND target=?', id, f.targetId);
             assert.ok(grant);
@@ -396,11 +400,24 @@ for (const scenario of isolatedScenario ? [isolatedScenario] : scenarios) {
                 if (pauseBeforeDispatch) {
                     const started = c.inspectGoal(goal.goalId);
                     assert.equal(started.attempts.length, 2);
+                    const correction = scenario === 'supersede-paused-diagnostic' && await c.queueConversationInput({
+                        conversationId: cid, expectedGeneration: c.inspectConversation(cid).generation,
+                        text: 'Keep this PR pending until I review the source', mode: 'idle'
+                    });
                     const pause = c.pauseGoal({ goalId: goal.goalId, expectedRevision: started.revision, reason: 'Pause before the diagnostic prompt' });
                     release.resolve();
                     const paused = await pause;
                     assert.equal(paused.state, 'PAUSED');
                     assert.equal(resumed, false);
+                    if (correction) {
+                        assert.equal(c.store.one('SELECT state FROM conversation_inputs WHERE id=?', receipt.inputId).state, 'CONFLICTED');
+                        assert.deepEqual(c.inspectConversationInputs(cid).map(input => input.inputId), [correction.inputId]);
+                        assert.equal(c.store.one('SELECT state FROM conversation_dependencies WHERE assignment=?', queued.assignmentId).state, 'PENDING');
+                        assert.equal(paused.startedAttempts, 2);
+                        assert.equal(f.native.puts(), 0);
+                        f.native.pass();
+                        return;
+                    }
                     assert.equal(c.store.one('SELECT state FROM conversation_inputs WHERE id=?', receipt.inputId).state, 'QUEUED');
                     if (scenario === 'cancel-paused-diagnostic') {
                         await c.cancelWork({ workId: child.workId });
@@ -418,8 +435,13 @@ for (const scenario of isolatedScenario ? [isolatedScenario] : scenarios) {
                         const old = c.store.one('SELECT * FROM runs WHERE id=?', receipt.newRunId), data = JSON.parse(old.data);
                         const mixed = scenario === 'cold-goal-new-owner-direction-mixed',
                             newerDirection = mixed || scenario === 'cold-goal-new-owner-direction';
-                        const waitingCapacity = scenario === 'cold-goal-new-owner-direction' || scenario === 'cold-goal-waiting-capacity',
-                            prompted = scenario === 'cold-goal-after-prompt';
+                        const prompted = scenario === 'cold-goal-after-prompt';
+                        if (waitingCapacity) {
+                            const admitted = c.store.one('SELECT generation FROM conversation_inputs WHERE id=?', receipt.inputId).generation;
+                            assert.notEqual(admitted, old.generation);
+                            assert.equal(admitted, c.inspectConversation(cid).generation);
+                            assert.equal(admitted, paused.attempts.at(-1).data.identity.generation);
+                        }
                         for (const key of [
                             'cleanup', 'outcome', 'nativeSessionId', 'historyRef', 'nativeCheckpoint',
                             'nativeInputObserved', 'modelDispatchAttempted', 'allocatedNative', 'attainedNative',
@@ -448,11 +470,6 @@ for (const scenario of isolatedScenario ? [isolatedScenario] : scenarios) {
                             c.store.run("UPDATE runs SET phase=?,reservation='reserved',data=? WHERE id=?", phase, JSON.stringify(data), old.id);
                             c.store.run("UPDATE conversation_inputs SET state='INITIAL_RESERVED',data=json_remove(data,'$.interruptedRun') WHERE id=?", receipt.inputId);
                             c.store.run("UPDATE conversation_state SET resource='QUEUED' WHERE conversation=?", cid);
-                            // Conversation generations can advance independently of the original work generation.
-                            if (waitingCapacity) {
-                                c.store.run('UPDATE conversations SET generation=generation+1 WHERE id=?', cid);
-                                c.store.run('UPDATE conversation_inputs SET generation=generation+1 WHERE id=?', receipt.inputId);
-                            }
                             if (mixed) {
                                 // Controlled sibling failure fence. The later owner selection must use the input's original digest.
                                 const digest = ordinaryWaitDiagnosticInputDigest(c.store, receipt.inputId, { admittedGeneration: receipt.sourceIdentity.generation });
@@ -516,7 +533,15 @@ for (const scenario of isolatedScenario ? [isolatedScenario] : scenarios) {
                             return;
                         }
                         if (prompted) {
-                            assert.throws(() => c.startGoal({ goalId: goal.goalId, expectedRevision: resume.revision, model }), /Reconcile original goal conversation|Pending input needs original explicit reconciliation/);
+                            assert.deepEqual(resume.authorInputHold, {
+                                conversationId: cid, inputId: receipt.inputId, workId: old.work, runId: old.id
+                            });
+                            assert.throws(() => c.startGoal({ goalId: goal.goalId, expectedRevision: resume.revision, model }),
+                                error => error.code === 'NATIVE_INPUT_RECOVERY_REQUIRED' && error.workId === old.work &&
+                                    error.runId === old.id && error.message.includes(receipt.inputId) && error.recovery.includes(cid));
+                            assert.deepEqual(c.inspectGoal(goal.goalId), resume);
+                            assert.equal(calls, previousCalls);
+                            assert.equal(f.native.requests.length, previousRequests);
                             assert.equal(resumed, false);
                             f.native.pass();
                             return;

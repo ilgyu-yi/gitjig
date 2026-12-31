@@ -77,3 +77,61 @@ test('local registration refuses unreadable literals and out-of-scope changes be
     assert.equal(snapshot(f.c), before);
     f.pass();
 });
+
+test('a missing unrelated project allows a disjoint receiver but retains its original scope', async t => {
+    const f = await integrationWorld(t), c = f.c;
+    const copies = path.join(f.root, 'copies'), folder = path.join(copies, 'work');
+    await fs.mkdir(folder, { recursive: true });
+    await c.registerProject({ id: 'Q', sourceRoot: folder });
+    await fs.rename(copies, copies + '-offline');
+    const request = {
+        projectId: 'P', path: f.receiver, ref: 'refs/heads/main', basisCommit: f.basis,
+        publicationInventory: ['file.txt'], authorizedDeltaPaths: ['file.txt'],
+    };
+    const second = await c.registerLocalTarget(request);
+    assert.equal(c.inspectIntegrationTarget(second.targetId).state, 'RETAINED');
+    const before = snapshot(c);
+    await assert.rejects(c.registerLocalTarget({ ...request, projectId: 'Q' }), /ENOENT|project root/);
+    await fs.symlink(path.join(f.root, 'absent'), copies);
+    await assert.rejects(c.registerLocalTarget(request), /project scope/);
+    await fs.unlink(copies);
+    await fs.symlink(f.receiver, copies);
+    await assert.rejects(c.registerLocalTarget(request), /project scope/);
+    await fs.unlink(copies);
+    await fs.cp(f.receiver, copies, { recursive: true });
+    await assert.rejects(c.registerLocalTarget({ ...request, path: copies }), /project scope/);
+    assert.equal(snapshot(c), before);
+    f.pass();
+});
+
+test('a registered local receiver excludes new projects in either direction before folder creation', async t => {
+    const f = await integrationWorld(t), c = f.c;
+    const parent = path.join(f.root, 'transport'), receiver = path.join(parent, 'second.git');
+    await fs.cp(f.receiver, receiver, { recursive: true });
+    await c.registerLocalTarget({
+        projectId: 'P', path: receiver, ref: 'refs/heads/main', basisCommit: f.basis,
+        publicationInventory: ['file.txt'], authorizedDeltaPaths: ['file.txt'],
+    });
+    const before = snapshot(c);
+    const link = path.join(f.root, 'alias');
+    await fs.symlink(receiver, link);
+    const roots = [parent, receiver, link, path.join(receiver, 'objects')];
+    const variant = path.join(f.root, 'TRANSPORT');
+    if (await fs.stat(variant).catch(() => false)) roots.push(variant);
+    for (const sourceRoot of roots)
+        await assert.rejects(c.registerProject({ id: 'Q', sourceRoot }), /local Git receiver/);
+    const destination = path.join(receiver, 'new');
+    await assert.rejects(c.createProject({ id: 'Q', sourceRoot: destination }), /local Git receiver/);
+    await assert.rejects(fs.stat(destination), { code: 'ENOENT' });
+    await fs.rename(parent, parent + '-offline');
+    await assert.rejects(c.createProject({ id: 'Q', sourceRoot: parent }), /local Git receiver/);
+    await assert.rejects(fs.stat(parent), { code: 'ENOENT' });
+    assert.equal(snapshot(c), before);
+    const sibling = parent + '-sibling';
+    await c.createProject({ id: 'Q', sourceRoot: sibling });
+    if (await fs.stat(variant + '-sibling').catch(() => false)) {
+        const project = await c.registerProject({ id: 'Q', sourceRoot: variant + '-sibling' });
+        assert.equal(project.sourceRoot, sibling);
+    }
+    f.pass();
+});

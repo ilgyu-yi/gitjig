@@ -1,4 +1,5 @@
 import { isDelegationLimit } from '../shared/delegation.js';
+import { parseUniqueJson } from '../workflow/json.js';
 import { checkGitHubRead, githubReadSignal, hostedOperationSignal } from '../platform/github-transport.js';
 import { initializeWorkAllowances } from './work-recovery.js';
 import { softwareEvidenceIdentity } from './effect-types.js';
@@ -28,6 +29,7 @@ import {
 import { openPublicationSession, createOwnedPublicationSession, createOwnedPublicOwnerPublicationSession, type PublicationSession } from '../platform/github-publication-session.js';
 import { jsonByteLength } from '../shared/values.js';
 const actionClass = (a: PublicationAction): PublicationActionClass => a.kind === 'create-comment' ? `create-comment:${a.purpose}` : a.kind;
+const dispatchPhase = (phase: string) => ['RESERVED', 'PREPARED', 'REFUSED'].includes(phase);
 const classes = new Set<PublicationActionClass>(['create-issue', 'create-draft-pr', 'create-comment:bootstrap', 'create-comment:reviewed-summary',
     'create-comment:contribution-summary']);
 type ReconciliationCaller = {
@@ -83,8 +85,11 @@ export class Publications {
     private get s() { return this.h.store; }
     configure(input: PublicationCredential) {
         this.h.assertOpen();
-        this.session = openPublicationSession(structuredClone(input));
+        this.session = this.openSession(input);
         return { credentialSessionId: this.session.credentialSessionId, activation: this.session.activation };
+    }
+    private openSession(input: PublicationCredential) {
+        return openPublicationSession(structuredClone(input));
     }
     // Used only by the internal owned-fixture helper, never by CLI/model configuration.
     configureOwned(input: PublicationCredential & {
@@ -221,9 +226,9 @@ export class Publications {
             kind: 'publication', actions: [...input.actions].sort(), projectIds: projects, scope: input.scope ?? 'work',
             rootEpoch: w.epoch, operationLimit: input.operationLimit, ownerUid: process.getuid?.() ?? null
         };
-        const old = this.s.one("SELECT * FROM effect_delegations WHERE root=? AND target=? AND json_extract(data,'$.kind')='publication'", w.id, t.id);
+        const old = this.s.one('SELECT * FROM effect_delegations WHERE root=? AND target=?', w.id, t.id);
         if (old) {
-            if (hash(JSON.parse(old.data)) !== hash(value))
+            if (hash(parseUniqueJson(old.data)) !== hash(value))
                 throw Error('Existing publication grant cannot reset counters/scope; explicit revision required');
             return { grantId: old.id, operationLimit: input.operationLimit };
         }
@@ -257,9 +262,14 @@ export class Publications {
     }
     private grant(work: string, target: string, action: PublicationActionClass) {
         const w = this.work(work), ancestors = this.ancestry(work);
-        for (const row of this.s.all("SELECT * FROM effect_delegations WHERE target=? AND json_extract(data,'$.kind')='publication'", target)) {
-            const data = JSON.parse(row.data), root = this.work(row.root);
-            if ((row.root === work || data.scope === 'delegation-lineage' && ancestors.includes(row.root)) && data.rootEpoch === root.epoch &&
+        const rows = this.s.all(`SELECT * FROM effect_delegations WHERE target=?
+            AND root IN (SELECT value FROM json_each(?)) ORDER BY rowid`, target, JSON.stringify(ancestors));
+        for (const row of rows) {
+            const data = parseUniqueJson(row.data) as any;
+            if (data.kind !== 'publication' || row.root !== work && data.scope !== 'delegation-lineage')
+                continue;
+            const root = this.work(row.root);
+            if (data.rootEpoch === root.epoch &&
                 !['CANCELLED', 'UNKNOWN', 'INTERRUPTED'].includes(root.state) && data.actions.includes(action) && data.projectIds.includes(w.project))
                 return { ...row, data };
         }
@@ -322,8 +332,9 @@ export class Publications {
         targetId: string;
         operationId?: string;
         signal?: AbortSignal;
-    }) {
+    }, credential?: PublicationCredential) {
         this.h.assertOpen();
+        const session = credential === undefined ? undefined : this.openSession(credential);
         const { signal, ...request } = input,
             captured = structuredClone(request),
             proof = this.h.contributionSnapshot(captured),
@@ -353,7 +364,7 @@ export class Publications {
             targetId: captured.targetId, action,
             ...(captured.operationId ? { operationId: captured.operationId } : {}), ...(signal ? { signal } : {})
         },
-            { request: captured, proof }));
+            { request: captured, proof }, session));
     }
     prepareOwner(input: PrepareOwnerPublication) {
         this.h.assertOpen();
@@ -374,7 +385,8 @@ export class Publications {
     private async prepareOwnerInner(input: PrepareOwnerPublication, contribution?: {
         request: unknown;
         proof: ReturnType<EffectHost['contributionSnapshot']>;
-    }): Promise<PublicationView> {
+    }, ownerSession?: PublicationSession): Promise<PublicationView> {
+        checkGitHubRead(input.signal);
         const t = this.target(input.targetId), prior = input.operationId ? this.op(input.operationId) : null;
         if (prior && ['INVOKING', 'UNKNOWN', 'CONFIRMED'].includes(prior.phase))
             throw Error('Uncertain/confirmed publication cannot be re-prepared or resent');
@@ -404,6 +416,8 @@ export class Publications {
         const workId = existing?.id ?? randomUUID(), authorization = randomUUID();
         this.s.tx(() => {
             this.h.assertOpen();
+            // A reviewed summary can finish reading evidence after the owner stops.
+            checkGitHubRead(input.signal);
             if (prior) {
                 this.assertPreparationAdmission(prior.id);
                 if (hash(this.op(prior.id)) !== hash(prior))
@@ -457,29 +471,26 @@ export class Publications {
         if (input.signal?.aborted)
             return this.patch(id, 'REFUSED',
                 { blocked: ['Owner publication preparation cancelled before send'], nextAction: 'Explicit same-operation preparation' });
-        if (!this.session || this.session.activation === 'disabled')
+        const selected = ownerSession ?? this.session;
+        if (!selected || selected.activation === 'disabled')
             return this.patch(id, 'REFUSED',
                 {
                     blocked: ['HOSTED_PUBLICATION_DISABLED: actual authorized per-action capability acceptance absent'],
                     nextAction: 'Use offline/local work or obtain the separately authorized real profile; no POST was sent'
                 });
         try {
-            await this.run(id, 'preflight', hostedOperationSignal(input.signal), async (session, signal) => {
-                await this.capability(id, session, signal);
+            await this.run(id, 'preflight', hostedOperationSignal(input.signal), async (session, signal, current) => {
+                await this.capability(id, session, signal, current);
                 const handle = await session.preparePublication(this.input(this.op(id)), signal), copy = session.inspectPreparedPayload(handle);
                 if (copy.sha256 !== sealed.payloadHash || !Buffer.from(copy.jsonUtf8).equals(Buffer.from(sealed.payloadUtf8)))
                     throw Error('Native final payload differs from owner authorization');
-            });
-            return this.patch(id, 'RESERVED', { activation: this.session.activation, blocked: [], nextAction: 'dispatchPublication' });
+            }, undefined, ownerSession);
+            return this.patch(id, 'RESERVED', { activation: selected.activation, blocked: [], nextAction: 'dispatchPublication' });
         }
         catch (error) {
             return this.patch(id, 'REFUSED',
                 { blocked: [String(error)], nextAction: 'Restore exact prerequisite and explicitly prepare same retained operation' });
         }
-    }
-    grantContext(work: string) {
-        const ancestors = this.ancestry(work);
-        return this.s.all("SELECT * FROM effect_delegations WHERE json_extract(data,'$.kind')='publication'").filter(g => g.root === work || JSON.parse(g.data).scope === 'delegation-lineage' && ancestors.includes(g.root)).map(g => ({ grantId: g.id, targetId: g.target, ...JSON.parse(g.data) }));
     }
     operationWork(assignmentId: string) {
         const a = this.s.one('SELECT * FROM conversation_assignments WHERE id=?', assignmentId);
@@ -859,8 +870,8 @@ export class Publications {
                     });
             // Start after independent judgment. Automatic dispatch is part of this same hosted operation.
             hosted = hostedOperationSignal(operation.signal);
-            await this.run(id, 'preflight', hosted, async (session, signal) => {
-                await this.capability(id, session, signal);
+            await this.run(id, 'preflight', hosted, async (session, signal, current) => {
+                await this.capability(id, session, signal, current);
                 const handle = await session.preparePublication(this.input(this.op(id)), signal), copy = session.inspectPreparedPayload(handle);
                 if (copy.sha256 !== sealed.payloadHash)
                     throw Error('Final native bytes differ from independently judged payload');
@@ -873,7 +884,7 @@ export class Publications {
         }
         return this.dispatch({ operationId: id, signal: hosted });
     }
-    private async capability(id: string, session: PublicationSession, signal: AbortSignal) {
+    private async capability(id: string, session: PublicationSession, signal: AbortSignal, current: () => boolean) {
         const op = this.op(id),
             t = this.target(op.target),
             target = {
@@ -883,7 +894,7 @@ export class Publications {
         const observation = await session.observePublicationCapability({ expectedUserId: op.data.target.actorUserId, target, action: op.data.action.kind },
             signal);
         checkGitHubRead(signal);
-        if (this.session !== session)
+        if (!current())
             throw Error('Configured credential instance changed during native preflight');
         const receipt = this.receipt(id, 'capability', { credentialSessionId: session.credentialSessionId, observation });
         this.s.run('INSERT INTO authority_observations VALUES(?,?,?)', randomUUID(), op.target,
@@ -960,11 +971,14 @@ export class Publications {
     dispatch(input: {
         operationId: string;
         signal?: AbortSignal;
-    }) { this.h.assertOpen(); return this.own(this.dispatchInner(input)); }
+    }, credential?: PublicationCredential) {
+        this.h.assertOpen();
+        return this.own(this.dispatchInner(input, credential === undefined ? undefined : this.openSession(credential)));
+    }
     private async dispatchInner(input: {
         operationId: string;
         signal?: AbortSignal;
-    }) {
+    }, ownerSession?: PublicationSession) {
         const id = input.operationId;
         if (this.op(id).phase === 'CONFIRMED')
             return this.inspectInternal(id);
@@ -973,10 +987,10 @@ export class Publications {
         try {
             this.inheritSources(this.op(id));
             const op = this.validate(id);
-            if (!['RESERVED', 'PREPARED', 'REFUSED'].includes(op.phase))
+            if (!dispatchPhase(op.phase))
                 throw Error('Publication cannot be blindly resent; inspect/reconcile');
-            return await this.run(id, 'dispatch', hostedOperationSignal(input.signal), async (session, signal) => {
-                const cap = await this.capability(id, session, signal),
+            return await this.run(id, 'dispatch', hostedOperationSignal(input.signal), async (session, signal, sessionCurrent) => {
+                const cap = await this.capability(id, session, signal, sessionCurrent),
                     current = this.validate(id),
                     handle = await session.preparePublication(this.input(current), signal),
                     sealed = session.inspectPreparedPayload(handle);
@@ -984,14 +998,14 @@ export class Publications {
                     throw Error('Fresh native handle changed approved bytes');
                 this.s.tx(() => {
                     this.validate(id);
-                    if (this.session !== session)
+                    if (!sessionCurrent())
                         throw Error('Configured credential session changed before durable intent');
                     checkGitHubRead(signal);
                     this.patch(id, 'INVOKING', { dispatchIntent: Date.now(), credentialSessionId: session.credentialSessionId, capability: cap });
                 });
                 checkGitHubRead(signal);
                 this.validate(id);
-                if (this.session !== session)
+                if (!sessionCurrent())
                     throw Error('Configured credential session changed before HTTP handoff');
                 const attempted = session.invokePreparedPublication(handle);
                 const receipt = await attempted;
@@ -1005,7 +1019,7 @@ export class Publications {
                             ? 'Confirmed publication resource only; no landing claim'
                             : 'reconcilePublication READ ONLY; never blindly POST again'
                     });
-            });
+            }, undefined, ownerSession);
         }
         catch (error) {
             const op = this.op(id);
@@ -1019,11 +1033,14 @@ export class Publications {
     reconcile(input: {
         operationId: string;
         signal?: AbortSignal;
-    }) { this.h.assertOpen(); return this.own(this.reconcileInner(input)); }
+    }, credential?: PublicationCredential) {
+        this.h.assertOpen();
+        return this.own(this.reconcileInner(input, undefined, credential === undefined ? undefined : this.openSession(credential)));
+    }
     private async reconcileInner(input: {
         operationId: string;
         signal?: AbortSignal;
-    }, caller?: ReconciliationCaller) {
+    }, caller?: ReconciliationCaller, ownerSession?: PublicationSession) {
         caller?.assert();
         const op = this.op(input.operationId);
         if (op.phase === 'CONFIRMED')
@@ -1045,7 +1062,7 @@ export class Publications {
                         ? 'Exact resource observed; original causal transport evidence retained'
                         : 'Bounded targeted read/operator recovery; no POST retry'
                 });
-        }, caller);
+        }, caller, ownerSession);
     }
     private findingProjection(op: any) {
         const rows = this.s.all("SELECT f.*,l.data AS launch_data,o.data AS output_data FROM finding_occurrences f JOIN role_launches l ON l.id=json_extract(f.data,'$.launchId') JOIN role_outputs o ON o.id=f.output WHERE f.work=? AND json_extract(l.data,'$.stage')='publication-payload-fit' AND json_extract(l.data,'$.operationId')=? ORDER BY f.rowid",
@@ -1075,15 +1092,7 @@ export class Publications {
         before?: string;
     } = {}) { this.h.assertOpen(); return listRetainedPublications(this.s, options, id => this.inspectInternal(id)); }
     inspectRetained(id: string) { this.h.assertOpen(); return retainedPublication(this.s, id, operation => this.inspectInternal(operation)); }
-    preparationContext(id: string) {
-        const retained = this.inspectRetained(id);
-        if (!retained.view)
-            throw Error('Original bounded publication unavailable for preparation recovery');
-        const op = this.op(id), target = this.target(op.target), work = this.work(op.work);
-        if (op.phase !== 'REFUSED' || op.data.dispatchIntent || !op.data.ownerAuthorization || op.data.origin || !op.data.contributionSnapshot)
-            throw Error('Only an unsent REFUSED owner summary can resume preparation; uncertain sends require original read reconciliation');
-        if (work.state !== 'ACTIVE')
-            throw Error('Original work requires its explicit recovery; preparation cannot revive cancelled/interrupted/unknown work');
+    private assertStandaloneOwner(op: ReturnType<Publications['op']>, work: ReturnType<Publications['work']>, target: ReturnType<Publications['target']>) {
         const source = (sourceId: string) => this.s.one("SELECT conversation,CASE WHEN length(CAST(origin AS BLOB))<=65536 THEN origin ELSE NULL END origin,CASE WHEN length(CAST(raw AS BLOB))<=1048576 THEN raw ELSE NULL END raw FROM sources WHERE id=?",
             sourceId);
         const decode = (value: unknown) => {
@@ -1110,24 +1119,38 @@ export class Publications {
             origin = decode(authorization.origin),
             request = decode(authorization.raw),
             uid = process.getuid?.() ?? null;
-        if (!root || root.conversation !== null || rootOrigin.kind !== 'owner-contribution-summary-request' || rootOrigin.uid !== uid ||
-            rootOrigin.targetId !== op.target || rootRequest?.request?.resourceId !== op.data.contributionSnapshot.resourceId ||
-            rootRequest?.request?.targetId !== op.target || rootRequest?.catalogueProof?.lineageKey !== op.data.contributionSnapshot.lineageKey ||
-            rootRequest.bodyOrigin !== 'host-generated-not-owner-authored' ||
-            !authorization || authorization.conversation !== null || origin.kind !== 'owner-publication-action' || origin.uid !== uid ||
+        const summary = op.data.contributionSnapshot;
+        if (root.conversation !== null || rootOrigin.uid !== uid || rootOrigin.targetId !== op.target ||
+            rootOrigin.kind !== (summary ? 'owner-contribution-summary-request' : 'owner-publication-exact') ||
+            authorization.conversation !== null || origin.kind !== 'owner-publication-action' || origin.uid !== uid ||
             origin.workId !== op.work || origin.payloadHash !== op.data.payloadHash ||
             op.data.ownerAuthorization.payloadHash !== op.data.payloadHash ||
             op.data.ownerAuthorization.sourceFingerprint !== op.data.sourceFingerprint || request.targetId !== op.target ||
-            hash(request.action) !== hash(op.data.action) || hash(request.catalogueProof) !== hash(op.data.contributionSnapshot) ||
-            request.bodyOrigin !== 'host-generated-not-owner-authored' || request.request?.resourceId !== op.data.contributionSnapshot.resourceId ||
-            request.request?.revisionId !== op.data.contributionSnapshot.revisionId)
+            hash(request.action) !== hash(op.data.action))
+            throw Error('Original owner publication source/authorization correspondence unavailable');
+        if (summary && (rootRequest.request?.resourceId !== summary.resourceId || rootRequest.request?.targetId !== op.target ||
+            rootRequest.catalogueProof?.lineageKey !== summary.lineageKey || rootRequest.bodyOrigin !== 'host-generated-not-owner-authored' ||
+            hash(request.catalogueProof) !== hash(summary) || request.bodyOrigin !== 'host-generated-not-owner-authored' ||
+            request.request?.resourceId !== summary.resourceId || request.request?.revisionId !== summary.revisionId))
             throw Error('Original owner summary source/authorization correspondence unavailable');
-        const grant = this.s.one('SELECT root,data FROM effect_delegations WHERE id=?', op.grant_id), grantData = grant && JSON.parse(grant.data);
+        const grant = this.s.one('SELECT root,data FROM effect_delegations WHERE id=?', op.grant_id),
+            grantData = grant && parseUniqueJson(grant.data) as any;
         if (!grant || grant.root !== op.work || grantData.scope !== 'work' || grantData.ownerUid !== uid || JSON.parse(work.data).kind !== 'publication')
             throw Error('Original owner summary grant correspondence unavailable');
-        if (hash(target.data.target) !== hash(op.data.target) || hash(target.data.carrierPolicy) !== hash(op.data.carrierPolicy) ||
-            target.data.visibility !== op.data.visibility)
+        if (target.project !== work.project || hash(target.data.target) !== hash(op.data.target) ||
+            hash(target.data.carrierPolicy) !== hash(op.data.carrierPolicy) || target.data.visibility !== op.data.visibility)
             throw Error('Original publication target or carrier policy changed; preparation cannot replace its scope');
+    }
+    preparationContext(id: string) {
+        const retained = this.inspectRetained(id);
+        if (!retained.view)
+            throw Error('Original bounded publication unavailable for preparation recovery');
+        const op = this.op(id), target = this.target(op.target), work = this.work(op.work);
+        if (op.phase !== 'REFUSED' || op.data.dispatchIntent || !op.data.ownerAuthorization || op.data.origin || !op.data.contributionSnapshot)
+            throw Error('Only an unsent REFUSED owner summary can resume preparation; uncertain sends require original read reconciliation');
+        if (work.state !== 'ACTIVE')
+            throw Error('Original work requires its explicit recovery; preparation cannot revive cancelled/interrupted/unknown work');
+        this.assertStandaloneOwner(op, work, target);
         const proof = this.h.currentContributionSnapshot(op.data.contributionSnapshot.resourceId);
         if (proof.lineageKey !== op.data.contributionSnapshot.lineageKey)
             throw Error('Original summary native parent lineage changed');
@@ -1214,9 +1237,12 @@ export class Publications {
         return task;
     }
     private async run<T>(id: string, phase: string, outer: AbortSignal,
-        body: (session: PublicationSession, signal: AbortSignal) => Promise<T>, caller?: ReconciliationCaller): Promise<T> {
+        body: (session: PublicationSession, signal: AbortSignal, current: () => boolean) => Promise<T>,
+        caller?: ReconciliationCaller, ownerSession?: PublicationSession): Promise<T> {
         this.h.assertInteractionAdmission();
-        const op = this.op(id), w = this.work(op.work), session = this.session;
+        // An explicit owner credential belongs only to this operation. Keep the configured
+        // caller session unchanged and detect replacement across asynchronous checks.
+        const op = this.op(id), w = this.work(op.work), configured = this.session, session = ownerSession ?? configured;
         if (!session || !['owned-fixture-only', 'created-private-local-acceptance', 'public-personal-owner/v1'].includes(session.activation))
             throw Error('HOSTED_PUBLICATION_DISABLED: supported actual activation absent');
         caller?.assert();
@@ -1247,7 +1273,7 @@ export class Publications {
         this.aborts.set(id, abort);
         let result: T;
         try {
-            result = await body(session, signal);
+            result = await body(session, signal, () => this.session === configured);
             return result;
         }
         finally {
@@ -1265,6 +1291,27 @@ export class Publications {
             this.patch(id, ['INVOKING', 'UNKNOWN'].includes(phase) ? 'UNKNOWN' : 'REFUSED',
                 { blocked: ['Publication work cancelled'], nextAction: 'Reconcile possible effect; cancellation cannot prove absence' });
     }
+    /** An owner-only HTTP operation has no agent producer to resume. Before
+     * durable intent, a lost read can leave the active owner and its original
+     * authorization intact. This never reactivates work or makes a request. */
+    private unsentOwner(op: ReturnType<Publications['op']>) {
+        const { id, data } = op;
+        if (!dispatchPhase(op.phase) || !data.ownerAuthorization || data.origin ||
+            data.assignmentId || data.judgedAuthorization || data.evidence || Object.hasOwn(data, 'dispatchIntent')) return false;
+        try {
+            const work = this.work(op.work);
+            if (work.state !== 'ACTIVE' || work.predecessor !== null || work.lineage !== work.id ||
+                work.epoch !== data.epoch || work.generation !== data.generation ||
+                this.s.one("SELECT id FROM effect_receipts WHERE operation=? AND kind IN ('publication-send','publication-reconciliation') LIMIT 1", id))
+                return false;
+            const retained = this.inspectRetained(id).view;
+            if (!retained || retained.transportOutcome !== null || retained.observedOutcome !== 'not-observed' ||
+                this.reconciliationContext(id).unsettled) return false;
+            this.assertStandaloneOwner(op, work, this.target(op.target));
+            const grant = this.grant(work.id, op.target, actionClass(data.action));
+            return grant.id === op.grant_id && grant.epoch === data.grantEpoch && this.sourceFingerprint(work.id) === data.sourceFingerprint;
+        } catch { return false; }
+    }
     recoverRun(run: any) {
         const data = JSON.parse(run.data), op = this.op(data.operationId);
         if (op.work !== run.work)
@@ -1272,7 +1319,13 @@ export class Publications {
         this.s.tx(() => {
             this.h.settleBudget(run.id);
             this.h.patchRun(run.id, 'INTERRUPTED', { cleanup: 'owner-process-ended-http-outcome-unknown' });
-            this.s.setWorkStateAt(run.work, 'INTERRUPTED', run.epoch, run.generation);
+            // Reconciliation can read historical or held work. Losing that
+            // read changes neither its lifecycle nor the original transport.
+            const read = data.phase === 'reconcile' && ['INVOKING', 'UNKNOWN', 'CONFIRMED'].includes(op.phase);
+            const beforeSend = run.epoch === op.data.epoch && run.generation === op.data.generation &&
+                (data.phase === 'preflight' && op.phase === 'PREPARED' || data.phase === 'dispatch') && this.unsentOwner(op);
+            if (run.phase !== 'RUNNING' || run.reservation !== 'reserved' || !read && !beforeSend)
+                this.s.setWorkStateAt(run.work, 'INTERRUPTED', run.epoch, run.generation);
             if (op.phase === 'INVOKING')
                 this.patch(op.id, 'UNKNOWN', { blocked: ['Owner restarted after durable HTTP intent'], nextAction: 'Read-only reconciliation without POST' });
         });
@@ -1290,8 +1343,19 @@ export class Publications {
                         });
             }
         }
-        for (const row of this.s.all("SELECT * FROM effect_operations WHERE CASE WHEN json_valid(data) THEN json_type(data)='object' AND (json_extract(data,'$.kind')='publication' AND phase!='CONFIRMED') ELSE 0 END"))
+        for (const row of this.s.all("SELECT * FROM effect_operations WHERE CASE WHEN json_valid(data) THEN json_type(data)='object' AND (json_extract(data,'$.kind')='publication' AND phase!='CONFIRMED') ELSE 0 END")) {
             this.inheritSources({ ...row, data: JSON.parse(row.data) });
+            // The operation commits before preflight starts and its read can
+            // settle before the resulting reservation or refusal is recorded.
+            if (row.phase === 'PREPARED') {
+                const op = this.op(row.id);
+                if (op.phase === 'PREPARED' && this.unsentOwner(op))
+                    this.patch(op.id, 'REFUSED', {
+                        blocked: ['Publication preparation stopped before send. Review the original request before preparing it again.'],
+                        nextAction: 'Explicitly prepare this same operation. Sending requires a separate action.'
+                    });
+            }
+        }
         for (const row of this.s.all("SELECT id FROM effect_operations WHERE CASE WHEN json_valid(data) THEN json_type(data)='object' AND (phase='INVOKING' AND json_extract(data,'$.kind')='publication') ELSE 0 END"))
             this.patch(row.id, 'UNKNOWN',
                 { blocked: ['Owner restarted after durable publication intent'], nextAction: 'reconcilePublication READ ONLY; no POST retry' });

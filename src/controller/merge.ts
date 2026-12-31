@@ -4,7 +4,7 @@ import { isPageSize } from '../shared/values.js';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import {
-    openOrdinaryGitHubMergeSession, createOwnedOrdinaryMergeSession, NativeMergeSourceChanged, type NativeMergeSubject,
+    openOrdinaryGitHubMergeSession, NativeMergeSourceChanged, type NativeMergeSubject,
     type NativeMergeIdentity, type NativeMergeAttempt
 } from '../platform/github-merge-session.js';
 import { mergeCommitId, mergeBranchName, isNativeMergeRejectionStatus } from '../platform/github-merge-protocol.js';
@@ -13,10 +13,11 @@ import { hash } from './change-files.js';
 import { historicalGrantRoot } from './historical-grant.js';
 import {
     ownerHandoffMode, readConfirmedOwnerHandoff, readPendingOwnerHandoff, mergePreparationReceipt, mergeCorrespondenceReceipt,
-    handoffReceiptRun, continuesSourcePublication, retainedHandoffSuccessor, readSourceAdvanceRefusal
+    handoffReceiptRun, canContinueHandoff, isUnsentMerge, definitelyUnsentMerge, mergeOutcomeReceipt, retainedHandoffSuccessor, readSourceAdvanceRefusal
 } from './merge-handoff.js';
 import { mergeDelegation } from './merge-delegation.js';
 import { mergeGrantHistory } from './merge-grant-history.js';
+import { grantCandidateLimit, grantCandidates } from './grant-renewals.js';
 import { ownerMergeCandidateSnapshot, ownerMergePublicationHistory } from './merge-owner-history.js';
 import { contextWorkContinuation } from './context-origin.js';
 import { assertOrdinaryEffectSource } from './application-model.js';
@@ -26,6 +27,7 @@ import type { MergeCredential, RegisterMergeTarget, DelegateMerge, MergeView, Me
 import type { NativeIdentity } from './interaction-types.js';
 import { integrationCatalogueSql } from './integration-registry.js';
 import { receiverTransmissionHolds } from './integration-transmission.js';
+import { registeredContribution } from './contribution-registration.js';
 import { boundedSqlText } from './sql-bounds.js';
 const family = 'github-merge';
 const retainedMergeScope = "family='github-merge' OR targetFamily='github-merge' OR grantFamily='github-merge'";
@@ -41,12 +43,6 @@ async function readMergeNative<T>(pending: Promise<T>, signal: AbortSignal): Pro
         signal.throwIfAborted();
         throw error;
     }
-}
-const outcomeReceipt = "kind IN ('merge-send','merge-correspondence','merge-candidate-observation')";
-function isUnsentMerge(op: { phase: string; data: Record<string, unknown> }) {
-    const { dispatchRun, transportOutcome, mergedCommit, correspondence } = op.data;
-    return ['PREPARED', 'RESERVED', 'REFUSED'].includes(op.phase) && dispatchRun == null && transportOutcome == null && mergedCommit == null &&
-        correspondence == null;
 }
 function exactMergePut(subject: NativeMergeSubject | undefined, attempt: NativeMergeAttempt, status: number) {
     if (!subject?.target || attempt.handoff !== 'request-created' || attempt.responseStatus !== status || !Array.isArray(attempt.receipts) ||
@@ -84,9 +80,12 @@ interface MergeAuthority {
         contextFingerprint?: string;
     };
 }
+type MergeSession = ReturnType<typeof openOrdinaryGitHubMergeSession>;
+type MergeAccess = { session: MergeSession; configured: MergeSession | undefined };
+
 /** Same Store, authority lineage, budgets and capacity owner. No separate scheduler. */
 export class Merges {
-    private session: ReturnType<typeof openOrdinaryGitHubMergeSession> | undefined;
+    private session: MergeSession | undefined;
     private tasks = new Set<Promise<unknown>>();
     private aborts = new Map<string, AbortController>();
     private closing = new AbortController();
@@ -99,20 +98,32 @@ export class Merges {
         void task.finally(() => this.tasks.delete(task)).catch(() => {});
         return task;
     }
-    configure(input: MergeCredential) {
-        this.h.assertOpen();
-        if (this.tasks.size)
-            throw Error('Settle original merge activity before changing credentials');
-        this.session = openOrdinaryGitHubMergeSession(structuredClone(input));
+    private openSession(input: MergeCredential) {
+        return openOrdinaryGitHubMergeSession(input);
     }
-    /** Internal owned fixture only, never a CLI/model origin parameter. */
-    configureOwned(input: MergeCredential & {
-        origin: string;
-    }) {
+    private assertConfigurable() {
         this.h.assertOpen();
         if (this.tasks.size)
             throw Error('Settle original merge activity before changing credentials');
-        this.session = createOwnedOrdinaryMergeSession(structuredClone(input));
+    }
+    configure(input: MergeCredential) {
+        this.assertConfigurable();
+        this.session = this.openSession(input);
+    }
+    // A credential chosen in a form belongs only to that action, including its native cleanup.
+    private withSession<T>(credential: MergeCredential | undefined, action: (access: MergeAccess) => Promise<T>) {
+        return this.own((async () => {
+            this.h.assertOpen();
+            if (credential) this.assertConfigurable();
+            const configured = this.session, session = credential ? this.openSession(credential) : configured;
+            if (!session)
+                throw Error('Explicit native merge credential required');
+            try {
+                return await action({ session, configured });
+            } finally {
+                if (session !== configured) await session.close();
+            }
+        })());
     }
     private work(id: string) {
         const row = this.s.one(`SELECT *,${boundedSqlText('data', 1048576)} AS data FROM works WHERE id=?`, id);
@@ -237,7 +248,7 @@ export class Merges {
                 if (!handoff || op.phase === 'CONFIRMED' && !correspondence || !['RESERVED', 'REFUSED', 'CONFIRMED'].includes(op.phase))
                     throw Error('Original owner PR handoff correspondence unavailable');
             }
-            const size = this.s.one(`SELECT COUNT(*) AS n,COALESCE(SUM(length(CAST(data AS BLOB))),0) AS bytes,COALESCE(MAX(length(CAST(data AS BLOB))),0) AS largest,MAX(${outcomeReceipt}) AS hasOutcome FROM effect_receipts WHERE operation=?`,
+            const size = this.s.one(`SELECT COUNT(*) AS n,COALESCE(SUM(length(CAST(data AS BLOB))),0) AS bytes,COALESCE(MAX(length(CAST(data AS BLOB))),0) AS largest,MAX(${mergeOutcomeReceipt}) AS hasOutcome FROM effect_receipts WHERE operation=?`,
                 id);
             if (size.n > 256 || size.bytes > 2097152 || size.largest > 1048576)
                 throw Error('Original receipt bound unavailable');
@@ -362,10 +373,7 @@ export class Merges {
     }
     private assertPredecessor(previous: ReturnType<Merges['op']>, work: string, target: string, grant: string, branch: { id: string; data: any }) {
         if (previous.work !== work || previous.target !== target || previous.grant_id !== grant ||
-            !['RESERVED', 'REFUSED'].includes(previous.phase) || !isUnsentMerge(previous) || branch.id === previous.data.branchOperationId ||
-            this.s.one(`SELECT id FROM effect_receipts WHERE operation=? AND ${outcomeReceipt} LIMIT 1`, previous.id) ||
-            branch.data.integrationCommit === previous.data.headCommit ||
-            !continuesSourcePublication(this.s, work, target, previous.data.branchOperationId, branch.id))
+            !canContinueHandoff(this.s, previous, branch.id, branch.data.integrationCommit))
             throw Error('A successor handoff needs the latest definitely-unsent original and its exact renewed source publication');
         return mergeCommitId(previous.data.headCommit);
     }
@@ -395,24 +403,12 @@ export class Merges {
             target.project);
         if (!project || typeof project.root !== 'string' || typeof project.profile !== 'string')
             throw Error('Original bounded registered project unavailable');
-        const resource = this.s.one(`SELECT *,${boundedSqlText('data', 1048576)} AS data FROM tracked_resources WHERE id=?`, input.resourceId);
-        if (!resource || typeof resource.data !== 'string' || resource.kind !== 'pull-request')
-            throw Error('Actual retained tracked PR required');
-        const tracked = JSON.parse(resource.data);
-        if (tracked.merged !== false || resource.repository_id !== repository.repositoryId ||
-            resource.repository_node !== repository.repositoryNodeId || tracked.input?.repository?.owner !== repository.owner ||
-            tracked.input.repository.repository !== repository.repository || tracked.input.repository.repositoryId !== repository.repositoryId ||
-            tracked.input.repository.repositoryNodeId !== repository.repositoryNodeId)
+        const { row: resource, data: tracked, input: request, source } = registeredContribution(this.s, input.resourceId, 'merge-registration');
+        if (request.kind !== 'pull-request') throw Error('Actual retained tracked PR required');
+        if (tracked.merged || request.repository.repositoryId !== repository.repositoryId ||
+            request.repository.repositoryNodeId !== repository.repositoryNodeId || request.repository.owner !== repository.owner ||
+            request.repository.repository !== repository.repository)
             throw Error('Tracked PR/source branch repository identity differs');
-        const source = this.s.one(`SELECT ${boundedSqlText('origin', 4096)} AS origin,${boundedSqlText('raw', 131072)} AS raw FROM sources WHERE id=?`,
-            tracked.registrationSource);
-        if (!source || typeof source.origin !== 'string' || typeof source.raw !== 'string')
-            throw Error('Actual bounded original tracked PR registration unavailable');
-        const registration = JSON.parse(source.raw);
-        if (JSON.parse(source.origin).kind !== 'owner-resource-track' || hash(registration.request) !== hash(tracked.input) ||
-            registration.repositoryId !== resource.repository_id || registration.repositoryNodeId !== resource.repository_node ||
-            registration.validatedIdentity?.id !== resource.resource_id || registration.validatedIdentity.nodeId !== resource.resource_node)
-            throw Error('Actual original tracked PR registration unavailable');
         const identity: NativeMergeIdentity = {
             expectedUserId: configuration.expectedUserId, target: structuredClone(repository),
             pullNumber: resource.number, pullId: resource.resource_id, pullNodeId: resource.resource_node, baseRef: input.baseRef,
@@ -430,20 +426,17 @@ export class Merges {
             identity: Object.freeze({ ...captured.identity, target: Object.freeze({ ...captured.identity.target }) })
         });
     }
-    register(request: RegisterMergeTarget, signal?: AbortSignal, validate?: () => void) {
-        return this.own((async () => {
-            this.h.assertOpen();
+    register(request: RegisterMergeTarget, signal?: AbortSignal, validate?: () => void, credential?: MergeCredential) {
+        return this.withSession(credential, async ({ session, configured }) => {
             this.h.assertOwnerConfigurationAdmission();
-            const input = structuredClone(request), captured = this.registration(input), session = this.session;
-            if (!session)
-                throw Error('Explicit native merge credential required');
+            const input = structuredClone(request), captured = this.registration(input);
             const abort = AbortSignal.any([this.closing.signal, ...signal ? [signal] : []]);
             const guard = () => {
                 this.h.assertOpen();
                 this.h.assertOwnerConfigurationAdmission();
                 abort.throwIfAborted();
                 validate?.();
-                if (session !== this.session || this.registration(input).fingerprint !== captured.fingerprint)
+                if (configured !== this.session || this.registration(input).fingerprint !== captured.fingerprint)
                     throw Error('Original merge registration operands changed');
             };
             guard();
@@ -466,7 +459,7 @@ export class Merges {
                     JSON.stringify({ kind: 'merge-target-identity-only', observed }));
                 return { targetId: id as string };
             });
-        })());
+        });
     }
     inspectDelegation(workId: string, targetId: string, busy = this.h.busy(workId), purpose: 'declaration' | 'renewal' = 'declaration') {
         this.h.assertOpen();
@@ -596,8 +589,8 @@ export class Merges {
     }
     private grant(workId: string, targetId: string) {
         const work = this.work(workId), target = this.target(targetId), ancestors = this.authority.ancestry(workId);
-        const rows = this.s.all(`SELECT *,${boundedSqlText('data', 65536)} AS data FROM effect_delegations WHERE target=? LIMIT 129`, targetId);
-        if (rows.length > 128)
+        const rows = grantCandidates(this.s, ancestors, targetId);
+        if (rows.length > grantCandidateLimit)
             throw Error('Original bounded merge grant history unavailable');
         for (const row of rows) {
             if (typeof row.data !== 'string')
@@ -688,9 +681,12 @@ export class Merges {
                 throw Error('Successor handoff requires the same original reviewed assignment');
             return { assignment, work, target, grant, branch, previous, origin: this.authority.source(actor), ownerRoot: this.authority.owner(grant.root) };
         };
-        const before = context(), fingerprint = hash(before), evidence = await this.h.changes.currentEvidence(before.work.id);
+        const before = context(), configured = this.session;
+        if (!configured)
+            throw Error('Explicit native merge credential required before queuing a PR handoff');
+        const fingerprint = hash(before), evidence = await this.h.changes.currentEvidence(before.work.id);
         const current = () => {
-            if (hash(context()) !== fingerprint)
+            if (hash(context()) !== fingerprint || configured !== this.session)
                 throw Error('Original native merge context changed during admission');
             this.h.changes.assertCurrentEvidence(evidence);
         };
@@ -745,7 +741,7 @@ export class Merges {
         if (op.work !== work || op.phase !== 'PREPARED')
             throw Error('Original unstarted merge alias required');
         try {
-            await this.prepareOriginal(op.id);
+            await this.withSession(undefined, access => this.prepareOriginal(op.id, access));
         } catch (error) {
             if (!(error instanceof NativeMergeSourceChanged)) throw error;
             const result = this.inspect(op.id);
@@ -779,15 +775,6 @@ export class Merges {
             this.scopedInspect(id, actor, entry);
         });
     }
-    grantContext(workId: string) {
-        const ancestors = this.authority.ancestry(workId);
-        return this.s.all("SELECT * FROM effect_delegations WHERE json_extract(data,'$.kind')=?", family).filter(row => row.root === workId || JSON.parse(row.data).scope === 'delegation-lineage' && ancestors.includes(row.root)).map(row => ({
-            grantId: row.id,
-            targetId: row.target, action: 'mergeExistingPullRequest', notifications: JSON.parse(row.data).notifications,
-            remainingOperations: Math.max(0,
-                JSON.parse(row.data).operationLimit - this.s.one('SELECT COUNT(*) AS n FROM effect_operations WHERE grant_id=?', row.id).n)
-        }));
-    }
     listOwnerOriginals(workId: string, targetId: string) {
         this.h.assertOpen();
         this.work(workId);
@@ -795,11 +782,11 @@ export class Merges {
         const originals = this.s.all('SELECT id FROM effect_operations WHERE work=? AND target=? ORDER BY rowid DESC LIMIT 2', workId, targetId)
             .map(row => this.inspectRetained(row.id));
         const latest = originals[0];
-        if (latest?.state === 'RETAINED' && ['RESERVED', 'REFUSED'].includes(latest.view.phase)) {
+        if (latest?.state === 'RETAINED') {
             const previous = this.op(latest.operationId);
-            const branch = this.s.one(`SELECT id FROM effect_operations WHERE work=? AND target=? AND phase='CONFIRMED' ORDER BY rowid DESC LIMIT 1`,
+            const branch = this.s.one(`SELECT id,phase,${publicationHeader} FROM effect_operations WHERE work=? AND target=? AND phase='CONFIRMED' ORDER BY rowid DESC LIMIT 1`,
                 workId, target.data.sourceBranchTargetId);
-            if (branch && continuesSourcePublication(this.s, workId, targetId, previous.data.branchOperationId, branch.id))
+            if (branch && canContinueHandoff(this.s, previous, branch.id, recordedPublication(branch).headCommit))
                 return { originals, continuationPublicationId: branch.id as string };
         }
         return { originals };
@@ -902,14 +889,12 @@ export class Merges {
             fingerprint: hash({ delegation, project, branch, branchGrant, sourceTarget, originals, precedingHandoffId, holds })
         };
     }
-    prepareOwner(workId: string, targetId: string, branchOperationId: string, signal?: AbortSignal, validate?: () => void, admission?: () => void) {
-        return this.own((async () => {
-            const abort = AbortSignal.any([this.closing.signal, ...signal ? [signal] : []]), session = this.session;
-            this.h.assertOpen();
+    prepareOwner(workId: string, targetId: string, branchOperationId: string, signal?: AbortSignal, validate?: () => void, admission?: () => void,
+        credential?: MergeCredential) {
+        return this.withSession(credential, async access => {
+            const abort = AbortSignal.any([this.closing.signal, ...signal ? [signal] : []]);
             this.h.assertInteractionAdmission();
             abort.throwIfAborted();
-            if (!session)
-                throw Error('Explicit native merge credential required');
             const work = this.work(workId), grant = this.grant(workId, targetId), target = this.target(targetId), owner = this.authority.owner(grant.root);
             const captured = this.inspectDelegation(workId, targetId);
             if (!captured.eligible)
@@ -940,7 +925,7 @@ export class Merges {
                     throw Error('Synchronous owner merge preparation validation required');
                 this.h.assertOpen();
                 abort.throwIfAborted();
-                if (session !== this.session || operands() !== original)
+                if (access.configured !== this.session || operands() !== original)
                     throw Error('Original owner merge preparation operands changed');
                 if (beforeAllocation) {
                     admission?.();
@@ -979,20 +964,20 @@ export class Merges {
                 return id;
             });
             try {
-                return await this.prepareOriginal(id, abort, () => guard());
+                return await this.prepareOriginal(id, access, abort, () => guard());
             }
             catch (error) {
                 throw Error('Original PR merge ' + id + ' retained for work ' + workId + ' and target ' + targetId + '; preparation unavailable: ' + (error instanceof Error ? error.message : 'Native request unavailable'),
                     { cause: error });
             }
-        })());
+        });
     }
-    private prepareOriginal(id: string, signal?: AbortSignal, validate?: () => void, admission?: () => void) {
-        return this.run(id, 'prepare', signal, async (session, abort, runId) => {
+    private prepareOriginal(id: string, access: MergeAccess, signal?: AbortSignal, validate?: () => void, admission?: () => void) {
+        return this.run(id, 'prepare', access, signal, async (session, abort, runId) => {
             const before = this.validate(id), fingerprint = hash(before), guard = () => {
                 validate?.();
                 abort.throwIfAborted();
-                if (session !== this.session || hash(this.validate(id)) !== fingerprint)
+                if (access.configured !== this.session || hash(this.validate(id)) !== fingerprint)
                     throw Error('Original merge preparation operands changed');
                 this.holds(before.op.target, id);
             };
@@ -1025,13 +1010,10 @@ export class Merges {
             });
         }, admission).then(baseChange => ({ ...this.inspect(id), baseChange }));
     }
-    prepareRetained(id: string, signal?: AbortSignal, validate?: () => void, admission?: () => void) {
-        return this.own((async () => {
-            this.h.assertOpen();
+    prepareRetained(id: string, signal?: AbortSignal, validate?: () => void, admission?: () => void, credential?: MergeCredential) {
+        return this.withSession(credential, async access => {
             this.h.assertInteractionAdmission();
-            const session = this.session, original = this.writeFingerprint(id), abort = AbortSignal.any([this.closing.signal, ...signal ? [signal] : []]);
-            if (!session)
-                throw Error('Explicit native merge credential required');
+            const original = this.writeFingerprint(id), abort = AbortSignal.any([this.closing.signal, ...signal ? [signal] : []]);
             const stable = () => {
                 this.h.assertOpen();
                 this.h.assertInteractionAdmission();
@@ -1040,7 +1022,7 @@ export class Merges {
                     throw Error('Synchronous original merge preparation validation required');
                 this.h.assertOpen();
                 abort.throwIfAborted();
-                if (session !== this.session || this.writeFingerprint(id) !== original)
+                if (access.configured !== this.session || this.writeFingerprint(id) !== original)
                     throw Error('Original retained merge preparation operands changed');
             };
             const admit = () => { stable(); admission?.(); stable(); this.assertUnsent(id); };
@@ -1049,15 +1031,15 @@ export class Merges {
             admit();
             if (evidence.fingerprint !== this.op(id).data.evidence.fingerprint)
                 throw Error('Original current procedure candidate differs; no implicit reauthorization');
-            return this.prepareOriginal(id, abort, stable, admit);
-        })());
+            return this.prepareOriginal(id, access, abort, stable, admit);
+        });
     }
     private assertUnsent(id: string) {
         const op = this.op(id);
         const successor = retainedHandoffSuccessor(this.s, op);
         if (successor)
             throw Error('Review the retained successor PR handoff ' + successor);
-        if (!isUnsentMerge(op) || this.s.one(`SELECT id FROM effect_receipts WHERE operation=? AND ${outcomeReceipt} LIMIT 1`, id))
+        if (!definitelyUnsentMerge(this.s, op))
             throw Error('Original send intent or outcome already retained; inspect/reconcile without replay');
     }
     private writeFingerprint(id: string) {
@@ -1353,9 +1335,8 @@ export class Merges {
             fingerprint: hash({ action, identity: this.readFingerprint(id), writeIdentity, source, runs, capacities, budget, room, busy, holds })
         };
     }
-    reconcile(id: string, commit?: string, signal?: AbortSignal, guard?: () => void, admission?: () => void) {
-        return this.own((async () => {
-            this.h.assertOpen();
+    reconcile(id: string, commit?: string, signal?: AbortSignal, guard?: () => void, admission?: () => void, credential?: MergeCredential) {
+        return this.withSession(credential, async access => {
             if (commit !== undefined)
                 mergeCommitId(commit);
             const original = this.readFingerprint(id);
@@ -1391,7 +1372,7 @@ export class Merges {
                 if (room.n + needed > 256 || room.bytes >= 2097152)
                     throw Error('Original merge receipt capacity unavailable; preserve its records before another read');
             };
-            await this.run(id, 'reconcile', signal, async (session, abort, runId) => {
+            await this.run(id, 'reconcile', access, signal, async (session, abort, runId) => {
                 const check = () => { abort.throwIfAborted(); stable(); };
                 check();
                 const op = this.op(id), causal = this.readCausality(id);
@@ -1414,16 +1395,14 @@ export class Merges {
                 throw error;
             });
             return this.inspect(id);
-        })());
+        });
     }
-    private run<T>(id: string, phase: string, outer: AbortSignal | undefined,
-        body: (session: NonNullable<Merges['session']>, signal: AbortSignal, runId: string) => Promise<T>, admission?: () => void): Promise<T> {
+    private run<T>(id: string, phase: string, access: MergeAccess, outer: AbortSignal | undefined,
+        body: (session: MergeSession, signal: AbortSignal, runId: string) => Promise<T>, admission?: () => void): Promise<T> {
         return this.own((async () => {
             this.h.assertOpen();
             this.h.assertInteractionAdmission();
-            const op = this.op(id), work = this.work(op.work), session = this.session;
-            if (!session)
-                throw Error('Explicit native merge credential required');
+            const op = this.op(id), work = this.work(op.work);
             if (this.h.busy(work.id) || this.aborts.has(id))
                 throw Error('Original merge work busy');
             if (phase !== 'reconcile' && ['CANCELLED', 'UNKNOWN', 'INTERRUPTED'].includes(work.state))
@@ -1439,7 +1418,7 @@ export class Merges {
                 this.h.assertOpen();
                 this.h.assertInteractionAdmission();
                 signal.throwIfAborted();
-                if (session !== this.session || this.h.busy(work.id) || this.aborts.has(id) || hash(this.op(id)) !== hash(op))
+                if (access.configured !== this.session || this.h.busy(work.id) || this.aborts.has(id) || hash(this.op(id)) !== hash(op))
                     throw Error('Original merge admission changed or is busy');
                 const budget = this.s.one("SELECT * FROM budgets WHERE lineage=? AND kind='execution'", work.lineage);
                 if (!budget || !['lim', 'consumed', 'reserved'].every(key => Number.isSafeInteger(budget[key]) && budget[key] >= 0) ||
@@ -1457,7 +1436,7 @@ export class Merges {
             this.h.register(work.id, { abort, ...phase === 'reconcile' ? { retainedIntegrationRead: true as const } : {} });
             this.aborts.set(id, abort);
             try {
-                const result = await body(session, signal, run);
+                const result = await body(access.session, signal, run);
                 if (phase === 'reconcile')
                     this.h.patchRun(run, 'RUNNING', { readPhase: 'observed' });
                 return result;

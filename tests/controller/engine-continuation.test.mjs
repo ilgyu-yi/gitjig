@@ -7,6 +7,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {Store} from '../../dist/controller/store.js';
 import {ChangeCore} from '../../dist/controller/change-core.js';
+import {defaultDevelopmentPolicy} from '../../dist/controller/development-allowance.js';
 import {nextChangeStage} from '../../dist/controller/change-stage.js';
 import {freeze, delta, hash} from '../../dist/controller/change-files.js';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
@@ -150,8 +151,14 @@ async function nitFixture(t) {
 
 test('a failing nit check keeps the checks checkpoint and ends the authorization', async t => {
     const f = await nitFixture(t);
+    f.core.installDevelopment('W', {...defaultDevelopmentPolicy, baseRepairs: 0, conditionalRepairs: 0}, 'No repairs', false);
+    f.core.reserveDevelopment('W', 'JRun');
+    const original = f.core.development('W');
+    original.current.producedCandidate = 'C0';
+    f.core.saveDevelopment('W', original);
     f.core.checksInner = async () => {
         const c = f.core.row('W').candidate;
+        assert.equal(f.core.developmentForAdmission('W').current.needsRepair, false);
         obligation(f.s, `check-${c}-doc`, {kind: 'check', checkId: 'doc', candidate: c});
         f.core.phase('W', 'REPAIR_REQUIRED', {blocked: ['Required check doc: fail'], nextAction: 'repairChange'});
         return f.core.inspect('W');
@@ -164,6 +171,23 @@ test('a failing nit check keeps the checks checkpoint and ends the authorization
     assert.notEqual(r.candidate, 'C0');
     assert.equal(f.candidates(), 2);
     assert.equal(f.core.continuationStage('W'), 'repair');
+    assert.equal(f.core.development('W').current.needsRepair, true);
+    assert.equal(f.core.development('W').current.producedCandidate, 'C0');
+
+    // Older stopped candidates can lack the marker. Inspecting a retained
+    // checkpoint must preserve usage and admission must enforce the same ceiling.
+    f.core.saveDevelopment('W', original);
+    for (const phase of ['REPAIR_REQUIRED', 'BLOCKED']) {
+        f.s.run("UPDATE change_state SET phase=?,data=json_set(data,'$.resumeStage','repair') WHERE work='W'", phase);
+        assert.equal(f.core.developmentForAdmission('W').current.needsRepair, true);
+        assert.throws(() => f.core.reserveDevelopment('W', 'not-admitted'), /repair episode ceiling exhausted/);
+        assert.deepEqual(f.core.development('W'), original);
+    }
+    f.s.run("UPDATE change_state SET data=json_set(data,'$.resumeStage','plan') WHERE work='W'");
+    assert.equal(f.core.developmentForAdmission('W').current.needsRepair, false);
+    f.s.run("UPDATE change_versions SET data=json_set(data,'$.producer','other') WHERE id=?", r.candidate);
+    assert.throws(() => f.core.reserveDevelopment('W', 'unknown'), /candidate lineage/);
+    assert.deepEqual(f.core.development('W'), original);
 });
 
 test('an unavailable checker keeps its own blocked continuation', async t => {

@@ -2,7 +2,9 @@ import type { PiModelSelection } from '../pi/session.js';
 import type { SessionQueuePreferences } from '../pi/session-preferences.js';
 import type { Role } from '../workflow/types.js';
 import { validateModelChoice, type ModelChoiceInput } from './model-choice.js';
-import { captureNativeModelSelection } from '../pi/model-identity.js';
+import { captureNativeModelSelection, modelConfigurationIdentity } from '../pi/model-identity.js';
+import { jsonSha256 } from '../shared/digest.js';
+import { waitRunProfile } from './run-census.js';
 import type { RunConversationOptions, ApplicationConversationOperation, ConversationModelMode } from './interaction-types.js';
 import type { Store } from './store.js';
 import { isRecord, isUuid, sameJson } from '../shared/values.js';
@@ -187,6 +189,23 @@ export function captureConversationMode(value: unknown): ConversationModelMode {
     }
     throw Error('APPLICATION_MODEL_UNAVAILABLE: invalid retained conversation model mode');
 }
+/** A retained explicit WAIT belongs to its original profile, including after
+ * its generated successor has entered the ordinary input queue. */
+export function assertWaitProfile(store: Store, workId: string, runId: string, supplied?: PiModelSelection) {
+    const run = waitRunProfile(store, workId, runId);
+    if (!run) throw Error('EXPLICIT_MODEL_REQUIRED: original WAIT profile identity unavailable or different');
+    const mode = captureConversationMode(run.conversationModelMode);
+    if (mode.kind === 'application' && !supplied) return;
+    if (mode.kind !== 'explicit' || !supplied || mode.provider !== supplied.provider || mode.modelId !== supplied.modelId ||
+        typeof run.modelIdentity !== 'string' || !/^[a-f0-9]{64}$/.test(run.modelIdentity))
+        throw Error('EXPLICIT_MODEL_REQUIRED: original WAIT profile identity unavailable or different');
+    if (supplied.runtime || supplied.bridge && !supplied.bridgeProfile)
+        throw Error('EXPLICIT_MODEL_REQUIRED: use the original identifiable owned explicit profile');
+    if (jsonSha256(modelConfigurationIdentity(supplied)) !== run.modelIdentity)
+        throw Error('EXPLICIT_MODEL_REQUIRED: retained WAIT needs its exact original profile configuration');
+    return run.modelIdentity as string;
+}
+
 export function captureAssignmentModelBinding(value: unknown): {
     version: 1;
     mode: ConversationModelMode;
@@ -211,8 +230,14 @@ export function captureAssignmentModelBinding(value: unknown): {
 export function captureConversationOptions(options: RunConversationOptions): RunConversationOptions {
     if (Object.hasOwn(options, 'supersedeWait') || Object.hasOwn(options, 'ordinaryRoleBinding'))
         throw Error('Internal admission binding is not a public conversation option');
-    const { model, applicationConversation, ...rest } = options;
-    const common = { ...rest, ...(rest.manual ? { manual: structuredClone(rest.manual) } : {}), ...(rest.userBash ? { userBash: { ...rest.userBash } } : {}) };
+    const { model, applicationConversation, userBash, manual, ...rest } = options;
+    if (Object.hasOwn(rest, 'initialInputId') && (typeof rest.initialInputId !== 'string' || !rest.initialInputId.trim()))
+        throw Error('A supplied initialInputId must identify a specific conversation input');
+    if (userBash && manual) throw Error('Choose one native action');
+    const action = userBash
+        ? { kind: 'bash' as const, command: userBash.command, excludeFromContext: userBash.excludeFromContext }
+        : manual && structuredClone(manual);
+    const common = { ...rest, ...(action ? { manual: action } : {}) };
     if (Object.hasOwn(options, 'applicationConversation')) {
         if (Object.hasOwn(options, 'model'))
             throw Error('APPLICATION_MODEL_UNAVAILABLE: choose application binding or explicit recipe');

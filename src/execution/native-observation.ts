@@ -8,9 +8,15 @@ interface NativeObservationOptions {
     signal: AbortSignal;
     kind: 'Git' | 'Docker discovery' | 'Claude setup';
     allowedExitCodes?: readonly number[];
+    rejectStderrContaining?: string;
 }
 class ObservationCancelled extends Error {
     override name = 'AbortError';
+}
+/** Native output can contain private data. Expose only the observed stop
+ * condition and the configured limit, never command arguments or output. */
+export class NativeObservationFailure extends Error {
+    constructor(readonly failure: 'exit' | 'group' | 'timeout' | 'output' | 'diagnostic', message: string) { super(message); }
 }
 function cancellation(kind: NativeObservationOptions['kind'], signal: AbortSignal): Error {
     const reason = signal.reason;
@@ -35,7 +41,9 @@ export function readNativeObservationResult(file: string, args: string[], option
         return Promise.reject(options.signal.reason ?? Error(name + ' observation cancelled'));
     return new Promise((resolve, reject) => {
         const child = spawn(file, args, { cwd: options.cwd, env: options.env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
-        let closed = false, finished = false, reason: Error | undefined, bytes = 0, exitCode = -1;
+        let closed = false, finished = false, reason: Error | undefined, bytes = 0, exitCode = -1, diagnostic = false;
+        const marker = options.rejectStderrContaining && Buffer.from(options.rejectStderrContaining);
+        let tail = Buffer.alloc(0);
         const accepted = (code: number | null) => code !== null && (options.allowedExitCodes ?? [0]).includes(code);
         const output: Buffer[] = [];
         let cleanup: ReturnType<typeof setTimeout> | undefined, poll: ReturnType<typeof setInterval> | undefined;
@@ -67,6 +75,8 @@ export function readNativeObservationResult(file: string, args: string[], option
             options.signal.removeEventListener('abort', cancel);
             if (reason)
                 reject(reason);
+            else if (diagnostic)
+                reject(new NativeObservationFailure('diagnostic', name + ' reported a diagnostic'));
             else
                 resolve({ stdout: Buffer.concat(output), exitCode });
         };
@@ -102,33 +112,43 @@ export function readNativeObservationResult(file: string, args: string[], option
         // cancellation of this observation. A caller's own Error reason is returned unchanged.
         const cancel = () => stop(cancellation(name, options.signal));
         const timeoutMs = name === 'Git' ? 5000 : defaultServiceRequestTimeoutMs;
-        const deadline = setTimeout(() => stop(Error(name + ' observation exceeded its ' + timeoutMs / 1000 + '-second deadline')), timeoutMs);
+        const deadline = setTimeout(() => stop(new NativeObservationFailure('timeout',
+            name + ' observation exceeded its ' + timeoutMs / 1000 + '-second deadline')), timeoutMs);
         const outputLimit = name === 'Git' ? maximumGitOutputBytes : 1024 * 1024;
         const collect = (chunk: Buffer, stdout: boolean) => {
             bytes += chunk.length;
             if (bytes > outputLimit) {
-                stop(Error(name + ' observation exceeded ' + outputLimit / (1024 * 1024) + ' MiB'));
+                stop(new NativeObservationFailure('output', name + ' observation exceeded ' + outputLimit / (1024 * 1024) + ' MiB'));
                 return;
             }
             if (stdout)
                 output.push(chunk);
+            else if (marker && !diagnostic) {
+                // A diagnostic can span reads. Retain only the overlap needed
+                // to recognize the marker. Never return private stderr.
+                const block = tail.length ? Buffer.concat([tail, chunk]) : chunk;
+                diagnostic = block.includes(marker);
+                tail = Buffer.from(block.subarray(Math.max(0, block.length - marker.length + 1)));
+            }
         };
         child.stdout.on('data', chunk => collect(chunk, true));
         child.stderr.on('data', chunk => collect(chunk, false));
         child.on('error', error => stop(error));
+        const failed = () => new NativeObservationFailure('exit', 'Native ' + name + ' observation failed');
+        const unsettled = () => new NativeObservationFailure('group', 'Native ' + name + ' observation left an unsettled process group');
         child.on('exit', (code, signal) => {
             if (!accepted(code) || signal)
-                stop(Error('Native ' + name + ' observation failed'));
+                stop(failed());
             else if (!gone())
-                stop(Error('Native ' + name + ' observation left an unsettled process group'));
+                stop(unsettled());
         });
         child.on('close', (code, signal) => {
             closed = true;
             exitCode = code ?? -1;
             if (!accepted(code) || signal)
-                reason ??= Error('Native ' + name + ' observation failed');
+                reason ??= failed();
             if (!gone())
-                stop(Error('Native ' + name + ' observation left an unsettled process group'));
+                stop(unsettled());
             finish();
         });
         options.signal.addEventListener('abort', cancel, { once: true });

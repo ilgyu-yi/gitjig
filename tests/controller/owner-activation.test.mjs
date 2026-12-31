@@ -40,7 +40,7 @@ for(const failAt of [1,2,3])test(`grant failure after insert ${failAt} rolls bac
  const before=ledger(f);await assert.rejects(f.c.driveChange({workId:id}),e=>e.code==='OWNER_ACTIVATION_REQUIRED');await assert.rejects(f.c.planChange({workId:id}),e=>e.code==='OWNER_ACTIVATION_REQUIRED');
  assert.throws(()=>f.c.effects.delegate({workId:id,targetId:'local-a',mode:'ordinary',operationLimit:2}),e=>e.code==='OWNER_ACTIVATION_REQUIRED');
  assert.throws(()=>f.c.publicationEngine.delegate({workId:id,targetId:f.publication,actions:['create-issue'],operationLimit:2}),e=>e.code==='OWNER_ACTIVATION_REQUIRED');
- assert.throws(()=>f.c.effects.grantContext(id),e=>e.code==='OWNER_ACTIVATION_REQUIRED');assert.throws(()=>f.c.publicationEngine.grantContext(id),e=>e.code==='OWNER_ACTIVATION_REQUIRED');assert.deepEqual(ledger(f),before);
+ assert.throws(()=>f.c.effects.grantContext(id),e=>e.code==='OWNER_ACTIVATION_REQUIRED');assert.throws(()=>f.c.publicationEngine.grant(id,f.publication,'create-issue'),e=>e.code==='OWNER_ACTIVATION_REQUIRED');assert.deepEqual(ledger(f),before);
  await f.reopen({managementOnly:true});const budgets=f.c.store.all('SELECT * FROM budgets'),recovered=f.c.activateChangeOwner({workId:id,expectedEpoch:row(f,id).epoch});
  assert.equal(recovered.ownerActivation,'complete');assert.equal(recovered.workId,id);assert.equal(f.c.store.one('SELECT COUNT(*) AS n FROM works').n,1);assert.equal(f.c.store.one('SELECT COUNT(*) AS n FROM effect_delegations').n,3);assert.deepEqual(f.c.store.all('SELECT * FROM budgets'),budgets);
 });
@@ -50,8 +50,8 @@ test('restart requires captured profile; completed activation ignores changed de
  const before=ledger(f);assert.throws(()=>f.c.activateChangeOwner({workId:id,expectedEpoch:row(f,id).epoch}),e=>e.workId===id&&/original captured profile/.test(e.message));assert.deepEqual(ledger(f),before);
  await f.reopen({integration:[...f.integrations].reverse(),managementOnly:true});f.c.activateChangeOwner({workId:id,expectedEpoch:row(f,id).epoch});
  // Real finite operation allocator; input is explicitly not review evidence, and never dispatched.
- const grant=f.c.effects.grant(id,'local-a');f.c.effects.allocate(id,'local-a',{fixture:'UNEXECUTED_NOT_REVIEW_EVIDENCE'});assert.equal(f.c.effects.grantContext(id).find(g=>g.targetId==='local-a').remainingOperations,1);
- await f.reopen({integration:[],pub:[],managementOnly:true});const completed=ledger(f);f.c.activateChangeOwner({workId:id,expectedEpoch:row(f,id).epoch});assert.deepEqual(ledger(f),completed);assert.equal(f.c.effects.grant(id,'local-a').id,grant.id);assert.equal(f.c.effects.grantContext(id).find(g=>g.targetId==='local-a').remainingOperations,1);
+ const grant=f.c.effects.grant(id,'local-a');f.c.effects.allocate(id,'local-a',{fixture:'UNEXECUTED_NOT_REVIEW_EVIDENCE'});assert.equal(f.c.effects.grantContext(id).integration.find(g=>g.targetId==='local-a').remainingOperations,1);
+ await f.reopen({integration:[],pub:[],managementOnly:true});const completed=ledger(f);f.c.activateChangeOwner({workId:id,expectedEpoch:row(f,id).epoch});assert.deepEqual(ledger(f),completed);assert.equal(f.c.effects.grant(id,'local-a').id,grant.id);assert.equal(f.c.effects.grantContext(id).integration.find(g=>g.targetId==='local-a').remainingOperations,1);
 });
 
 test('cancelled pending work requires explicit epoch-bound recovery and never resets budgets or executes a stage',async t=>{

@@ -28,6 +28,7 @@ export interface GoalFinding {
         reason: string;
     };
 }
+export type GoalInputHold = { conversationId: string; inputId: string; runId: string; workId: string };
 export interface GoalView {
     goalId: string;
     conversationId: string;
@@ -41,14 +42,23 @@ export interface GoalView {
     criteria: string[];
     turnLimit: number;
     startedAttempts: number;
+    /** Current guidance for an exhausted goal or an extension after an exhaustion stop. */
+    turnGuidance?: string;
     nextAction: string;
     reason: string;
     plan: string;
     findings: GoalFinding[];
     pendingInputId: string | null;
     reviewConversationId: string | null;
-    /** A retained input in the original review conversation still needs reconciliation. */
-    reviewInputHold?: { conversationId: string; inputId: string; runId: string; workId: string };
+    /** Review history remains inspectable even when findings no longer match. */
+    findingHistoryHold?: string;
+    /** Delivery of the interrupted attempt's original input still needs reconciliation. */
+    authorInputHold?: GoalInputHold;
+    reviewInputHold?: GoalInputHold;
+    /** A stopped runner's admitted attempt is retained until an accepted start. */
+    attemptRecovery?: 'ready' | 'held';
+    /** A settled retry and the owner's pending direction on the same turn. */
+    skippableRetry?: { inputId: string; ownerInputId: string; runId: string; fingerprint: string; recordedOwner?: true };
     attempts: {
         attemptId: string;
         ordinal: number;
@@ -71,7 +81,7 @@ export interface GoalView {
     };
 }
 export type GoalStopResult = GoalView | (GoalSummary & { historyUnavailable: { reason: string; nextAction: string } });
-export type GoalSummary = Omit<GoalView, 'attempts' | 'events' | 'externalWait' | 'reviewInputHold'>;
+export type GoalSummary = Omit<GoalView, 'attempts' | 'events' | 'externalWait' | 'authorInputHold' | 'reviewInputHold' | 'attemptRecovery' | 'skippableRetry' | 'findingHistoryHold'>;
 /** Read-only current owner question; the input receipt and explicit resume own admission. */
 export interface GoalOwnerInputRequest {
     goalId: string;

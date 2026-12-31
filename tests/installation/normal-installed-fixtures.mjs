@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { installedQualificationModule } from './qualification-sidecar.mjs';
 import { temporaryDirectory } from '../helpers/temporary-directory.mjs';
-import { installedSourceDigests } from './normal-installed-sources.mjs';
+import { readReviewedFixture } from './normal-installed-sources.mjs';
 
 const checkout = fileURLToPath(new URL('../../', import.meta.url));
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -104,10 +104,7 @@ export function installedFixtureIO({ lane, root, originals, generated, substitut
         sources: [...allowed],
         async read(file) {
             assert.ok(allowed.has(file), 'Fixture is not in the reviewed ' + lane + ' roster: ' + file);
-            const bytes = await fs.readFile(path.join(checkout, file));
-            originals[file] = sha(bytes);
-            assert.equal(originals[file], installedSourceDigests[file], 'Reviewed fixture changed: ' + file);
-            return bytes.toString('utf8');
+            return readReviewedFixture(checkout, file, originals);
         },
         async write(relative, contents) {
             const file = path.join(root, relative);

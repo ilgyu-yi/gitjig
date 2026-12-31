@@ -6,23 +6,23 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { writeFixtureReceipts } from './fixture-receipts.mjs';
 import { createHash } from 'node:crypto';
-import { managedFixtureInputs, assertCurrentBuild, installedMergeRunner, prepareInstalledPreload } from './managed-installed-fixture.mjs';
+import { managedFixtureInputs, assertCurrentBuild, createManagedFixture, installedMergeRunner, prepareInstalledPreload } from './managed-installed-fixture.mjs';
 import { installedQualification } from './qualification-sidecar.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 
 test('fresh bound installation runs actual original procedures, hosted publication and separately authorized maintainer handoff', { timeout: managedCaseMs.delegatedMerge }, async t => {
     const inputs = await managedFixtureInputs(),
-        root = await fs.realpath(await fs.mkdtemp(path.join(inputs.shared, 'installed-pr-merge-'))),
+        { root, releaseOnPass } = await createManagedFixture(t, inputs.shared, 'installed-pr-merge-'),
         home = path.join(root, 'application'),
         harness = path.join(root, 'harness');
     await fs.mkdir(harness, { mode: 0o700 });
     await fs.mkdir(path.join(harness, '.runtime-fixtures'), { mode: 0o700 });
-    t.diagnostic('Retained installed PR merge world: ' + root);
     const env = {
         ...process.env,
         HOME: path.join(root, 'user'),
         TMPDIR: root,
+        GITJIG_RUNTIME_FIXTURE_ROOT: root,
         NODE_OPTIONS: '',
         NODE_PATH: '',
         PI_PACKAGE_DIR: '',
@@ -57,6 +57,7 @@ test('fresh bound installation runs actual original procedures, hosted publicati
             'tests/platform/policy-fixture.mjs',
             'tests/controller/normal-landing-merge.test.mjs',
             'tests/controller/merge-controller-fixture.mjs',
+            'tests/controller/merge-owner-recovery-fixture.mjs',
             'tests/ui/integration-command-fixture.mjs',
             'tests/controller/merge-read-crash-worker.mjs',
             ...mergeComponents,
@@ -201,4 +202,5 @@ test('fresh bound installation runs actual original procedures, hosted publicati
         await fs.writeFile(path.join(root, 'receipt.json'), JSON.stringify(evidence, null, 2), { mode: 0o600 });
         throw error;
     }
+    if (!process.env.GITJIG_INSTALLED_MERGE_RECEIPT && process.env.GITJIG_RETAIN_MERGE_FIXTURE !== '1') releaseOnPass();
 });

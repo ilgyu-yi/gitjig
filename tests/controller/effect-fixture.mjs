@@ -37,7 +37,10 @@ export function scripted(onOrdinary, onRole, {expectedValue=3,ownerValue=4,owner
                 turns.set(text, turn + 1);
                 const result = { version: 1, summary: 'Inspect actual selected consumer bytes', findings: [], assessedScope: body?.requiredScope ?? [] };
                 let tool;
-                const revision=body?.context.sourceInputChain?.find(i=>i.sourceOrigin==='owner-conversation-input'&&(!ownerSourceId||i.source===ownerSourceId)&&i.text.includes('value'+ownerValue)),expected=revision?ownerValue:expectedValue;
+                const revision = body?.context.sourceInputChain?.find(i => i.sourceOrigin === 'owner-conversation-input' &&
+                    (!ownerSourceId || i.source === ownerSourceId) && (i.text.includes('value' + ownerValue) ||
+                        body.context.ownerInputFiles?.some(file => file.inputIds.includes(i.input_id) && file.text.includes('value' + ownerValue))));
+                const expected = revision ? ownerValue : expectedValue;
                 if (!role) {
                     const ordinary = onOrdinary(context, turn);
                     if (ordinary.tool)

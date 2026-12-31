@@ -1,4 +1,5 @@
 import { isDelegationLimit, isOwnerRecoveryReason } from '../shared/delegation.js';
+import { parseUniqueJson } from '../workflow/json.js';
 import { settleWithCapacity, hasNoAllocatedProducer } from './capacity-settlement.js';
 import { maximumGitOutputBytes, maximumNativeGitCommandTimeoutMs } from '../app/operational-limits.js';
 import { hostedOperationSignal } from '../platform/github-transport.js';
@@ -9,6 +10,7 @@ import { readOwnedNativeGitBinary } from '../effects/native-initialized.js';
 import { modelConfigurationIdentity } from '../pi/model-identity.js';
 import { integrationDelegation } from './integration-delegation.js';
 import { integrationGrantHistory } from './integration-grant-history.js';
+import { grantCandidateLimit, grantCandidates } from './grant-renewals.js';
 import { integrationStart, registeredSourcePull, sourcePublicationPredecessor } from './integration-start.js';
 import { captureLocalReceiverInput, isReceiverLiteral, receiverInputMessage } from './integration-registration-input.js';
 import { integrationTransmissionHolds } from './integration-transmission.js';
@@ -25,7 +27,7 @@ import { assertOwnerRootActivated, ownerRootActivation, ownerRootProfile } from 
 import { assertNoPendingRulesetWrite } from './policy-handoff.js';
 import {
     HostedIntegrationSession, hostedTarget, type RegisterHostedIntegrationTarget, type DelegateHostedIntegration,
-    type OwnedHostedIntegrationFixture, type EffectGitClient
+    type NormalHostedIntegrationCredential, type OwnedHostedIntegrationFixture, type EffectGitClient
 } from './hostedintegration.js';
 import { Configurations } from './configuration.js';
 import { Publications } from './publication.js';
@@ -48,6 +50,8 @@ import type { Manifest } from './capture.js';
 import type { SourceSnapshotActions, SourceSnapshotDispatch } from './source-snapshot-actions.js';
 import { sourceAttemptReason } from './source-snapshot-execution.js';
 import { privateDirectory, inside } from './ownership.js';
+import { assertReceiverOutsideProjects, branchTargetData } from './integration-targets.js';
+import { receiverWorktreeHold } from '../effects/source-policy.js';
 import { boundedSqlText } from './sql-bounds.js';
 import { jsonByteLength } from '../shared/values.js';
 export interface EffectHost {
@@ -76,6 +80,20 @@ export interface EffectHost {
     settleBudget(run: string): void;
     patchRun(run: string, phase: string, data: Record<string, unknown>): void;
 }
+type HostedCapture = Readonly<{
+    session: HostedIntegrationSession;
+    configured: HostedIntegrationSession | undefined;
+}>;
+type IntegrationAccess = {
+    profile: EffectsProfile;
+    hosted: HostedCapture | undefined;
+};
+type ReviewedPreparation = IntegrationAccess & {
+    evidence: CurrentEvidence;
+    guard: () => void;
+    beforeAllocate?: () => void;
+    allocated?: (id: string) => void;
+};
 export class Effects {
     private registeringHosted = 0;
     private hostedRegistrationAbort = new AbortController();
@@ -86,9 +104,12 @@ export class Effects {
         targetId: string;
     }>>();
     private hostedSession: HostedIntegrationSession | undefined;
-    configureNormalHosted(options: import('./hostedintegration.js').NormalHostedIntegrationCredential) {
+    private openNormalHosted(credential: NormalHostedIntegrationCredential) {
+        return new HostedIntegrationSession({ normal: structuredClone(credential) });
+    }
+    configureNormalHosted(options: NormalHostedIntegrationCredential) {
         this.assertAcceptanceAdmission();
-        this.hostedSession = new HostedIntegrationSession({ normal: structuredClone(options) });
+        this.hostedSession = this.openNormalHosted(options);
     }
     configureOwnedNormalHosted(options: import('./hostedintegration.js').OwnedNormalHostedIntegrationFixture) {
         this.assertAcceptanceAdmission();
@@ -97,11 +118,21 @@ export class Effects {
             owned: { origin: options.origin, https: structuredClone(options.https) }
         });
     }
-    private assertHostedCapture(session: HostedIntegrationSession | undefined, client?: EffectGitClient) {
-        if (!session || session !== this.hostedSession)
+    // A terminal credential belongs to this attempt. Keep the configured caller's
+    // session intact and check for replacement across every asynchronous boundary.
+    private captureHosted(credential?: NormalHostedIntegrationCredential): HostedCapture | undefined {
+        if (credential !== undefined)
+            this.assertAcceptanceAdmission();
+        const configured = this.hostedSession, session = credential === undefined ? configured : this.openNormalHosted(credential);
+        return session && Object.freeze({ session, configured });
+    }
+    private assertHostedCapture(capture: HostedCapture | undefined, client?: EffectGitClient): asserts capture is HostedCapture {
+        if (!capture)
+            throw Error('HOSTED_GIT_DISABLED: a GitHub credential is required for this branch operation');
+        if (capture.configured !== this.hostedSession)
             throw Error('Actual captured hosted session changed');
         if (client)
-            session.assertClient(client);
+            capture.session.assertClient(client);
     }
     configureOwnedHosted(options: OwnedHostedIntegrationFixture) {
         this.h.assertOpen();
@@ -123,15 +154,16 @@ export class Effects {
         gitProfile?: EffectsProfile;
         signal?: AbortSignal;
         validate?: () => void;
-    }): Promise<{
+    }, credential?: NormalHostedIntegrationCredential): Promise<{
         targetId: string;
     }> {
         this.h.assertOpen();
         if (this.registrationCleanupFailures.size)
             return Promise.reject([...this.registrationCleanupFailures][0]);
         this.hostedRegistrationAbort.signal.throwIfAborted();
+        const capture = this.captureHosted(credential);
         this.registeringHosted++;
-        const task = this.registerHostedInner(options, controls);
+        const task = this.registerHostedInner(options, capture, controls);
         this.hostedRegistrations.add(task);
         void task.then(() => { this.hostedRegistrations.delete(task); this.registeringHosted--; }, error => {
             this.hostedRegistrations.delete(task);
@@ -141,7 +173,7 @@ export class Effects {
         });
         return task;
     }
-    private async registerHostedInner(request: RegisterHostedIntegrationTarget, controls?: {
+    private async registerHostedInner(request: RegisterHostedIntegrationTarget, capture: HostedCapture | undefined, controls?: {
         gitProfile?: EffectsProfile;
         signal?: AbortSignal;
         validate?: () => void;
@@ -154,9 +186,7 @@ export class Effects {
             signal = AbortSignal.any([this.hostedRegistrationAbort.signal, ...controls?.signal ? [controls.signal] : []]);
         const guard = () => { this.h.assertOpen(); signal.throwIfAborted(); validate?.(); };
         guard();
-        if (!this.hostedSession)
-            throw Error('HOSTED_GIT_DISABLED: owned fixture deployment required');
-        const capturedSession = this.hostedSession;
+        this.assertHostedCapture(capture);
         const data = hostedTarget(options);
         if (jsonByteLength(data) > 131072)
             throw Error('Observed integration target exceeds the 128 KiB registry limit');
@@ -189,9 +219,9 @@ export class Effects {
         if (prior) {
             if (prior.project !== options.projectId || hash(JSON.parse(prior.data)) !== hash(data))
                 throw Error('Hosted endpoint already bound to another immutable target scope');
-            if (capturedSession.normal) {
-                const identity = await capturedSession.observeReadIdentity(data, signal);
-                this.assertHostedCapture(capturedSession);
+            if (capture.session.normal) {
+                const identity = await capture.session.observeReadIdentity(data, signal);
+                this.assertHostedCapture(capture);
                 this.s.tx(() => {
                     currentProject();
                     if (hash(this.s.one('SELECT * FROM effect_targets WHERE id=?', prior.id)) !== hash(prior))
@@ -210,7 +240,7 @@ export class Effects {
             try {
                 if (!profile)
                     throw Error('Explicit trusted effectsProfile.gitBinary prerequisite unavailable');
-                client = await this.client(root, false, true, capturedSession, profile, signal);
+                client = await this.client(root, false, true, capture, profile, signal);
             }
             catch (error) {
                 if (error instanceof NativeGitCleanupError) {
@@ -222,10 +252,10 @@ export class Effects {
                 }
                 throw error;
             }
-            this.assertHostedCapture(capturedSession, client);
+            this.assertHostedCapture(capture, client);
             currentProject();
-            const identity = await capturedSession.observeReadIdentity(data, signal);
-            this.assertHostedCapture(capturedSession, client);
+            const identity = await capture.session.observeReadIdentity(data, signal);
+            this.assertHostedCapture(capture, client);
             currentProject();
             await client.fetchHttpsPinnedBasis(data.target, data.basisCommit, signal);
             currentProject();
@@ -239,7 +269,7 @@ export class Effects {
                 retainedTargetId = concurrent.id as string;
                 return { targetId: retainedTargetId };
             }
-            this.assertHostedCapture(capturedSession, client);
+            this.assertHostedCapture(capture, client);
             this.s.tx(() => {
                 currentProject();
                 this.s.run('INSERT INTO effect_targets VALUES(?,?,?)', id, options.projectId, JSON.stringify(data));
@@ -407,13 +437,7 @@ export class Effects {
         const row = this.s.one('SELECT * FROM effect_targets WHERE id=?', id);
         if (!row)
             throw Error('Unknown registered local target');
-        const data = JSON.parse(row.data);
-        if (data.kind != null && !['local-git', 'github-existing-ref'].includes(data.kind))
-            throw Error('Branch integration target family required');
-        if (data.kind == null && (!data.target || typeof data.target.canonicalPath !== 'string' || typeof data.target.ref !== 'string' ||
-            typeof data.basisCommit !== 'string'))
-            throw Error('Unsupported legacy local target shape');
-        return { ...row, data };
+        return { ...row, data: branchTargetData(row.data) };
     }
     private op(id: string) {
         const row = this.s.one('SELECT * FROM effect_operations WHERE id=?', id);
@@ -488,7 +512,7 @@ export class Effects {
             throw Error('Trusted Git binary cannot originate from project or mutable installation scopes');
         return { ...profile, gitBinary: binary };
     }
-    private async client(root: string, resume = false, hosted = false, capturedSession = this.hostedSession, readProfile?: EffectsProfile,
+    private async client(root: string, resume = false, hosted = false, capture?: HostedCapture, readProfile?: EffectsProfile,
         initializationSignal?: AbortSignal, expectedBinary?: NativeGitFileMetadata): Promise<EffectGitClient> {
         let factoryEntered = false;
         try {
@@ -508,15 +532,13 @@ export class Effects {
                 ...(expectedBinary !== undefined ? { expectedBinary } : {})
             };
             if (hosted) {
-                if (!this.hostedSession)
-                    throw Error('HOSTED_GIT_DISABLED: captured fixture session unavailable');
-                this.assertHostedCapture(capturedSession);
+                this.assertHostedCapture(capture);
                 initializationSignal?.throwIfAborted();
                 factoryEntered = true;
-                const client = await capturedSession!.open(captured,
+                const client = await capture.session.open(captured,
                     [this.h.options.installationHome, ...this.s.all('SELECT root FROM projects').map(row => row.root)], initializationSignal);
                 try {
-                    this.assertHostedCapture(capturedSession, client);
+                    this.assertHostedCapture(capture, client);
                     return client;
                 }
                 catch (error) {
@@ -573,9 +595,7 @@ export class Effects {
         const canonical = await fs.realpath(options.path);
         if (!isReceiverLiteral(canonical))
             throw Error(receiverInputMessage.receiverPath);
-        for (const p of this.s.all('SELECT root FROM projects'))
-            if (inside(canonical, p.root) || inside(p.root, canonical))
-                throw Error('Authenticated receiver must be outside all project scopes');
+        assertReceiverOutsideProjects(this.s, canonical);
         if (inside(canonical, this.h.options.installationHome) || inside(this.h.options.installationHome, canonical))
             throw Error('Receiver and controller installation must be disjoint');
         const targetId = randomUUID(), root = path.join(this.h.options.installationHome, 'effects', 'registration-' + targetId, 'client');
@@ -617,10 +637,7 @@ export class Effects {
                 if (fsSync.realpathSync(project.root) !== projectPath || current.dev !== projectIdentity.dev ||
                     current.ino !== projectIdentity.ino || !current.isDirectory() || current.isSymbolicLink())
                     throw Error('Original project directory identity changed');
-                for (const row of this.s.all('SELECT root FROM projects')) {
-                    if (fsSync.realpathSync(row.root) !== row.root || inside(canonical, row.root) || inside(row.root, canonical))
-                        throw Error('Receiver and all current project scopes must remain disjoint');
-                }
+                assertReceiverOutsideProjects(this.s, canonical);
                 const receiver = fsSync.lstatSync(canonical);
                 if (fsSync.realpathSync(canonical) !== canonical || String(receiver.dev) !== target.device ||
                     String(receiver.ino) !== target.inode || receiver.uid !== target.ownerUid || (receiver.mode & 0o022) ||
@@ -671,7 +688,7 @@ export class Effects {
             throw Error('Grant root is unavailable');
         const existing = this.s.one('SELECT * FROM effect_delegations WHERE root=? AND target=?', w.id, target.id);
         if (existing) {
-            const prior = JSON.parse(existing.data);
+            const prior = parseUniqueJson(existing.data) as any;
             if ((prior.kind ?? 'local-git') !== family || prior.mode !== options.mode)
                 throw Error('Existing grant has another action family');
             if (prior.operationLimit !== options.operationLimit || prior.scope !== (options.scope ?? 'work'))
@@ -703,7 +720,7 @@ export class Effects {
     ownerRootProfile() {
         return ownerRootProfile(this.h.options.effectDelegations ?? [], this.publications.ownerRootProfile(), this.h.options.mergeDelegations ?? []);
     }
-    assertActivated(workId: string): void { this.ancestry(workId); }
+    assertActivated(workId: string, recovery?: 'cancelled-owner'): void { this.ancestry(workId, recovery); }
     activateOwnerRoot(workId: string, recovery?: {
         expectedEpoch: number;
         resumeCancelled: boolean;
@@ -770,24 +787,41 @@ export class Effects {
         else
             this.s.tx(activate);
     }
+    /** Prompt context only. Each action rechecks its own grant and provenance at admission. */
     grantContext(work: string) {
         const ancestors = this.ancestry(work);
-        return this.s.all('SELECT * FROM effect_delegations').filter(row => {
-            const d = JSON.parse(row.data),
-                target = this.s.one('SELECT data FROM effect_targets WHERE id=?', row.target),
-                kind = target ? JSON.parse(target.data).kind : undefined;
-            if (!target || !['local-git', 'github-existing-ref'].includes(kind ?? 'local-git') ||
-                (d.kind ?? 'local-git') !== (kind ?? 'local-git') || !['ordinary', 'owner-override'].includes(d.mode))
-                return false;
-            return row.root === work || d.scope === 'delegation-lineage' && ancestors.includes(row.root);
-        }).map(row => ({
-            grantId: row.id, targetId: row.target, projectId: JSON.parse(row.data).projectId, action: 'integrateBranch',
-            mode: JSON.parse(row.data).mode,
-            remainingOperations: Math.max(0,
-                JSON.parse(row.data).operationLimit - this.s.one('SELECT COUNT(*) AS n FROM effect_operations WHERE grant_id=?', row.id).n)
-        }));
+        const integration = [], publication = [], merge = [];
+        const grants = this.s.all(`SELECT id,root,target,data FROM effect_delegations
+            WHERE root IN (SELECT value FROM json_each(?)) ORDER BY rowid`, JSON.stringify(ancestors));
+        for (const row of grants) {
+            const data = parseUniqueJson(row.data) as any;
+            if (row.root !== work && data.scope !== 'delegation-lineage')
+                continue;
+            const grant = { grantId: row.id, targetId: row.target };
+            if (data.kind === 'publication') {
+                publication.push({ ...grant, ...data });
+                continue;
+            }
+            const remaining = () => Math.max(0,
+                data.operationLimit - this.s.one('SELECT COUNT(*) AS n FROM effect_operations WHERE grant_id=?', row.id).n);
+            if (data.kind === 'github-merge') {
+                merge.push({
+                    ...grant, action: 'mergeExistingPullRequest', notifications: data.notifications, remainingOperations: remaining()
+                });
+                continue;
+            }
+            const kind = data.kind ?? 'local-git';
+            if (!['local-git', 'github-existing-ref'].includes(kind) || !['ordinary', 'owner-override'].includes(data.mode))
+                continue;
+            const target = this.s.one('SELECT data FROM effect_targets WHERE id=?', row.target);
+            if (target && ((parseUniqueJson(target.data) as any).kind ?? 'local-git') === kind)
+                integration.push({
+                    ...grant, projectId: data.projectId, action: 'integrateBranch', mode: data.mode, remainingOperations: remaining()
+                });
+        }
+        return { integration, publication, merge };
     }
-    private ancestry(work: string) {
+    private ancestry(work: string, recovery?: 'cancelled-owner') {
         const pathRows: string[] = [], seen = new Set<string>();
         let current = this.work(work);
         while (true) {
@@ -811,7 +845,7 @@ export class Effects {
                     throw Error('Original source/assignment provenance differs');
                 parent = effectiveAssignmentAuthority(this.s, assignment.id).workId;
             }
-            const context = contextWorkContinuation(this.s, current.id);
+            const context = contextWorkContinuation(this.s, current.id, recovery ? work : undefined);
             if (context && (context.effects === 'none' || !context.sourceWorkId))
                 break;
             parent ??= context?.sourceWorkId ?? undefined;
@@ -832,9 +866,9 @@ export class Effects {
         if (w.project !== t.project)
             throw Error('Reviewed W project differs from target');
         const ancestors = this.ancestry(work);
-        const rows = this.s.all('SELECT id,root,target,epoch,CASE WHEN length(CAST(data AS BLOB))<=65536 THEN data ELSE NULL END AS data FROM effect_delegations WHERE target=? AND root IN (' + ancestors.map(() => '?').join(',') + ')' + (grantId ? ' AND id=?' : '') + ' ORDER BY rowid LIMIT 129',
-            target, ...ancestors, ...grantId ? [grantId] : []);
-        if (rows.length > 128 || rows.some(row => typeof row.data !== 'string') || rows.reduce((sum, row) => sum + Buffer.byteLength(row.data), 0) > 1048576)
+        const rows = grantCandidates(this.s, ancestors, target, grantId);
+        if (rows.length > grantCandidateLimit || rows.some(row => typeof row.data !== 'string') ||
+            rows.reduce((sum, row) => sum + Buffer.byteLength(row.data), 0) > 1048576)
             throw Error('Original applicable integration grant history exceeds the bounded admission profile');
         for (const row of rows) {
             const data = JSON.parse(row.data), root = this.work(row.root);
@@ -844,7 +878,8 @@ export class Effects {
                 !['CANCELLED', 'UNKNOWN', 'INTERRUPTED'].includes(root.state) && ((t.data.kind ?? 'local-git') === 'github-existing-ref'
                     ? ['ordinary', 'owner-override'].includes(data.mode)
                     : data.mode === 'ordinary')) {
-                integrationGrantHistory(this.s, row);
+                const legacyLocal = t.data.kind === undefined && data.kind === undefined && !Object.hasOwn(data, 'source');
+                integrationGrantHistory(this.s, row, legacyLocal ? 'renewals' : 'issuer');
                 return { ...row, data };
             }
         }
@@ -957,19 +992,31 @@ export class Effects {
             if (!coordinator.includes(grant.root) || !ancestors.includes(grant.root))
                 throw Error('Captured coordinator outside original owner grant lineage');
             const origin = this.sourceToken(actor), ownerRoot = this.ownerToken(grant.root);
+            const hosted = target.data.kind === 'github-existing-ref';
             return {
-                original, subject, grant, origin, ownerRoot,
+                original, subject, grant, origin, ownerRoot, hosted,
                 fingerprint: hash({
                     original,
                     subject: {
                         id: subject.id, source: subject.source, project: subject.project, epoch: subject.epoch,
                         generation: subject.generation, state: subject.state, invocation
                     },
-                    grant, ancestors, coordinator, target, origin, ownerRoot
+                    grant, ancestors, coordinator, target, origin, ownerRoot,
+                    credentialSessionId: hosted ? this.hostedSession?.identity ?? null : null
                 })
             };
         };
         const captured = context(), { original, subject, grant } = captured;
+        const latestOperation = () => this.s.one("SELECT id,phase,CASE WHEN length(CAST(data AS BLOB))<=1048576 THEN data ELSE NULL END AS data FROM effect_operations WHERE work=? AND target=? AND json_extract(data,'$.reviewedAssignmentId')=? ORDER BY rowid DESC LIMIT 1",
+            subject.id, request.targetId, original.id);
+        // A missing startup credential cannot be supplied by a later terminal action.
+        // Keep the coordinator free to report the prerequisite without an unavailable child.
+        if (captured.hosted && !this.hostedSession) {
+            const prior = latestOperation();
+            if (prior && prior.phase !== 'REFUSED')
+                throw Error('Inspect original integration ' + prior.id + ' (' + prior.phase + ') before any further action');
+            throw Error('HOSTED_GIT_DISABLED: no GitHub credential for agent integration. Reopen this conversation with conversation ui --git-binary PATH --credential-profile FILE, then request integration of the same reviewed assignment.');
+        }
         const current = () => {
             if (context().fingerprint !== captured.fingerprint)
                 throw Error('Original agent integration context changed; inspect the retained assignment before retrying');
@@ -977,8 +1024,7 @@ export class Effects {
         };
         const evidence = await this.h.changes.currentEvidence(subject.id);
         current();
-        const previous = this.s.one("SELECT id,phase,CASE WHEN length(CAST(data AS BLOB))<=1048576 THEN data ELSE NULL END AS data FROM effect_operations WHERE work=? AND target=? AND json_extract(data,'$.reviewedAssignmentId')=? ORDER BY rowid DESC LIMIT 1",
-            subject.id, request.targetId, original.id);
+        const previous = latestOperation();
         if (previous && !previous.data)
             throw Error('Original integration exceeds the bounded agent reentry profile');
         if (request.previousOperationId !== undefined && previous?.phase !== 'REFUSED') {
@@ -1037,9 +1083,12 @@ export class Effects {
                 const updated = JSON.stringify({ ...data, reentries: [...(data.reentries ?? []), { source: actor }] });
                 if (Buffer.byteLength(updated) > 65536)
                     throw Error('Original integration assignment exceeds the bounded reentry profile');
-                this.patch(old.id, old.phase, { evidence });
+                const retired = this.retirePreviousHostedAuthority(old);
+                this.patch(old.id, old.phase, { evidence, ...retired ? { authority: undefined } : {} });
                 this.refreshSourceFit(this.op(old.id));
                 this.validate(old.id);
+                if (retired && !this.inspectRetained(old.id).view)
+                    throw Error('Original integration history cannot retain the credential and source changes within its inspection limits');
                 this.s.run('UPDATE conversation_assignments SET state=?,data=? WHERE id=?', 'QUEUED', updated, alias.id);
                 this.s.run('UPDATE conversation_dependencies SET state=? WHERE assignment=?', 'PENDING', alias.id);
                 this.s.run('UPDATE conversation_state SET resource=? WHERE conversation=?', 'QUEUED', alias.target);
@@ -1262,24 +1311,30 @@ export class Effects {
         this.receipt(op.id, 'source-fit-reentry', { previous: old, current: renewed, sourceProofs: proofs });
         this.patch(op.id, op.phase, { origin: renewed, ownerRoot: rootSnapshot ? this.ownerToken(rootSnapshot.workId) : null });
     }
-    private validate(id: string, checkEvidence = true, renewal = false) {
+    private selectedSession(access?: IntegrationAccess) {
+        if (!access)
+            return this.hostedSession;
+        if (access.hosted)
+            this.assertHostedCapture(access.hosted);
+        return access.hosted?.session;
+    }
+    private validate(id: string, access?: IntegrationAccess, renewal = false) {
         const op = this.op(id);
         const grant = this.grant(op.work, op.target, op.grant_id);
         if (grant.epoch !== op.data.grantEpoch)
             throw Error('Delegation epoch changed');
         this.validateOrigin(op);
-        if (!renewal && op.data.kind === 'github-existing-ref' && op.data.authority && op.data.authority.credentialSessionId !== this.hostedSession?.identity)
+        if (!renewal && op.data.kind === 'github-existing-ref' && op.data.authority && op.data.authority.credentialSessionId !== this.selectedSession(access)?.identity)
             throw Error('Hosted credential session changed; fresh action observation required');
-        if (checkEvidence)
-            this.h.changes.assertCurrentEvidence(op.data.evidence);
+        this.h.changes.assertCurrentEvidence(op.data.evidence);
         return op;
     }
     private nativeRun<T>(id: string, kind: string, signal: AbortSignal | undefined,
-        body: (client: EffectGitClient, signal: AbortSignal, runId: string, capturedSession: HostedIntegrationSession | undefined) => Promise<T>,
-        isolatedObservation = false, readProfile?: EffectsProfile, assertReadOriginal?: () => void, expectedBinary?: NativeGitFileMetadata): Promise<T> {
+        body: (client: EffectGitClient, signal: AbortSignal, runId: string, capture: HostedCapture | undefined) => Promise<T>,
+        isolatedObservation = false, access?: IntegrationAccess, assertReadOriginal?: () => void, expectedBinary?: NativeGitFileMetadata): Promise<T> {
         const task = Promise.resolve().then(() => {
             assertReadOriginal?.();
-            return this.nativeRunInner(id, kind, signal, body, isolatedObservation, readProfile, !!assertReadOriginal, undefined, expectedBinary);
+            return this.nativeRunInner(id, kind, signal, body, isolatedObservation, access, !!assertReadOriginal, undefined, expectedBinary);
         });
         this.nativeTasks.add(task);
         void task.then(() => this.nativeTasks.delete(task), () => this.nativeTasks.delete(task));
@@ -1320,8 +1375,8 @@ export class Effects {
         this.nativeTasks.add(task); void task.then(() => this.nativeTasks.delete(task), () => this.nativeTasks.delete(task)); return task;
     }
     private async nativeRunInner<T>(id: string, kind: string, signal: AbortSignal | undefined,
-        body: ((client: EffectGitClient, signal: AbortSignal, runId: string, capturedSession: HostedIntegrationSession | undefined) => Promise<T>) | undefined,
-        isolatedObservation = false, readProfile?: EffectsProfile, retainedRead = false, source?: SourceSnapshotDispatch,
+        body: ((client: EffectGitClient, signal: AbortSignal, runId: string, capture: HostedCapture | undefined) => Promise<T>) | undefined,
+        isolatedObservation = false, access?: IntegrationAccess, retainedRead = false, source?: SourceSnapshotDispatch,
         expectedBinary?: NativeGitFileMetadata): Promise<T> {
         if (retainedRead) signal?.throwIfAborted();
         const op = source
@@ -1345,9 +1400,9 @@ export class Effects {
             throw Error('Exact original hosted quarantine provenance required');
         if (isolatedObservation && !this.h.capacity.observationRoom())
             throw Error('Read-only observation unavailable: capacity occupied or prior queue pending; original quarantine retained, zero admission');
-        const capturedSession = op.data.kind === 'github-existing-ref' ? this.hostedSession : undefined;
+        const capture = op.data.kind === 'github-existing-ref' ? (access ? access.hosted : this.captureHosted()) : undefined;
         if (op.data.kind === 'github-existing-ref')
-            this.assertHostedCapture(capturedSession);
+            this.assertHostedCapture(capture);
         const runId = randomUUID(), clientRoot = source
             ? source.proof.native.initialized.namespace.clientRoot
             : retainedRead
@@ -1413,7 +1468,7 @@ export class Effects {
                     client = sourceClient;
                 } else
                     client = await this.client(clientRoot, isolatedObservation || retainedRead ? false : !!op.data.clientInitialized,
-                        op.data.kind === 'github-existing-ref', capturedSession, readProfile, abort.signal, expectedBinary);
+                        op.data.kind === 'github-existing-ref', capture, access?.profile, abort.signal, expectedBinary);
             }
             catch (error) {
                 // A fresh absent scope plus an affirmative factory outcome is not a missing cleanup journal.
@@ -1434,8 +1489,8 @@ export class Effects {
             if (!source && !isolatedObservation && !retainedRead)
                 this.patch(id, this.op(id).phase, { clientInitialized: true });
             this.h.patchRun(runId, 'RUNNING', { nativeClientInitialized: true });
-            if (capturedSession)
-                this.assertHostedCapture(capturedSession, client);
+            if (capture)
+                this.assertHostedCapture(capture, client);
             const result = source
                 ? source.purpose === 'read'
                     ? await this.h.sourceActions().executeRead(source,
@@ -1445,9 +1500,9 @@ export class Effects {
                         },
                         abort.signal) as T
                     : await this.h.sourceActions().executeDispatch(source, sourceClient!, abort.signal) as T
-                : await body!(client, abort.signal, runId, capturedSession);
-            if (capturedSession)
-                this.assertHostedCapture(capturedSession, client);
+                : await body!(client, abort.signal, runId, capture);
+            if (capture)
+                this.assertHostedCapture(capture, client);
             if (!retainedRead) abort.signal.throwIfAborted();
             if (this.work(w.id).epoch !== w.epoch)
                 throw Error('Effect epoch changed');
@@ -1620,8 +1675,8 @@ export class Effects {
     prepareFirst(options: PrepareIntegration & {
         expectedContext: string;
         gitProfile?: EffectsProfile;
-    }, validate?: () => void, onAllocated?: (operationId: string) => void) {
-        const task = this.prepareFirstInner(options, validate, onAllocated);
+    }, validate?: () => void, onAllocated?: (operationId: string) => void, credential?: NormalHostedIntegrationCredential) {
+        const task = this.prepareFirstInner(options, validate, onAllocated, credential);
         this.nativeTasks.add(task);
         void task.then(() => this.nativeTasks.delete(task), () => this.nativeTasks.delete(task));
         return task;
@@ -1629,7 +1684,7 @@ export class Effects {
     private async prepareFirstInner(options: PrepareIntegration & {
         expectedContext: string;
         gitProfile?: EffectsProfile;
-    }, validate?: () => void, onAllocated?: (operationId: string) => void) {
+    }, validate?: () => void, onAllocated?: (operationId: string) => void, credential?: NormalHostedIntegrationCredential) {
         this.h.assertInteractionAdmission();
         if (Object.hasOwn(options, 'operationId'))
             throw Error('First preparation cannot replace an original operation');
@@ -1658,15 +1713,15 @@ export class Effects {
         };
         const expected = current(),
             hosted = expected.delegation.target.state === 'RETAINED' && expected.delegation.target.family === 'github-existing-ref',
-            session = hosted ? this.hostedSession : undefined,
+            capture = hosted ? this.captureHosted(credential) : undefined,
             profile = Object.freeze(await this.trustedProfile(input.gitProfile ?? this.h.options.effectsProfile));
         current();
         if (hosted)
-            this.assertHostedCapture(session);
+            this.assertHostedCapture(capture);
         const evidence = await this.h.changes.currentEvidence(input.workId);
         current();
         if (hosted)
-            this.assertHostedCapture(session);
+            this.assertHostedCapture(capture);
         const scope = (value: ReturnType<typeof integrationSendReview>['reviewed']) => ({
             operationId: value.operationId, work: value.work,
             targetId: value.targetId, targetProjectId: value.targetProjectId, target: value.target, grant: value.grant, ownerRoot: value.ownerRoot
@@ -1682,7 +1737,7 @@ export class Effects {
         };
         try {
             return await this.prepare(captured, {
-                profile, evidence, guard, beforeAllocate: () => { current(); guard(); }, allocated: id => {
+                profile, hosted: capture, evidence, guard, beforeAllocate: () => { current(); guard(); }, allocated: id => {
                     allocated = id;
                     fingerprint = hash(scope(integrationSendReview(this.s, id, true).reviewed));
                     onAllocated?.(id);
@@ -1721,8 +1776,8 @@ export class Effects {
         operationId: string;
         expectedContext: string;
         gitProfile?: EffectsProfile;
-    }, validate?: () => void) {
-        const task = this.prepareRetainedInner(options, validate);
+    }, validate?: () => void, credential?: NormalHostedIntegrationCredential) {
+        const task = this.prepareRetainedInner(options, validate, credential);
         this.nativeTasks.add(task);
         void task.then(() => this.nativeTasks.delete(task), () => this.nativeTasks.delete(task));
         return task;
@@ -1731,7 +1786,7 @@ export class Effects {
         operationId: string;
         expectedContext: string;
         gitProfile?: EffectsProfile;
-    }, validate?: () => void) {
+    }, validate?: () => void, credential?: NormalHostedIntegrationCredential) {
         this.h.assertInteractionAdmission();
         const input = { ...options, ...options.gitProfile ? { gitProfile: structuredClone(options.gitProfile) } : {} };
         const current = () => {
@@ -1751,15 +1806,15 @@ export class Effects {
         };
         const expected = current(),
             hosted = expected.context.family === 'github-existing-ref',
-            session = hosted ? this.hostedSession : undefined,
+            capture = hosted ? this.captureHosted(credential) : undefined,
             profile = Object.freeze(await this.trustedProfile(input.gitProfile ?? this.h.options.effectsProfile));
         current();
         if (hosted)
-            this.assertHostedCapture(session);
+            this.assertHostedCapture(capture);
         const captured = this.h.changes.captureModelOperation(input), evidence = await this.h.changes.currentEvidence(input.workId);
         current();
         if (hosted)
-            this.assertHostedCapture(session);
+            this.assertHostedCapture(capture);
         const scope = (value: ReturnType<typeof integrationSendReview>['reviewed']) => ({
             operationId: value.operationId, work: value.work,
             targetId: value.targetId, targetProjectId: value.targetProjectId, target: value.target, grant: value.grant, ownerRoot: value.ownerRoot
@@ -1773,15 +1828,9 @@ export class Effects {
             this.h.changes.captureModelOperation(captured);
         };
         guard();
-        return this.prepare(captured, { profile, evidence, guard });
+        return this.prepare(captured, { profile, hosted: capture, evidence, guard });
     }
-    prepare(options: PrepareIntegration, reviewed?: {
-        profile: EffectsProfile;
-        evidence: CurrentEvidence;
-        guard: () => void;
-        beforeAllocate?: () => void;
-        allocated?: (id: string) => void;
-    }): Promise<EffectView> {
+    prepare(options: PrepareIntegration, reviewed?: ReviewedPreparation): Promise<EffectView> {
         options = this.h.changes.captureModelOperation(options);
         this.h.assertOpen();
         if (!reviewed && !this.h.options.effectsProfile)
@@ -1917,11 +1966,9 @@ export class Effects {
         const grant = this.grant(original.work, original.target, original.grant_id);
         if (grant.epoch !== original.data.grantEpoch)
             throw Error('Delegation epoch changed; explicit same-original reauthorization required before preparation');
+        this.assertReceiverScope(original.target);
     }
-    private async prepareSourceContinuation(id: string, options: PrepareIntegration, evidence: CurrentEvidence, reviewed?: {
-        profile: EffectsProfile;
-        guard: () => void;
-    }) {
+    private async prepareSourceContinuation(id: string, options: PrepareIntegration, evidence: CurrentEvidence, reviewed?: ReviewedPreparation) {
         const op = this.op(id), target = this.target(op.target), grant = this.grant(op.work, op.target, op.grant_id);
         const merge = registeredSourcePull(this.s, op.target, op.work, op.data.sourceMergeTarget);
         const ensurePrevious = () => {
@@ -1942,18 +1989,18 @@ export class Effects {
         if (original.work !== op.work || original.kind !== 'candidate' || candidate.work !== op.work || candidate.kind !== 'candidate')
             throw Error('Published and current candidate versions must belong to the original governed work');
         const draft = this.projectionContinuation(id, target, evidence, previous.id);
-        const projection = await this.nativeRun(id, 'projection', options.signal, async (client, signal, runId, session) => {
+        const projection = await this.nativeRun(id, 'projection', options.signal, async (client, signal, runId, capture) => {
             ensurePrevious();
-            if (!session?.normal)
+            if (!capture?.session.normal)
                 throw Error('Current public hosted credential required for publication continuation');
             // The source, base and any write policy form one hosted observation.
             // Keep the native Git phases on their captured command and phase limits.
             const hosted = hostedOperationSignal(signal);
-            const identity = await session.observeReadIdentity(target.data, hosted);
+            const identity = await capture.session.observeReadIdentity(target.data, hosted);
             const basis = await client.fetchHttpsPinnedBasis(endpoint, previous.commit, signal);
             if (!('commit' in identity) || basis.observedBase !== identity.commit || basis.observedBase === previous.commit)
                 throw Error('Exact hosted source must advance from the previous publication; synchronize it on GitHub or through ordinary Git first');
-            const baseIdentity = await session.observeReadIdentity({ ...target.data, target: baseEndpoint }, hosted);
+            const baseIdentity = await capture.session.observeReadIdentity({ ...target.data, target: baseEndpoint }, hosted);
             if (!('commit' in baseIdentity) || typeof baseIdentity.commit !== 'string')
                 throw Error('Current registered PR base identity unavailable');
             await client.fetchHttpsBasis(baseEndpoint, baseIdentity.commit, signal);
@@ -2006,8 +2053,8 @@ export class Effects {
             if (observed.commit !== received.commit)
                 throw Error('Hosted source advanced while deriving exact publication; prepare the same operation again');
             const noWrite = integrated.commit === received.commit;
-            const authority = noWrite ? null : await session.observe(target.data, grant.data.mode, received.commit, hosted);
-            this.assertHostedCapture(session, client);
+            const authority = noWrite ? null : await capture.session.observe(target.data, grant.data.mode, received.commit, hosted);
+            this.assertHostedCapture(capture, client);
             ensurePrevious();
             const integrationReceipt = this.receipt(id, 'integration', integrated);
             const advancement = {
@@ -2032,7 +2079,7 @@ export class Effects {
                 materialized, noWrite, effectiveDifferences, integrationReceipt, advancementReceipt, integrated, received: received.commit,
                 base: baseIdentity.commit
             };
-        }, false, reviewed?.profile);
+        }, false, reviewed);
         ensurePrevious();
         const { materialized, effectiveDifferences, integrated } = projection;
         await this.h.changes.adoptDerivedCandidate({
@@ -2053,26 +2100,26 @@ export class Effects {
         if (!this.projectionMatchesCandidate(materialized, current))
             throw Error('Synchronized source review selected a repaired candidate; explicitly prepare the same operation to bind it');
         ensurePrevious();
-        const observed = await this.nativeRun(id, 'projection', options.signal, async (client, signal, _runId, session) => {
+        const observed = await this.nativeRun(id, 'projection', options.signal, async (client, signal, _runId, capture) => {
             ensurePrevious();
-            const identity = await session!.observeReadIdentity(target.data, signal);
+            const identity = await capture!.session.observeReadIdentity(target.data, signal);
             const final = await client.observeHttpsRef(endpoint, signal);
             const finalBase = await client.observeHttpsRef(baseEndpoint, signal);
             if (!('commit' in identity) || identity.commit !== projection.received || final.commit !== projection.received ||
                 finalBase.commit !== projection.base)
                 throw Error('Reviewed synchronized source changed; prepare the same operation again');
-            this.assertHostedCapture(session, client);
+            this.assertHostedCapture(capture, client);
             return {
                 kind: 'contains-integration' as const, targetCommit: final.commit, observation: 'already-present-at-exact-source' as const,
                 identity, commands: final.commands
             };
-        }, false, reviewed?.profile);
+        }, false, reviewed);
         return this.s.tx(() => {
             ensurePrevious();
             this.h.changes.assertCurrentEvidence(current);
             if (!projection.noWrite) {
                 const ready = this.patch(id, 'RESERVED', { evidence: current, blocked: [], nextAction: 'dispatchIntegration' });
-                this.validate(id);
+                this.validate(id, reviewed);
                 return ready;
             }
             this.receipt(id, 'readback', observed);
@@ -2082,13 +2129,7 @@ export class Effects {
             });
         });
     }
-    private async prepareInner(options: PrepareIntegration, reviewed?: {
-        profile: EffectsProfile;
-        evidence: CurrentEvidence;
-        guard: () => void;
-        beforeAllocate?: () => void;
-        allocated?: (id: string) => void;
-    }) {
+    private async prepareInner(options: PrepareIntegration, reviewed?: ReviewedPreparation) {
         let id = options.operationId;
         this.assertPreparationGrant(options);
         const evidence = reviewed?.evidence ?? await this.h.changes.currentEvidence(options.workId);
@@ -2121,7 +2162,7 @@ export class Effects {
             if (this.op(id).data.previousOperationId)
                 return await this.prepareSourceContinuation(id, options, evidence, reviewed);
             const target = this.target(options.targetId), t = target.data.target as LocalBareTarget;
-            const derived = await this.nativeRun(id, 'projection', options.signal, async (client, signal, _runId, session) => {
+            const derived = await this.nativeRun(id, 'projection', options.signal, async (client, signal, _runId, capture) => {
                 reviewed?.guard();
                 const hosted = target.data.kind === 'github-existing-ref';
                 if (!hosted) {
@@ -2204,8 +2245,8 @@ export class Effects {
                     throw Error('Publication base changed after checked ancestry; explicitly prepare same operation again');
                 if (hosted) {
                     await client.fetchHttpsBasis(target.data.target, observed.commit, signal);
-                    const authority = await session!.observe(target.data, this.grant(options.workId, target.id).data.mode, observed.commit, signal);
-                    this.assertHostedCapture(session, client);
+                    const authority = await capture!.session.observe(target.data, this.grant(options.workId, target.id).data.mode, observed.commit, signal);
+                    this.assertHostedCapture(capture, client);
                     this.patch(id!, 'REFRESHED', { authority });
                 }
                 const integration = await client.buildIntegration({ operationId: id!, head, expectedBase: observed.commit }, signal);
@@ -2229,7 +2270,7 @@ export class Effects {
                     },
                     effectiveDifferences
                 };
-            }, false, reviewed?.profile);
+            }, false, reviewed);
             reviewed?.guard();
             if (derived.noChange)
                 return this.patch(id, 'REFUSED',
@@ -2260,7 +2301,7 @@ export class Effects {
                 throw Error('Derived checks/review selected a repaired candidate; explicitly prepare the same operation to bind its actual current bytes');
             reviewed?.guard();
             this.patch(id, 'RESERVED', { evidence: current, blocked: [], nextAction: 'dispatchIntegration' });
-            this.validate(id);
+            this.validate(id, reviewed);
             return this.inspect(id);
         }
         catch (error) {
@@ -2277,8 +2318,39 @@ export class Effects {
                 { blocked: [String(error)], nextAction: 'Restore exact prerequisite and explicitly prepare same operation; retained findings/budget remain' });
         }
     }
-    private canRenew(op: ReturnType<Effects['op']>): boolean {
-        if (!this.hostedSession?.normal || op.data.kind !== 'github-existing-ref' || op.phase !== 'RESERVED')
+    // A restarted coordinator cannot reuse an earlier login's policy observation.
+    // Archive it in the requeue transaction only when the original never reached a send.
+    private retirePreviousHostedAuthority(op: ReturnType<Effects['op']>) {
+        const authority = op.data.authority;
+        if (op.data.kind !== 'github-existing-ref' || !authority || authority.credentialSessionId === this.hostedSession?.identity)
+            return;
+        const { reviewed, context } = this.preparationContext(op.id);
+        if (op.phase !== 'REFUSED' || context.holds.length || !this.hostedSession?.normal ||
+            Object.hasOwn(op.data, 'confirmed') || Object.hasOwn(op.data, 'noLaunchReceipt') ||
+            this.s.one("SELECT id FROM effect_receipts WHERE operation=? AND kind IN ('native-preflight','readback','reconciliation','no-launch','no-launch-unattributed') LIMIT 1", op.id))
+            throw Error('Only a settled, unsent hosted integration can retry after a credential change. Inspect original ' + op.id);
+        this.assertTargetTransmissionClear(op.target, op.id);
+        this.assertNormalHostedAuthority(authority);
+        const { request, capability } = authority.policy, target = reviewed.target;
+        if (typeof authority.credentialSessionId !== 'string' || !authority.credentialSessionId || authority.mode !== reviewed.grant.data.mode ||
+            request?.expectedUserId !== target.expectedUserId || request?.branch !== target.target.ref.slice('refs/heads/'.length) ||
+            !request.target || hash(request.target) !== hash(target.repository) ||
+            capability?.state !== 'matched' || capability.observedUserId !== target.expectedUserId)
+            throw Error('Original hosted observation does not match the retained receiver, account and grant');
+        return this.receipt(op.id, 'hosted-authority-retired', {
+            targetId: op.target, grantId: op.grant_id, grantEpoch: op.data.grantEpoch,
+            assignmentId: op.data.assignmentId, evidenceFingerprint: op.data.evidence.fingerprint, previous: authority
+        });
+    }
+    private assertNormalHostedAuthority(authority: Awaited<ReturnType<HostedIntegrationSession['observe']>>) {
+        const visibility = authority?.policy?.normalVisibility?.profile;
+        const admittedProfile = authority?.fixtureProfile === 'public-personal-owner/v1' && visibility === 'public-personal-owner-no-classic/v1' ||
+            authority?.fixtureProfile === 'public-repository-writer/v1' && visibility === 'public-repository-writer/v1';
+        if (!admittedProfile || authority.action !== 'existing-ref-forward' || authority.fingerprintVersion !== 'hosted-authority-fingerprint/v1')
+            throw Error('Explicit same-operation preparation required for authority profile/version');
+    }
+    private canRenew(op: ReturnType<Effects['op']>, access?: IntegrationAccess): boolean {
+        if (!this.selectedSession(access)?.normal || op.data.kind !== 'github-existing-ref' || op.phase !== 'RESERVED')
             return false;
         if (op.data.dispatchRun != null) {
             const row = this.s.one("SELECT data FROM effect_receipts WHERE operation=? AND kind='send' ORDER BY rowid DESC LIMIT 1", op.id);
@@ -2286,19 +2358,20 @@ export class Effects {
             if (!send || !(send.handoff === 'not-started' || send.transport === 'native-rejection'))
                 throw Error('Unresolved possible transmission forbids authority renewal');
         }
-        const authority = op.data.authority;
-        const visibility = authority?.policy?.normalVisibility?.profile;
-        const admittedProfile = authority?.fixtureProfile === 'public-personal-owner/v1' && visibility === 'public-personal-owner-no-classic/v1' ||
-            authority?.fixtureProfile === 'public-repository-writer/v1' && visibility === 'public-repository-writer/v1';
-        if (!admittedProfile || authority.action !== 'existing-ref-forward' || authority.fingerprintVersion !== 'hosted-authority-fingerprint/v1')
-            throw Error('Explicit same-operation preparation required for authority profile/version');
+        this.assertNormalHostedAuthority(op.data.authority);
         return true;
+    }
+    private assertReceiverScope(target: string) {
+        const { data } = this.target(target);
+        if (data.kind !== 'github-existing-ref')
+            assertReceiverOutsideProjects(this.s, data.target.canonicalPath);
     }
     private targetTransmissionHold(target: string, except: string | null) {
         const other = integrationTransmissionHolds(this.s, target, except, 1)[0];
-        return other
-            ? 'Original integration ' + other.id + ' on registered target ' + other.target + ' has unresolved or unavailable receiver transmission; inspect/reconcile that original before sending'
-            : undefined;
+        if (other)
+            return 'Original integration ' + other.id + ' on registered target ' + other.target + ' has unresolved or unavailable receiver transmission; inspect/reconcile that original before sending';
+        try { this.assertReceiverScope(target); }
+        catch (error) { return String(error); }
     }
     private assertTargetTransmissionClear(target: string, except: string | null) {
         const hold = this.targetTransmissionHold(target, except);
@@ -2316,8 +2389,15 @@ export class Effects {
         const hold = this.targetTransmissionHold(send.reviewed.targetId, id);
         if (hold)
             context.holds.push(hold);
+        const receiver = send.reviewed.target;
+        const checkout = !hold && receiver.kind === 'local-git' && receiver.target
+            ? receiverWorktreeHold(receiver.target) : undefined;
+        if (checkout) context.holds.push(checkout.message);
         const { mode, originalQuarantinedRun, originalQuarantinedCapacity, fingerprint: ignored, ...admission } = context;
-        return { ...send, context: { ...admission, mode: 'original-conditional-send' }, contextFingerprint: hash({ send: send.fingerprint, admission }) };
+        return {
+            ...send, ...(checkout ? { checkout } : {}),
+            context: { ...admission, mode: 'original-conditional-send' }, contextFingerprint: hash({ send: send.fingerprint, admission })
+        };
     }
     /** Optional host-review operand, never a profile setting or action authority. */
     async suggestDispatchGitProfile(id: string) {
@@ -2351,8 +2431,8 @@ export class Effects {
         gitProfile?: EffectsProfile;
         gitBinaryIdentity?: NativeGitFileMetadata;
         signal?: AbortSignal;
-    }, validate?: () => void) {
-        const task = this.dispatchRetainedInner(options, validate);
+    }, validate?: () => void, credential?: NormalHostedIntegrationCredential) {
+        const task = this.dispatchRetainedInner(options, validate, credential);
         this.nativeTasks.add(task);
         void task.then(() => this.nativeTasks.delete(task), () => this.nativeTasks.delete(task));
         return task;
@@ -2363,7 +2443,7 @@ export class Effects {
         gitProfile?: EffectsProfile;
         gitBinaryIdentity?: NativeGitFileMetadata;
         signal?: AbortSignal;
-    }, validate?: () => void) {
+    }, validate?: () => void, credential?: NormalHostedIntegrationCredential) {
         this.h.assertInteractionAdmission();
         const input = {
             ...options, ...options.gitProfile ? { gitProfile: structuredClone(options.gitProfile) } : {},
@@ -2384,11 +2464,11 @@ export class Effects {
         };
         const expected = current(),
             hosted = expected.context.family === 'github-existing-ref',
-            session = hosted ? this.hostedSession : undefined,
+            capture = hosted ? this.captureHosted(credential) : undefined,
             profile = Object.freeze(await this.trustedProfile(input.gitProfile ?? this.h.options.effectsProfile));
         current();
         if (hosted)
-            this.assertHostedCapture(session);
+            this.assertHostedCapture(capture);
         const guard = () => {
             if (input.signal?.aborted) throw Error('Integration send cancelled');
             validate?.();
@@ -2396,25 +2476,24 @@ export class Effects {
                 throw Error('Reviewed integration operands changed during native preflight; no send');
         };
         return this.dispatch({ operationId: input.operationId, ...input.signal ? { signal: input.signal } : {} },
-            { profile, guard, ...input.gitBinaryIdentity !== undefined ? { expectedBinary: input.gitBinaryIdentity } : {} });
+            { profile, hosted: capture, guard, ...input.gitBinaryIdentity !== undefined ? { expectedBinary: input.gitBinaryIdentity } : {} });
     }
     async dispatch(options: {
         operationId: string;
         signal?: AbortSignal;
-    }, reviewed?: {
-        profile: EffectsProfile;
+    }, reviewed?: IntegrationAccess & {
         guard: () => void;
         expectedBinary?: NativeGitFileMetadata;
     }) {
         const id = options.operationId;
         try {
-            const renew = this.canRenew(this.op(id));
-            const op = this.validate(id, true, renew);
+            const renew = this.canRenew(this.op(id), reviewed);
+            const op = this.validate(id, reviewed, renew);
             if (op.phase !== 'RESERVED')
                 throw Error('Prepared current operation required');
             this.assertTargetTransmissionClear(op.target, id);
-            return await this.nativeRun(id, 'dispatch', options.signal, async (client, signal, _runId, session) => {
-                const current = this.validate(id, true, renew),
+            return await this.nativeRun(id, 'dispatch', options.signal, async (client, signal, _runId, capture) => {
+                const current = this.validate(id, reviewed, renew),
                     snapshot = hash(current),
                     targetSnapshot = hash(this.target(current.target)),
                     grantSnapshot = hash(this.grant(current.work, current.target, current.grant_id)),
@@ -2426,23 +2505,23 @@ export class Effects {
                 const hosted = current.data.kind === 'github-existing-ref';
                 const prepared = hosted ? await client.prepareHttpsForwardSend(forward as any, signal) : await client.prepareForwardSend(forward, signal);
                 if (hosted) {
-                    const authority = await session!.observe(this.target(current.target).data,
+                    const authority = await capture!.session.observe(this.target(current.target).data,
                         this.grant(current.work, current.target, current.grant_id).data.mode, current.data.expectedBase, signal);
-                    this.assertHostedCapture(session, client);
-                    if (!('credentialSessionId' in prepared) || prepared.credentialSessionId !== session!.identity ||
-                        authority.credentialSessionId !== session!.identity)
+                    this.assertHostedCapture(capture, client);
+                    if (!('credentialSessionId' in prepared) || prepared.credentialSessionId !== capture!.session.identity ||
+                        authority.credentialSessionId !== capture!.session.identity)
                         throw Error('Actual prepared native credential capture differs');
                     if ((!renew && authority.credentialSessionId !== current.data.authority?.credentialSessionId) || authority.policy.fingerprint !== current.data.authority?.policy.fingerprint)
                         throw Error('Hosted action authority/policy changed; reprepare current same operation');
                     this.s.tx(() => {
-                        this.assertHostedCapture(session, client);
-                        const latest = this.validate(id, true, renew);
+                        this.assertHostedCapture(capture, client);
+                        const latest = this.validate(id, reviewed, renew);
                         if (latest.phase !== 'RESERVED' || hash(latest) !== snapshot || hash(this.target(latest.target)) !== targetSnapshot ||
                             hash(this.grant(latest.work, latest.target, latest.grant_id)) !== grantSnapshot ||
                             hash(this.work(this.grant(latest.work, latest.target, latest.grant_id).root)) !== rootSnapshot)
                             throw Error('Prepared reservation changed during native authority refresh');
                         assertNoPendingRulesetWrite(this.s, this.target(latest.target).data.target);
-                        if (renew && !this.canRenew(latest))
+                        if (renew && !this.canRenew(latest, reviewed))
                             throw Error('Reserved renewal no longer eligible');
                         this.receipt(id, 'hosted-authority-refresh', { previous: current.data.authority, current: authority });
                         this.patch(id, latest.phase, { authority });
@@ -2462,21 +2541,25 @@ export class Effects {
                 // Commit possible-effect intent before the irreversible launcher handoff.
                 // There is no await or application callback between this commit and spawn.
                 const intent = this.s.tx(() => {
-                    this.validate(id);
-                    this.assertTargetTransmissionClear(current.target, id);
                     reviewed?.guard();
+                    this.validate(id, reviewed);
+                    this.assertTargetTransmissionClear(current.target, id);
                     if (hosted)
-                        this.assertHostedCapture(session, client);
+                        this.assertHostedCapture(capture, client);
                     signal.throwIfAborted();
                     if (hosted)
                         assertNoPendingRulesetWrite(this.s, this.target(current.target).data.target);
+                    else {
+                        const checkout = receiverWorktreeHold(forward.target);
+                        if (checkout) throw Error(checkout.message);
+                    }
                     this.patch(id, 'INVOKING', { dispatchRun: Date.now() });
                     return writerScope();
                 });
                 signal.throwIfAborted();
-                this.validate(id);
+                this.validate(id, reviewed);
                 if (hosted)
-                    this.assertHostedCapture(session, client);
+                    this.assertHostedCapture(capture, client);
                 if (hosted)
                     assertNoPendingRulesetWrite(this.s, this.target(current.target).data.target);
                 const send = hosted ? client.spawnPreparedHttpsForwardSend(prepared as any) : client.spawnPreparedForwardSend(prepared as any);
@@ -2537,7 +2620,7 @@ export class Effects {
                     ? this.patch(id, 'CONFIRMED',
                         { blocked: [], nextAction: 'Confirmed branch integration; no hosted PR closure claimed', confirmed: observed })
                     : this.inspect(id);
-            }, false, reviewed?.profile, undefined, reviewed?.expectedBinary);
+            }, false, reviewed, undefined, reviewed?.expectedBinary);
         }
         catch (error) {
             this.inheritOwnerSources(this.op(id));
@@ -2566,8 +2649,8 @@ export class Effects {
         expectedContext: string;
         gitProfile?: EffectsProfile;
         signal?: AbortSignal;
-    }, validate?: () => void) {
-        const task = this.reconcileRetainedInner(options, validate);
+    }, validate?: () => void, credential?: NormalHostedIntegrationCredential) {
+        const task = this.reconcileRetainedInner(options, validate, credential);
         this.nativeTasks.add(task);
         void task.then(() => this.nativeTasks.delete(task), () => this.nativeTasks.delete(task));
         return task;
@@ -2577,7 +2660,7 @@ export class Effects {
         expectedContext: string;
         gitProfile?: EffectsProfile;
         signal?: AbortSignal;
-    }, validate?: () => void) {
+    }, validate?: () => void, credential?: NormalHostedIntegrationCredential) {
         this.h.assertInteractionAdmission();
         const input = { ...options, ...options.gitProfile ? { gitProfile: structuredClone(options.gitProfile) } : {} };
         const current = () => {
@@ -2593,7 +2676,7 @@ export class Effects {
                 throw Error('Original integration execution allowance exhausted; recover its original allowance');
             return context;
         };
-        const capturedSession = this.op(input.operationId).data.kind === 'github-existing-ref' ? this.hostedSession : undefined;
+        const capture = this.op(input.operationId).data.kind === 'github-existing-ref' ? this.captureHosted(credential) : undefined;
         current();
         const original = integrationReadIdentity(this.s, input.operationId);
         const assertOriginal = () => {
@@ -2604,11 +2687,11 @@ export class Effects {
         try {
             const profile = Object.freeze(await this.trustedProfile(input.gitProfile ?? this.h.options.effectsProfile));
             current();
-            if (capturedSession)
-                this.assertHostedCapture(capturedSession);
+            if (capture)
+                this.assertHostedCapture(capture);
             else if (this.op(input.operationId).data.kind === 'github-existing-ref')
                 throw Error('Explicit hosted read credential required');
-            return await this.reconcile({ operationId: input.operationId, ...input.signal ? { signal: input.signal } : {} }, profile, assertOriginal);
+            return await this.reconcile({ operationId: input.operationId, ...input.signal ? { signal: input.signal } : {} }, { profile, hosted: capture }, assertOriginal);
         } catch (error) {
             if (input.signal?.aborted && error === input.signal.reason) assertOriginal();
             throw error;
@@ -2617,7 +2700,7 @@ export class Effects {
     async reconcile(options: {
         operationId: string;
         signal?: AbortSignal;
-    }, readProfile?: EffectsProfile, assertOriginal?: () => void) {
+    }, access?: IntegrationAccess, assertOriginal?: () => void) {
         const op = this.op(options.operationId);
         if (op.phase === 'CONFIRMED')
             return this.inspect(op.id);
@@ -2625,9 +2708,9 @@ export class Effects {
             throw Error('Only actual uncertain transmission can reconcile');
         const hosted = op.data.kind === 'github-existing-ref', isolated = hosted && this.work(op.work).state === 'UNKNOWN';
         try {
-            return await this.nativeRun(op.id, 'reconcile', options.signal, async (client, signal, runId, session) => {
+            return await this.nativeRun(op.id, 'reconcile', options.signal, async (client, signal, runId, capture) => {
                 if (hosted) {
-                    const identity = await session!.observeReadIdentity(this.target(op.target).data, signal).catch(error => {
+                    const identity = await capture!.session.observeReadIdentity(this.target(op.target).data, signal).catch(error => {
                         if (assertOriginal) signal.throwIfAborted();
                         throw error;
                     });
@@ -2635,7 +2718,7 @@ export class Effects {
                         signal.throwIfAborted();
                         assertOriginal();
                     }
-                    this.assertHostedCapture(session, client);
+                    this.assertHostedCapture(capture, client);
                     this.receipt(op.id, isolated ? 'isolated-read-identity' : 'read-identity', { runId, ...identity });
                 }
                 const forward = {
@@ -2662,7 +2745,7 @@ export class Effects {
                             : 'Exact integration containment unavailable'],
                         nextAction: 'Bounded read/manual receiver observation; zero match cannot justify resend'
                     });
-            }, isolated, readProfile, assertOriginal);
+            }, isolated, access, assertOriginal);
         } catch (error) {
             if (!isolated || assertOriginal && options.signal?.aborted) throw error;
             assertOriginal?.();

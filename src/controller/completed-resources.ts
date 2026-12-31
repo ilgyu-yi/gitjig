@@ -6,6 +6,7 @@ import { ControllerError, type LifecycleEffectHold } from './types.js';
 import { readPendingOwnerHandoff, hasSettledOwnerHandoffSuccessor } from './merge-handoff.js';
 import { settledMergeHttpRunSql } from './run-census.js';
 import { isWorkSettlementUnconfirmed } from './work-recovery.js';
+import { prepareInputQueue } from './input-queue.js';
 export interface CompletedResourcePolicy {
     mode: 'immediate' | 'finite';
     idleMs: number;
@@ -87,7 +88,7 @@ export function governedConversationHolds(s: Store, cid: string) {
     });
 }
 
-export function conversationLifecycle(s: Store, cid: string) {
+export function conversationLifecycle(s: Store, cid: string, scope: 'producer' | 'resources' = 'producer') {
     const c = s.one('SELECT generation FROM conversations WHERE id=?', cid), st = s.one('SELECT * FROM conversation_state WHERE conversation=?', cid);
     if (!c || !st)
         return { reasons: ['Unknown conversation'] };
@@ -98,7 +99,10 @@ export function conversationLifecycle(s: Store, cid: string) {
         reasons.push('resource:' + st.resource);
     if (d.continuationAuthorized || d.dialogs?.length)
         reasons.push('authorized continuation/dialog pending');
-    for (const r of s.all("SELECT id,state FROM conversation_inputs WHERE conversation=? AND state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING','RECONCILIATION_REQUIRED')",
+    // Resource and settings changes need an idle conversation. Native producer
+    // checks (including context transfer and retries) still inspect raw delivery.
+    const queue = scope === 'resources' ? prepareInputQueue(s, cid) : undefined;
+    for (const r of queue?.pending ?? s.all("SELECT id,state FROM conversation_inputs WHERE conversation=? AND state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING','RECONCILIATION_REQUIRED')",
         cid))
         reasons.push('input:' + r.id + ':' + r.state);
     for (const r of s.all("SELECT id FROM conversation_dependencies WHERE (waiting=? OR target=?) AND state='PENDING'", cid, cid))
@@ -122,6 +126,7 @@ export function conversationLifecycle(s: Store, cid: string) {
     for (const { operationId, phase } of effects)
         reasons.push('effect:' + operationId + ':' + (phase ?? 'unavailable'));
     const [effect, another] = effects;
+    queue?.assertCurrent();
     return { reasons, effect: !another && effect?.phase ? Object.freeze(effect) : undefined };
 }
 
@@ -155,8 +160,8 @@ export function* lifecycleEffectHolds(s: Store, cid: string): Generator<Lifecycl
                 x.steps.every((step: any) => !['INVOKING', 'UNKNOWN'].includes(step.state));
             const sends = s.all("SELECT data FROM effect_receipts WHERE operation=? AND kind='send'", o.id).map(r => JSON.parse(r.data));
             const noHandoff = sends.length ? sends.every(r => r.handoff === 'not-started') : !x.dispatchRun;
-            if ((o.phase === 'REFUSED' && ((cancelledSource && noHandoff) ||
-                x.kind === 'github-merge' && hasSettledOwnerHandoffSuccessor(s, o))) || cancelledConfiguration)
+            if (o.phase === 'REFUSED' && cancelledSource && noHandoff || cancelledConfiguration ||
+                ['REFUSED', 'PREPARED'].includes(o.phase) && x.kind === 'github-merge' && hasSettledOwnerHandoffSuccessor(s, o))
                 continue;
             phase = o.phase;
         } catch {

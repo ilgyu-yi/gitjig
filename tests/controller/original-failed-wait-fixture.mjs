@@ -5,7 +5,7 @@ import {scripted} from './effect-fixture.mjs';
 
 /** Actual Pi assignment, WAIT, publication and continuation; governed outcome is controlled.
  * No engine, service endpoint or semantic procedure qualification is claimed. */
-export async function failedWaitWorld(t, {goal = false, automatic = true, mixed = false, goalTurnLimit = 6, resultDiagnostic = '', retainRoot = false, resultDependency = true, originalGovernedDispatch = false, runtimeProfile, beforeAssignment, prepareResult, onContinuation, onOwnerPrompt, waitArguments, fixtureRoot, waitForResult = true, nested = false, nestedCompletion = false, steerBeforeWait, actualGovernedDispatch = false, onRole, contextWindow} = {}) {
+export async function failedWaitWorld(t, {goal = false, automatic = true, mixed = false, completeChild = false, goalTurnLimit = 6, resultDiagnostic = '', retainRoot = false, resultDependency = true, originalGovernedDispatch = false, runtimeProfile, beforeAssignment, prepareResult, onContinuation, onOwnerPrompt, waitArguments, fixtureRoot, waitForResult = true, nested = false, nestedCompletion = false, steerBeforeWait, actualGovernedDispatch = false, onRole, contextWindow} = {}) {
     const cleanup = [], f = await structuredAssignmentWorld({after: action => cleanup.push(action), diagnostic: message => t.diagnostic(message)}, {retainRoot, originalGovernedDispatch, runtimeProfile, fixtureRoot});
     await beforeAssignment?.(f);
     let release; const gate = new Promise(resolve => { release = resolve; });
@@ -14,7 +14,7 @@ export async function failedWaitWorld(t, {goal = false, automatic = true, mixed 
     const governedBody = async (child, result) => {
         children.push(child); await gate;
         const state = f.c.store.one('SELECT data FROM change_state WHERE work=?', child.workId);
-        const healthy = mixed && children[0].workId === child.workId;
+        const healthy = (mixed || completeChild) && children[0].workId === child.workId;
         if (!healthy) {
             f.c.store.run('UPDATE change_state SET phase=?,data=? WHERE work=?', 'BLOCKED', JSON.stringify({...JSON.parse(state.data), blocked: ['Controlled original source-fit diagnostic'], nextAction: 'Inspect retained owner requirements'}), child.workId);
             await prepareResult?.(f.c, child);

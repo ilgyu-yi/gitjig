@@ -2,13 +2,15 @@ import type { Store } from './store.js';
 import type { NativeIdentity } from './interaction-types.js';
 import type { Delegation } from './coordination.js';
 import {
-    executionContext, validatedContextOrigin, captureContextEffects, contextWorkContinuation, validateRecoveredInheritedAssignment,
-    ContextWorkSettlementHeld, type ContextOrigin
+    contextBinding, executionContext, validatedContextOrigin, captureContextEffects, contextWorkContinuation, validateRecoveredInheritedAssignment,
+    ContextWorkSettlementHeld, ordinarySourcePredecessor, type ContextOrigin
 } from './context-origin.js';
 import { readAssignmentAuthority } from './assignment-recovery-history.js';
+import { isDirectChangeOwner } from './owner-change-feedback.js';
 import { conversationModelChoice } from './model-choice.js';
 import { isWorkSettlementUnconfirmed } from './work-recovery.js';
-import { sameJson } from '../shared/values.js';
+import { isUuid, sameJson } from '../shared/values.js';
+import { jsonSha256 } from '../shared/digest.js';
 export class ContextAssignmentUnavailable extends Error {
     readonly recovery: string;
     constructor(detail: string, readonly workId?: string) {
@@ -76,7 +78,7 @@ function candidate(store: Store, assignment: any) {
         return unavailable('assignment/work identity ' + assignment.id);
     return { assignment, work, data };
 }
-function ordinarySources(store: Store, wid: string) {
+function ordinarySources(store: Store, wid: string, owner?: { conversationId: string; workId: string }) {
     const workAt = (id: string) => {
         const work = store.one('SELECT * FROM works WHERE id=?', id);
         if (!work || work.state === 'CANCELLED')
@@ -88,24 +90,26 @@ function ordinarySources(store: Store, wid: string) {
     const first = workAt(wid);
     if (first.governed || first.data.kind !== 'ordinary-conversation')
         return unavailable('ordinary reference kind ' + wid);
-    const cid = first.data.conversation, binding = executionContext(store, cid);
+    const cid = first.data.conversation;
+    // Owner lookup already checked the root, including a stopped original.
+    const binding = owner?.conversationId === cid ? contextBinding(store, cid) : executionContext(store, cid);
     if (!binding)
         return unavailable('ordinary source family ' + wid);
     const root = binding.root, pending = [wid], found = new Set<string>(), parents = new Map<string, string>();
     const belongs = (item: ReturnType<typeof workAt>) => !item.governed && item.data.kind === 'ordinary-conversation' && item.data.conversation === cid &&
-        (!Object.hasOwn(item.data, 'contextFamilyRoot') || item.data.contextFamilyRoot === root) && executionContext(store, cid)?.root === root;
+        (!Object.hasOwn(item.data, 'contextFamilyRoot') || item.data.contextFamilyRoot === root);
     while (pending.length) {
         const current = pending.pop()!;
         if (found.has(current))
             continue;
         if (found.size >= 64)
             return unavailable('deep ordinary source incarnations');
-        const item = workAt(current), edge = contextWorkContinuation(store, current);
+        const item = workAt(current), predecessor = ordinarySourcePredecessor(store, current, owner);
         if (!belongs(item))
             return unavailable('ordinary source membership ' + current);
         found.add(current);
-        if (edge?.kind === 'family-source') {
-            const prior = workAt(edge.sourceWorkId!);
+        if (predecessor) {
+            const prior = workAt(predecessor);
             if (belongs(prior)) {
                 parents.set(current, prior.work.id);
                 pending.push(prior.work.id);
@@ -118,8 +122,8 @@ function ordinarySources(store: Store, wid: string) {
         if (successors.length > 64)
             return unavailable('many ordinary source incarnations');
         for (const successor of successors) {
-            const next = workAt(successor.id), nextEdge = contextWorkContinuation(store, successor.id);
-            if (!nextEdge || nextEdge.kind !== 'family-source' || nextEdge.sourceWorkId !== current)
+            const next = workAt(successor.id);
+            if (ordinarySourcePredecessor(store, successor.id, owner) !== current)
                 return unavailable('ordinary source successor ' + successor.id);
             if (belongs(next))
                 pending.push(successor.id);
@@ -316,41 +320,55 @@ export function validateContextAssignmentLaunch(store: Store, assignmentId: stri
         return unavailable('changed original governed assignment ' + assignmentId);
     return assignment;
 }
-/** An explicit root-owner scope change retains its ordinary cursor as history.
- * The existing controller event, not a mismatched project alone, proves that move. */
-function historicalOwnerSource(store: Store, cid: string, project: string, work: any, view: any, data: any, origin: ContextOrigin | null) {
-    const value = JSON.parse(work.data), transition = data.scopeTransition;
-    if (origin || work.id !== view.work || value.kind !== 'ordinary-conversation' || value.conversation !== cid ||
-        !transition || typeof transition.sourceId !== 'string' || !transition.sourceId || transition.conversationId !== cid ||
-        transition.projectId !== project || transition.priorWorkId !== work.id ||
+export function ownerScopeEvent(store: Store, cid: string, transition: any) {
+    if (!transition || !isUuid(transition.sourceId) || transition.conversationId !== cid ||
+        transition.priorProjectId === transition.projectId ||
         !Number.isSafeInteger(transition.fromGeneration) || !Number.isSafeInteger(transition.toGeneration) || transition.fromGeneration < 0 ||
         transition.toGeneration !== transition.fromGeneration + 1)
-        return undefined;
-    const conversation = store.one('SELECT project,generation FROM conversations WHERE id=?', cid);
-    if (conversation?.project !== project || conversation.generation !== transition.toGeneration)
         return undefined;
     const event = store.one('SELECT id,conversation,origin,raw FROM sources WHERE id=?', transition.sourceId);
     if (event?.conversation !== cid)
         return undefined;
     try {
         const authority = JSON.parse(event.origin);
-        if (authority.kind !== 'owner-scope-transition' || authority.uid !== process.getuid?.() || !sameJson(JSON.parse(event.raw), transition))
+        if (authority.kind !== 'owner-scope-transition' || authority.uid !== process.getuid?.() || !isUuid(authority.event) ||
+            !sameJson(JSON.parse(event.raw), transition))
             return undefined;
-        return { kind: 'historical-owner-scope', conversation: { id: cid, ...conversation }, source: event, transition };
+        return event;
     }
     catch {
         return undefined;
     }
 }
+/** An explicit root-owner scope change retains its ordinary cursor as history.
+ * The existing controller event, not a mismatched project alone, proves that move. */
+function historicalOwnerSource(store: Store, cid: string, project: string, work: any, view: any, data: any, origin: ContextOrigin | null) {
+    const value = JSON.parse(work.data), transition = data.scopeTransition;
+    if (origin || work.id !== view.work || value.kind !== 'ordinary-conversation' || value.conversation !== cid ||
+        transition?.projectId !== project || transition.priorWorkId !== work.id)
+        return undefined;
+    const conversation = store.one('SELECT project,generation FROM conversations WHERE id=?', cid);
+    if (conversation?.project !== project || conversation.generation !== transition.toGeneration)
+        return undefined;
+    const source = ownerScopeEvent(store, cid, transition);
+    if (source) return { kind: 'historical-owner-scope', conversation: { id: cid, ...conversation }, source, transition };
+}
 /** Owner entry uses the retained graph too; it cannot relabel a continuation as fresh. */
-export function ownerChangeRoute(store: Store, cid: string, project: string) {
+export function ownerChangeRoute(store: Store, cid: string, project: string, resumingOwner?: string) {
     const view = store.one('SELECT work,data FROM conversation_state WHERE conversation=?', cid);
     if (!view)
         return unavailable('owner conversation ' + cid);
     const data = JSON.parse(view.data);
     if (Object.hasOwn(data, 'role') || store.one("SELECT id FROM conversation_inputs WHERE conversation=? AND json_type(data,'$.launchId') IS NOT NULL", cid))
         return unavailable('strict role view; use its original owner conversation');
-    const origin = validatedContextOrigin(store, cid), binding = executionContext(store, cid);
+    // An ordinary reply can replace the cursor while its original task is
+    // stopped. Authenticate that direct owner before tracing its history.
+    const owned = store.all("SELECT w.id FROM works w JOIN change_state c ON c.work=w.id WHERE json_extract(w.data,'$.conversation')=? LIMIT 65", cid);
+    const binding = contextBinding(store, cid);
+    const owner = !binding?.origin && owned.length === 1 && isDirectChangeOwner(store, owned[0].id, cid, project)
+        ? { conversationId: cid, workId: owned[0].id as string } : undefined;
+    const original = resumingOwner ?? owner?.workId;
+    const origin = validatedContextOrigin(store, cid, original);
     const refs: Ref[] = [];
     if (origin) {
         if (origin.continuation.kind !== 'first-family-work')
@@ -377,7 +395,7 @@ export function ownerChangeRoute(store: Store, cid: string, project: string) {
         const work = store.one('SELECT * FROM works WHERE id=?', wid);
         if (!work || work.project !== project || !store.one('SELECT work FROM change_state WHERE work=?', wid))
             return unavailable('governed work/project ' + wid, wid);
-        contextWorkContinuation(store, wid);
+        contextWorkContinuation(store, wid, original === wid && JSON.parse(work.data).conversation === cid ? wid : undefined);
         originals.set(wid, work);
     };
     for (const ref of refs) {
@@ -400,15 +418,14 @@ export function ownerChangeRoute(store: Store, cid: string, project: string) {
         const sourceData = JSON.parse(work.data);
         if (sourceData.kind !== 'ordinary-conversation')
             return unavailable('ordinary owner source ' + ref.workId, ref.workId);
-        if (executionContext(store, sourceData.conversation))
-            for (const wid of ordinarySources(store, ref.workId))
+        if (sourceData.conversation === cid ? binding : executionContext(store, sourceData.conversation))
+            for (const wid of ordinarySources(store, ref.workId, owner))
                 sources.add(wid);
         else
             sources.add(ref.workId);
     }
     // A prior owner task in this actual source view remains an original even
     // after an ordinary follow-up replaces conversation_state.work.
-    const owned = store.all("SELECT w.id FROM works w JOIN change_state c ON c.work=w.id WHERE json_extract(w.data,'$.conversation')=? LIMIT 65", cid);
     if (owned.length > 64 || sources.size > 64)
         return unavailable('many owner source works');
     for (const work of owned)
@@ -438,5 +455,32 @@ export function ownerChangeRoute(store: Store, cid: string, project: string) {
     return {
         workId: [...originals.keys()][0] ?? null,
         snapshot: { view, binding, origin, refs, sources: [...sources], originals: [...originals.values()], receipts }
+    };
+}
+
+/** A reply can retain owner feedback after a revision, but cannot dispatch
+ * through the old authority. Require the actual direct successor in this project. */
+export function changedReplyTarget(store: Store, cid: string, project: string | null, wid: string | null) {
+    if (!project || !wid) return;
+    const reply = store.one(`SELECT r.predecessor,r.epoch,r.generation,r.data FROM works r JOIN works w ON w.id=r.predecessor
+        WHERE r.id=? AND r.project=? AND r.state IN ('ACTIVE','INTERRUPTED') AND r.lineage=w.lineage
+        AND json_extract(r.data,'$.kind')='ordinary-conversation' AND json_extract(r.data,'$.conversation')=?
+        AND json_extract(r.data,'$.assignmentId') IS NULL AND json_extract(r.data,'$.contextContinuation.kind')='family-source'
+        AND json_extract(r.data,'$.contextContinuation.sourceEpoch')<w.epoch`, wid, project, cid);
+    if (!reply) return;
+    const held = { kind: 'held' as const, workId: reply.predecessor as string, replyWorkId: wid, conversationId: cid };
+    if (!isDirectChangeOwner(store, reply.predecessor, cid, project)) return held;
+    let route: ReturnType<typeof ownerChangeRoute>;
+    try { route = ownerChangeRoute(store, cid, project); }
+    catch {
+        // A stale earlier source can also block the managed task. Keep pending
+        // messages readable without offering delivery or changing their state.
+        return held;
+    }
+    const { workId, snapshot } = route;
+    if (!workId || workId !== reply.predecessor || snapshot.view.work !== wid || snapshot.origin) return held;
+    return {
+        kind: 'change-feedback' as const, conversationId: cid, projectId: project, workId: workId as string, replyWorkId: wid,
+        fingerprint: jsonSha256([reply, snapshot.originals[0], store.latestOwnerCancellation(snapshot.originals[0])])
     };
 }

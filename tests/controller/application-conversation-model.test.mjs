@@ -262,17 +262,23 @@ test('original assignment transaction inherits only new app targets, keeps disti
     assert.ok(!JSON.stringify(snapshot(f.c)).includes('DUMMY_C3_NO_DISPATCH')); f.pass();
 });
 
-test('actual awaited conversation resolution refuses newer input and abort without allocation, and close joins it', async t => {
-    for (const kind of ['direction', 'abort', 'close']) await t.test(kind, async st => {
+test('conversation resolution refuses newer input, a replaced project and abort without allocation, and close joins it', async t => {
+    for (const kind of ['direction', 'directory', 'abort', 'close']) await t.test(kind, async st => {
         const entered = Promise.withResolvers(), release = Promise.withResolvers();
         const f = await fixture(st, async () => { entered.resolve(); await release.promise; }), cid = f.conversation.conversationId;
         await f.queue(cid); const abort = new AbortController(), run = f.c.runConversation({ conversationId: cid, ...f.models.conversationOperation(cid), signal: abort.signal });
         const result = run.then(value => ({ value }), error => ({ error })); await entered.promise;
         if (kind === 'direction') await f.queue(cid, 'ACTUAL newer owner input');
+        if (kind === 'directory') {
+            const source = f.c.listProjects()[0].sourceRoot;
+            await fs.rename(source, source + '-old');
+            await fs.mkdir(source);
+        }
         if (kind === 'abort') abort.abort(Error('CONTROLLED_OWNER_ABORT'));
         const before = snapshot(f.c); let closed = false, close;
         if (kind === 'close') { close = f.c.close().then(() => { closed = true; }); await new Promise(setImmediate); assert.equal(closed, false); }
         release.resolve(); const outcome = await result; assert.ok(outcome.error); assert.equal(f.capacity, 0);
+        if (kind === 'directory') assert.match(outcome.error.message, /project directory was replaced/i);
         if (close) await close; else assert.deepEqual(snapshot(f.c), before);
         f.pass();
     });

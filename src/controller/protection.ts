@@ -5,6 +5,7 @@ import type { Store } from './store.js';
 import type { ProjectProtectionBinding, ProjectProtectionView, SetProjectProtection } from './protection-types.js';
 import { ControllerError } from './types.js';
 import type { Manifest } from './capture.js';
+import { cancellationForReview, type ReviewedCancellation } from './work-recovery.js';
 import { delta } from './change-files.js';
 import { unsupportedProtectedMountSpelling } from '../execution/container-scope.js';
 import { jsonSha256 } from '../shared/digest.js';
@@ -32,6 +33,79 @@ export function projectProtection(store: Store, projectId: string | null): Proje
         hash: jsonSha256({ projectId, revision, protectedPaths })
     };
 }
+function protectionSource(store: Store, projectId: string, policy: ProjectProtectionBinding) {
+    if (!policy.sourceEventId) return;
+    const event = store.one('SELECT conversation,origin,raw FROM sources WHERE id=?', policy.sourceEventId);
+    if (!event || event.conversation !== null) return;
+    try {
+        const origin = JSON.parse(event.origin);
+        if (origin.kind === 'owner-project-protection' && origin.uid === process.getuid?.() && origin.projectId === projectId &&
+            origin.previousRevision === policy.revision - 1 && event.raw === JSON.stringify({ protectedPaths: policy.protectedPaths }))
+            return origin;
+    } catch { /* An unavailable old policy does not establish a transition. */ }
+}
+
+/** An epoch change alone does not establish an owner policy update. */
+export function confirmedProtectionChange(store: Store, projectId: string, bound?: ProjectProtectionBinding) {
+    if (!bound || bound.version !== 1 || !Number.isSafeInteger(bound.revision) || bound.revision < 0 ||
+        !Array.isArray(bound.protectedPaths) || bound.hash !== jsonSha256({ projectId, revision: bound.revision, protectedPaths: bound.protectedPaths }))
+        return;
+    try {
+        const current = projectProtection(store, projectId);
+        if (current.revision <= bound.revision || !current.sourceEventId)
+            return;
+        if (protectionSource(store, projectId, current))
+            return { previous: bound.revision, current: current.revision, sourceEventId: current.sourceEventId, hash: current.hash };
+    } catch {
+        // Leave the original recovery hold in place if the policy record is unreadable.
+        return;
+    }
+}
+
+interface DisplacedPlan { plan: string; verification: string; digest: string }
+interface ProtectedWork { id: string; project: string; source: string }
+interface ProtectedChange {
+    base: string; candidate: string | null;
+    data: {
+        verificationProfileMode?: { baselinePlanId?: string }; contractsVersion: string; requirementVersion: string;
+        protectionChange?: { source: string; revision: number; previous: string };
+    };
+}
+
+// The policy event can identify the exact selection that it cleared. It
+// cannot confer acceptance, supply an observation or authorize execution.
+function displacedPlan(owner: ProtectedWork, change: ProtectedChange, source: string, previous: string, plan: string, verification: string): DisplacedPlan {
+    const { base, candidate, data } = change;
+    return {
+        plan, verification, digest: jsonSha256([source, previous, owner.id, owner.project, owner.source, base, candidate,
+            data.contractsVersion, data.requirementVersion, data.verificationProfileMode?.baselinePlanId, plan, verification])
+    };
+}
+
+function matchingReset(change: ProtectedChange, policy: ProjectProtectionBinding) {
+    const reset = change.data.protectionChange;
+    return reset && reset.revision === policy.revision && reset.source === policy.sourceEventId ? reset : undefined;
+}
+
+function previousProtectionPlan(owner: ProtectedWork, change: ProtectedChange, policy: ProjectProtectionBinding, entry?: DisplacedPlan) {
+    const reset = matchingReset(change, policy);
+    if (!reset || typeof entry?.plan !== 'string' || typeof entry.verification !== 'string' ||
+        entry.digest !== displacedPlan(owner, change, reset.source, reset.previous, entry.plan, entry.verification).digest) return;
+    return { plan: entry.plan, verification: entry.verification, requirements: change.data.requirementVersion };
+}
+
+export function protectionPlanReference(store: Store, owner: ProtectedWork, change: ProtectedChange) {
+    if (!change.data.protectionChange) return;
+    const policy = projectProtection(store, owner.project);
+    return previousProtectionPlan(owner, change, policy, protectionSource(store, owner.project, policy)?.displacedPlans?.[owner.id]);
+}
+
+export function currentProtectionReset(store: Store, project: string, change: ProtectedChange) {
+    if (!change.data.protectionChange) return;
+    const policy = projectProtection(store, project);
+    if (matchingReset(change, policy)) return protectionSource(store, project, policy);
+}
+
 export function assertRunProtection(store: Store, runId: string) {
     const run = store.one('SELECT r.data,w.project FROM runs r JOIN works w ON w.id=r.work WHERE r.id=?', runId);
     if (!run)
@@ -59,9 +133,10 @@ function literals(value: readonly string[]) {
         throw Error('Duplicate protected path');
     return paths.sort();
 }
-async function supported(root: string, paths: readonly string[]) {
+async function supported(root: string, paths: readonly string[], signal?: AbortSignal) {
     let entries = 0;
     async function visit(target: string, boundary: string): Promise<void> {
+        signal?.throwIfAborted();
         if (++entries > 10000)
             throw Error('Protection population exceeds 10,000 entries');
         const st = await fs.lstat(target);
@@ -83,6 +158,7 @@ async function supported(root: string, paths: readonly string[]) {
             await visit(path.join(target, entry.name), boundary);
     }
     for (const p of paths) {
+        signal?.throwIfAborted();
         const target = await fs.realpath(path.join(root, p)).catch(() => {
             throw Error('Protected path absent from effective input: ' + p);
         });
@@ -100,6 +176,23 @@ const entryKey = (p: string) => p.split('/').map(segment => segment.normalize('N
 export function protectsEntry(protectedPaths: readonly string[], entry: string) {
     const key = entryKey(entry);
     return protectedPaths.some(p => { const protectedKey = entryKey(p); return key === protectedKey || key.startsWith(protectedKey + '/'); });
+}
+/** A missing entry cannot be mounted on the retained input. Leave possible
+ * aliases to the normal effective-path check on the materialized workspace. */
+export function missingProtectedPath(paths: readonly string[], input: Manifest) {
+    if (!paths.length) return;
+    const missing = new Map(paths.map(name => [entryKey(name), name]));
+    for (const entries of [input.files, input.directories])
+        for (const entry of entries) {
+            missing.delete(entryKey(entry.path));
+            if (!missing.size) return;
+        }
+    for (const link of input.dependencyLinks ?? []) {
+        const key = entryKey(link.path);
+        for (const name of missing.keys())
+            if (name === key || name.startsWith(key + '/')) missing.delete(name);
+    }
+    return missing.values().next().value;
 }
 type ProtectedEntryChange = { path: string; change: 'added' | 'removed' | 'kind' | 'content' | 'exec' | 'link' };
 /**
@@ -156,15 +249,17 @@ export class ProjectProtection {
         return {
             projectId, ...binding, boundRuns,
             limitations: ['Existing literal paths only; no globs/future paths/hardlink topology',
+                'Every save interrupts workspace tasks and clears current check and review status, even with identical paths.',
                 'Verify the policy actually loaded for each run. boundRuns shows bindings from the latest 64 project runs.',
                 'Criteria-file repair exception unavailable: explicit owner change and re-admission required']
         };
     }
-    async set(input: SetProjectProtection): Promise<ProjectProtectionView> {
+    async set({ projectId, expectedRevision, protectedPaths: requested }: SetProjectProtection, signal?: AbortSignal): Promise<ProjectProtectionView> {
         this.assertOpen();
-        if (!Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0)
+        signal?.throwIfAborted();
+        if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0)
             throw Error('Finite expected protection revision required');
-        const protectedPaths = literals(input.protectedPaths), row = this.store.one('SELECT root FROM projects WHERE id=?', input.projectId);
+        const protectedPaths = literals(requested), row = this.store.one('SELECT root FROM projects WHERE id=?', projectId);
         // New entries only: stored records keep the older rule above and are refused at scope build.
         const unsupported = protectedPaths.find(entry => unsupportedProtectedMountSpelling.test(entry));
         if (unsupported !== undefined)
@@ -172,43 +267,80 @@ export class ProjectProtection {
                 JSON.stringify(unsupported) + '. Protect its parent directory or rename the entry.');
         if (!row)
             throw Error('Project not registered');
-        await supported(row.root, protectedPaths);
+        await supported(row.root, protectedPaths, signal);
         this.assertOpen();
         const affected = this.store.tx(() => {
-            const previous = projectProtection(this.store, input.projectId);
-            if (previous.revision !== input.expectedRevision)
+            signal?.throwIfAborted();
+            const previous = projectProtection(this.store, projectId);
+            if (previous.revision !== expectedRevision)
                 throw Error('Project protection revision changed');
             const source = randomUUID(), revision = previous.revision + 1;
             if (!Number.isSafeInteger(revision))
                 throw Error('Protection revision exhausted; forward repair required');
-            this.store.run('INSERT INTO sources VALUES(?,NULL,?,?)', source,
-                JSON.stringify({
-                    kind: 'owner-project-protection', uid: process.getuid?.(), pid: process.pid, projectId: input.projectId,
-                    previousRevision: previous.revision
-                }),
-                JSON.stringify({ protectedPaths }));
-            this.store.run('UPDATE projects SET execution_policy=? WHERE id=?',
-                JSON.stringify({ version: 1, revision, protectedPaths, sourceEventId: source }), input.projectId);
-            const works = this.store.all('SELECT * FROM works WHERE project=?', input.projectId);
+            const prior = protectionSource(this.store, projectId, previous);
+            const displacedPlans: Record<string, DisplacedPlan> = {};
+            const cancelledOwners: Record<string, ReviewedCancellation> = {};
+            // A standalone owner publication uses the project to scope its HTTP
+            // target. It has no workspace. Publications attached to a change or
+            // conversation still follow that work's execution policy.
+            const works = this.store.all(`SELECT w.id,w.state,w.epoch,w.generation,w.source,w.project FROM works w
+                WHERE w.project=? AND NOT EXISTS (
+                    SELECT 1 FROM sources s WHERE s.id=w.source AND s.conversation IS NULL
+                    AND w.predecessor IS NULL AND w.lineage=w.id
+                    AND CASE WHEN json_valid(w.data) THEN json_extract(w.data,'$.kind') END='publication'
+                    AND CASE WHEN json_valid(s.origin) THEN json_extract(s.origin,'$.kind') END
+                        IN ('owner-publication-exact','owner-contribution-summary-request')
+                    AND NOT EXISTS (SELECT 1 FROM change_state c WHERE c.work=w.id)
+                    AND NOT EXISTS (SELECT 1 FROM conversation_state c WHERE c.work=w.id)
+                )`, projectId);
             for (const w of works) {
                 this.store.run('UPDATE works SET epoch=epoch+1,state=?,current_result=NULL WHERE id=?',
                     ['CANCELLED', 'UNKNOWN'].includes(w.state) ? w.state : 'INTERRUPTED', w.id);
                 const change = this.store.one('SELECT * FROM change_state WHERE work=?', w.id);
                 if (change) {
-                    const data = JSON.parse(change.data);
-                    this.store.run('UPDATE change_state SET phase=?,epoch=epoch+1,plan=NULL,verification=NULL,data=? WHERE work=?', 'BLOCKED',
+                    const data = JSON.parse(change.data), checkpoint = { ...change, data };
+                    if (w.state === 'CANCELLED') {
+                        const stop = cancellationForReview(this.store, w, checkpoint,
+                            matchingReset(checkpoint, previous) ? prior?.cancelledOwners?.[w.id] : undefined);
+                        if (stop) cancelledOwners[w.id] = stop;
+                    }
+                    if (data.verificationProfileMode?.baselinePlanId) {
+                        const selection = change.plan === null && change.verification === null
+                            ? previousProtectionPlan(w, checkpoint, previous, prior?.displacedPlans?.[w.id]) : change;
+                        if (selection?.plan && selection.verification)
+                            displacedPlans[w.id] = displacedPlan(w, checkpoint, source, previous.hash, selection.plan, selection.verification);
+                    }
+                    // A policy edit neither attempts planning nor replaces the
+                    // failure that stopped a previous attempt.
+                    const awaitingPlan = change.plan === null && change.verification === null && data.resumeStage === 'plan';
+                    const pending = awaitingPlan && change.phase === 'BASE_CAPTURED';
+                    const stopped = awaitingPlan && change.phase === 'BLOCKED' && data.blocked?.length;
+                    // Explicit resume can already have advanced work past its
+                    // last checkpoint. Bind this reset to the new work epoch.
+                    this.store.run('UPDATE change_state SET phase=?,epoch=?,plan=NULL,verification=NULL,data=? WHERE work=?',
+                        pending ? 'BASE_CAPTURED' : 'BLOCKED', w.epoch + 1,
                         JSON.stringify({
                             ...data, selection: {}, carry: null, pendingNit: null,
-                            blocked: ['Project protection changed; old runtime standing invalidated'], resumeStage: 'plan',
+                            blocked: pending || stopped ? data.blocked : ['Project protection changed; old runtime standing invalidated'],
+                            resumeStage: 'plan',
                             protectionChange: { source, revision, previous: previous.hash },
                             nextAction: 'Explicit same-work resume under current policy; captured protected path must exist'
                         }),
                         w.id);
                 }
             }
+            this.store.run('INSERT INTO sources VALUES(?,NULL,?,?)', source,
+                JSON.stringify({
+                    kind: 'owner-project-protection', uid: process.getuid?.(), pid: process.pid, projectId,
+                    previousRevision: previous.revision, ...(Object.keys(displacedPlans).length ? { displacedPlans } : {}),
+                    ...(Object.keys(cancelledOwners).length ? { cancelledOwners } : {})
+                }),
+                JSON.stringify({ protectedPaths }));
+            this.store.run('UPDATE projects SET execution_policy=? WHERE id=?',
+                JSON.stringify({ version: 1, revision, protectedPaths, sourceEventId: source }), projectId);
             return works.map(w => w.id);
         });
         await this.settle(affected);
-        return this.inspect(input.projectId);
+        return this.inspect(projectId);
     }
 }

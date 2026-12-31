@@ -1,5 +1,8 @@
 /** Real Controller/SDK assignment admission; governed drive is held/failed without an engine or paid model. */
 import test from 'node:test';
+import {mkdirSync, renameSync, rmSync, writeFileSync, readFileSync} from 'node:fs';
+import path from 'node:path';
+import {originalGovernedAssignment} from '../../dist/controller/assignment-recovery-history.js';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {structuredAssignmentWorld} from './structured-assignment-fixture.mjs';
@@ -42,6 +45,7 @@ test('initial and repeated same-task dispatch acknowledge only their original in
  assert.equal(bundle.context.ownerRequest,'Owned delegated task');
  assert.equal(bundle.context.sourceProvenance.kind,'agent-governed-assignment');
  assert.equal(bundle.context.delegatingOwnerSource.raw,'Delegate owned task');
+ assert.equal(Object.hasOwn(bundle.context.delegatingOwnerSource,'assignmentInputs'),false,'Initial assignment already carries the exact source');
  assert.notEqual(bundle.context.ownerSource,bundle.context.delegatingOwnerSource.id);
  assert.ok(bundle.context.requirementSourceIds.includes(bundle.context.ownerSource));
  assert.ok(bundle.context.requirementSourceIds.includes(bundle.context.delegatingOwnerSource.id));
@@ -151,4 +155,227 @@ for(const fault of ['dispatch-token','cancellation','source-raw','input-text','d
  };
  await f.assign();assert.ok(inputId);assert.equal(drives,0);
  assert.equal(s.one('SELECT state FROM conversation_inputs WHERE id=?',inputId).state,fault==='cancellation'?'CANCELLED':'QUEUED');f.pass();
+});
+
+for (const boundary of ['accepted', 'capturing'])
+test('a directory swap while ' + boundary + ' preserves the only assignment for same-task resume', async t => {
+    const f = await structuredAssignmentWorld(t, {originalGovernedDispatch: true, maxAssignments: 1,
+        runtimeProfile: {dockerBinary: '/usr/bin/false', dockerContext: 'unused', image: 'sha256:' + '0'.repeat(64)}});
+    const {c, parent} = f, s = c.store, root = c.listProjects().find(p => p.id === 'P').sourceRoot;
+    const patch = c.patchRun.bind(c), drive = c.changeCore.drive.bind(c.changeCore);
+    let replaced = false, drives = 0, launches = 0;
+    const replace = () => {
+        renameSync(root, root + '.prior');
+        replaced = true;
+        mkdirSync(root);
+        writeFileSync(path.join(root, 'file.txt'), 'replacement');
+    };
+    const restore = () => {
+        assert.equal(replaced, true);
+        rmSync(root, {recursive: true});
+        renameSync(root + '.prior', root);
+        replaced = false;
+    };
+    const launch = c.ordinary.h.launchChange;
+    t.mock.method(c.ordinary.h, 'launchChange', (...args) => {
+        if (++launches === 1 && boundary === 'accepted') replace();
+        return launch(...args);
+    });
+    t.mock.method(c, 'patchRun', (run, phase, data) => {
+        patch(run, phase, data);
+        if (phase === 'CAPTURING' && launches === 1 && boundary === 'capturing') replace();
+    });
+    t.mock.method(c.changeCore, 'drive', (options, directory) => {
+        drives++;
+        if (drives === 1) replace();
+        return drive({...options, maximumSteps: 1}, directory);
+    });
+    try { await f.assign(); } finally { restore(); }
+    const a = s.one('SELECT * FROM conversation_assignments WHERE source_conversation=?', parent);
+    const data = JSON.parse(a.data), held = c.inspectChange(a.work);
+    assert.equal(drives, 0);
+    assert.equal(held.phase, 'BLOCKED');
+    assert.equal(held.baseVersion, null);
+    assert.equal(held.execution.consumed, 1);
+    assert.equal(a.state, 'UNAVAILABLE');
+    assert.ok(data.resultId);
+    const initial = () => s.one('SELECT * FROM conversation_inputs WHERE id=?', data.inputId);
+    const before = initial(), receipt = JSON.parse(before.data);
+    assert.equal(before.state, 'CONFLICTED');
+    assert.equal(before.text, 'Owned delegated task');
+    assert.equal(receipt.governedWork, undefined);
+    assert.deepEqual(receipt.terminalAssignment, {kind: 'initial-capture-failed', runId: c.inspectWork(a.work).runs[0].id});
+    assert.equal(originalGovernedAssignment(s, a.id).work.id, a.work);
+    for (const field of ['mode', 'text']) {
+        s.run('UPDATE conversation_inputs SET ' + field + '=? WHERE id=?', 'changed', before.id);
+        assert.throws(() => originalGovernedAssignment(s, a.id), /capture failure/);
+        s.run('UPDATE conversation_inputs SET ' + field + '=? WHERE id=?', before[field], before.id);
+    }
+    assert.deepEqual(c.inspectConversationInputs(a.target), []);
+    const mode = data.modelBinding.mode;
+    let step = 0, instructions, resumed, probe, stale, refused;
+    const model = scripted(context => {
+        const result = context.messages.filter(m => m.role === 'toolResult').at(-1);
+        if (!step++) return {tool: {name: 'conversation_status', arguments: {conversationId: a.target}}};
+        if (probe && step === 4) {
+            refused = result.isError;
+            return {text: 'Inspect the original request.'};
+        }
+        const payload = JSON.parse(result.content.find(part => part.type === 'text').text);
+        if (step === 2) {
+            const status = payload.assignments.find(row => row.assignmentId === a.id);
+            instructions = status.resume;
+            if (probe) {
+                if (boundary === 'accepted')
+                    s.run('UPDATE conversation_inputs SET text=? WHERE id=?', 'Different request', before.id);
+                else s.run("UPDATE change_state SET data=json_set(data,'$.request',?) WHERE work=?", 'Different request', a.work);
+                return {tool: {name: 'conversation_status', arguments: {conversationId: a.target}}};
+            }
+            return {tool: {name: 'conversation_resume_assignment', arguments: instructions}};
+        }
+        if (probe) {
+            stale = payload.assignments.find(row => row.assignmentId === a.id);
+            return boundary === 'accepted' ? {tool: {name: 'conversation_resume_assignment', arguments: instructions}}
+                : {tool: {name: 'conversation_assign', arguments: {assignmentId: a.id, conversationId: a.target,
+                    projectId: 'P', observedDirectionRevision: instructions.observedDirectionRevision,
+                    operation: 'change', instructions: 'Continue the same task'}}};
+        }
+        resumed = payload;
+        return {text: 'The original task has been resumed.'};
+    });
+    model.provider = mode.provider;
+    model.modelId = mode.modelId;
+    model.definition.api = 'capture-reentry-' + randomUUID();
+    // A legacy or uncertain initial delivery can still be queued. It is never an ordinary prompt.
+    s.run("UPDATE conversation_inputs SET state='QUEUED' WHERE id=?", before.id);
+    try {
+        await assert.rejects(c.runConversation({conversationId: a.target, initialInputId: before.id, model}), /governed assignment/);
+        assert.equal(c.inspectConversation(a.target).workId, a.work);
+        assert.throws(() => originalGovernedAssignment(s, a.id), /correspondence/);
+    } finally { s.run("UPDATE conversation_inputs SET state='CONFLICTED' WHERE id=?", before.id); }
+    const resume = async resultId => {
+        step = 0;
+        instructions = resumed = undefined;
+        await c.queueConversationInput({conversationId: parent, expectedGeneration: c.inspectConversation(parent).generation,
+            mode: 'idle', text: 'Resume the same task with the original instructions'});
+        assert.equal((await c.runConversation({conversationId: parent, model})).status, 'delivered');
+        await c.ordinaryCore.drain();
+        assert.equal(instructions?.resultId, resultId);
+        if (probe) {
+            assert.equal(stale.assignmentId, a.id);
+            assert.equal(stale.resume, undefined);
+            assert.equal(stale.reentry, undefined);
+            assert.equal(refused, true);
+            assert.deepEqual(s.one('SELECT * FROM conversation_assignments WHERE id=?', a.id), a);
+            assert.equal(s.all('SELECT id FROM conversation_inputs WHERE conversation=?', a.target).length, 1);
+            assert.equal(launches, 1);
+            return;
+        }
+        assert.equal(resumed?.assignmentId, a.id);
+        assert.equal(resumed?.workId, a.work);
+    };
+    const state = s.one('SELECT data FROM change_state WHERE work=?', a.work);
+    probe = true;
+    try { await resume(data.resultId); } finally {
+        s.run('UPDATE conversation_inputs SET text=? WHERE id=?', before.text, before.id);
+        s.run('UPDATE change_state SET data=? WHERE work=?', state.data, a.work);
+        probe = false;
+    }
+    try { await resume(data.resultId); } finally { if (replaced) restore(); }
+    const failed = JSON.parse(s.one('SELECT data FROM conversation_assignments WHERE id=?', a.id).data);
+    assert.ok(failed.resultId && failed.resultId !== data.resultId);
+    assert.equal(c.inspectChange(a.work).baseVersion, null);
+    assert.equal(c.inspectChange(a.work).execution.consumed, 1);
+    await resume(failed.resultId);
+    assert.equal(drives, 2);
+    const current = c.inspectChange(a.work);
+    assert.equal(current.phase, 'BASE_CAPTURED');
+    assert.equal(current.execution.consumed, 2);
+    assert.equal(current.execution.reserved, 0);
+    const plan = await c.changeCore.bundle(a.work, {stage: 'planning'}, 'planner');
+    assert.equal(plan.bundle.context.ownerRequest, before.text);
+    const captured = s.one('SELECT data FROM change_state WHERE work=?', a.work);
+    s.run("UPDATE change_state SET data=json_set(data,'$.request',?) WHERE work=?", 'Another task', a.work);
+    try { assert.throws(() => plan.assertCurrent(), /change request/); }
+    finally { s.run('UPDATE change_state SET data=? WHERE work=?', captured.data, a.work); }
+    assert.equal(readFileSync(path.join(current.versions.find(v => v.id === current.baseVersion).artifact, 'file.txt'), 'utf8'), 'owned source');
+    assert.deepEqual(initial(), before);
+    const entries = JSON.parse(s.one('SELECT data FROM conversation_assignments WHERE id=?', a.id).data).reentries;
+    assert.equal(entries.length, 2);
+    for (const next of entries)
+        assert.equal(s.one('SELECT state FROM conversation_inputs WHERE id=?', next.inputId).state, 'CONSUMED');
+    assert.deepEqual(c.inspectConversationInputs(a.target), []);
+    f.pass();
+});
+
+test('a revised goal stays bound to the actual assigning author after later edits and restart',async t=>{
+ const f=await structuredAssignmentWorld(t,{originalGovernedDispatch:true,maxAssignments:1}),{c}=f,conversationId=f.parent;
+ c.changeCore.drive=async({workId})=>({workId,epoch:c.inspectWork(workId).epoch,reviewReady:false,phase:c.inspectChange(workId).phase});
+ const first='Export the original value α.';
+ const {goalId}=c.createGoal({conversationId,endpoint:'review-ready-change',objective:first,criteria:['Keep existing imports'],turnLimit:12});
+ const wait={tool:{name:'goal_progress',arguments:{disposition:'wait-external',plan:'Check the original request',
+  nextAction:'Confirm the public interface',reason:'Awaiting owner input',resultIds:[]}}};
+ const steps=[wait,{text:'Awaiting confirmation.'}];
+ const model=scripted(()=>steps.shift()??{text:'Done.'});
+ model.provider='goal-assignment-'+randomUUID();model.definition.api='goal-assignment-api-'+randomUUID();
+ model.definition.models[0].contextWindow=200000;
+ const run=async()=>{
+  c.startGoal({goalId,expectedRevision:c.inspectGoal(goalId).revision,model});
+  const goal=await c.waitGoal(goalId);
+  await c.ordinaryCore.drain();
+  assert.equal(goal.state,'WAITING_DEPENDENCY',goal.reason);
+  return goal.revision;
+ };
+ // Valid owner text can occupy more than 64 KiB after JSON escaping.
+ const criteria=['Preserve the existing locale β2.',...Array.from({length:15},(_,i)=>'Quote sample '+i+' '+ '"'.repeat(2000))];
+ const definition={endpoint:'review-ready-change',objective:'Export the revised value β.',criteria};
+ c.reviseGoal({goalId,expectedRevision:await run(),...definition,reason:'Owner changed the interface'});
+ const instructions='Update the consumer default.';
+ steps.push({tool:{name:'conversation_assign',arguments:{projectId:'P',operation:'change',instructions}}},wait,{text:'Task assigned.'});
+ const revision=await run();
+ const a=c.store.one('SELECT * FROM conversation_assignments WHERE source_conversation=?',conversationId);
+ assert.ok(a?.work);
+ const later='A later objective γ for the next task.';
+ c.reviseGoal({goalId,expectedRevision:revision,...definition,objective:later,reason:'Update quoting '+ '"'.repeat(3000)});
+ await c.close();
+ const {openController}=await import('../../dist/controller/index.js');
+ const cold=await openController({installationHome:f.home,interactionDelegation:{projectIds:['P'],maxAssignments:1}});
+ try{
+  const read=()=>cold.changeCore.bundle(a.work,{stage:'planning'},'planner');
+  const {bundle,assertCurrent}=await read();
+  const owner=bundle.context.delegatingOwnerSource;
+  assert.equal(bundle.context.ownerRequest,instructions);
+  assert.equal(JSON.parse(owner.raw).objective,first);
+  assert.deepEqual(owner.acceptedGoal,{goalId,revision,...definition});
+  assert.equal(owner.assignmentInputs,undefined);
+  for(const frame of [roleFraming('planner',bundle),nativeRoleFraming('planner',bundle,'goal-assignment',3)]){
+   assert.ok(frame.prompt.includes(first)&&frame.prompt.includes(definition.objective)&&frame.prompt.includes(definition.criteria[0]));
+   assert.ok(!frame.prompt.includes(later));
+   assert.match(frame.systemPrompt,/acceptedGoal/);
+  }
+  const source=JSON.parse(a.data).instructionsSource;
+  const s=cold.store,change=s.one("SELECT id,data FROM goal_events WHERE goal=? AND kind='owner-definition' ORDER BY rowid DESC LIMIT 1",goalId);
+  assert.ok(Buffer.byteLength(change.data)>65536);
+  const originalGoal=s.one('SELECT data FROM goals WHERE id=?',goalId);
+  try{
+   // Isolate the size of unrelated historical evidence from the selected definition.
+   const history=Array.from({length:512},(_,i)=>({id:'old-'+i,state:'owner-superseded',resolution:'x'.repeat(3072)}));
+   s.run("UPDATE goals SET data=json_set(data,'$.findings',json(?)) WHERE id=?",JSON.stringify(history),goalId);
+   assert.deepEqual((await read()).bundle.context.delegatingOwnerSource,owner);
+  }finally{s.run('UPDATE goals SET data=? WHERE id=?',originalGoal.data,goalId);}
+  assertCurrent();
+  try{
+   s.run("UPDATE goal_events SET data=json_set(data,'$.previous.objective','substituted') WHERE id=?",change.id);
+   assert.throws(()=>assertCurrent(),/goal definition/);
+   await assert.rejects(read(),/goal definition/);
+  }finally{s.run('UPDATE goal_events SET data=? WHERE id=?',change.data,change.id);}
+  assertCurrent();
+  const original=s.one('SELECT origin FROM sources WHERE id=?',source);
+  try{
+   s.run("UPDATE sources SET origin=json_remove(origin,'$.ownerGoalHash') WHERE id=?",source);
+   await assert.rejects(read(),/goal reference/);
+  }finally{s.run('UPDATE sources SET origin=? WHERE id=?',original.origin,source);}
+  assertCurrent();
+ }finally{await cold.close();}
+ f.pass();
 });

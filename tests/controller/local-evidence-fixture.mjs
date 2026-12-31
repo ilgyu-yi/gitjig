@@ -1,3 +1,4 @@
+import {localGitEnvironment} from '../helpers/local-git.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {execFile} from 'node:child_process';
@@ -12,7 +13,8 @@ const execute=promisify(execFile),git=await fs.realpath((await execute('/usr/bin
 export async function fixture(t,prepare=async()=>{},format='sha1',unborn=false,managementOnly=true,captureProfile={}){
  const root=await temporaryDirectory('evidence-boundary'),source=path.join(root,'source'),home=path.join(root,'home');let accepted=false,controller;
  t.after(async()=>{await controller?.close();if(accepted)await fs.rm(root,{recursive:true,force:true});else t.diagnostic('Retained synthetic evidence boundary '+root);});await fs.mkdir(source);
- const native=async(...args)=>(await execute(git,args,{cwd:source,env:{...process.env,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'}})).stdout;
+ // Fault injection needs loose blobs from the first commit until the explicit repack.
+ const native=async(...args)=>(await execute(git,['-c','maintenance.auto=false','-c','gc.auto=0',...args],{cwd:source,env:localGitEnvironment(root)})).stdout;
  await native('init','--object-format='+format,'-b','feat/evidence');await native('config','user.name','Fixture');await native('config','user.email','fixture@example.invalid');await fs.writeFile(path.join(source,'answer'),'base');await fs.writeFile(path.join(source,'deleted'),'delete');await native('add','.');if(!unborn)await native('commit','-m','base');await fs.writeFile(path.join(source,'answer'),'good');await native('add','answer');await native('rm','-f','deleted');
  await prepare({source,native});
  const initial=await openController({installationHome:home});try{await initial.registerProject({id:'p',sourceRoot:source,captureProfile});}finally{await initial.close();}

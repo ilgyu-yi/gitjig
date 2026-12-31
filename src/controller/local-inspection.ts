@@ -46,7 +46,7 @@ export async function inspectLocalConfiguration(input: {
                 kind: 'product-workflow-criteria', origin: 'owned-product-assets', hash: criteria.hash,
                 assets: Object.fromEntries(Object.entries(criteria.assets).map(([name, value]) => [name, value.sha256]))
             },
-        ],
+        ] as const,
         availableChecks: [{
             entry: 'local check',
             inputs: ['project', 'command', 'explicit trusted Docker binary/context/immutable image'],

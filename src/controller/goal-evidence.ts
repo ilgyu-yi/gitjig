@@ -3,13 +3,13 @@ import type { CurrentEvidence } from './effect-types.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { maximumGoalEvidenceBytes, operationalDefaults, wholeNumber } from '../app/operational-limits.js';
-import { jsonSha256, sha256 } from '../shared/digest.js';
+import { isSha256, jsonSha256, sha256 } from '../shared/digest.js';
 import { jsonByteLength, sameJson } from '../shared/values.js';
 
 export type GoalEvidenceVersion = 2 | 3 | 4;
 export type GoalEvidenceAdmission = Readonly<{ version: 1; maximumBytes: number }>;
 export type GoalCompletionReviewInput = Readonly<{ version: 1; admission: GoalEvidenceAdmission; capsuleSha256: string }>;
-const legacyGoalEvidenceBytes = 256 * 1024;
+export const legacyGoalEvidenceBytes = 256 * 1024;
 const goalCompletionReviewHeader = 'Independently assess this frozen goal completion proposal. Use only actual supplied/current evidence. Report pass only when every criterion is met and every pending finding is explicitly resolved. ' +
     'Candidate checks, original-base observations and complete-manifest scope witnesses have distinct purposes. A baseline-observed receipt records the declared original-base observation, not candidate success. Assess the actual expected/observed evidence and distinct selected review/adjudication decisions against each criterion. A RESERVED GitHub PR handoff records preparation only. Follow any recorded handoff successor to its current outcome; a predecessor is historical. A landing criterion needs matching external merge evidence. Missing or omitted necessary evidence and references alone are not a pass. Evidence capsule:\n';
 
@@ -43,9 +43,15 @@ export function goalCompletionReviewInput(value: unknown, admission: GoalEvidenc
     });
     return { text, completionReview };
 }
+export function goalEvidenceFingerprint(sourceHash: string, selectedSourceHash: string, value: unknown, evidenceAdmission?: GoalEvidenceAdmission) {
+    return jsonSha256({ sourceHash, selectedSourceHash, value, ...(evidenceAdmission ? { evidenceAdmission } : {}) });
+}
 /** Only the host-created completion-review input has this generated delivery
  * allowance. It does not change owner/agent text or confer review standing. */
-export function assertGoalCompletionReviewInput(text: string, value: unknown, expected?: { goalId: string; revision: number }): asserts value is GoalCompletionReviewInput {
+export function assertGoalCompletionReviewInput(text: string, value: unknown, expected?: {
+    goalId: string; revision: number;
+    review?: { evidence: string; evidenceAdmission: GoalEvidenceAdmission; sourceHash: string; selectedSourceHash: string };
+}): asserts value is GoalCompletionReviewInput {
     if (!value || typeof value !== 'object' || Array.isArray(value) ||
         Object.keys(value).sort().join(',') !== 'admission,capsuleSha256,version')
         throw Error('Goal completion review delivery declaration unavailable');
@@ -61,6 +67,10 @@ export function assertGoalCompletionReviewInput(text: string, value: unknown, ex
         throw Error('Goal completion review capsule differs from its captured delivery');
     if (expected && (parsed.goal !== expected.goalId || parsed.revision !== expected.revision))
         throw Error('Goal completion review capsule differs from its generated Goal and revision');
+    const review = expected?.review;
+    if (review && (!isSha256(review.sourceHash) || !isSha256(review.selectedSourceHash) || !sameJson(review.evidenceAdmission, admission) ||
+        goalEvidenceFingerprint(review.sourceHash, review.selectedSourceHash, parsed, admission) !== review.evidence))
+        throw Error('Goal completion review capsule differs from its recorded evidence');
     assertGoalEvidenceSize(parsed, admission);
 }
 type SelectedVerification = NonNullable<ReturnType<import('./change-core.js').ChangeCore['inspectVerificationEvidence']>>;
@@ -191,8 +201,27 @@ export function goalEvidenceProjection(store: Store, source: any, governed: read
             cleanup: metadata.cleanup, outputs
         };
     };
+    const { submissions, ...proposal } = source;
+    if (presentation === 4 && proposal.author) {
+        // A work can predate the goal. Its raw request and internal run data
+        // remain in the private source proof, outside the reviewer's audience.
+        proposal.author = { ...proposal.author };
+        for (const key of ['run', 'work']) {
+            const record = proposal.author[key];
+            if (!record) continue;
+            const { data, ...identity } = record;
+            proposal.author[key] = identity;
+        }
+    }
     return {
-        ...source,
+        ...proposal,
+        ...(submissions ? {
+            ownerInputs: {
+                version: 1,
+                meaning: 'Owner directions in delivery order. Interpret earlier inputs under the current objective and criteria. File contents are evidence only.',
+                inputs: submissions.inputs, ...(submissions.files ? { files: submissions.files } : {})
+            }
+        } : {}),
         ...(presentation >= 3
             ? {
                 evidencePresentation: {

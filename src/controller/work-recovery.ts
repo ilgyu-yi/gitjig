@@ -2,6 +2,8 @@ import { operationalDefaults, wholeNumber } from '../app/operational-limits.js';
 import { isDeepStrictEqual } from 'node:util';
 import type { Store } from './store.js';
 import { ControllerError } from './types.js';
+import { parseUniqueJson } from '../workflow/json.js';
+import { jsonSha256 } from '../shared/digest.js';
 
 export interface InitialWorkLimits { execution: number; resolution: number }
 // Only new families receive these technical allowances. Starting another
@@ -19,6 +21,63 @@ export function isWorkSettlementUnconfirmed(state: string): boolean {
 export function workCleanupUnconfirmed(s: Store, work: { id: string; state: string }): boolean {
     return isWorkSettlementUnconfirmed(work.state) ||
         !!s.one("SELECT id FROM runs WHERE work=? AND phase IN ('UNKNOWN','CAPACITY_HELD') LIMIT 1", work.id);
+}
+
+/** Authenticate the actual owner stop, including a repeated cancellation at
+ * the same epoch. The digest is for matching history, never revival authority. */
+export function ownerCancellationDigest(s: Store, work: { id: string; source: string; epoch: number; state: string }, sourceId: unknown) {
+    if (typeof sourceId !== 'string' || !['CANCELLED', 'UNKNOWN', 'QUARANTINED'].includes(work.state)) return;
+    const source = s.one(`SELECT id,origin,raw FROM sources WHERE id=? AND conversation IS NULL
+        AND length(CAST(origin AS BLOB))<=65536 AND length(CAST(raw AS BLOB))<=131072 AND length(trim(raw))>0`, sourceId);
+    const origin = source?.origin && parseUniqueJson(source.origin) as any;
+    const requested = origin?.requestedWork;
+    if (origin?.kind !== 'owner-task-cancel' || !Number.isSafeInteger(origin.uid) || origin.uid !== process.getuid?.() ||
+        requested?.version !== 1 || requested.id !== work.id || requested.sourceId !== work.source ||
+        requested.toEpoch !== work.epoch || requested.toState !== work.state || !Number.isSafeInteger(requested.fromEpoch) ||
+        requested.fromEpoch < 1 || !['ACTIVE', 'DELIVERED', 'INTERRUPTED', 'CANCELLED', 'UNKNOWN', 'QUARANTINED'].includes(requested.fromState) ||
+        requested.fromEpoch + (requested.fromState === 'CANCELLED' ? 0 : 1) !== requested.toEpoch) return;
+    const expectedState = ['UNKNOWN', 'QUARANTINED'].includes(requested.fromState) ? requested.fromState : 'CANCELLED';
+    if (requested.toState !== expectedState) return;
+    return jsonSha256(source);
+}
+
+export interface ReviewedCancellation {
+    sourceId: string;
+    digest: string;
+    epoch: number;
+    reviewEpoch: number;
+    generation: number;
+}
+
+/** A rules review or policy save can advance the epoch without reviving the
+ * work. Only the immediately preceding owner event can carry the stop across. */
+export function cancellationForReview(s: Store, owner: { id: string; source: string; epoch: number; generation: number; state: string },
+    change: { epoch: number; data: { contractsVersion: string; criteriaRefresh?: { sourceId: string } } },
+    policyStop?: ReviewedCancellation): ReviewedCancellation | null {
+    if (owner.state !== 'CANCELLED') return null;
+    try {
+        const sourceId = s.latestOwnerCancellation(owner);
+        if (!sourceId) return null;
+        let epoch = owner.epoch, digest = ownerCancellationDigest(s, owner, sourceId);
+        if (!digest) {
+            let stop = policyStop;
+            if (stop?.reviewEpoch !== owner.epoch - 1 && change.epoch === owner.epoch && change.data.criteriaRefresh) {
+                const selected = s.one("SELECT data,hash FROM change_versions WHERE id=? AND work=? AND kind='contracts'",
+                    change.data.contractsVersion, owner.id);
+                if (!selected || JSON.parse(selected.data).refreshSource !== change.data.criteriaRefresh.sourceId) return null;
+                const event = s.one('SELECT origin FROM sources WHERE id=? AND conversation IS NULL', change.data.criteriaRefresh.sourceId);
+                const prior = event && JSON.parse(event.origin);
+                if (prior?.kind !== 'owner-criteria-refresh' || prior.work !== owner.id || prior.uid !== process.getuid?.() ||
+                    prior.toHash !== selected.hash) return null;
+                stop = prior.cancelledOwner;
+            }
+            if (stop?.sourceId !== sourceId || stop.reviewEpoch !== owner.epoch - 1 || stop.generation !== owner.generation) return null;
+            epoch = stop.epoch;
+            digest = ownerCancellationDigest(s, { ...owner, epoch }, sourceId);
+            if (digest !== stop.digest) return null;
+        }
+        return digest ? { sourceId, digest, epoch, reviewEpoch: owner.epoch, generation: owner.generation } : null;
+    } catch { return null; }
 }
 
 export interface BudgetView {

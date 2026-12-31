@@ -2,6 +2,7 @@ import type { Store } from './store.js';
 import { hasNoAllocatedProducer } from './capacity-settlement.js';
 import { nativeInputRecoveryRequired } from './completed-resources.js';
 import { parseUniqueJson } from '../workflow/json.js';
+import { boundedSqlText } from './sql-bounds.js';
 
 const object = (raw: string): Record<string, any> => {
     if (Buffer.byteLength(raw) > 2 * 1024 * 1024) throw Error('Unbounded role correspondence');
@@ -14,6 +15,37 @@ const noNative = (data: Record<string, any>) =>
         .every(key => !Object.hasOwn(data, key) || data[key] === false || data[key] === null) &&
     ['historyRef', 'nativeSessionId', 'nativeCheckpoint', 'nativeRoleIntent', 'nativeEntryId', 'nativeSource', 'nativeRecovery', 'nativeInputRecovery']
         .every(key => !Object.hasOwn(data, key) || data[key] === null);
+
+/** A reservation that never reached input binding cannot have a capacity
+ * lease, role conversation, client, output or native history. Check the same
+ * original correspondence on startup and on any later explicit reentry. */
+export function roleInputUnbound(store: Store, work: string, run: string, launch: string) {
+    try {
+        const [row, extra] = store.all(`SELECT l.id,l.role,${boundedSqlText('l.data', 1048576)} AS launchData,
+            ${boundedSqlText('r.data', 1048576)} AS runData FROM runs r JOIN role_launches l ON l.run=r.id
+            WHERE r.id=? AND r.work=? AND l.work=r.work AND l.epoch=r.epoch
+                AND NOT EXISTS (SELECT 1 FROM capacity_leases WHERE run=r.id)
+                AND NOT EXISTS (SELECT 1 FROM conversation_state WHERE work=r.work AND json_extract(data,'$.runId')=r.id)
+                AND NOT EXISTS (SELECT 1 FROM conversation_inputs WHERE work=r.work AND json_extract(data,'$.launchId')=l.id)
+                AND NOT EXISTS (SELECT 1 FROM role_outputs WHERE launch=l.id) LIMIT 2`, run, work);
+        if (!row || extra || row.id !== launch) return false;
+        const producer = object(row.runData), role = object(row.launchData);
+        return producer.kind === 'governed-role' && producer.launchId === launch && producer.role === row.role &&
+            !Object.hasOwn(producer, 'capacityId') && !Object.hasOwn(producer, 'admission') &&
+            hasNoAllocatedProducer(producer) && hasNoAllocatedProducer(role) && noNative(producer) && noNative(role);
+    } catch { return false; }
+}
+
+/** CREATED alone does not distinguish a pending role from one already bound
+ * to a conversation. Missing evidence on older launches stays unknown. */
+export function settlePendingRoleInput(store: Store, run: { id: string; work: string; epoch: number }, launch: string) {
+    if (!roleInputUnbound(store, run.work, run.id, launch)) return;
+    store.run(`UPDATE role_launches SET data=json_set(json_remove(data,'$.pendingRoleInput'),
+            '$.cleanup','not-allocated','$.stoppedBeforeRoleInput',run)
+        WHERE id=? AND run=? AND epoch=? AND status='CREATED'
+            AND json_extract(data,'$.pendingRoleInput')=run AND json_type(data,'$.cleanup') IS NULL
+            AND json_type(data,'$.stoppedBeforeRoleInput') IS NULL`, launch, run.id, run.epoch);
+}
 
 /** Resource settlement is distinct from Native input delivery. A role can end
  * before requesting capacity, in an affirmatively cancelled queue, or after its

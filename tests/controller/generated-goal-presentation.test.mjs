@@ -73,6 +73,7 @@ test('generated goal displays only exact author entries, including the same sess
     const first = f.input();
     assert.equal(readGeneratedGoalObjective(f.store, f.conversationId, first.inputId), undefined);
     assert.equal(f.interactions.inspect(f.conversationId).label, 'Control conversation');
+    assert.equal(f.interactions.list().find(view => view.conversationId === f.conversationId).label, 'Control conversation');
     const identity = f.admit(first, 1), firstEntry = await f.observe(identity);
     const expected = {kind:'goal-author',objective:f.created.objective,ordinal:1};
     assert.deepEqual(f.read(firstEntry), expected);
@@ -93,6 +94,7 @@ test('generated goal displays only exact author entries, including the same sess
     f.revise(3,{objective:'Adopt a different objective',criteria:['New criterion']});
     assert.deepEqual(f.read(firstEntry), expected);
     assert.equal(f.interactions.inspect(f.conversationId).label, f.created.objective);
+    assert.equal(f.interactions.list().find(view => view.conversationId === f.conversationId).label, f.created.objective);
     const renamed = f.interactions.name({conversationId:f.conversationId, expectedGeneration:4, name:'Explicit owner label'});
     assert.equal(renamed.label,'Explicit owner label');
     assert.match(await fs.readFile(f.manager.getSessionFile(),'utf8'), /Continue the retained goal/u);

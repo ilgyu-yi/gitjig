@@ -15,7 +15,7 @@ import { inspectWorkResumeEntry } from '../../dist/ui/work-resume-entry.js';
 function repairDetail(c, workId, assessment) {
     return managedModelRepairDetail(workId, assessment, managedModelRepairState(c, c.inspectChange(workId).state, assessment));
 }
-async function createManagedWorkFixture(t, available = [], overrides = {}, differentCurrent = true, originalProvider = 'base') {
+async function prepareManagedWork(t, available = [], overrides = {}, originalProvider = 'base') {
     const root = await temporaryDirectory('managed-guidance');
     const home = path.join(root, 'app');
     const source = path.join(root, 'project');
@@ -56,15 +56,21 @@ async function createManagedWorkFixture(t, available = [], overrides = {}, diffe
             choiceRevision: c.getConversationModelChoice(view.conversationId).revision
         }
     };
-    c.changes.drive = async (input) => c.changes.inspect(input.workId);
-    const work = await c.startConversationChange({
+    const request = {
         conversationId: view.conversationId,
         expectedGeneration: 0,
         expectedModelRevision: baseline.source.choiceRevision,
         projectId: 'P',
         request: 'Retain the original stage source',
         applicationModelBaseline: baseline
-    });
+    };
+    const host = { controller: c, models, accounts, hostLanguage: 'en' };
+    return { root, home, source, c, models, accounts, view, baseline, host, request };
+}
+async function createManagedWorkFixture(t, available = [], overrides = {}, differentCurrent = true, originalProvider = 'base') {
+    const { root, home, c, models, accounts, view, baseline, host, request } = await prepareManagedWork(t, available, overrides, originalProvider);
+    c.changes.drive = async (input) => c.changes.inspect(input.workId);
+    const work = await c.startConversationChange(request);
     if (differentCurrent)
         await c.cancelWork({ workId: work.workId });
     const now = c.inspectConversation(view.conversationId);
@@ -76,7 +82,6 @@ async function createManagedWorkFixture(t, available = [], overrides = {}, diffe
             provider: 'current',
             modelId: 'fixture'
         });
-    const host = { controller: c, models, accounts, hostLanguage: 'en' };
     const assessment = () => managedModelGuidance(host, work.workId);
     const state = c.store.one('SELECT * FROM change_state WHERE work=?', work.workId);
     const plan = {
@@ -134,10 +139,38 @@ test('roleless check entry without a selected candidate adds no allowance or mod
  assert.deepEqual(result.issues,[]);assert.deepEqual(result.messages,[]);
 });
 test('retained BASE recapture uses the shared execution allowance without a model role',async t=>{
+    const {c, source, request, host} = await prepareManagedWork(t);
+    const link = path.join(source, 'unsupported-link');
+    await fs.symlink('a.txt', link);
+    const work = await c.startConversationChange({...request, executionLimit: 1});
+    assert.equal(work.baseVersion, null);
+    assert.deepEqual({...work.execution}, {limit: 1, consumed: 1, reserved: 0});
+    await fs.unlink(link);
+    const assess = () => managedModelGuidance(host, work.workId);
+    const held = assess();
+    assert.equal(held.stage, 'capture');
+    assert.equal(held.allowanceHold, 'execution');
+    assert.deepEqual(held.issues, []);
+    c.extendExecutionAllowance({workId: work.workId, additional: 1, reason: 'Capture the repaired project'});
+    const ready = assess();
+    assert.equal(ready.stage, 'capture');
+    assert.equal(ready.allowanceHold, undefined);
+    assert.deepEqual(ready.roles, []);
+    assert.deepEqual(ready.issues, []);
+    const result = await c.resumeConversationChange({
+        workId: work.workId, expectedEpoch: work.epoch, conversationId: request.conversationId,
+        expectedGeneration: c.inspectConversation(request.conversationId).generation,
+        expectedModelRevision: request.expectedModelRevision, maximumSteps: 1
+    });
+    assert.ok(result.baseVersion);
+    assert.deepEqual({...result.execution}, {limit: 2, consumed: 2, reserved: 0});
+    assert.equal(result.launches.length, 0);
+});
+test('a missing selector cannot turn a saved BASE into a recapture even with exhausted allowance', async t => {
  const f=await createManagedWorkFixture(t,[],{},false),id=f.work.workId;
  f.c.store.run("UPDATE change_state SET phase='BLOCKED',base=NULL,plan=NULL,data=json_set(data,'$.resumeStage','capture') WHERE work=?",id);
  f.c.store.run("UPDATE budgets SET lim=consumed WHERE lineage=? AND kind='execution'",id);
- const result=f.assessment();assert.equal(result.stage,'capture');assert.equal(result.allowanceHold,'execution');assert.deepEqual(result.issues,[]);
+ const result=f.assessment();assert.equal(result.stage,'held');assert.equal(result.allowanceHold,undefined);assert.deepEqual(result.issues,[]);
 });
 for (const scenario of [
     {

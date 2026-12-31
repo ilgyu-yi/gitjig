@@ -1,3 +1,15 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+
+export async function readReviewedFixture(checkout, file, originals = {}) {
+    const bytes = await readFile(path.join(checkout, file));
+    originals[file] = createHash('sha256').update(bytes).digest('hex');
+    assert.equal(originals[file], installedSourceDigests[file], 'Reviewed fixture changed: ' + file);
+    return bytes.toString('utf8');
+}
+
 // Review the exact fixture sources and their installed adaptations before changing a pin.
 export const installedSourceDigests = Object.freeze({
     'tests/cli/no-sdk-loader.mjs': 'd5e1e6eb3e0e719c45f8a58e5f97ea608ba8edcdeec78d7717f55ad8550dcb0f',
@@ -9,13 +21,13 @@ export const installedSourceDigests = Object.freeze({
     'tests/controller/check-amendment-fixture.mjs': '765362cb58cec9f5f3ad64866cae871aa70b50e17434c5c45911251743322400',
     'tests/controller/configuration-fixture.mjs': '7c9d1c979ee7914cdf32455c308847ce97a8d97a48f5556aff4ee636d4d1714e',
     'tests/controller/dirty-reprepare-case.mjs': '3011ecfaeea7960a2acd07a48babce5216076ae13acae0b837b224820d99fd49',
-    'tests/controller/effect-fixture.mjs': '16c6a692a8547210c95e7dc82915ca60db5b742a82d2036518bfd1665e01f9c8',
+    'tests/controller/effect-fixture.mjs': '3065acd353327f6e55f8cf61bda07670e35791c78d0bd5f7c5eec3e0d033c715',
     'tests/controller/hosted-core-fixture.mjs': 'e744f9f4fda86a1b7e613aac668b26b391c207a39e2b635a140423c740d8f9b3',
     'tests/controller/hosted-integration-fixture.mjs': '764b9369ab4cb6eb0232681ce5d83bb98979a07392fd9731d49212253c176a2d',
     'tests/controller/local-integration-case.mjs': '1a7ab549fb32663dd3f3c64c857db667d760f41826a4a1b1a3d74482f602ec99',
     'tests/controller/local-integration-fixture.mjs': 'c3f51ca412b70e97bdafad04fe8de82325790094ee68fc5d76b2fff9aef8cc8d',
     'tests/controller/normal-landing-agent.test.mjs': 'bf1f1328adc82261d205b7d496b6c87c92e69928c722cf45b92530dddbb0bc3c',
-    'tests/controller/protection-case.mjs': 'bb4989f7672b4ad46741d9faa5eda86cb6242e0e3a913aaa9f3b69af5c68b5e6',
+    'tests/controller/protection-case.mjs': '3314ba48a88437050787352cf6c6ea09f547eca8edd0203cf78596c6201ec9cd',
     'tests/helpers/local-git.mjs': '5ca4fc05b0905cbfdb10ce8d39db7cd273c6ea16cfdaf26eb9e5aa1e3a26fd96',
     'tests/helpers/temporary-directory.mjs': '956ed4d6fda1e5f02ea19665eadccf53ca6beec4dccfe5da825bde17a7a885a3',
     'tests/installation/contributions-worker.mjs': '57f2de7209030c9e1fd60940e8088b5622a09dbbfead5eb798593e93badefdd3',

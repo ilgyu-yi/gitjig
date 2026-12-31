@@ -1,16 +1,17 @@
 import { prepareClaudeBridgeConnection, type ClaudeOperatorEnvironment } from './bridge-connection.js';
 import { homedir } from 'node:os';
+import { lstatSync, realpathSync } from 'node:fs';
 import { realpath, lstat, stat } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { Controller } from '../controller/controller.js';
-import type { RuntimeProfile } from '../controller/types.js';
+import { ControllerError, type RuntimeProfile } from '../controller/types.js';
 import type { LocalRuntimeConfiguration } from '../controller/local-inspection.js';
-import { inside } from '../controller/ownership.js';
-import { validateRuntimeProfile, trustedDockerBinary } from '../execution/runtime-profile.js';
+import { assertMissingStartupPath, inside } from '../controller/ownership.js';
+import { runtimeLimits, validateRuntimeProfile, trustedDockerBinary, trustedDockerConfiguration } from '../execution/runtime-profile.js';
 import { suggestRuntimePaths } from '../execution/runtime-paths.js';
-import { parseNativeClaudeProfile, parseNativeClaudeProfileShape, validateNativeClaudeAccountHome, type NativeClaudeProfile } from '../pi/claude-profile.js';
+import { assertNativeClaudeAccountMetadata, parseNativeClaudeProfile, parseNativeClaudeProfileShape, validateNativeClaudeAccountHome, type NativeClaudeProfile } from '../pi/claude-profile.js';
 import { assertNativeExecutableIdentity } from '../pi/native-process.js';
 import { validateClaudeHostConfiguration } from '../pi/claude-host.js';
 import { parseUniqueJson } from '../workflow/json.js';
@@ -37,6 +38,24 @@ export interface PreparedStartup {
     };
 }
 export type StartupActivationAction = 'unknown' | 'current' | 'apply' | 'relaunch';
+interface RuntimeObservation {
+    engineVersion: string;
+    imageId: string;
+}
+type CheckedRuntimeListener = (verify: () => Promise<void>, observation: RuntimeObservation) => void;
+/** Do not copy native Docker stderr into a command-line report. */
+function reportRuntimeCheckFailure(error: unknown): never {
+    const code = isRecord(error) && error.code;
+    if (code === 'RUNTIME_DOCKER_SERVER_UNAVAILABLE')
+        throw new ControllerError(code, 'Could not verify the saved Docker engine version.',
+            'Check that the engine is running and review the saved context with gitjig setup inspect.');
+    if (code === 'RUNTIME_DOCKER_IMAGE_UNAVAILABLE')
+        throw new ControllerError(code, 'The engine responded but the saved image could not be verified.',
+            'Open /setup runtime in the conversation to choose or build an image. Use gitjig setup edit to enter an existing image ID manually.');
+    if (code === 'RUNTIME_PREPARATION_CANCELLED')
+        throw new ControllerError(code, 'Runtime check cancelled.', 'Run gitjig setup check-runtime to check the saved settings again.');
+    throw error;
+}
 export interface StartupActivation {
     runtime: StartupActivationAction;
     bridge: StartupActivationAction;
@@ -130,35 +149,139 @@ function startupFields(value: unknown): StartupConfiguration {
     }
     return Object.freeze(result);
 }
-/** Finite local validation only; never authenticates, imports native SDK or executes a client. */
-export async function validateStartupConfiguration(value: unknown, projectRoots: readonly string[], home: string): Promise<StartupConfiguration> {
-    const fields = startupFields(value), result: StartupConfiguration = { version: 1 };
-    const disjoint = (field: AuthorityPathLabel, file: string) => assertStartupAuthorityDisjoint(field, file, projectRoots, home);
-    if (fields.runtime) {
-        const runtime = await validateRuntimeProfile(fields.runtime);
+type CheckPath = (field: AuthorityPathLabel, file: string) => void;
+function checkStartupPaths({ runtime, bridge }: StartupConfiguration, disjoint: CheckPath) {
+    if (runtime) {
         disjoint('runtime.dockerBinary', runtime.dockerBinary);
-        if (runtime.dockerConfigDirectory)
+        if (runtime.dockerConfigDirectory !== undefined)
             disjoint('runtime.dockerConfigDirectory', runtime.dockerConfigDirectory);
-        result.runtime = runtime;
     }
-    if (fields.bridge) {
-        // Application startup checks both directions for every authority path.
-        const profile = await parseNativeClaudeProfile(fields.bridge.profile, []), account = fields.bridge.nativeAccountDirectory;
+    if (bridge) {
+        const { profile, nativeAccountDirectory, nativeAccountHome } = bridge;
         disjoint('bridge.profile.cwd', profile.cwd);
         disjoint('bridge.profile.agentDir', profile.agentDir);
         disjoint('bridge.profile.executable.file', profile.executable.file);
+        disjoint('bridge.nativeAccountDirectory', nativeAccountDirectory);
+        if (nativeAccountHome !== undefined)
+            disjoint('bridge.nativeAccountHome (.claude.json)', join(nativeAccountHome, '.claude.json'));
+    }
+}
+/** Local operations reserve the saved bridge's private paths without asking
+ * the native client or its account to be installed and ready. */
+function reserveInactiveBridge(bridge: StartupConfiguration['bridge'], disjoint: CheckPath, newRoot?: string) {
+    if (!bridge) return;
+    const home = bridge.nativeAccountHome;
+    if (home !== undefined && (!isAbsolute(home) || resolve(home) !== home || bridge.nativeAccountDirectory !== join(home, '.claude')))
+        throw Error('Native account home requires its canonical default .claude account directory');
+    checkStartupPaths({ version: 1, bridge }, (field, file) => {
+        if (!isAbsolute(file) || resolve(file) !== file || /[\x00\ud800-\udfff]/u.test(file))
+            throw Error('Bridge paths must be canonical absolute host paths');
+        disjoint(field, file);
+        try {
+            if (realpathSync.native(file) !== file)
+                throw Error('Saved bridge path changed. Inspect the original route before continuing.');
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+            assertMissingStartupPath(file, newRoot);
+        }
+    });
+    if (home !== undefined) assertNativeClaudeAccountMetadata(home);
+}
+/** An inactive bridge still requires Docker to use a declared configuration
+ * directory. Otherwise the client could inherit an unchecked account route. */
+function assertDockerConfiguration({ runtime, bridge }: StartupConfiguration) {
+    if (bridge && runtime && !runtime.dockerConfigDirectory)
+        throw Error('Bridge plus execution startup requires explicit dockerConfigDirectory');
+}
+async function validateStartupFields(fields: StartupConfiguration, disjoint: CheckPath, validateRuntime: typeof validateRuntimeProfile) {
+    assertDockerConfiguration(fields);
+    const result: StartupConfiguration = { version: 1 };
+    if (fields.runtime) result.runtime = await validateRuntime(fields.runtime);
+    checkStartupPaths({ ...fields, ...result }, disjoint);
+    if (fields.bridge) {
+        const profile = await parseNativeClaudeProfile(fields.bridge.profile, []), account = fields.bridge.nativeAccountDirectory;
         await privateDirectory(join(profile.agentDir, 'home'));
         const accountHome = await validateNativeClaudeAccountHome(fields.bridge.nativeAccountHome, account);
-        disjoint('bridge.nativeAccountDirectory', account);
-        if (accountHome)
-            disjoint('bridge.nativeAccountHome (.claude.json)', join(accountHome, '.claude.json'));
         assertNativeExecutableIdentity(profile.executable);
         await validateClaudeHostConfiguration(profile);
-        if (result.runtime && !result.runtime.dockerConfigDirectory)
-            throw Error('Bridge plus execution startup requires explicit dockerConfigDirectory');
         result.bridge = Object.freeze({ profile, nativeAccountDirectory: account, ...(accountHome ? { nativeAccountHome: accountHome } : {}) });
     }
     return Object.freeze(result);
+}
+/** Finite local validation only; never authenticates, imports native SDK or executes a client. */
+export async function validateStartupConfiguration(value: unknown, projectRoots: readonly string[], home: string): Promise<StartupConfiguration> {
+    return validateStartupFields(startupFields(value),
+        (field, file) => assertStartupAuthorityDisjoint(field, file, projectRoots, home), validateRuntimeProfile);
+}
+
+/** A destination must stay separate from saved settings even if this process
+ * uses a different route. Merely reviewing a copy requires no working client. */
+export function savedStartupPaths(home: string) {
+    const saved = snapshot(home);
+    if (saved.invalid) throw Error('Saved startup setup requires repair; use setup inspect/save/clear');
+    // Between full byte checks, detect replacement or edits at each copy
+    // write without reopening and decoding settings for every chunk.
+    const identity = () => {
+        const current = lstatSync(join(home, 'config/startup.json'), { bigint: true, throwIfNoEntry: false });
+        return current && `${current.dev}:${current.ino}:${current.ctimeNs}:${current.mtimeNs}:${current.size}`;
+    };
+    const original = identity();
+    const fields = startupFields(saved.value ?? { version: 1 }), paths: string[] = [];
+    checkStartupPaths(fields, (_field, file) => {
+        if (!isAbsolute(file)) throw Error('Saved startup path must be absolute');
+        paths.push(file);
+    });
+    return {
+        fields, paths,
+        assertCurrent(full = false) {
+            if (identity() !== original || full && !sameStartupFile(readStartupBytes(home), saved.bytes))
+                throw Error('Saved startup changed; review the destination again');
+        }
+    };
+}
+/** Registration reserves saved paths even when a Docker installation has been
+ * removed. A missing route must never be returned as an executable runtime. */
+export async function prepareRegistrationGuard(home: string, projectRoots: readonly string[], root: string) {
+    const saved = savedStartupPaths(home);
+    const checks: Array<() => void> = [];
+    const reserve = (field: AuthorityPathLabel, file: string) => {
+        if (inside(root, file) || inside(file, root))
+            throw Error('Project inputs must be disjoint from active startup authority paths and saved setup paths');
+        assertStartupAuthorityDisjoint(field, file, projectRoots, home);
+    };
+    const clientPath = async (file: string, validate: (file: string) => Promise<string>) => {
+        try {
+            const canonical = await validate(file);
+            checks.push(() => {
+                if (realpathSync(file) !== canonical) throw Error('Saved Docker path changed during registration');
+            });
+            return canonical;
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+            checks.push(() => assertMissingStartupPath(file, root));
+            return file;
+        }
+    };
+    assertDockerConfiguration(saved.fields);
+    const { bridge, ...runtimeFields } = saved.fields;
+    const reserveBridge = () => reserveInactiveBridge(bridge, reserve, root);
+    reserveBridge();
+    await validateStartupFields(runtimeFields, reserve, async runtime => {
+        runtimeLimits(runtime);
+        const dockerBinary = await clientPath(runtime.dockerBinary, trustedDockerBinary);
+        // A previously canonical executable may have been replaced by a link.
+        // Protect the saved selector as well as the current executable.
+        if (dockerBinary !== runtime.dockerBinary)
+            reserve('runtime.dockerBinary', resolve(runtime.dockerBinary));
+        if (runtime.dockerConfigDirectory !== undefined)
+            await clientPath(runtime.dockerConfigDirectory, trustedDockerConfiguration);
+        return { ...runtime, dockerBinary };
+    });
+    return () => {
+        saved.assertCurrent(true);
+        reserveBridge();
+        for (const check of checks) check();
+    };
 }
 function readStartupBytes(home: string): Buffer | undefined {
     const folder = join(home, 'config');
@@ -177,7 +300,7 @@ function snapshot(home: string): { bytes: Buffer | undefined; value?: Record<str
     if (bytes === undefined)
         return { bytes };
     try {
-        const value = parseUniqueJson(bytes.toString('utf8'));
+        const value = parseUniqueJson(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes));
         if (isRecord(value))
             return { bytes, value };
     }
@@ -194,7 +317,7 @@ function sameProjectRoots(controller: Controller, roots: readonly string[]): boo
 /** Called only under the original home owner before Controller construction/recovery. */
 export async function prepareApplicationStartup(home: string, projectRoots: readonly string[], options: {
     runtime?: RuntimeProfile;
-    bridge?: boolean;
+    bridge?: boolean | 'inactive';
     ignoreRuntime?: boolean;
 } = {}): Promise<PreparedStartup> {
     const saved = snapshot(home);
@@ -204,11 +327,14 @@ export async function prepareApplicationStartup(home: string, projectRoots: read
     if (!isRecord(value))
         throw Error('Saved startup setup requires repair; use setup inspect/save/clear');
     const selected: Record<string, unknown> = { ...value, ...(options.runtime ? { runtime: options.runtime } : {}) };
-    if (options.bridge === false)
-        delete selected.bridge;
     if (options.ignoreRuntime)
         delete selected.runtime;
+    const inactive = options.bridge === 'inactive' ? startupFields(selected) : undefined;
+    if (inactive) assertDockerConfiguration(inactive);
+    if (options.bridge === false || inactive)
+        delete selected.bridge;
     const configuration = await validateStartupConfiguration(selected, projectRoots, home);
+    reserveInactiveBridge(inactive?.bridge, (field, file) => assertStartupAuthorityDisjoint(field, file, projectRoots, home));
     return Object.freeze({
         configuration,
         sources: Object.freeze({
@@ -406,6 +532,28 @@ export class ApplicationStartup {
         const edit = await this.prepareFields('startup');
         return { configuration: edit.configuration, assertCurrent: edit.assertCurrent, validate: edit.validate, save: edit.save };
     }
+    /** Explicit metadata check on the saved route. Never use ambient Docker settings or apply a runtime. */
+    async checkSavedRuntime(signal: AbortSignal) {
+        const edit = await this.prepareRuntimeEdit({ applyRuntime: false });
+        const guard = () => signal.throwIfAborted();
+        guard();
+        const runtime = edit.runtime;
+        if (!runtime?.dockerConfigDirectory)
+            throw new ControllerError('SAVED_RUNTIME_REQUIRED', 'This check needs a saved runtime with an explicit Docker configuration directory.',
+                'Run gitjig setup edit for the same application home and save the Docker paths, context and immutable image.');
+        runtimeLimits(runtime);
+        let observed: RuntimeObservation | undefined;
+        const checked = await edit.checkRuntime({ ...runtime, dockerConfigDirectory: runtime.dockerConfigDirectory },
+            guard, signal, () => {}, (_verify, observation) => { observed = observation; }).catch(reportRuntimeCheckFailure);
+        guard();
+        edit.assertCurrent();
+        if (!observed)
+            throw Error('Docker connection and image observation unavailable');
+        return {
+            source: 'saved', runtime: checked, ...observed,
+            scope: 'Engine connection and image presence only. Isolation, shared paths and project tools remain unchecked.',
+        };
+    }
     /** Field edits preserve unedited startup selections and exact original setup bytes. */
     async prepareRuntimeEdit(options: { applyRuntime?: boolean } = {}) {
         const appliesRuntime = options.applyRuntime !== false;
@@ -441,7 +589,7 @@ export class ApplicationStartup {
         const prepareNative = async (input: RuntimeDiscoveryInput & {
             image?: string;
         }, guard: () => void, signal: AbortSignal, output: (text: string) => void, inspectOnly = false, extraPackages = '',
-            onCheckedRoute?: (verify: () => Promise<void>) => void) => {
+            onCheckedRoute?: CheckedRuntimeListener) => {
             const reviewed = structuredClone(input);
             const captured = await runtimeRouteInputs(reviewed, guard);
             return this.serial(async () => {
@@ -463,8 +611,9 @@ export class ApplicationStartup {
                             home: this.controller.applicationHome(), cwd: this.controller.applicationHome(), extraPackages,
                             env: helper.preparationEnvironment(this.runtimeEnvironment),
                             signal: AbortSignal.any([signal, abort.signal]), guard: check, onOutput: output, checkPath, reviewedDockerRoute: reviewed,
-                            onCheckedRoute: onCheckedRoute && ((verify: (guards: { guard: () => void; checkPath: (file: string) => void }) => Promise<void>) => {
-                                onCheckedRoute(() => verify({ guard: check, checkPath }));
+                            onCheckedRoute: onCheckedRoute && ((verify: (guards: { guard: () => void; checkPath: (file: string) => void }) => Promise<void>,
+                                observation: RuntimeObservation) => {
+                                onCheckedRoute(() => verify({ guard: check, checkPath }), observation);
                             }),
                         });
                     check();
@@ -485,7 +634,7 @@ export class ApplicationStartup {
         const buildImage = (input: RuntimeDiscoveryInput, guard: () => void, signal: AbortSignal, output: (text: string) => void, extraPackages = '') => prepareNative(input, guard, signal, output, false, extraPackages);
         const checkRuntime = (input: RuntimeDiscoveryInput & {
             image: string;
-        }, guard: () => void, signal: AbortSignal, output: (text: string) => void, onCheckedRoute?: (verify: () => Promise<void>) => void) =>
+        }, guard: () => void, signal: AbortSignal, output: (text: string) => void, onCheckedRoute?: CheckedRuntimeListener) =>
             prepareNative(input, guard, signal, output, true, '', onCheckedRoute);
         const prepareInteractive = (initialRuntime: Partial<RuntimeProfile>, guard: () => void, host: {
             extraPackages?: string;

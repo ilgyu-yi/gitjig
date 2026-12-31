@@ -545,7 +545,7 @@ export async function checkRuntime(input, options = {}) {
     }
     options.onOutput?.(`Engine ${engineVersion} · image ${id} found. This checks connection and image presence only; isolation, shared paths and project tools are not verified.\n`);
     check(execution);
-    options.onCheckedRoute?.(assertLocalRoute);
+    options.onCheckedRoute?.(assertLocalRoute, { engineVersion, imageId: id });
     return {...captured, image};
 }
 

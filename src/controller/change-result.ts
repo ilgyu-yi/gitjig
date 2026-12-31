@@ -1,5 +1,4 @@
-import { validateManifest } from './capture.js';
-import { delta, effective, hash } from './change-files.js';
+import { delta, hash, verifiedVersionManifest } from './change-files.js';
 import type { ChangeResultView, RecordedCheck } from './change-types.js';
 import { providerUsageLimit, providerUsageLimitRole } from '../workflow/provider-failure.js';
 import { isRecord, jsonByteLength } from '../shared/values.js';
@@ -111,9 +110,7 @@ export function resultEntries<T>(entries: readonly T[], maximumEntries = 100, ma
 
 /** Authenticate the retained worker manifests and their recorded comparison. */
 export function verifiedResultDelta(base: { hash: string; data: Record<string, any> }, candidate: { hash: string; data: Record<string, any> }) {
-    const before = validateManifest(base.data.manifest), after = validateManifest(candidate.data.manifest);
-    if (hash(effective(before)) !== base.hash || hash(effective(after)) !== candidate.hash)
-        throw Error('Selected snapshot manifest identity differs from its recorded version');
+    const before = verifiedVersionManifest(base), after = verifiedVersionManifest(candidate);
     const difference = delta(before, after);
     if (hash(difference) !== hash(candidate.data.delta))
         throw Error('Recorded candidate delta differs from its selected base and candidate manifests');

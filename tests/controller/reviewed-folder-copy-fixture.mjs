@@ -24,7 +24,8 @@ export async function folderCopyWorld(t,{controlled=true,git=false}={}) {
   {manifest:candidate.manifest,delta:delta(JSON.parse(baseRow.data).manifest,candidate.manifest)},candidate.digest);
  c.store.run('UPDATE change_state SET candidate=? WHERE work=?',candidateVersion,workId);
  const input={scopeDigest:'controlled-readiness-only',workId,projectId:'P',projectRoot:source,sourceId:c.store.one('SELECT source FROM works WHERE id=?',workId).source,
-  evidence:{workId,epoch:w.epoch,generation:w.generation,fingerprint:'c'.repeat(64)},
+  evidence:{workId,epoch:w.epoch,generation:w.generation,fingerprint:'c'.repeat(64),
+   versions:{base:'test-base',candidate:candidateVersion,contracts:'test-contracts',plan:'test-plan',verification:'test-verification',requirements:null}},
   base:{kind:'base',versionId:'test-base',root:path.join(home,'copy-candidate'),...candidate},candidate:{kind:'candidate',versionId:candidateVersion,root:path.join(home,'copy-candidate'),...candidate}};
  if(controlled)restoreReadiness=installControlledCopyReadiness(c.changeCore,input);
  return{root,home,source,c,workId,conversation,input,destination:path.join(root,'delivered'),pass:()=>passed=true};

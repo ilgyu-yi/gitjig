@@ -943,3 +943,70 @@ test('public interrupted-owner prefix accounts unstarted R and retains original 
     assert.equal(cold.changeCore.verificationSupport(f.id).capability.version, 13);
     f.pass();
 });
+
+test('protection resets the selection without losing the original pre-edit duty or spending on an incompatible policy', async t => {
+    const f = await world(t, { managed: true, candidate: true }), { c, s, id } = f;
+    const protect = protectedPaths => c.setProjectProtection({
+        projectId: 'P', expectedRevision: c.inspectProjectProtection('P').revision, protectedPaths
+    });
+    const prior = f.ledger();
+    const model = scripted(() => assert.fail('No ordinary producer'), ({ role, body, result }) => {
+        if (role === 'planner') {
+            assert.equal(body.context.planningVerificationProfile.version, 13);
+            assert.deepEqual(body.context.retainedBaselineDuties.exactOriginalPlan, f.plan);
+            assert.deepEqual(body.context.projectProtection.protectedPaths, ['owner.txt']);
+            result.plan = revised(f.plan);
+        }
+    });
+    const resume = () => c.driveChange({ workId: id, maximumSteps: 1, model });
+    await fs.writeFile(path.join(f.source, 'later.txt'), 'Created in the live project after capture');
+    for (const file of ['consumer.cjs', 'later.txt']) {
+        await protect([file]);
+        const before = c.inspectChange(id);
+        assert.ok(before.blocked.some(issue => issue.includes(file)), JSON.stringify(before.blocked));
+        assert.match(before.nextAction, /protection in \/local/);
+        const original = s.one('SELECT * FROM works WHERE id=?', id);
+        const managed = await c.resumeConversationChange({
+            workId: id, expectedEpoch: before.epoch, maximumSteps: 1, model,
+            conversationId: f.conversation,
+            expectedGeneration: c.inspectConversation(f.conversation).generation,
+            expectedModelRevision: c.getConversationModelChoice(f.conversation).revision
+        });
+        assert.deepEqual(s.one('SELECT * FROM works WHERE id=?', id), original);
+        assert.deepEqual(managed, before);
+        const held = await resume();
+        assert.equal(held.state, 'INTERRUPTED');
+        assert.equal(held.epoch, before.epoch);
+        assert.equal(held.reviewReady, false);
+        assert.equal(held.planVersion, null);
+        assert.equal(held.candidateVersion, f.priorCandidate);
+        assert.ok(held.blocked.some(issue => issue.includes(file)), JSON.stringify(held.blocked));
+        assert.deepEqual(f.ledger(), prior);
+    }
+    await protect(['owner.txt']);
+    const policy = await protect(['owner.txt']);
+    assert.equal(c.inspectChange(id).state, 'INTERRUPTED');
+    const core = c.changeCore;
+    const canReuse = () => core.verificationSupport(id).capability.baseline.crossPlanReuse;
+    assert.equal(canReuse(), true);
+    const event = s.one('SELECT origin FROM sources WHERE id=?', policy.sourceEventId);
+    for (const key of ['plan', 'verification', 'digest']) {
+        const origin = JSON.parse(event.origin);
+        delete origin.displacedPlans[id][key];
+        s.run('UPDATE sources SET origin=? WHERE id=?', JSON.stringify(origin), policy.sourceEventId);
+        assert.equal(canReuse(), false);
+        s.run('UPDATE sources SET origin=? WHERE id=?', event.origin, policy.sourceEventId);
+    }
+    assert.deepEqual(f.ledger(), prior);
+    const next = await resume();
+    assert.equal(next.phase, 'PLAN_READY', JSON.stringify(next.blocked));
+    assert.notEqual(next.planVersion, f.original.plan);
+    assert.equal(next.candidateVersion, f.priorCandidate);
+    assert.equal(next.reviewReady, false);
+    assert.equal(core.row(id).data.protectionChange, undefined);
+    assert.deepEqual(f.ledger().check_runs, prior.check_runs);
+    const cold = await f.reopen();
+    assert.equal(cold.inspectChange(id).planVersion, next.planVersion);
+    assert.equal(cold.changeCore.baselineReceipt(id, f.check).id, f.receipt);
+    f.pass();
+});

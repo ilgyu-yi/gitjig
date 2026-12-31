@@ -60,10 +60,8 @@ export async function trustedDockerConfiguration(directory: string): Promise<str
     return directory;
 }
 
-/** Validate saved options without inserting runtime defaults into the saved profile. */
-export async function resolveRuntimeProfile<T extends RuntimeProfile>(value: T) {
-    const captured = { ...value };
-    const dockerBinary = await trustedDockerBinary(captured.dockerBinary);
+/** Validate the execution settings independently of the availability of the local client. */
+export function runtimeLimits(captured: RuntimeProfile) {
     if (typeof captured.dockerContext !== 'string' || !/^[a-zA-Z0-9_.-]{1,100}$/.test(captured.dockerContext))
         throw Error('explicit Docker context required');
     if (typeof captured.image !== 'string' || !/^(?:[^\s]+@)?sha256:[a-f0-9]{64}$/.test(captured.image))
@@ -78,7 +76,7 @@ export async function resolveRuntimeProfile<T extends RuntimeProfile>(value: T) 
     const gid = finiteRuntimeNumber(captured.gid ?? (hostGid || 1000), 1, 2 ** 31 - 1, 'gid');
     if (!Number.isInteger(gid))
         throw Error('uid/gid must be integers');
-    const limits = {
+    return {
         uid, gid,
         memoryMiB: finiteRuntimeNumber(captured.memoryMiB ?? runtimeDefaults.memoryMiB, 32, Number.MAX_SAFE_INTEGER, 'memory'),
         cpus: finiteRuntimeNumber(captured.cpus ?? runtimeDefaults.cpus, 0.1, Number.MAX_SAFE_INTEGER, 'cpu'),
@@ -87,6 +85,13 @@ export async function resolveRuntimeProfile<T extends RuntimeProfile>(value: T) 
         maxOutputBytes: finiteRuntimeNumber(captured.maxOutputBytes ?? runtimeDefaults.maxOutputBytes, 1024, maximumRuntimeOutputBytes, 'output'),
         defaultTimeoutMs: finiteRuntimeNumber(captured.defaultTimeoutMs ?? runtimeDefaults.defaultTimeoutMs, 1, maximumTimerMs, 'timeout'),
     };
+}
+
+/** Validate saved options without inserting runtime defaults into the saved profile. */
+export async function resolveRuntimeProfile<T extends RuntimeProfile>(value: T) {
+    const captured = { ...value };
+    const dockerBinary = await trustedDockerBinary(captured.dockerBinary);
+    const limits = runtimeLimits(captured);
     const dockerConfigDirectory = captured.dockerConfigDirectory === undefined ? undefined : await trustedDockerConfiguration(captured.dockerConfigDirectory);
     const profile = Object.freeze({ ...captured, dockerBinary, ...(dockerConfigDirectory ? { dockerConfigDirectory } : {}) });
     return { profile, limits };
