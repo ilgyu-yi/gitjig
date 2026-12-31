@@ -23,6 +23,32 @@ async function optionalJson(file: string) {
         throw e;
     }
 }
+export function installationState(value: unknown): 'active' | 'removed' | undefined {
+    if (value === undefined)
+        return undefined;
+    const marker = value as { format?: unknown; state?: unknown };
+    if (!marker || typeof marker !== 'object' || Array.isArray(marker) || Object.keys(marker).some(k => !['format', 'state'].includes(k)) ||
+        marker.format !== 1 || marker.state !== 'active' && marker.state !== 'removed')
+        throw invalid('Managed installation marker is invalid');
+    return marker.state;
+}
+export interface InstallationBinding {
+    format: 1;
+    payloadId: string;
+    manifestSha256: string;
+    generation: number;
+    previous: string | null;
+}
+export function assertInstallationBinding(value: unknown): asserts value is InstallationBinding {
+    const binding = value as Record<string, unknown>;
+    if (!binding || typeof binding !== 'object' || Array.isArray(binding))
+        throw invalid('Managed state requires a retained installation binding');
+    if (Object.keys(binding).some(k => !['format', 'payloadId', 'manifestSha256', 'generation', 'previous'].includes(k)) || binding.format !== 1 ||
+        typeof binding.payloadId !== 'string' || !/^[a-f0-9]{64}$/.test(binding.payloadId) || typeof binding.manifestSha256 !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(binding.manifestSha256) || !Number.isSafeInteger(binding.generation) || (binding.generation as number) < 1 ||
+        binding.previous !== null && (typeof binding.previous !== 'string' || !/^[a-f0-9]{64}$/.test(binding.previous)))
+        throw invalid('Installation binding is invalid');
+}
 /** Called under the existing owner lock BEFORE live Store open/migration.
  * Maintenance migrates only its owned clone and does not open a live Controller. */
 export async function assertNoPendingActivation(home: string): Promise<void> {
@@ -38,32 +64,17 @@ export async function assertNoPendingActivation(home: string): Promise<void> {
     if (pending)
         throw new ControllerError('ACTIVATION_PENDING', 'Owned installation activation is undecided',
             'Run explicit installation recovery under the existing owner lock before opening live controller state');
-    const marker = await optionalJson(path.join(home, 'controller.json')), managed = marker?.installation;
-    if (managed !== undefined) {
-        if (!managed || typeof managed !== 'object' || Array.isArray(managed) || Object.keys(managed).some(k => !['format', 'state'].includes(k)) ||
-            (managed as {
-                format?: unknown;
-            }).format !== 1 || !['active', 'removed'].includes((managed as {
-                state: string;
-            }).state))
-            throw invalid('Managed installation marker is invalid');
-        if ((managed as {
-            state: string;
-        }).state === 'removed')
-            throw new ControllerError('INSTALLATION_REMOVED', 'Installed assets were removed; durable owner state is retained',
-                'Reinstall a compatible owned bundle before opening this managed state');
-    }
+    const managed = installationState((await optionalJson(path.join(home, 'controller.json')))?.installation);
+    if (managed === 'removed')
+        throw new ControllerError('INSTALLATION_REMOVED', 'Installed assets were removed; durable owner state is retained',
+            'Reinstall a compatible owned bundle before opening this managed state');
     const binding = await optionalJson(path.join(home, 'binding.json'));
     if (!binding) {
         if (managed !== undefined)
             throw invalid('Managed state has no active binding');
         return;
     }
-    if (Object.keys(binding).some(k => !['format', 'payloadId', 'manifestSha256', 'generation', 'previous'].includes(k)) || binding.format !== 1 ||
-        typeof binding.payloadId !== 'string' || !/^[a-f0-9]{64}$/.test(binding.payloadId) || typeof binding.manifestSha256 !== 'string' ||
-        !/^[a-f0-9]{64}$/.test(binding.manifestSha256) || !Number.isSafeInteger(binding.generation) || (binding.generation as number) < 1 ||
-        binding.previous !== null && (typeof binding.previous !== 'string' || !/^[a-f0-9]{64}$/.test(binding.previous)))
-        throw invalid('Active installation binding is invalid');
+    assertInstallationBinding(binding);
     const actualPayload = await fs.realpath(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..'));
     if (actualPayload !== path.join(home, 'versions', binding.payloadId) ||
         await fs.realpath(process.execPath) !== path.join(home, 'bootstrap/node') || process.version !== 'v24.22.0')

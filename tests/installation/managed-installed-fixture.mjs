@@ -4,6 +4,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { runCaseCommand, runTestCommand } from '../../tools/feedback-process.mjs';
 import { bundleTimeoutMs } from './bundle-timeouts.mjs';
+import { prepareFixtureRelease } from './fixture-directory.mjs';
 import { writeFixtureReceipts } from './fixture-receipts.mjs';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
@@ -78,10 +79,17 @@ export function withInstalledManagedFixture(t, inputs, action) {
     return pending;
 }
 
-async function runManagedFixture(t, { runtime, shared, built, manifest, badCandidate = false }, action) {
+export async function createManagedFixture(t, shared, prefix) {
     t.signal.throwIfAborted();
+    const root = await fs.realpath(await fs.mkdtemp(path.join(shared, prefix)));
+    const releaseOnPass = await prepareFixtureRelease(t, root);
+    t.diagnostic('Installed fixture: ' + root);
+    return { root, releaseOnPass };
+}
+
+async function runManagedFixture(t, { runtime, shared, built, manifest, badCandidate = false }, action) {
     const terminalDriver = fileURLToPath(new URL('../cli/fork-ui-pty.py', import.meta.url));
-    const root = await fs.realpath(await fs.mkdtemp(path.join(shared, 'installed-managed-')));
+    const { root, releaseOnPass } = await createManagedFixture(t, shared, 'installed-managed-');
     const home = path.join(root, 'application'), project = path.join(root, 'project'), user = path.join(root, 'user');
     for (const directory of [project, user]) await fs.mkdir(directory, { mode: 0o700 });
     await fs.writeFile(path.join(project, 'consumer.cjs'), sourceBase);
@@ -267,7 +275,6 @@ async function runManagedFixture(t, { runtime, shared, built, manifest, badCandi
     } finally {
         for (const socket of sockets) socket.destroy();
         if (server) await new Promise(resolve => server.close(resolve));
-        t.diagnostic('Retained installed managed fixture: ' + root);
         const file = path.join(root, 'receipt.json');
         const receipt = {
             ...result, passed: passed && !t.signal.aborted, root, home, badCandidate, requests, roles, reviews, invocations,
@@ -285,4 +292,5 @@ async function runManagedFixture(t, { runtime, shared, built, manifest, badCandi
             await fs.writeFile(file, JSON.stringify(receipt, null, 2), { mode: 0o600 });
         }
     }
+    releaseOnPass();
 }
