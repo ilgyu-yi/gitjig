@@ -23,6 +23,12 @@ node tools/verify-changed.mjs --plan --group unit
    `results.json`, the command's owned resources and `checkout-fixtures.json` where available. A
    stopped command can leave cleanup unknown. Reconcile before another execution.
 
+Changes confined to released user guide chapters or their reader select the CLI, terminal
+and private npm installation checks. They require `/usr/bin/python3` and a prepared offline
+npm cache. Review technical claims against the behavior they describe. The guide checks
+verify access and text delivery. New chapters need an explicit entry in the guide and in
+[feedback ownership](../tools/feedback-owners.mjs).
+
 For ordinary model-free feedback, `npm run test:unit` runs the serial unit roster. Its terminal
 cases and those in the SDK group require `/usr/bin/python3`. The UI group (`npm run test:ui`)
 covers terminal commands and related CLI entry points. It uses both `python3` on `PATH` and
@@ -110,7 +116,7 @@ The plan shows the actual file list and timeouts. The build has a separate 60-se
 the build, the aggregate test budget includes every selected command.
 
 - The focused command runs each file once. It adds each distinct group's full time once, even if
-  some files overlap. The unit group reserves 900 seconds for the rest of the roster and 740
+  some files overlap. The unit group reserves 900 seconds for the rest of the roster and 800
   seconds for [queued Goal history](verification/runtime.md#installed-cli-and-terminal-checks).
   The same plan works with or without a bundle receipt. Adapter feedback adds 180 seconds when
   selected.
@@ -136,6 +142,13 @@ payload. The local Git case has a 180-second test inside the copied Node process
 240 seconds including startup and shutdown. Timers expire on overruns and never add a delay
 to a successful check. The [managed installation cases](verification/runtime.md#managed-installation-cases)
 also account for setup and the work done after activation.
+
+At the start of each command, `verify:changed` prints its position and the path to a private
+`<stage>.live.log` on stderr. You can follow that file during long runs. It contains bounded
+stdout and stderr in arrival order, including partial output from failures. For the focused
+stage, look for `not ok` in `focused.live.log`. Node's TAP reporter includes the available
+error and stack with the failed test in reporting order, even while later tests are running.
+The final `<stage>.log` keeps stdout followed by stderr. Use the command result to determine success.
 
 On POSIX, each command runs in its own process group. An interruption, expired deadline or output
 above 8 MiB on either stream fails the command even if it then exits with zero. The runner forwards

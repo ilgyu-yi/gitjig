@@ -150,12 +150,23 @@ test('cancelling a test command joins a worker that ignores the first terminatio
 });
 
 test('a test command can select a smaller capture limit and fail a broken launch observer', async () => {
-    await assert.rejects(run("process.stderr.write('abcdef')", { streamLimit: 3 }), {
+    const chunks = [];
+    await assert.rejects(run("process.stderr.write('abcdef')", { streamLimit: 3, onOutput: chunk => chunks.push(chunk) }), {
         reason: 'output limit', stderr: 'abc',
     });
+    assert.equal(Buffer.concat(chunks).toString(), 'abc');
     await assert.rejects(run('setInterval(() => {}, 1000)', {
         started() { throw Error('No ownership record'); },
     }), { reason: 'launch observer failed', message: 'No ownership record' });
+});
+
+test('a failed live log stops the command and preserves its captured output', async () => {
+    let pid;
+    await assert.rejects(run("process.stdout.write('diagnostic'); setInterval(() => {}, 1000)", {
+        started(id) { pid = id; },
+        onOutput() { throw Error('Cannot write transcript'); },
+    }), { reason: 'output observer failed', message: 'Cannot write transcript', stdout: 'diagnostic', killed: true });
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
 });
 
 for (const pipes of ['inherit', 'ignore']) test(

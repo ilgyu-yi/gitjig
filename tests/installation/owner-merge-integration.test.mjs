@@ -6,7 +6,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { writeFixtureReceipts } from './fixture-receipts.mjs';
 import { createHash } from 'node:crypto';
-import { managedFixtureInputs, assertCurrentBuild, installedMergeRunner, prepareInstalledPreload } from './managed-installed-fixture.mjs';
+import { managedFixtureInputs, assertCurrentBuild, createManagedFixture, installedMergeRunner, prepareInstalledPreload } from './managed-installed-fixture.mjs';
 import { installedQualification } from './qualification-sidecar.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -14,10 +14,10 @@ const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 // Each real workflow gets its own activated home and process. The public Pi
 // helper artifact root belongs to one application home for a process lifetime.
 test('fresh owner installations observe a maintainer merge and refuse an incorrect candidate without sending a merge request', { timeout: managedCaseMs.ownerMerge }, async t => {
-    const inputs = await managedFixtureInputs(), worlds = [];
+    const inputs = await managedFixtureInputs(), worlds = [], releases = [];
     for (const scenario of ['merge', 'recovery', 'refusal']) {
         const refused = scenario === 'refusal', recovery = scenario === 'recovery';
-        const root = await fs.realpath(await fs.mkdtemp(path.join(inputs.shared, 'installed-owner-pr-merge-'))),
+        const { root, releaseOnPass } = await createManagedFixture(t, inputs.shared, 'installed-owner-pr-merge-'),
             home = path.join(root, 'application'),
             harness = path.join(root, 'harness'),
             evidence = {
@@ -27,10 +27,9 @@ test('fresh owner installations observe a maintainer merge and refuse an incorre
             };
         worlds.push(evidence);
         await fs.mkdir(harness, { mode: 0o700 });
-        t.diagnostic('Retained installed owner PR merge world: ' + root);
         const env = {
             ...process.env, HOME: path.join(root, 'user'), TMPDIR: root, NODE_OPTIONS: '', NODE_PATH: '',
-            PI_PACKAGE_DIR: '', GITJIG_RETAIN_MERGE_FIXTURE: '1',
+            PI_PACKAGE_DIR: '', GITJIG_RUNTIME_FIXTURE_ROOT: root, GITJIG_RETAIN_MERGE_FIXTURE: '1',
             GITJIG_OWNER_MERGE_RECOVERY: recovery ? '1' : '0',
             GITJIG_OWNER_MERGE_OUTCOME_FILE: path.join(root, 'owner-outcome.json'),
             GITJIG_OWNER_MERGE_REFUSAL_FILE: path.join(root, 'owner-refusal.json')
@@ -143,6 +142,7 @@ test('fresh owner installations observe a maintainer merge and refuse an incorre
             await assertCurrentBuild(inputs.built);
             evidence.status = refused ? 'PASSED ACTUAL INSTALLED OWNER CHECK REFUSAL' : 'PASSED ACTUAL INSTALLED OWNER PUBLICATION AND MAINTAINER MERGE OBSERVATION' + (recovery ? ' WITH ORIGINAL EPOCH RECOVERY' : '');
             await writeFixtureReceipts(t.signal, [[path.join(root, 'receipt.json'), evidence]]);
+            releases.push(releaseOnPass);
         } catch (error) {
             evidence.status = 'FAILED; preserve exact installed owner world';
             evidence.error = String(error);
@@ -155,5 +155,7 @@ test('fresh owner installations observe a maintainer merge and refuse an incorre
             scope: 'Separate owner installations with the installed SDK, real checks, controlled model responses and HTTPS Git fixtures. Credentials and maintainer actions are local to the fixtures.',
             worlds,
         }]]);
+    } else if (process.env.GITJIG_RETAIN_MERGE_FIXTURE !== '1') {
+        for (const release of releases) release();
     }
 });

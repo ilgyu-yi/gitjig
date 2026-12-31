@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { isCompatibleNode, requiredNodeRange } from '../src/app/runtime-requirements.js';
 import { bundleTimeoutMs, installedCaseMs } from '../tests/installation/bundle-timeouts.mjs';
-import { runtimeFixtureRoot } from '../tests/runtime/profile.mjs';
+import { installedSourceDigests, readReviewedFixture } from '../tests/installation/normal-installed-sources.mjs';
 import { compareCheckoutFixtures, snapshotCheckoutFixtures } from './checkout-fixtures.mjs';
 import { assertCurrentBundle } from './feedback-bundle.mjs';
 import { runFeedbackCommand } from './feedback-process.mjs';
@@ -119,7 +119,7 @@ export function feedbackCommands(plan) {
     const concurrency = groups.length === 1 && ['ui', 'usabilityJourneys'].includes(groups[0]) ? 2 : 1;
     if (roster.size) {
         commands.push({
-            kind: 'focused', args: [...localTest, `--test-concurrency=${concurrency}`, ...[...roster].sort()],
+            kind: 'focused', args: [...localTest, '--test-reporter=tap', `--test-concurrency=${concurrency}`, ...[...roster].sort()],
             timeoutMs: focusedBudgetMs(plan),
         });
     }
@@ -212,11 +212,24 @@ function pythonOnPath(env) {
 
 // Only the integration checks mount input snapshots from the installed home in the engine.
 export async function sharedInstallationParent(plan, env) {
-    return plan.groups.includes('integrated') ? runtimeFixtureRoot(env) : undefined;
+    if (!plan.groups.includes('integrated')) return;
+    const { runtimeFixtureRoot } = await import('../tests/runtime/profile.mjs');
+    return runtimeFixtureRoot(env);
 }
 
-async function preflight(plan, commands, env) {
+async function preflight(root, plan, commands, env) {
     const missing = missingPrerequisites(plan, env);
+    const fixtureIssues = [];
+    if (plan.groups.includes('fixtureRelocation')) {
+        for (const file of Object.keys(installedSourceDigests)) {
+            try {
+                await readReviewedFixture(root, file);
+            } catch (error) {
+                const reason = error.code === 'ERR_ASSERTION' ? 'changed' : error.code ?? 'unreadable';
+                fixtureIssues.push(`Reviewed fixture ${file} (${reason}). Check its installed consumers before updating the pin.`);
+            }
+        }
+    }
     for (const need of requirements(plan)) {
         if (need === 'bundle') {
             for (const [name, directory] of [['GITJIG_BUNDLE_RECEIPT', false], ['GITJIG_BUNDLE_SOURCE_ROOT', true]]) {
@@ -242,7 +255,8 @@ async function preflight(plan, commands, env) {
             missing.push('Darwin /usr/bin/sandbox-exec installed terminal fixture unavailable');
     }
     let sharedParent;
-    if (path.isAbsolute(env.GITJIG_RUNTIME_FIXTURE_ROOT ?? '')) {
+    // The engine profile and its directory helper are themselves reviewed fixtures.
+    if (!fixtureIssues.length && path.isAbsolute(env.GITJIG_RUNTIME_FIXTURE_ROOT ?? '')) {
         try {
             sharedParent = await sharedInstallationParent(plan, env);
         } catch {
@@ -251,7 +265,7 @@ async function preflight(plan, commands, env) {
     }
     if (commands.length && !isCompatibleNode())
         missing.push(`Node ${requiredNodeRange} required; observed ${process.version}`);
-    return { missing, sharedParent };
+    return { missing: [...missing, ...fixtureIssues], sharedParent };
 }
 
 function createEvidence(root) {
@@ -299,6 +313,16 @@ function isDedicated(command) {
 
 const exclusive = { flag: 'wx', mode: 0o600 };
 
+async function runWithLiveLog(args, options, stage, live) {
+    const fd = fs.openSync(live, exclusive.flag, exclusive.mode);
+    try {
+        console.error(stage + ' · live log ' + JSON.stringify(live));
+        return await runFeedbackCommand(args, { ...options, onOutput: chunk => fs.writeFileSync(fd, chunk) });
+    } finally {
+        fs.closeSync(fd);
+    }
+}
+
 async function runCommands(root, commands, sharedParent) {
     const env = { ...process.env, NODE_OPTIONS: '', NODE_PATH: '', PI_PACKAGE_DIR: '' };
     delete env.NODE_TEST_CONTEXT;
@@ -318,7 +342,7 @@ async function runCommands(root, commands, sharedParent) {
     // Dedicated checks pause the shared deadline. The total reported budget includes them once.
     const testBudgetMs = testCommandBudgetMs(commands.filter(command => !isDedicated(command)));
     let testDeadline;
-    for (const command of commands) {
+    for (const [index, command] of commands.entries()) {
         const { kind, args, timeoutMs } = command;
         const started = Date.now(), isBuild = kind === 'build', dedicated = isDedicated(command);
         const log = path.join(evidence, kind + '.log');
@@ -328,7 +352,9 @@ async function runCommands(root, commands, sharedParent) {
             if (!isBuild && !dedicated && remaining <= 0)
                 throw Error('Declared feedback budget exhausted; no retry');
             const timeout = isBuild || dedicated ? timeoutMs : Math.min(timeoutMs, remaining);
-            const { stdout, stderr } = await runFeedbackCommand(args, { cwd: root, env, timeoutMs: timeout });
+            const stage = `[${index + 1}/${commands.length}] ${kind}`;
+            const { stdout, stderr } = await runWithLiveLog(args, { cwd: root, env, timeoutMs: timeout },
+                stage, path.join(evidence, kind + '.live.log'));
             executed = true;
             fs.writeFileSync(log, stdout + stderr, exclusive);
             const ended = Date.now();
@@ -391,7 +417,7 @@ async function main() {
     const root = fs.realpathSync(process.cwd());
     const plan = group ? aliasPlan(group) : selectChanged(await actualChanges(root));
     const commands = feedbackCommands(plan);
-    const { missing, sharedParent } = await preflight(plan, commands, process.env);
+    const { missing, sharedParent } = await preflight(root, plan, commands, process.env);
     console.log(JSON.stringify({
         ...plan, commands, missingPrerequisites: missing, execution: planOnly ? 'PLAN_ONLY' : 'REQUESTED',
         noPaidOrActualProviderTests: true,

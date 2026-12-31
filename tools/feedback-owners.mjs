@@ -117,17 +117,21 @@ const owners = [
     },
     {
         id: 'controller',
-        prefixes: ['tests/controller/native-crash-child.mjs'],
+        prefixes: [
+            'tests/controller/native-crash-child.mjs', 'src/controller/manual-input.ts',
+            'tests/controller/manual-action-fixture.mjs', 'tests/controller/shell-loss-child.mjs',
+        ],
         groups: ['unit', 'interactionRuntime'],
     },
+    { id: 'ui', prefixes: ['tests/helpers/fixture-group.mjs'], groups: ['ui'] },
     {
         id: 'controller',
         prefixes: [
             'tests/controller/local-integration-fixture.mjs', 'tests/controller/local-integration-case.mjs',
-            'tests/helpers/local-git.mjs',
         ],
         groups: ['unit', 'localIntegrationRuntime'],
     },
+    { id: 'controller', prefixes: ['tests/helpers/local-git.mjs'], groups: ['unit', 'localIntegrationRuntime', 'localGit'] },
     {
         id: 'controller',
         prefixes: ['tests/controller/assignment-steps-fixture.mjs'],
@@ -194,7 +198,7 @@ const owners = [
             'tests/ui/copy-readiness-preload.mjs', 'src/controller/folder-copy-compatibility.ts',
             'tests/ui/folder-copy-compatibility.test.mjs', 'tests/controller/nested-ordinary-failure',
             'tests/ui/nested-ordinary-failure', 'tests/pi/assigned-report-wire.test.mjs',
-            'src/controller/reviewed-folder-copy.ts', 'src/ui/reviewed-folder-copy.ts',
+            'src/controller/reviewed-folder-copy.ts', 'src/ui/reviewed-folder-copy.ts', 'src/ui/copied-project.ts',
             'tests/controller/reviewed-folder-copy', 'tests/ui/reviewed-folder-copy',
             'tests/ui/project-create.test.mjs', 'tests/controller/ordinary-timeout-wait.test.mjs',
             'tests/controller/manual-response-policy.test.mjs', 'tests/pi/manual-history.test.mjs',
@@ -469,6 +473,19 @@ const owners = [
         groups: ['cliOptions'],
     },
     {
+        id: 'goal-handoff',
+        prefixes: [
+            'tests/cli/goal-handoff-', 'src/controller/goal-landing.ts', 'src/controller/change-wait-history.ts',
+            'src/controller/goal-grants.ts',
+        ],
+        groups: ['cliChangesRuntime'],
+    },
+    {
+        id: 'confirmed-handoff-history',
+        prefixes: ['src/controller/merge-owner-history.ts'],
+        groups: [...mergeFeedback, 'cliChangesRuntime'],
+    },
+    {
         id: 'ui',
         prefixes: [
             'tests/cli/change-replan.test.mjs', 'tests/cli/local-inspect-runtime.test.mjs',
@@ -611,8 +628,13 @@ const owners = [
             'sourceSaveInstalled', 'sourceSaveAdverseTerminalRuntime', 'sourceSaveTerminalRuntime',
             'sourceSaveUiRuntime', 'sourceProfileRuntime', 'sourceOwnerLifecycleRuntime', 'sourceReadRuntime',
             'sourceReadAdverseRuntime', 'sourceInitializedNative', 'sourceProposalMetadata', 'sourceProposalRuntime',
-            'sourceBranchNative', 'sourcePreviewNative', 'sourceSnapshotNative',
+            'sourceBranchNative', 'sourcePreviewNative', 'sourceSnapshotNative', 'git',
         ],
+    },
+    {
+        id: 'local-branch-handoff',
+        prefixes: ['tests/effects/local-branch-handoff.mjs'],
+        groups: ['git', 'sourceBranchNative'],
     },
     {
         id: 'source-branch-native',
@@ -642,7 +664,7 @@ const owners = [
     {
         id: 'shared-assignment-fixture',
         prefixes: ['tests/controller/structured-assignment-fixture.mjs'],
-        groups: ['lifecycleConvergence', 'assignmentRecovery'],
+        groups: ['lifecycleConvergence', 'assignmentRecovery', 'unit', 'assignmentResultMetadata'],
     },
     {
         id: 'ordinal-history-fixture',
@@ -655,10 +677,20 @@ const owners = [
         groups: ['unit', 'noviceDelivery'],
     },
     {
+        id: 'assignment-owner-inputs',
+        prefixes: ['src/controller/assignment-owner-inputs.ts', 'src/controller/wait-direction.ts'],
+        groups: ['unit', 'assignmentRecovery'],
+    },
+    {
+        id: 'consumed-wait',
+        prefixes: ['src/controller/consumed-wait.ts'],
+        groups: ['lifecycleConvergence', 'assignmentRecovery'],
+    },
+    {
         id: 'lifecycle-convergence',
         prefixes: [
             'src/controller/terminal-role-input.ts', 'tests/controller/terminal-role-input.test.mjs',
-            'src/controller/consumed-wait.ts', 'src/controller/effect-assignment-provenance.ts',
+            'src/controller/effect-assignment-provenance.ts',
             'src/controller/effect-assignment-cancellation.ts', 'src/controller/effect-assignment-settlement.ts',
             'src/controller/assignment-result-reconciliation.ts', 'tests/controller/structured-assignment-',
             'tests/controller/assignment-result-reconciliation', 'tests/controller/effect-assignment-cancellation',
@@ -819,6 +851,11 @@ const owners = [
         groups: [...managedBundleGroups, 'fixtureRelocation'],
     },
     {
+        id: 'managed-installed-shared-fixture',
+        prefixes: ['tests/installation/fixture-directory.mjs'],
+        groups: ['unit', ...managedBundleGroups, 'fixtureRelocation'],
+    },
+    {
         id: 'ordinary-managed-installed',
         prefixes: ['tests/installation/ordinary-managed-conversation.test.mjs'],
         groups: ['ordinaryManagedInstalled'],
@@ -879,7 +916,7 @@ const owners = [
     {
         id: 'command-tasks',
         prefixes: ['src/ui/command-tasks.ts'],
-        groups: [...repositoryCommandFeedback, ...localCommandFeedback],
+        groups: [...repositoryCommandFeedback, ...localCommandFeedback, 'sourceSaveUi'],
     },
     {
         id: 'repository-command-host',
@@ -904,7 +941,12 @@ const owners = [
     {
         id: 'hosted-cleanup-cli-fixture',
         prefixes: ['tests/cli/normal-hosted-adapter.mjs'],
-        groups: ['unit', 'ui', 'hostedRegistrationCleanup', 'integrationHostedTargets', 'cliChangesRuntime'],
+        groups: ['unit', 'hostedRegistrationCleanup', 'cliChangesRuntime'],
+    },
+    {
+        id: 'hosted-terminal-transport',
+        prefixes: ['tests/ui/integration-hosted-transport.mjs'],
+        groups: ['integrationHostedTargets', 'integrationHostedInitialization'],
     },
     {
         id: 'hosted-registration-cleanup',
@@ -973,6 +1015,14 @@ const owners = [
         groups: ['ui', 'unit', 'localResultRuntime'],
     },
     {
+        id: 'ui-inspection-observer',
+        prefixes: ['tests/ui/inspection-pty-observer'],
+        groups: [
+            'ui', 'roleEvidence', 'localResultRuntime', 'noviceDelivery', 'lifecycleConvergence',
+            'integrationSend', 'integrationRead', 'conversationStartInstalled', 'installerHandoffInstalled',
+        ],
+    },
+    {
         id: 'ui-inspection-support',
         prefixes: ['tests/ui/inspection-pty'],
         groups: ['ui', 'roleEvidence', 'localResultRuntime'],
@@ -984,10 +1034,30 @@ const owners = [
         groups: [...localCommandFeedback, 'ui'],
     },
     {
+        id: 'ui-local-checkout',
+        prefixes: ['src/ui/local-observation.ts', 'src/ui/local-presentation.ts'],
+        groups: [...localCommandFeedback, 'ui', 'sourceSaveUi', 'sourceSaveUiRuntime'],
+    },
+    {
+        id: 'ui-local-check-review',
+        prefixes: ['src/ui/local-check-commands.ts', 'src/ui/local-check-result.ts'],
+        groups: [...localCommandFeedback, 'localCheckReview'],
+    },
+    {
+        id: 'ui-local-check-review',
+        prefixes: GROUPS.localCheckReview.tests,
+        groups: ['localCheckReview'],
+    },
+    {
+        id: 'ui-local-check-review',
+        prefixes: ['tests/controller/local-check-fixture.mjs'],
+        groups: ['ui'],
+    },
+    {
         id: 'ui-local-result-runtime',
         prefixes: [
-            'src/ui/local-presentation.ts', 'src/ui/local-evidence-commands.ts',
-            'src/ui/local-evidence-presentation.ts', 'src/ui/local-check-commands.ts', 'src/ui/local-check-result.ts',
+            'src/ui/local-evidence-commands.ts',
+            'src/ui/local-evidence-presentation.ts',
         ],
         groups: localCommandFeedback,
     },
@@ -998,7 +1068,11 @@ const owners = [
     },
     {
         id: 'controller-goal-runtime',
-        prefixes: ['tests/controller/goal-wait-runtime.test.mjs', 'tests/controller/goal-governed-runtime.test.mjs'],
+        prefixes: [
+            'tests/controller/goal-wait-runtime.test.mjs', 'tests/controller/goal-governed-runtime.test.mjs',
+            'src/controller/goal-reentry.ts', 'src/controller/goal-owner-inputs.ts',
+            'tests/controller/goal-owner-decisions-runtime.test.mjs',
+        ],
         groups: ['unit', 'roleEvidence'],
     },
     {
@@ -1080,6 +1154,11 @@ const owners = [
         groups: ['integrationDelegation', 'integrationOwnerRecovery'],
     },
     {
+        id: 'delegation-limit',
+        prefixes: ['src/ui/delegation-limit.ts'],
+        groups: ['integrationDelegation', 'mergeTargetEntry', 'integrationInstalled'],
+    },
+    {
         id: 'integration-delegation',
         prefixes: [
             'src/controller/integration-delegation.ts', 'src/ui/integration-delegation-browser.ts',
@@ -1159,7 +1238,8 @@ const owners = [
         prefixes: [
             'tests/controller/assignment-ordinal-history.test.mjs',
             'tests/controller/assignment-ordinal-recovered.test.mjs',
-            'tests/controller/completed-assignment-feedback.test.mjs', 'tests/controller/assignment-recovery',
+            'tests/controller/completed-assignment-protection.test.mjs',
+            'tests/controller/completed-assignment-feedback', 'tests/controller/assignment-recovery',
         ],
         groups: ['assignmentRecovery'],
     },
@@ -1226,8 +1306,13 @@ const owners = [
     },
     {
         id: 'capacity-settlement',
+        prefixes: ['src/controller/capacity-settlement.ts'],
+        groups: ['integration', 'publication', 'unit', 'localCheckReview'],
+    },
+    {
+        id: 'capacity-settlement',
         prefixes: [
-            'src/controller/input-orphans.ts', 'src/controller/capacity-settlement.ts',
+            'src/controller/input-orphans.ts',
             'tests/controller/effect-preadmission.test.mjs',
         ],
         groups: ['integration', 'publication', 'unit'],
@@ -1299,14 +1384,14 @@ const owners = [
         prefixes: ['src/ui/work-commands.ts'],
         groups: [
             'usabilityJourneys', 'lifecycleConvergence', 'unit', 'ordinaryAdmissionRecovery',
-            'ordinaryRecoveryInstalled', 'managedAgentRecoveryInstalled',
+            'ordinaryRecoveryInstalled', 'managedAgentRecoveryInstalled', 'localCheckReview',
         ],
     },
     {
         id: 'ui-network-guard',
         prefixes: ['tests/cli/account-ui-no-network.mjs'],
         groups: [
-            ...nativeIntegrationTerminals, 'ui', 'unit', 'cliSettings', 'verificationRuntime', 'publication',
+            ...nativeIntegrationTerminals, 'ui', 'unit', 'cliSettings', 'verificationRuntime', 'roleEvidence', 'publication',
             'contextAdmissionRecovery', 'nativeRecovery', 'continuationRuntime', 'sdk', 'localResultRuntime',
             'noviceDelivery', 'integrationDelegation', 'ordinaryAdmissionRecovery', 'twoCycleRuntime',
             'sourceOwnerMetadata', 'usabilityJourneys', 'developmentAllowanceConsumers', 'integrationPresentation',
@@ -1318,7 +1403,7 @@ const owners = [
         prefixes: ['tests/cli/fork-ui-pty.py'],
         groups: [
             ...installedTerminalFeedback, ...nativeIntegrationTerminals,
-            'noviceDelivery', 'assignmentRecovery', 'lifecycleConvergence', 'localResultRuntime',
+            'noviceDelivery', 'assignmentRecovery', 'lifecycleConvergence', 'localResultRuntime', 'roleEvidence',
             'ptyReceipts', 'sourceSaveInstalled', 'sourceSaveTerminalRuntime', 'sourceSaveAdverseTerminalRuntime', 'ui',
             'managedFirstWorkInstalled', 'ordinaryManagedInstalled',
             'managedAgentRecoveryInstalled', 'goalEndpointInstalled', 'goalAnswerInstalled', 'abruptOwnerInstalled',
@@ -1349,10 +1434,20 @@ const owners = [
         groups: ['unit', 'ui'],
     },
     {
+        id: 'queued-investigation',
+        prefixes: ['src/controller/queued-assignment-', 'src/ui/queued-assignment-recovery.ts'],
+        groups: ['usabilityJourneys', 'roleEvidence', 'interactionRuntime'],
+    },
+    {
+        id: 'application-model-runtime',
+        prefixes: ['tests/controller/application-model-native.test.mjs', 'tests/controller/application-model-native-worker.mjs'],
+        groups: ['roleEvidence'],
+    },
+    { id: 'queued-investigation-runtime', prefixes: ['tests/ui/queued-investigation-runtime.test.mjs'], groups: ['roleEvidence'] },
+    {
         id: 'usability-journeys',
         prefixes: [
-            'src/controller/goal-allowance.ts', 'src/controller/queued-assignment-cancellation.ts',
-            'src/ui/queued-assignment-recovery.ts', 'src/ui/result-delivery.ts', 'tests/controller/queued-assignment',
+            'src/controller/goal-allowance.ts', 'src/ui/result-delivery.ts', 'tests/controller/queued-assignment',
             'tests/ui/queued-assignment', 'tests/ui/result-delivery',
         ],
         groups: ['usabilityJourneys'],
@@ -1402,7 +1497,7 @@ const owners = [
     {
         id: 'live-role-input',
         prefixes: [
-            'src/controller/interaction.ts', 'src/controller/input-context.ts',
+            'src/controller/interaction.ts', 'src/controller/input-context.ts', 'src/controller/owner-change-feedback.ts',
             'tests/controller/role-input-context.test.mjs', 'tests/controller/role-input-context-worker.mjs',
         ],
         groups: ['unit', 'sdk', 'verificationRuntime'],
@@ -1483,7 +1578,9 @@ const owners = [
             'tests/workflow/mixed-verification-runtime.test.mjs', 'tests/workflow/mixed-verification-cases.mjs',
             'tests/workflow/mixed-verification-runtime-worker.mjs',
             'tests/workflow/core-runtime.test.mjs', 'tests/controller/verification-case-amendment.test.mjs',
-            'tests/controller/interaction-runtime.test.mjs', 'tests/controller/application-derived-native',
+            'tests/controller/interaction-runtime.test.mjs', 'tests/controller/owner-corrections-runtime.test.mjs',
+            'src/controller/change-source-', 'tests/controller/change-source-recovery-runtime.test.mjs',
+            'tests/controller/application-derived-native',
         ],
         groups: ['verificationRuntime'],
     },
@@ -1532,6 +1629,11 @@ const owners = [
         groups: ['assignmentResultMetadata'],
     },
     {
+        id: 'goal-author-definition',
+        prefixes: ['src/controller/goal-author-definition.ts'],
+        groups: ['unit', 'ui', 'goalAnswerInstalled', 'sdk', 'verificationRuntime', 'assignmentRecovery', 'goalOwnerEntry'],
+    },
+    {
         id: 'role-input-presentation',
         prefixes: ['src/controller/captured-input-presentation.ts'],
         groups: ['unit', 'ui', 'goalAnswerInstalled', 'sdk', 'verificationRuntime'],
@@ -1545,6 +1647,11 @@ const owners = [
         groups: ['unit', 'ui', 'goalAnswerInstalled'],
     },
     { id: 'local-git-cli', prefixes: localCliTests, groups: ['ui', 'unit', 'localGit'] },
+    {
+        id: 'local-git-controller',
+        prefixes: ['src/controller/local-checks.ts'],
+        groups: ['unit', 'localGit', 'localInstalled', 'localCheckReview'],
+    },
     {
         id: 'local-git-controller',
         prefixes: ['src/controller/local-'],
@@ -1562,10 +1669,32 @@ const owners = [
     },
     {
         id: 'governed-recovery-runtime',
+        prefixes: ['tests/controller/initial-capture-child.mjs'],
+        groups: ['unit', 'assignmentRecovery', 'governedRecoveryRuntime'],
+    },
+    {
+        id: 'governed-recovery-runtime',
         prefixes: [...GROUPS.governedRecoveryRuntime.tests, 'tests/controller/governed-reentry-runtime-worker.mjs'],
         groups: ['unit', 'governedRecoveryRuntime'],
     },
-    { id: 'contribution-controller', prefixes: ['src/controller/contributions.ts'], groups: ['unit', 'platform'] },
+    { id: 'contribution-controller', prefixes: ['src/controller/contributions.ts'], groups: ['unit', 'platform', 'publication'] },
+    {
+        id: 'contribution-publication',
+        prefixes: ['tests/contributions/publication-fixture.mjs'],
+        groups: ['publication', 'ui'],
+    },
+    {
+        id: 'contribution-publication',
+        prefixes: [
+            'tests/contributions/publication.test.mjs', 'tests/contributions/publication-agent.test.mjs',
+            'tests/contributions/publication-cut.test.mjs', 'tests/contributions/publication-send-cut-child.mjs',
+        ],
+        groups: ['publication'],
+    },
+    {
+        id: 'contribution-registration', prefixes: ['src/controller/contribution-registration.ts'],
+        groups: ['platform', 'mergeCore', 'mergeTargetEntry', 'contributionInstalled'],
+    },
     {
         id: 'change-next-action',
         prefixes: ['src/controller/change-next-action.ts'],
@@ -1666,7 +1795,7 @@ const owners = [
     {
         id: 'ordinary-fixtures',
         prefixes: ['tests/helpers/temporary-directory.mjs'],
-        groups: ['unit', 'ui', 'runtimePreparation', 'sdk', 'sourceNpm', 'ptyReceipts'],
+        groups: ['unit', 'ui', 'runtimePreparation', 'sdk', 'sourceNpm', 'ptyReceipts', 'hostedNative'],
     },
     {
         id: 'runtime-selection-tests',
@@ -1741,7 +1870,7 @@ const owners = [
         id: 'platform',
         prefixes: [
             'src/platform/', 'tests/platform/', 'tests/contributions/catalogue.test.mjs',
-            'tests/contributions/discovery.test.mjs',
+            'tests/contributions/discovery.test.mjs', 'tests/normal-hosted/native.test.mjs',
         ],
         groups: ['platform'],
     },
@@ -1892,7 +2021,19 @@ const directTestGroups = new Map([
     ['tests/installation/workflow.test.mjs', 'integrated'],
 ]);
 
+// These are released chapters. A new file needs an explicit ownership decision.
+const guideFiles = new Set([
+    'src/app/guide.ts', 'docs/README.md', 'docs/capabilities.md', 'docs/file-context.md', 'docs/goals.md',
+    'docs/installation.md', 'docs/integrations.md', 'docs/keybindings.md', 'docs/limits.md',
+    'docs/local-development.md', 'docs/managed-changes.md', 'docs/providers.md', 'docs/publications.md',
+    'docs/repository-configuration.md', 'docs/repository-contributions.md', 'docs/repository-inspection.md',
+    'docs/requirements.md', 'docs/runtime-image.md', 'docs/session-commands.md', 'docs/session-preferences.md',
+    'docs/startup.md', 'docs/usage.md', 'docs/work-recovery.md',
+]);
+
 export function feedbackOwner(file) {
+    if (guideFiles.has(file))
+        return { id: 'user-guide', groups: ['userGuide', 'sourcePackageInstalled'] };
     const owner = owners.find(owner => owner.prefixes.some(prefix => file.startsWith(prefix)));
     if (!owner) return;
     const direct = directTestGroups.get(file) ?? uniqueTestGroups.get(file);

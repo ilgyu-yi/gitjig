@@ -8,13 +8,12 @@ import { writeFixtureReceipts } from './fixture-receipts.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { runCaseCommand } from '../../tools/feedback-process.mjs';
-import { managedFixtureInputs, assertCurrentBuild, prepareInstalledPreload } from './managed-installed-fixture.mjs';
+import { managedFixtureInputs, assertCurrentBuild, createManagedFixture, prepareInstalledPreload } from './managed-installed-fixture.mjs';
 import { dockerContextInspectionFormat } from '../../runtime/setup.mjs';
 
 test('installed terminal discovers existing native contexts/images, cancels safely and applies the reviewed runtime without starting work', { timeout: managedCaseMs.discovery }, async t => {
     const { runtime, shared, built } = await managedFixtureInputs();
-    const root = await fs.realpath(await fs.mkdtemp(path.join(shared, 'native-discovery-installed-')));
-    t.diagnostic('Retained actual native discovery world: ' + root);
+    const { root, releaseOnPass } = await createManagedFixture(t, shared, 'native-discovery-installed-');
     const home = path.join(root, 'application'), user = path.join(root, 'user');
     await fs.mkdir(user, { mode: 0o700 });
     const env = {
@@ -158,4 +157,5 @@ test('installed terminal discovers existing native contexts/images, cancels safe
     finally { db.close(); }
     await assertCurrentBuild(built);
     await writeFixtureReceipts(t.signal, [[path.join(root, 'receipt.json'), { root, payload, payloadId: built.payloadId, runtime, saved, receipts, native }]]);
+    releaseOnPass();
 });

@@ -14,6 +14,9 @@ export const localCliTests = [
 export const localControllerTests = [
     'tests/controller/local-candidate.test.mjs', 'tests/controller/local-evidence.test.mjs',
 ];
+const localCheckReviewTests = [
+    'tests/controller/local-checks.test.mjs', 'tests/ui/local-check-commands.test.mjs', 'tests/ui/local-check-result.test.mjs',
+];
 
 // Each installed case runs serially. Allow one more minute per group for startup and cleanup.
 function installedSeconds(...caseDurationsMs) {
@@ -76,6 +79,7 @@ const groups = {
             'tests/controller/interaction-manual.test.mjs',
             'tests/controller/interaction-nested.test.mjs',
             'tests/controller/interaction-projects.test.mjs',
+            'tests/controller/interaction-assignment-directory.test.mjs',
         ],
     },
     localIntegrationRuntime: engineScenarios([
@@ -138,6 +142,14 @@ const groups = {
         seconds: installedSeconds(sourceTimeoutMs.contribution),
         requires: ['systemPython', 'npmCache', 'openssl'],
         tests: ['tests/installation/contribution-journey.test.mjs'],
+    },
+    userGuide: {
+        seconds: 180,
+        requires: ['systemPython'],
+        tests: [
+            'tests/cli/source-entry-pin.test.mjs', 'tests/ui/command-discovery-pty.test.mjs',
+            'tests/ui/repeat-use.test.mjs',
+        ],
     },
     sourcePackageInstalled: {
         seconds: installedSeconds(
@@ -212,7 +224,7 @@ const groups = {
         requires: ['engine', 'runtimeStorage', 'git', 'openssl'],
         tests: [
             'tests/cli/local-inspect-runtime.test.mjs', 'tests/cli/change-replan.test.mjs',
-            'tests/cli/normal-hosted-integration.test.mjs',
+            'tests/cli/normal-hosted-integration.test.mjs', 'tests/cli/goal-handoff-runtime.test.mjs',
         ],
     },
     cliEntryRuntime: {
@@ -380,6 +392,7 @@ const groups = {
         { file: 'tests/workflow/mixed-verification-runtime.test.mjs', seconds: Object.keys(mixedVerificationCases).length * 180 },
         { file: 'tests/workflow/core-runtime.test.mjs', seconds: 10 * 60 + 90 },
         'tests/controller/verification-case-amendment.test.mjs', 'tests/controller/interaction-runtime.test.mjs',
+        'tests/controller/owner-corrections-runtime.test.mjs', 'tests/controller/change-source-recovery-runtime.test.mjs',
         'tests/controller/application-derived-native.test.mjs',
     ], 'mixedRuntimeStorage', 'git', 'python'),
     usabilityJourneys: {
@@ -667,7 +680,8 @@ const groups = {
         requires: ['systemPython'],
         tests: [
             'tests/controller/context-coordination.test.mjs', 'tests/controller/effect-fast.test.mjs',
-            'tests/controller/context-budget.test.mjs',
+            'tests/controller/context-budget.test.mjs', 'tests/controller/context-budget-reuse.test.mjs',
+            'tests/controller/context-source-lookup.test.mjs',
             'tests/workflow/criteria-delivery-alias.test.mjs', 'tests/controller/development-allowance.test.mjs',
             'tests/controller/historical-baseline-refresh.test.mjs', 'tests/controller/historical-baseline-read-boundary.test.mjs',
             'tests/workflow/historical-baseline-profile.test.mjs', 'tests/controller/selected-review-evidence.test.mjs',
@@ -730,6 +744,7 @@ const groups = {
             'tests/controller/planning-calibration.test.mjs', 'tests/workflow/planning-domain-input.test.mjs',
             'tests/workflow/planning-repair.test.mjs', 'tests/workflow/planning-verification-domain.test.mjs',
             'tests/workflow/proposal-approval.test.mjs', 'tests/workflow/source-fit-references.test.mjs',
+            'tests/controller/source-fit-capture.test.mjs',
             'tests/workflow/composite-verification.test.mjs', 'tests/controller/manifest-scope.test.mjs',
             'tests/controller/mixed-verification-gates.test.mjs', 'tests/controller/goal-evidence-projection.test.mjs',
             'tests/controller/runtime-apply.test.mjs', 'tests/controller/runtime-admission-snapshot.test.mjs',
@@ -745,6 +760,7 @@ const groups = {
             'tests/controller/historical-census.test.mjs', 'tests/controller/historical-planning-operands.test.mjs',
             'tests/controller/conversation-change.test.mjs', 'tests/controller/project-scope-owner-route.test.mjs',
             'tests/controller/change-admission.test.mjs', 'tests/controller/change-begin-atomic.test.mjs',
+            'tests/controller/initial-capture-loss.test.mjs', 'tests/controller/governed-assignment-input.test.mjs',
             'tests/controller/goal-stale-failure.test.mjs', 'tests/controller/merge-recovery-atomic.test.mjs',
             'tests/controller/role-allocation-settlement.test.mjs', 'tests/runtime/docker-environment.test.mjs',
             'tests/controller/owner-activation.test.mjs', 'tests/controller/ordinary-owner-activation.test.mjs',
@@ -752,6 +768,7 @@ const groups = {
             'tests/controller/goal-native.test.mjs', 'tests/controller/goal-crash.test.mjs',
             'tests/controller/goal-migration.test.mjs', 'tests/controller/goal-provenance.test.mjs',
             'tests/cli/goal.test.mjs', 'tests/controller/application-conversation-model.test.mjs',
+            'tests/controller/application-investigation-model.test.mjs',
             'tests/controller/application-model-role.test.mjs', 'tests/controller/context-native-uncertainty.test.mjs',
             'tests/controller/context-admission.test.mjs', 'tests/controller/context-reader-boundaries.test.mjs',
             'tests/controller/input-context.test.mjs', 'tests/controller/manual-failure-settlement.test.mjs',
@@ -809,6 +826,11 @@ const groups = {
         requires: ['python', 'git', 'npmCache'],
         tests: ['tests/installation/local.test.mjs'],
     },
+    localCheckReview: {
+        seconds: 60,
+        requires: [],
+        tests: localCheckReviewTests,
+    },
     localResultRuntime: {
         seconds: 90,
         requires: ['engine', 'runtimeStorage', 'python', 'git'],
@@ -835,7 +857,9 @@ const groups = {
         tests: [
             'tests/controller/assignment-ordinal-history.test.mjs',
             'tests/controller/assignment-ordinal-recovered.test.mjs',
-            'tests/controller/completed-assignment-feedback.test.mjs', 'tests/controller/assignment-recovery.test.mjs',
+            'tests/controller/completed-assignment-feedback.test.mjs',
+            'tests/controller/completed-assignment-protection.test.mjs',
+            'tests/controller/completed-assignment-feedback-lifecycle.test.mjs', 'tests/controller/assignment-recovery.test.mjs',
             'tests/controller/startup-interrupted-assignment.test.mjs',
             'tests/controller/assignment-result-reconciliation.test.mjs',
         ],
@@ -985,6 +1009,8 @@ const groups = {
             'tests/controller/publication-capacity-settlement.test.mjs',
             'tests/controller/publication-registry.test.mjs', 'tests/cli/publication-discovery.test.mjs',
             'tests/controller/publication-owner.test.mjs', 'tests/controller/publication-boundaries.test.mjs',
+            'tests/contributions/publication.test.mjs', 'tests/contributions/publication-agent.test.mjs',
+            'tests/contributions/publication-cut.test.mjs',
         ],
     },
     configuration: {
@@ -1002,7 +1028,10 @@ const groups = {
         seconds: 600,
         requires: ['engine', 'runtimeStorage', 'systemPython'],
         tests: [
+            'tests/ui/queued-investigation-runtime.test.mjs',
+            'tests/controller/application-model-native.test.mjs',
             'tests/ui/managed-change-runtime.test.mjs', 'tests/controller/goal-governed-runtime.test.mjs',
+            'tests/controller/goal-owner-decisions-runtime.test.mjs', 'tests/controller/assignment-ordinal-history.test.mjs',
             'tests/controller/goal-wait-runtime.test.mjs', 'tests/controller/builtin-provider-governed.test.mjs',
             'tests/controller/selected-review-evidence.test.mjs',
             'tests/controller/selected-review-criteria-rebuild.test.mjs', 'tests/controller/role-input-scope.test.mjs',
@@ -1127,7 +1156,7 @@ const groups = {
             'tests/ui/result-delivery-pty.test.mjs', 'tests/ui/bridge-setup.test.mjs',
             'tests/ui/bridge-setup-pty.test.mjs', 'tests/ui/startup-guidance.test.mjs',
             'tests/ui/repository-presentation.test.mjs', 'tests/ui/local-evidence-presentation.test.mjs',
-            'tests/ui/local-check-result.test.mjs', 'tests/ui/goal-commands.test.mjs',
+            'tests/ui/goal-commands.test.mjs',
             'tests/ui/resume-handoff-pty.test.mjs', 'tests/ui/change-result.test.mjs',
             'tests/ui/readiness-more-pty.test.mjs', 'tests/ui/task-presentation.test.mjs',
             'tests/ui/modal-ownership-pty.test.mjs', 'tests/ui/native-modal-ownership-pty.test.mjs',
@@ -1152,8 +1181,7 @@ const groups = {
             'tests/ui/bridge-fields.test.mjs', 'tests/ui/bridge-fields-pty.test.mjs',
             'tests/ui/model-quiesce-pty.test.mjs', 'tests/ui/model-commands.test.mjs',
             'tests/ui/model-commands-pty.test.mjs', 'tests/ui/local-evidence-commands.test.mjs',
-            'tests/ui/local-evidence-pty.test.mjs', 'tests/controller/local-checks.test.mjs',
-            'tests/ui/local-check-commands.test.mjs', 'tests/ui/local-check-pty.test.mjs',
+            'tests/ui/local-evidence-pty.test.mjs', ...localCheckReviewTests, 'tests/ui/local-check-pty.test.mjs',
             'tests/ui/local-commands.test.mjs', 'tests/ui/local-pty.test.mjs', 'tests/ui/preference-editors.test.mjs',
             'tests/ui/preference-editors-pty.test.mjs', 'tests/ui/configuration-commands.test.mjs',
             'tests/ui/repeat-use.test.mjs', 'tests/ui/new-conversation-language.test.mjs',
@@ -1206,10 +1234,11 @@ const groups = {
             'tests/platform/github-inspect.test.mjs', 'tests/platform/capability-http.test.mjs',
             'tests/platform/publication-http.test.mjs', 'tests/platform/publication-session.test.mjs',
             'tests/platform/configuration-mutation.test.mjs', 'tests/platform/configuration-http.test.mjs',
+            'tests/normal-hosted/native.test.mjs',
             'tests/platform/policy-http.test.mjs', 'tests/platform/repository-inspect-http.test.mjs',
             'tests/platform/repository-configuration.test.mjs', 'tests/platform/repository-identity.test.mjs',
             'tests/platform/native-protection-creation.test.mjs', 'tests/contributions/catalogue.test.mjs',
-            'tests/contributions/discovery.test.mjs', 'tests/cli/contributions.test.mjs',
+            'tests/contributions/discovery.test.mjs', 'tests/cli/contributions.test.mjs', 'tests/cli/repository-inspect.test.mjs',
         ],
     },
     nativeSupervisor: {
