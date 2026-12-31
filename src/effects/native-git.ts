@@ -13,6 +13,9 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import { acceptanceContextResources, type CreatedAcceptanceContext } from '../platform/hosted-context.js';
+import {
+    defaultOperationTimeoutMs, defaultTransferTimeoutMs, maximumGitOutputBytes, maximumNativeGitCommandTimeoutMs, maximumTimerMs
+} from '../app/operational-limits.js';
 import { privateDirectory } from '../controller/ownership.js';
 import { effective } from '../controller/change-files.js';
 import { freeze } from '../controller/change-files.js';
@@ -33,6 +36,13 @@ import { sha256, jsonSha256 } from '../shared/digest.js';
 import { jsonByteLength, sameJson } from '../shared/values.js';
 const contains = (root: string, target: string) => target === root || target.startsWith(root + path.sep);
 const text = (bytes: Buffer) => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+function commandResultLimit(excerptBytes: number) {
+    if (!Number.isSafeInteger(excerptBytes) || excerptBytes < 1 || excerptBytes > maximumGitOutputBytes)
+        throw Error('Invalid Git command excerpt limit');
+    // The journal stores both streams. A single control byte can occupy six
+    // bytes of JSON. Raw output and metadata still have separate limits.
+    return 2 * 6 * excerptBytes + 65536;
+}
 function captureReviewedBinary(profile: NativeGitProfile): NativeGitProfile {
     if (profile.expectedBinary === undefined) return profile;
     return Object.freeze({ ...profile, expectedBinary: Object.freeze(structuredClone(profile.expectedBinary)) });
@@ -345,9 +355,9 @@ class OwnedNativeGit {
             throw new Error('Unsupported Git object format');
         this.maxEntries = positive(profile.maxEntries, sourceCaptureLimits.maxEntries, sourceCaptureLimits.maxEntries, 'entries');
         this.maxBytes = positive(profile.maxBytes, sourceCaptureLimits.maxBytes, sourceCaptureLimits.maxBytes, 'bytes');
-        this.timeout = positive(profile.commandTimeoutMs, 10000, 120000, 'timeout');
-        this.operationTimeout = positive(profile.operationTimeoutMs, 30000, 120000, 'phase timeout');
-        this.outputLimit = positive(profile.maxOutputBytes, 1024 * 1024, 16 * 1024 * 1024, 'output');
+        this.timeout = positive(profile.commandTimeoutMs, defaultTransferTimeoutMs, maximumNativeGitCommandTimeoutMs, 'timeout');
+        this.operationTimeout = positive(profile.operationTimeoutMs, defaultOperationTimeoutMs, maximumTimerMs, 'phase timeout');
+        this.outputLimit = positive(profile.maxOutputBytes, maximumGitOutputBytes, maximumGitOutputBytes, 'output');
         // Allowlists, not process.env minus some known spellings. Git's own
         // installed helpers may use these fixed system/tool directories only.
         this.env = {
@@ -658,9 +668,9 @@ class OwnedNativeGit {
         if (!this.initialized) return false;
         assertSourceBranchPrepared(this.initialized, input, reference);
         const { journal, descriptor } = sourceDescriptor(this.initialized, input, reference.commandId), bounds = descriptor.value;
-        if (![bounds.maxStdout, bounds.excerptBytes].every(v => Number.isSafeInteger(v) && v > 0 && v <= 16 * 1024 * 1024)) return false;
+        if (![bounds.maxStdout, bounds.excerptBytes].every(v => Number.isSafeInteger(v) && v > 0 && v <= maximumGitOutputBytes)) return false;
         const lifecycle = journal.read('lifecycle.json', 16384).value, start = journal.read('git-start.json', 16384).value;
-        const result = journal.read('result.json', bounds.excerptBytes * 2 + 65536), terminal = journal.read('terminal.json', 16384).value;
+        const result = journal.read('result.json', commandResultLimit(bounds.excerptBytes)), terminal = journal.read('terminal.json', 16384).value;
         const stdout = journal.readBytes('stdout.bin', Math.min(bounds.maxStdout, bounds.excerptBytes)), raw = result.value;
         const identity = (value: any) => value && value.commandId === reference.commandId && value.pid === lifecycle.pid &&
             value.uid === lifecycle.uid && value.startIdentity === lifecycle.startIdentity;
@@ -701,7 +711,7 @@ class OwnedNativeGit {
             const command = receipt.command, directory = path.join(this.root, 'runs', command.commandId);
             if (command.journalPath === directory && /^[-a-z0-9]+$/u.test(command.commandId)) {
                 const descriptor = JSON.parse(text(await this.boundedFile(path.join(directory, 'descriptor.json'), 1024 * 1024)));
-                const retained = JSON.parse(text(await this.boundedFile(path.join(directory, 'result.json'), this.outputLimit * 2 + 65536)));
+                const retained = JSON.parse(text(await this.boundedFile(path.join(directory, 'result.json'), commandResultLimit(descriptor.excerptBytes))));
                 const bytes = await this.boundedFile(path.join(directory, 'stdout.bin'), this.outputLimit);
                 const expected = sourcePushArguments(this.gitBinary, input);
                 causal = descriptor.commandId === command.commandId && descriptor.binary === this.gitBinary && descriptor.sourceDiagnostics === true &&
@@ -913,7 +923,7 @@ class OwnedNativeGit {
                     clearTimeout(forced);
                 command.signal.removeEventListener('abort', abort);
                 try {
-                    const rawBytes = await this.boundedFile(path.join(command.directory, 'result.json'), this.outputLimit * 2 + 65536);
+                    const rawBytes = await this.boundedFile(path.join(command.directory, 'result.json'), commandResultLimit(this.outputLimit));
                     const raw = JSON.parse(text(rawBytes)), resultSha256 = sha256(rawBytes);
                     const bytes = await this.boundedFile(path.join(command.directory, 'stdout.bin'), command.maxBytes);
                     const identity = raw.identity;
@@ -1815,7 +1825,9 @@ class OwnedNativeGit {
         // Reuse actual existing capture/normalization rather than minting a fake
         // Manifest from Git labels. A separate frozen output remains core-owned.
         const capturedRoot = targetRoot + '.captured';
-        const captured = await freeze(targetRoot, capturedRoot, { maxEntries: this.maxEntries, maxBytes: this.maxBytes, timeoutMs: 30000 }, signal);
+        const captured = await freeze(targetRoot, capturedRoot, {
+            maxEntries: this.maxEntries, maxBytes: this.maxBytes, timeoutMs: this.operationTimeout
+        }, signal);
         const actual = new Map(captured.manifest.files.map(f => [f.path, f]));
         if (actual.size !== files.size || [...files.values()].some(f => actual.get(f.path)?.sha256 !== f.sha256 || !!(actual.get(f.path)?.effectiveMode! & 0o111) !== (f.mode === '100755')))
             throw new Error('Materialized tree byte/exec round-trip mismatch');
@@ -1989,7 +2001,7 @@ class OwnedNativeGit {
             if (descriptor.sha256 !== reviewed.sha256 || d.commandId !== prepared.commandId || d.directory !== prepared.directory ||
                 !sameJson(d.argv, prepared.argv)) return;
             const lifecycle = journal.read('lifecycle.json', 16384).value;
-            const result = journal.read('result.json', this.outputLimit * 2 + 65536), raw = result.value;
+            const result = journal.read('result.json', commandResultLimit(d.excerptBytes)), raw = result.value;
             const terminal = journal.read('terminal.json', 16384), closed = terminal.value;
             const ack = journal.read('parent-closed.json', 16384).value;
             const sameIdentity = (value: typeof lifecycle) => value && value.commandId === prepared.commandId && value.pid === launcherPid &&
@@ -2476,7 +2488,7 @@ export async function reconcileOwnedGitProcesses(root: string, waitMs = 2500, ex
                         }
                         else {
                             const lifecycle = json(path.join(directory, 'lifecycle.json')),
-                                outcomeRead = readJson(path.join(directory, 'result.json'), 32 * 1024 * 1024 + 65536),
+                                outcomeRead = readJson(path.join(directory, 'result.json'), commandResultLimit(descriptor.excerptBytes)),
                                 outcome = outcomeRead.value;
                             if (terminal.pid !== lifecycle.pid || outcome.identity.pid !== lifecycle.pid ||
                                 outcome.identity.commandId !== commandId || outcome.cleanup !== 'confirmed' ||

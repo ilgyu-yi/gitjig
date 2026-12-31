@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { acceptanceContextResources, type CreatedAcceptanceContext } from './hosted-context.js';
 import { GitHubReadClient } from './github-read-client.js';
 import {
-    hostedOperationSignal, hostedPreflightFreshnessMs, nativeConfigurationTransport, type NativeConfigurationTransport, type ReadLimits,
+    checkGitHubRead, maximumRepositoryReadLimits, repositoryReadDefaults, githubReadSignal, hostedOperationSignal, hostedPreflightFreshnessMs, nativeConfigurationTransport, type NativeConfigurationTransport, type ReadLimits,
     type ReadTransport
 } from './github-transport.js';
 import { createNativeCapabilityObserver, createNativePublicOwnerCapabilityObserver } from './github-capability.js';
@@ -18,8 +18,8 @@ import { sha256 } from '../shared/digest.js';
 const canonicalOrigin = 'https://api.github.com';
 const mergeKeys = { merge: 'allow_merge_commit', squash: 'allow_squash_merge', rebase: 'allow_rebase_merge' } as const;
 function limits(input?: Partial<ReadLimits>): ReadLimits {
-    const value = { requestTimeoutMs: 10000, responseBytes: 1024 * 1024, pages: 100, collectionBytes: 8 * 1024 * 1024, collectionItems: 10000, ...input };
-    const max = { requestTimeoutMs: 120000, responseBytes: 16 * 1024 * 1024, pages: 1000, collectionBytes: 64 * 1024 * 1024, collectionItems: 100000 };
+    const value = { ...repositoryReadDefaults, ...input };
+    const max = maximumRepositoryReadLimits;
     for (const key of Object.keys(value) as (keyof ReadLimits)[])
         if (!Object.hasOwn(max, key) || !Number.isSafeInteger(value[key]) || value[key] < 1 || value[key] > max[key])
             throw Error('Finite configuration read limits required');
@@ -153,14 +153,14 @@ class ConfigurationReader {
         const signal = hostedOperationSignal(callerSignal), receipts: ConfigurationReceipt[] = [];
         let calls = 0, bytes = 0, items = 0;
         const start: NativeConfigurationTransport = (url, request, requestedSignal) => {
-            signal.throwIfAborted();
-            requestedSignal?.throwIfAborted();
+            checkGitHubRead(signal);
+            checkGitHubRead(requestedSignal);
             if (url.origin !== canonicalOrigin)
                 throw Error('Configuration canonical endpoint changed');
             if (calls >= this.bounds.pages)
                 throw Error('Configuration global request allowance exhausted');
             calls++;
-            const requestSignal = requestedSignal && requestedSignal !== signal ? AbortSignal.any([signal, requestedSignal]) : signal;
+            const requestSignal = requestedSignal && requestedSignal !== signal ? githubReadSignal([signal, requestedSignal]) : signal;
             const result = this.native(url, request, requestSignal);
             return {
                 handoff: result.handoff, response: result.response.then(r => {
@@ -170,6 +170,9 @@ class ConfigurationReader {
                     });
                     bytes += r.bodyBytes;
                     items += Array.isArray(r.data) ? r.data.length : 0;
+                    // A completed write response may carry a creation identity
+                    // that must survive interruption. Only discard a late read.
+                    if (request.method === 'GET') checkGitHubRead(requestSignal);
                     if (bytes > this.bounds.collectionBytes || items > this.bounds.collectionItems)
                         throw Error('Configuration global byte/item allowance exhausted');
                     return r;
@@ -402,7 +405,7 @@ class ConfigurationReader {
             if (list.items.some(raw => policyObject(raw).name === step.payload.name))
                 throw Error('Creation correlation already visible; reconcile without another POST');
         }
-        context.signal.throwIfAborted();
+        checkGitHubRead(context.signal);
         const handle = Object.freeze({
             operationId: captured.plan.operationId, stepId: step.id, payloadHash: step.payloadHash,
             credentialSessionId: this.credentialSessionId, revisionId

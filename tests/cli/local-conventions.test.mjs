@@ -34,6 +34,22 @@ test('developer configures and prepares real staged work with original CLI; opti
  const bad=await f.configure(1,{...f.rules,branchPrefixes:['feat/*']});assert.equal(bad.code,2);assert.match(bad.stderr,/glob syntax/);assert.equal(JSON.parse((await f.inspect()).stdout).revision,1);
  f.accept();
 });
+test('a literal (detached) branch still respects protected names and actual detachment fails preparation',async t=>{
+ const f=await fixture(t);
+ await f.native('checkout','-b','(detached)');
+ const rules={...f.rules,branchPrefixes:[],protectedBranches:['(detached)']};
+ assert.equal((await f.configure(0,rules)).code,0);
+ const protectedName=JSON.parse((await f.prepare()).stdout);
+ assert.equal(protectedName.checks.find(c=>c.rule==='branch-attached').status,'PASS');
+ assert.equal(protectedName.checks.find(c=>c.rule==='protected-branch').status,'FAIL');
+ assert.equal((await f.configure(1,{...rules,protectedBranches:[]})).code,0);
+ const named=await f.prepare();assert.equal(named.code,0,named.stderr);
+ assert.equal(JSON.parse(named.stdout).observation.detached,false);
+ await f.native('checkout','--detach');
+ const detached=await f.prepare();assert.equal(detached.code,1);
+ assert.equal(JSON.parse(detached.stdout).checks.find(c=>c.rule==='branch-attached').status,'FAIL');
+ f.accept();
+});
 test('actual unborn named branch can prepare, while real unmerged stages and oversized/special message inputs refuse',async t=>{
  const f=await fixture(t);assert.equal((await f.configure()).code,0);
  await f.native('checkout','--orphan','feat/unborn');const unborn=await f.prepare();assert.equal(unborn.code,0,unborn.stderr);assert.equal(JSON.parse(unborn.stdout).observation.head,'(initial)');

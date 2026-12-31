@@ -11,6 +11,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {createAssistantMessageEventStream} from '@earendil-works/pi-ai/compat';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
+import {copyCriteriaPayload} from './criteria-refresh-fixture.mjs';
 import {scripted} from './effect-fixture.mjs';
 const root=await temporaryDirectory('development-episodes');
 const shim=path.join(root,'scope.mjs');await fs.writeFile(shim,'export async function createScope(options){return globalThis.__developmentEpisodeScope(options)}');
@@ -35,7 +36,7 @@ async function world(t,managed=false,isolatedCriteria=false){
  await fs.writeFile(path.join(source,'consumer.cjs'),'module.exports=0;\n');
  await fs.writeFile(path.join(source,'check.cjs'),`const fs=require('fs'),p=require('path');const value=require('./consumer.cjs');const descriptor=JSON.parse(fs.readFileSync(p.join(process.env.GITJIG_EPISODE_INPUT,'verification-cases.json'),'utf8'));console.log(JSON.stringify({version:1,assertions:[{id:'one',passed:value>=1},{id:'two',passed:value>=2},{id:'three',passed:value===3}],cases:descriptor.cases.map(c=>({id:c.id,inputDigest:c.inputDigest,observed:{kind:value===Number(c.declaration.input.literalUtf8)?'return':'rejection',value:String(value)}}))}));\n`);
  let open=openController,payload;
- if(isolatedCriteria){payload=path.join(dir,'payload');await fs.mkdir(payload);await fs.cp(await fs.realpath('dist'),path.join(payload,'dist'),{recursive:true});await fs.copyFile('package.json',path.join(payload,'package.json'));for(const name of ['node_modules','runtime'])await fs.symlink(path.resolve(name),path.join(payload,name));for(const name of ['MISSION.md','PRINCIPLES.md','DESIGN.md','CONTRACTS.md'])await fs.copyFile(name,path.join(payload,name));({openController:open}=await import(pathToFileURL(path.join(payload,'dist/controller/index.js')).href));}
+ if(isolatedCriteria){payload=path.join(dir,'payload');await copyCriteriaPayload(payload);({openController:open}=await import(pathToFileURL(path.join(payload,'dist/controller/index.js')).href));}
  const c=await open({installationHome:home,...(managed?{runtimeProfile,interactionDelegation:{projectIds:['P'],maxAssignments:1}}:{})});if(!c.listProjects().some(project=>project.id==='P'))await c.registerProject({id:'P',sourceRoot:source});let passed=false;
  t.after(async()=>{await c.close();if(!passed){keep=true;t.diagnostic('Retained development episode world '+dir);}});
  return {c,home,source,payload,pass(){passed=true;}};

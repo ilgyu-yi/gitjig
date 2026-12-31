@@ -153,7 +153,7 @@ for (const locale of ['en', 'ko']) test('readiness keeps setup available while a
     }catch(error){t.diagnostic((await fs.readFile(output,'utf8').catch(()=> '')).slice(-10000));throw error;}
 });
 
-for (const locale of ['en', 'ko']) for (const fault of ['delegated lookup', 'unrelated interpretation', 'original assessment', 'owner provenance']) test(
+for (const locale of ['en', 'ko']) for (const fault of ['delegated lookup', 'queued proof', 'unrelated interpretation', 'original assessment', 'owner provenance']) test(
     `readiness retains original work after ${fault} failure in ${locale}`, {timeout: 14000}, async t => {
     const f = await managedWorld(t, null), {c, cid} = f, tr = translator(locale);
     const draft = 'Keep this separate draft · 원문';
@@ -192,13 +192,17 @@ for (const locale of ['en', 'ko']) for (const fault of ['delegated lookup', 'unr
     const entry = path.resolve(process.env.GITJIG_TEST_CLI_ENTRY ?? 'dist/cli/entry.js');
     const controllerModule = pathToFileURL(path.resolve(path.dirname(entry), '../controller/controller.js')).href;
     const unavailable = path.join(f.root, 'unavailable-delegation.mjs');
-    if (fault === 'delegated lookup') await fs.writeFile(unavailable, `
+    const delegated = fault === 'delegated lookup' || fault === 'queued proof';
+    if (delegated) await fs.writeFile(unavailable, `
         import { Controller } from ${JSON.stringify(controllerModule)};
         const original = Controller.prototype.inspectConversationProjectDependencies;
         Controller.prototype.inspectConversationProjectDependencies = function(input) {
             const work = this.store.one("SELECT json_extract(data,'$.ownerRootActivation.state') AS activation FROM works WHERE id=?", ${JSON.stringify(workId)});
-            if (input.conversationId === ${JSON.stringify(cid)} && work?.activation === 'PENDING')
+            if (input.conversationId === ${JSON.stringify(cid)} && work?.activation === 'PENDING') {
+                if (${fault === 'queued proof'})
+                    return {items:[{assignmentId:'unreadable',assignmentState:'QUEUED',workId:null}]};
                 throw Error('Controlled delegated lookup failure');
+            }
             return original.call(this, input);
         };
     `);
@@ -207,7 +211,7 @@ for (const locale of ['en', 'ko']) for (const fault of ['delegated lookup', 'unr
         fault === 'original assessment' ? 'ready.assessmentUnavailable' : 'ready.originalNext');
     const steps = [
         step(draft, '\x07t'),
-        ...(fault === 'delegated lookup' ? [{
+        ...(delegated ? [{
             ...step(tr('ready.runtimeNext'), '\r'),
             mutations: [{
                 sql: "UPDATE works SET data=json_set(data,'$.ownerRootActivation.state','PENDING') WHERE id=?",
@@ -228,7 +232,7 @@ for (const locale of ['en', 'ko']) for (const fault of ['delegated lookup', 'unr
     ];
     await fs.writeFile(file, JSON.stringify({
         command: [process.execPath, ...moduleGuard, '--import', './tests/ui/readiness-no-execution.mjs',
-            ...(fault === 'delegated lookup' ? ['--import', unavailable] : []),
+            ...(delegated ? ['--import', unavailable] : []),
             entry, 'conversation', 'ui', '--home', f.home, '--conversation', cid],
         env: {HOME: f.root, GITJIG_HOME: f.home, TMPDIR: f.root, PATH: path.dirname(process.execPath) + ':/usr/bin:/bin',
             TERM: 'xterm-256color', LANG: 'C.UTF-8', NODE_OPTIONS: '', NODE_PATH: ''},
@@ -237,7 +241,7 @@ for (const locale of ['en', 'ko']) for (const fault of ['delegated lookup', 'unr
     }));
     const result = JSON.parse((await execute('/usr/bin/python3', ['tests/cli/fork-ui-pty.py', file], {timeout: 11500, maxBuffer: 2 ** 20})).stdout);
     assert.deepEqual([result.exitCode, result.stages, result.terminalRestored], [0, steps.length, true]);
-    if (fault === 'delegated lookup')
+    if (delegated)
         assert.ok((await fs.readFile(file + '.terminal', 'utf8')).includes(tr('ready.queuedUnavailable')));
     f.pass();
 });

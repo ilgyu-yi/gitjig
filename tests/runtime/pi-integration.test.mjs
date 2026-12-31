@@ -5,25 +5,29 @@ import path from 'node:path';
 import {createAssistantMessageEventStream} from '@earendil-works/pi-ai/compat';
 import {createScope} from '../../dist/execution/container-scope.js';
 import {initializePiHost, createPiSession} from '../../dist/pi/index.js';
+import {runtimeFixtureConfig, runtimeFixtureProfile, runtimeFixtureRoot} from './profile.mjs';
 
 test('actual public SDK model/direct shell/file algorithms use the restricted engine and retain native history', {timeout: 30000}, async t => {
-  assert.ok(process.env.GITJIG_DOCKER_CONTEXT && process.env.GITJIG_RUNTIME_IMAGE, 'Real selected engine/image required');
-  const base = path.resolve('.runtime-fixtures'); await fs.mkdir(base, {recursive: true});
+  const runtime = {...runtimeFixtureProfile(), dockerConfigDirectory: runtimeFixtureConfig()};
+  const base = await runtimeFixtureRoot();
   const root = await fs.mkdtemp(path.join(base, 'sdk-engine-'));
   const workRoot = path.join(root, 'work'), stateRoot = path.join(root, 'state'), artifactRoot = path.join(root, 'artifacts');
   for (const dir of [workRoot, stateRoot, artifactRoot]) await fs.mkdir(dir, {mode: 0o700});
   const oldTemp = process.env.TMPDIR; process.env.TMPDIR = artifactRoot; // One host-process startup root, never per conversation.
-  const scope = await createScope({
-    dockerContext: process.env.GITJIG_DOCKER_CONTEXT, image: process.env.GITJIG_RUNTIME_IMAGE,
-    dockerBinary: '/opt/homebrew/bin/docker', workRoot, stateRoot, workId: 'sdk-integration', runId: path.basename(root),
-    uid: process.getuid(), gid: process.getgid(),
-  });
-  let product;
+  let product, scope;
   t.after(async () => {
-    if (product) { await product.session.abort(); product.session.dispose(); }
-    assert.equal((await scope.close()).state, 'removed');
-    if (oldTemp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = oldTemp;
-    await fs.rm(root, {recursive: true, force: true});
+    try {
+      if (product) { await product.session.abort(); product.session.dispose(); }
+    } finally {
+      if (oldTemp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = oldTemp;
+      if (scope) assert.equal((await scope.close()).state, 'removed');
+    }
+    if (scope && t.passed) await fs.rm(root, {recursive: true, force: true});
+    else t.diagnostic('Retained SDK engine fixture: ' + root);
+  });
+  scope = await createScope({
+    ...runtime, workRoot, stateRoot, workId: 'sdk-integration', runId: path.basename(root),
+    uid: process.getuid(), gid: process.getgid(),
   });
   let turn = 0;
   const steps = [

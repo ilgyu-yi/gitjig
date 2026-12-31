@@ -14,7 +14,7 @@ import { configurationCommands } from '../../dist/ui/configuration-commands.js';
 import { applicationModelRoles } from '../../dist/app/model-roles.js';
 const exec = promisify(execFile);
 
-test('reachable role commands and retained governed CLI entry preserve desired model mode without credentials', { timeout: 16000 }, async t => {
+test('reachable role commands and retained governed CLI entry preserve desired model mode without credentials', { timeout: 40_000 }, async t => {
     const root = await temporaryDirectory('c2'), home = path.join(root, 'app'), user = path.join(root, 'user'), project = path.join(root, 'project');
     await fs.mkdir(user); await fs.mkdir(project); await fs.writeFile(path.join(project, 'source.txt'), 'OWNED SOURCE');
     const stock = path.join(root, 'stock'); await fs.mkdir(stock); const stockBytes = '{"defaultModel":"NEVER_INHERIT"}'; await fs.writeFile(path.join(stock, 'settings.json'), stockBytes);

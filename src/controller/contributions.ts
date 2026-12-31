@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import { addAbortListener } from 'node:events';
 import { Store } from './store.js';
 import {
     openContributionReader, createOwnedContributionReader, validateContributionResource, type ContributionReader, type ContributionResource,
     type ContributionReadOptions
 } from '../platform/github-contributions.js';
+import { checkGitHubRead, GitHubReadInterruption, githubReadSignal, hostedOperationSignal } from '../platform/github-transport.js';
 import { jsonSha256, sha256 } from '../shared/digest.js';
 /** Compare only native identity/version operands; arrival time is never a version. */
 function selectionConflict(kind: string, old: any, next: any): string | null {
@@ -16,11 +18,11 @@ function selectionConflict(kind: string, old: any, next: any): string | null {
         return null;
     }
     const compareRows = (before: any[], after: any[], checks = false): string | null => {
-        const ids = new Set(after.map(r => r.id));
-        if (before.some(r => !ids.has(r.id)))
+        const byId = new Map(after.map(r => [r.id, r]));
+        if (before.some(r => !byId.has(r.id)))
             return 'known native IDs absent; list ordering/deletion unavailable';
         for (const a of before) {
-            const b = after.find(r => r.id === a.id);
+            const b = byId.get(a.id);
             if (jsonSha256(a) === jsonSha256(b))
                 continue;
             if (!checks && a.state === 'PENDING' && ['APPROVED', 'COMMENTED', 'CHANGES_REQUESTED'].includes(b.state) && !a.submittedAt &&
@@ -73,19 +75,39 @@ export class Contributions {
             throw Error('Unknown tracked resource');
         return { ...row, data: JSON.parse(row.data) };
     }
-    private read(input: ContributionResource, signal?: AbortSignal) {
+    private read(input: ContributionResource, signal?: AbortSignal, mode?: 'foreground' | 'automatic') {
         if (!this.reader)
             throw Error('Contribution reader not configured; no network attempted');
-        return this.reader.observe(input, signal ? AbortSignal.any([signal, this.abort.signal]) : this.abort.signal);
+        return this.reader.observe(input, githubReadSignal([signal, this.abort.signal]), mode);
     }
-    private own<T>(key: string, work: () => Promise<T>): Promise<T> {
+    private async own<T>(key: string, signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T> {
         this.assertOpen();
         if (this.stopped)
             throw Error('Contribution collector stopping');
+        checkGitHubRead(signal);
         const prior = this.jobs.get(key);
-        if (prior)
-            return prior as Promise<T>;
-        const p = Promise.resolve().then(work).finally(() => this.jobs.delete(key));
+        if (prior) {
+            // A joining caller owns no part of the original transport or mutation.
+            if (!signal)
+                return prior as Promise<T>;
+            let listener: Disposable | undefined;
+            const cancelled = new Promise<never>((_, reject) => {
+                listener = addAbortListener(signal, () => reject(new GitHubReadInterruption(signal)));
+            });
+            try {
+                const result = await Promise.race([prior, cancelled]);
+                checkGitHubRead(signal);
+                return result as T;
+            }
+            finally {
+                listener?.[Symbol.dispose]();
+            }
+        }
+        const p = Promise.resolve().then(() => {
+            // Cancellation while queued is not a failed observation.
+            checkGitHubRead(signal);
+            return work();
+        }).finally(() => this.jobs.delete(key));
         this.jobs.set(key, p);
         return p;
     }
@@ -97,10 +119,17 @@ export class Contributions {
         if (existingPath && jsonSha256(this.resource(existingPath.id).data.input) !== jsonSha256(input))
             throw Error('Tracked canonical request differs; explicit native rebind required');
         if (existingPath)
-            return this.refresh({ resourceIds: [existingPath.id], ...(signal ? { signal } : {}) }).then(() => this.inspect(existingPath.id));
-        return this.own('track:' + jsonSha256(input), async () => {
+            return this.refresh({ resourceIds: [existingPath.id], ...(signal ? { signal } : {}) }).then(([result]) => {
+                checkGitHubRead(signal);
+                if (!result || result.resourceId !== existingPath.id) throw Error('Original contribution refresh unavailable');
+                if (result.state === 'unavailable')
+                    return { observation: result.state, reason: result.reason, ...this.inspect(existingPath.id) };
+                return { observation: result.state, ...result.view };
+            });
+        return this.own('track:' + jsonSha256(input), signal, async () => {
             const bundle = await this.read(input, signal);
             this.assertOpen();
+            checkGitHubRead(signal);
             return this.s.tx(() => {
                 let row = this.s.one('SELECT id FROM tracked_resources WHERE repository_id=? AND repository_node=? AND resource_id=? AND resource_node=? AND kind=?',
                     input.repository.repositoryId, input.repository.repositoryNodeId, bundle.identity.id, bundle.identity.nodeId, input.kind);
@@ -123,7 +152,7 @@ export class Contributions {
                         JSON.stringify({ input, registrationSource, selected: {}, missing: [], merged: false }));
                 }
                 this.record(row.id, bundle);
-                return this.inspect(row.id);
+                return { observation: 'observed' as const, ...this.inspect(row.id) };
             });
         });
     }
@@ -170,20 +199,22 @@ export class Contributions {
     refresh(input: {
         resourceIds?: readonly string[];
         signal?: AbortSignal;
-    } = {}) {
+    } = {}, mode: 'foreground' | 'automatic' = 'foreground') {
+        const { signal } = input;
         const ids = input.resourceIds
             ? [...new Set(input.resourceIds)]
             : this.s.all('SELECT id FROM tracked_resources ORDER BY COALESCE(json_extract(data,\'$.lastAttempt\'),0),id LIMIT 4').map(r => r.id);
         if (ids.length > 4)
             throw Error('Contribution refresh supports at most4 resources per round');
-        return Promise.all(ids.map(id => this.own('resource:' + id, async () => {
+        return Promise.all(ids.map(id => this.own('resource:' + id, signal, async () => {
             const row = this.resource(id);
             let bundle: Awaited<ReturnType<ContributionReader['observe']>> | undefined;
             try {
-                bundle = await this.read(row.data.input, input.signal);
+                bundle = await this.read(row.data.input, signal, mode);
                 this.assertOpen();
+                checkGitHubRead(signal);
                 this.s.tx(() => this.record(id, bundle!));
-                return { resourceId: id, state: 'observed', view: this.inspect(id) };
+                return { resourceId: id, state: 'observed' as const, view: this.inspect(id) };
             }
             catch (e) {
                 this.assertOpen();
@@ -198,7 +229,7 @@ export class Contributions {
                     this.s.run('UPDATE tracked_resources SET data=? WHERE id=?',
                         JSON.stringify({ ...latest.data, lastAttempt: Date.now(), missing: ['bundle: ' + String(e)] }), id);
                 });
-                return { resourceId: id, state: 'unavailable', reason: String(e) };
+                return { resourceId: id, state: 'unavailable' as const, reason: String(e) };
             }
         })));
     }
@@ -208,21 +239,22 @@ export class Contributions {
         expectedRevision: number;
     }, signal?: AbortSignal) {
         const input = structuredClone(request);
-        return this.own('parent:' + jsonSha256(input), async () => {
+        return this.own('parent:' + jsonSha256(input), signal, async () => {
             this.assertOpen();
             const child = this.resource(input.childId), parent = input.parentId ? this.resource(input.parentId) : null;
             if (!Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0)
                 throw Error('Link revision invalid');
             if (parent && (child.repository_id !== parent.repository_id || child.repository_node !== parent.repository_node))
                 throw Error('Summary parent must use same BASE repository');
+            const operation = hostedOperationSignal(signal);
             for (const row of [child, ...(parent ? [parent] : [])]) {
-                const bundle = await this.read(row.data.input, signal);
+                const bundle = await this.read(row.data.input, operation);
                 if (bundle.identity.id !== row.resource_id || bundle.identity.nodeId !== row.resource_node)
                     throw Error('Summary parent endpoint identity changed');
             }
             this.assertOpen();
             return this.s.tx(() => {
-                signal?.throwIfAborted();
+                checkGitHubRead(operation);
                 const old = this.s.one('SELECT * FROM resource_links WHERE child=?', child.id);
                 const revision = old?.revision ?? 0;
                 if (revision !== input.expectedRevision || revision === Number.MAX_SAFE_INTEGER)
@@ -423,8 +455,9 @@ export class Contributions {
             throw Error('Configure contribution reader before running refresh');
         if (!this.timer) {
             const refresh = () => {
+                // Keep the automatic round shorter than its one-minute cadence.
                 if (!this.jobs.size && !this.stopped)
-                    void this.refresh().catch(() => {});
+                    void this.refresh({ signal: githubReadSignal([], 15000) }, 'automatic').catch(() => {});
             };
             refresh();
             this.timer = setInterval(refresh, 60000);

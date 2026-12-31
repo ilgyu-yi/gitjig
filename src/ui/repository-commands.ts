@@ -882,7 +882,9 @@ export function repositoryCommands(host: Host) {
                 retainedResource = result.resourceId;
                 completed = true;
                 guard();
-                await show('GitHub resource tracked · original identity retained', display(result, 'repo contributions --resource ' + result.resourceId));
+                const title = result.observation === 'unavailable' ? t('repository.trackUnavailable')
+                    : result.missing.length ? t('repository.trackIncomplete') : t('repository.tracked');
+                await show(title, display(result, 'repo contributions --resource ' + result.resourceId));
             };
             const refreshResource = async (resourceId: string, fresh: () => void) => {
                 const result = await withCredential('repository.activity.refreshContribution', signal => {

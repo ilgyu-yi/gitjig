@@ -11,6 +11,43 @@ test('closing an admitted read-only merge reconciliation joins HTTP without canc
  const db=new DatabaseSync(f.home+'/state/controller.sqlite',{readOnly:true});try{assert.equal(JSON.stringify(db.prepare('SELECT * FROM works WHERE id=?').get(f.workId)),JSON.stringify(work));assert.equal(JSON.stringify(db.prepare('SELECT * FROM sources ORDER BY rowid').all()),JSON.stringify(sources));assert.equal(db.prepare('SELECT phase FROM effect_operations WHERE id=?').get(prepared.operationId).phase,'UNKNOWN');assert.equal(db.prepare("SELECT COUNT(*) AS n FROM runs WHERE reservation='reserved'").get().n,0);}finally{db.close();}assert.equal(f.native.puts(),0);f.native.pass();
 });
 
+test('a cancelled outcome read returns its original reason without storing caller text', {timeout:15000}, async t => {
+ const entered = Promise.withResolvers(), closed = Promise.withResolvers();
+ let stall = false;
+ const f = await subject(t, {intercept({req}) {
+  if (!stall || req.url !== '/repos/owner/repo/pulls/12') return false;
+  req.socket.once('close', closed.resolve);
+  entered.resolve();
+  return true;
+ }});
+ f.grant();
+ const {operationId} = await f.c.prepareOwnerMerge(f.workId, f.targetId, f.branchOperationId);
+ const original = () => f.c.store.one('SELECT * FROM effect_operations WHERE id=?', operationId);
+ const before = original(), owner = new AbortController(), reason = Error('private cancellation detail');
+ stall = true;
+ const pending = f.c.reconcileMerge(operationId, undefined, owner.signal);
+ const rejected = assert.rejects(pending, error => error === reason);
+ await entered.promise;
+ owner.abort(reason);
+ await rejected;
+ await closed.promise;
+ assert.deepEqual(original(), before);
+ await f.c.close();
+ const db = new DatabaseSync(f.home+'/state/controller.sqlite',{readOnly:true});
+ try {
+  const runs = db.prepare("SELECT data, phase, reservation FROM runs WHERE json_extract(data,'$.operationId')=? AND json_extract(data,'$.phase')='reconcile'").all(operationId);
+  assert.equal(runs.length,1);
+  assert.equal(runs[0].phase,'SETTLED');
+  assert.equal(runs[0].reservation,'consumed');
+  const data = JSON.parse(runs[0].data);
+  assert.equal(data.readPhase,'unavailable');
+  assert.doesNotMatch(JSON.stringify(runs), /private cancellation detail/);
+  assert.match(data.readDiagnostic,/cancelled/i);
+ } finally {db.close();}
+ assert.equal(f.native.puts(),0);
+ f.native.pass();
+});
+
 test('invalid-phase merge read refuses before allowance, run or original mutation',async t=>{
  const f=await subject(t);f.grant();const prepared=await f.c.prepareOwnerMerge(f.workId,f.targetId,f.branchOperationId);f.c.store.run("UPDATE effect_operations SET data=json_remove(data,'$.handoffMode') WHERE id=?",prepared.operationId);const tables=['works','sources','effect_operations','effect_delegations','effect_receipts','runs','budgets'],snapshot=()=>JSON.stringify(tables.map(table=>f.c.store.all('SELECT * FROM '+table+' ORDER BY rowid'))),before=snapshot(),requests=f.native.requests.length;await assert.rejects(f.c.reconcileMerge(prepared.operationId),/handoff or native outcome/);assert.equal(snapshot(),before);assert.equal(f.native.requests.length,requests);assert.equal(f.native.puts(),0);f.native.pass();
 });

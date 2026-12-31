@@ -124,6 +124,24 @@ test('failed, malformed, cancelled and changed-context builds cannot select an i
     assert.throws(()=>process.kill(observedChild,0),{code:'ESRCH'});
 });
 
+test('preparation separates long builds from metadata and respects a shorter explicit deadline', async t => {
+    const f = await world(t), binary = await docker(f);
+    const input = {dockerBinary:binary, dockerConfigDirectory:f.config, dockerContext:'owned', image};
+    const timer = t.mock.method(globalThis, 'setTimeout');
+    await buildImage(input);
+    assert.ok(timer.mock.calls.some(call => call.arguments[1] === 3600000));
+    timer.mock.restore();
+    for (const timeout of [undefined, 7777]) {
+        const seen = [];
+        await checkRuntime(input, {timeoutMs:timeout, execute:async (file, args, opts) => {
+            seen.push([args[2] === 'context' ? 'context' : args[4], opts.timeoutMs]);
+            return args[4] === 'image' ? {stdout:JSON.stringify(image)} : runCommand(file, args, opts);
+        }});
+        for (const action of ['context', 'version', 'image']) assert.ok(seen.some(([name]) => name === action));
+        assert.ok(seen.every(([,ms]) => ms === (timeout ?? 120000)), JSON.stringify(seen));
+    }
+});
+
 test('a native process terminated by a signal is a failure without an owner cancellation',async t=>{
     const f=await world(t);
     const binary=await script(path.join(f.root,'terminated-client'),"process.kill(process.pid,'SIGTERM');");

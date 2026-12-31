@@ -2,7 +2,8 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 import {openController} from '../../dist/controller/index.js';import {configureOwnedRepositoryConfigurationFixture} from '../../.qualification/controller-testing.js';import {configurationServer,configurationTarget,configurationProfile} from './configuration-fixture.mjs';
 import {repositoryCommands} from '../../dist/ui/repository-commands.js';
 
-for(const exhausted of [false,true]) test('a stopped current-values read resumes from the same plan with '+(exhausted?'no units left':'no historical reread'), {timeout:8000}, async t=>{
+for(const [exhausted,expiry] of [[false,false],[true,false],[false,true]])
+test('a stopped current-values read resumes from the same plan with '+(expiry?'one deadline across both reads':exhausted?'no units left':'no historical reread'), {timeout:8000}, async t=>{
  const fixture=await configurationServer();
  const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-config-noop-stop-')));
  const c=await openController({installationHome:path.join(root,'home')});
@@ -20,7 +21,14 @@ for(const exhausted of [false,true]) test('a stopped current-values read resumes
  fixture.repo.allow_rebase_merge=true;
  const before=c.inspectWork(original.workId).allowance.consumed;
  const abort=new AbortController(), held=fixture.holdNext('/user','GET');
- const pending=c.reconcileRepositoryConfiguration({planId:original.planId,signal:abort.signal});
+ const timeout=AbortSignal.timeout.bind(AbortSignal);
+ let first;
+ const hook=expiry&&t.mock.method(AbortSignal,'timeout',ms=>{
+  if(first!==undefined)return timeout(ms);
+  first=ms;
+  return abort.signal;
+ });
+ const pending=c.reconcileRepositoryConfiguration({planId:original.planId,...(expiry?{}:{signal:abort.signal})});
  let committed;
  try {
   await held.entered;
@@ -28,11 +36,19 @@ for(const exhausted of [false,true]) test('a stopped current-values read resumes
   assert.equal(committed.steps[0].state,'CONFIRMED');
   assert.equal(committed.steps[0].receiptIds.length,revised.steps[0].receiptIds.length+1);
  } finally {
-  abort.abort();
+  abort.abort(new DOMException('private interruption detail','TimeoutError'));
   held.release();
  }
  const stopped=await pending;
- assert.deepEqual(stopped,committed);
+ if(expiry){
+  hook.mock.restore();
+  assert.equal(first,Number(process.env.GITJIG_HOSTED_OPERATION_MS??3600000));
+  assert.equal(stopped.phase,committed.phase);
+  assert.match(stopped.blocked.join(),/deadline exceeded/);
+  assert.deepEqual(stopped.steps,committed.steps);
+  assert.deepEqual(stopped.receiptIds,committed.receiptIds);
+ }else assert.deepEqual(stopped,committed);
+ assert.doesNotMatch(JSON.stringify(stopped),/private interruption detail/);
  assert.deepEqual([stopped.planId,stopped.workId,stopped.revision],[original.planId,original.workId,revised.revision]);
  assert.equal(c.inspectWork(original.workId).allowance.consumed,before+2);
  assert.equal(c.inspectWork(original.workId).allowance.reserved,0);
@@ -92,6 +108,8 @@ for (const lastUnit of [false,true]) test('a no-op revision observes forwarded t
  assert.equal(held.phase,'UNKNOWN');
  assert.equal(held.steps[0].state,'UNKNOWN');
  if (lastUnit) {
+  // Retain the original eight-unit ceiling. Spend real units on the reads.
+  c.store.run("UPDATE budgets SET lim=8 WHERE lineage=? AND kind='execution'",original.workId);
   for (let index=0;index<2;index++) held=await c.reconcileRepositoryConfiguration({planId:original.planId});
   const allowance=c.inspectWork(original.workId).allowance;
   assert.equal(allowance.limit-allowance.consumed,1);

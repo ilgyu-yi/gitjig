@@ -85,7 +85,7 @@ export async function prepareLocalChange(input: LocalPreparationInput, snapshot?
     const lines = message.text.replaceAll('\r\n', '\n').split('\n'),
         subject = lines[0] ?? '',
         body = lines.slice(2).some(line => line.trim().length > 0),
-        detached = git.branch === '(detached)';
+        detached = git.detached;
     const checks: {
         rule: string;
         status: 'PASS' | 'FAIL' | 'UNAVAILABLE';
@@ -117,7 +117,7 @@ export async function prepareLocalChange(input: LocalPreparationInput, snapshot?
         status: checks.every(c => c.status === 'PASS') ? 'PASS' : 'FAIL', policy: edit.view,
         message: { sha256: message.digest, subjectCodePoints: [...subject].length, hasBody: body },
         observation: {
-            id: jsonSha256(git), head: git.head, branch: git.branch, changes: git.changes, observedAt: git.observedAt,
+            id: jsonSha256(git), head: git.head, branch: git.branch, detached, changes: git.changes, observedAt: git.observedAt,
             limitations: git.limitations
         },
         checks,

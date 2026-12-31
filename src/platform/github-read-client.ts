@@ -75,6 +75,7 @@ export class GitHubReadClient {
     }
     private async checkRuns(path: string, signal?: AbortSignal): Promise<CompleteCollection> {
         const initial = new URL(path, this.origin);
+        const nextPage = gitHubPagination(initial);
         let current = initial, total: number | null = null, bytes = 0;
         const pages: ReadResponse[] = [], items: unknown[] = [], seen = new Set<number>();
         for (; ;) {
@@ -101,7 +102,7 @@ export class GitHubReadClient {
                 items.push(value);
             }
             pages.push(response);
-            const next = nextGitHubPage(response.link, current, initial);
+            const next = nextPage(response.link, current);
             if (!next) {
                 if (items.length !== total)
                     throw Error('Native check inventory is incomplete');
@@ -116,6 +117,7 @@ export class GitHubReadClient {
     private get(path: string, signal?: AbortSignal) { return this.read(new URL(path, this.origin), signal); }
     private async collection(path: string, signal?: AbortSignal): Promise<CompleteCollection> {
         const initial = new URL(path, this.origin);
+        const nextPage = gitHubPagination(initial);
         let current = initial;
         const pages: ReadResponse[] = [];
         const items: unknown[] = [];
@@ -133,17 +135,31 @@ export class GitHubReadClient {
             pages.push(response);
             for (const item of response.data)
                 items.push(item);
-            const next = nextGitHubPage(response.link, current, initial);
+            const next = nextPage(response.link, current);
             if (!next)
                 return { items, pages };
             current = next;
         }
     }
 }
-/** Internal shared strict REST continuation; no request or permission side effect. */
-export function nextGitHubPage(header: string | null, current: URL, initial: URL): URL | null {
+/** Keep an advertised last page for this collection even if a later response omits Link. */
+export function gitHubPagination(initial: URL) {
+    let expectedLast: number | null = null;
+    return (header: string | null, current: URL): URL | null => {
+        const { lastPage, next } = pageLinks(header, current, initial);
+        if (lastPage !== null && expectedLast !== null && expectedLast !== lastPage)
+            throw Error('GitHub pagination changed the last page');
+        expectedLast ??= lastPage;
+        const page = Number(current.searchParams.get('page'));
+        if (expectedLast !== null && (page > expectedLast || Boolean(next) !== (page < expectedLast)))
+            throw Error('GitHub pagination lacks consistent continuation');
+        return next;
+    };
+}
+
+function pageLinks(header: string | null, current: URL, initial: URL) {
     if (header === null)
-        return null;
+        return { next: null, lastPage: null };
     if (!header.trim())
         throw Error('GitHub pagination header is empty');
     const relations = new Set<string>();
@@ -185,8 +201,5 @@ export function nextGitHubPage(header: string | null, current: URL, initial: URL
             throw Error('GitHub pagination relation contradicts current page');
         }
     }
-    if (lastPage !== null && (lastPage < currentPage || (lastPage > currentPage && !next) || (lastPage === currentPage && next))) {
-        throw Error('GitHub pagination lacks consistent continuation');
-    }
-    return next;
+    return { next, lastPage };
 }

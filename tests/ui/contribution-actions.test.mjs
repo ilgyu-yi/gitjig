@@ -11,6 +11,31 @@ const producers=c=>JSON.stringify(producerTables.map(name=>[name,c.store.all('SE
 async function world(t){const f=await fixture();t.after(()=>f.close());f.source=f.c.createConversation().conversationId;f.c.setDraft({conversationId:f.source,expectedRevision:0,text:'KEEP 한국어'});f.file=path.join(f.root,'credential');await fs.writeFile(f.file,'{"token":"fixture-only"}',{mode:0o600});f.target=f.c.registerRepositoryConfigurationTarget({target});f.configurations=0;f.c.configureContributionReader=options=>{f.configurations++;return configureOwnedContributionFixture(f.c,{...options,origin:f.origin});};return f;}
 function command(f,choices,inputs=[],extra={}){const shown=[],notices=[],ui=repositoryCommands({controller:f.c,isCurrent:()=>true,choose:async(title,rows)=>{const pick=choices.shift();if(typeof pick==='function')return pick(title,rows);if(pick===undefined)return;const actual=rows.find(row=>row.startsWith(pick));assert.ok(actual,'Missing '+pick+' in '+JSON.stringify(rows));return actual;},input:async(title,value)=>{const next=inputs.shift();return typeof next==='function'?next(title,value):next;},show:async(title,text)=>shown.push({title,text}),notice:text=>notices.push(text),...extra});return {ui,shown,notices,run:()=>ui.commands[0].run('',f.source)};}
 const trackChoices=['Registered targets','github','Track existing','pull-request','Back','Back','Close'];
+for(const locale of ['en','ko'])test('repeated tracking shows incomplete or unavailable reads under the original identity in '+locale,async t=>{
+ const f=await world(t),before=producers(f.c),original=await f.c.trackRepositoryResource(resource(1));
+ const choices=locale==='en'?trackChoices:['등록된 저장소','github','기존 이슈','pull-request','뒤로','뒤로','닫기'];
+ const inspect=async()=>{
+  const h=command(f,[...choices],['1',f.file],{uiLocale:()=>locale});
+  try{await h.run();}finally{await h.ui.close();}
+  const {title,text}=h.shown[1],result=JSON.parse(text);
+  assert.equal(result.resourceId,original.resourceId);
+  assert.equal(result.nativeId,original.nativeId);
+  assert.ok(result.missing.length>0);
+  return {title,result};
+ };
+ f.setBad(true);
+ const partial=await inspect();
+ assert.match(partial.title,locale==='en'?/incomplete/i:/일부/);
+ assert.equal(partial.result.observation,'observed');
+ f.replace();
+ const failed=await inspect();
+ assert.match(failed.title,locale==='en'?/unavailable/i:/조회 실패/);
+ assert.equal(failed.result.observation,'unavailable');
+ assert.equal(f.c.listTrackedResources().resources.length,1);
+ assert.equal(producers(f.c),before);
+ assert.equal(f.c.inspectConversation(f.source).draft.text,'KEEP 한국어');
+ assert.ok(f.requests.every(r=>r.method==='GET'));
+});
 test('plain registered-repository tracking reaches retained refresh and local summary through original collector without profile/UUID',async t=>{
  const f=await world(t),before=producers(f.c),h=command(f,[...trackChoices],['1',f.file]);assert.equal(await h.run(),'completed');await h.ui.close();let rows=f.c.listTrackedResources().resources;assert.equal(rows.length,1);const original=rows[0];assert.equal(original.merged,false);assert.match(h.shown[0].text,/registered actor is not authenticated/);assert.equal(h.shown[1].title,'GitHub resource tracked · original identity retained');
  f.merged.add(1);const refresh=command(f,['Tracked issues','github','Refresh selected','github','Prepare local summary','Back','Back','Close'],[f.file]);await refresh.run();await refresh.ui.close();rows=f.c.listTrackedResources().resources;assert.equal(rows[0].resourceId,original.resourceId);assert.equal(rows[0].nativeId,original.nativeId);assert.equal(rows[0].merged,true);assert.match(refresh.shown[0].text,/observed/);const summary=JSON.parse(refresh.shown[1].text);assert.equal(summary.complete,true);assert.equal(summary.publication,'not-prepared');assert.equal(producers(f.c),before);assert.equal(f.c.inspectConversation(f.source).draft.text,'KEEP 한국어');assert.ok(f.requests.every(r=>r.method==='GET'));assert.doesNotMatch(JSON.stringify([...h.shown,...refresh.shown,...h.notices,...refresh.notices]),/fixture-only/);

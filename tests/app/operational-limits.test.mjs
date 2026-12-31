@@ -11,6 +11,20 @@ import {resolveRuntimeProfile} from '../../dist/execution/runtime-profile.js';
 import {initialDevelopmentState,reserveDevelopmentEpisode} from '../../dist/controller/development-allowance.js';
 
 const execute=promisify(execFile);
+test('technical defaults support sustained multi-check work without multiplying explicit limits', () => {
+    const defaults = resolveOperationalLimits({});
+    assert.equal(defaults.workExecution.value, 8192);
+    assert.equal(defaults.driveSteps.value, 4096);
+    assert.equal(defaults.providerRequests.value, 1000);
+    const selected = resolveOperationalLimits({
+        GITJIG_GOAL_TURNS:'2000', GITJIG_BASE_REPAIRS:'2000',
+        GITJIG_WORK_EXECUTION_LIMIT:'8', GITJIG_MAX_DRIVE_STEPS:'1',
+    });
+    assert.equal(selected.workExecution.value, 8);
+    assert.equal(selected.driveSteps.value, 1);
+    assert.equal(selected.providerRequests.value, 1000);
+    assert.equal(resolveOperationalLimits({GITJIG_GOAL_TURNS:'2000'}).workExecution.value, 8192);
+});
 test('Goal evidence choices reach cold settings and invalid selections spend no original turn',async t=>{
  const root=await temporaryDirectory('goal-evidence-resource');t.after(()=>fs.rm(root,{recursive:true,force:true}));const controller=new URL('../../dist/controller/index.js',import.meta.url).href,entry=process.env.GITJIG_TEST_CLI_ENTRY??path.resolve('dist/cli/entry.js');
  for(const raw of ['1048576','8388608','0','8388609','invalid']){
@@ -128,11 +142,16 @@ test('actual cold CLI reports configured defaults and preserves original selecte
  const root=await temporaryDirectory('owner-limits-cli'),home=path.join(root,'home'),project=path.join(root,'project');t.after(()=>fs.rm(root,{recursive:true,force:true}));await fs.mkdir(project);await fs.writeFile(path.join(project,'file.txt'),'original\n');
  const entry=process.env.GITJIG_TEST_CLI_ENTRY??path.resolve('dist/cli/entry.js');
  const run=async(environment,...args)=>JSON.parse((await execute(process.execPath,[entry,...args,'--home',home],{timeout:10000,env:{...process.env,HOME:root,TMPDIR:root,...environment},maxBuffer:1024**2})).stdout);
- const defaults=await run({GITJIG_GOAL_TURNS:undefined,GITJIG_BASE_REPAIRS:undefined,GITJIG_TECHNICAL_REENTRIES:undefined,GITJIG_ARTIFACT_TIMEOUT_MS:undefined,GITJIG_ROLE_PROMPT_MAX_BYTES:undefined},'settings','inspect');
+ const defaults=await run({GITJIG_GOAL_TURNS:undefined,GITJIG_BASE_REPAIRS:undefined,GITJIG_TECHNICAL_REENTRIES:undefined,GITJIG_ARTIFACT_TIMEOUT_MS:undefined,GITJIG_CAPTURE_TIMEOUT_MS:undefined,GITJIG_ROLE_PROMPT_MAX_BYTES:undefined,GITJIG_HOSTED_OPERATION_MS:undefined},'settings','inspect');
  assert.equal(defaults.operationalDefaults.goalTurns.value,256);
  assert.equal(defaults.operationalDefaults.baseRepairs.value,128);
  assert.equal(defaults.operationalDefaults.technicalReentries.value,128);
  assert.equal(defaults.operationalDefaults.artifactTimeoutMs.value,600000);
+ for(const key of ['captureTimeoutMs','hostedOperationMs'])
+  assert.deepEqual(defaults.operationalDefaults[key],{value:3_600_000,source:'default',default:3_600_000,minimum:1,maximum:2_147_483_647,diagnostic:null});
+ const shorter=await run({GITJIG_HOSTED_OPERATION_MS:'120000'},'settings','inspect');
+ assert.equal(shorter.operationalDefaults.hostedOperationMs.value,120000);
+ assert.equal(shorter.operationalDefaults.hostedOperationMs.source,'GITJIG_HOSTED_OPERATION_MS');
  assert.deepEqual(defaults.operationalDefaults.rolePromptBytes,{value:4194304,source:'default',default:4194304,minimum:1,maximum:8388608,diagnostic:null});
  for(const bytes of ['2097152','8388608']){
   const selected=(await run({GITJIG_ROLE_PROMPT_MAX_BYTES:bytes},'settings','inspect')).operationalDefaults.rolePromptBytes;
@@ -159,8 +178,10 @@ test('actual cold CLI reports configured defaults and preserves original selecte
 
 test('hosted observation budgets preserve the owner-selected finite duration', () => {
  const setting = 'GITJIG_HOSTED_OPERATION_MS';
- assert.equal(resolveOperationalLimits({}).hostedOperationMs.value,120_000);
+ assert.equal(resolveOperationalLimits({}).hostedOperationMs.value,3_600_000);
+ assert.equal(resolveOperationalLimits({[setting]:'1'}).hostedOperationMs.value,1);
  assert.equal(resolveOperationalLimits({[setting]:'600000'}).hostedOperationMs.value,600_000);
- for (const value of ['0','600001','1.5'])
+ assert.equal(resolveOperationalLimits({[setting]:'2147483647'}).hostedOperationMs.value,2_147_483_647);
+ for (const value of ['0','2147483648','1.5'])
     assert.throws(() => resolveOperationalLimits({[setting]:value}), /GITJIG_HOSTED_OPERATION_MS/);
 });

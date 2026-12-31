@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { hostedOperationSignal, nativeJsonTransport, type ReadLimits, type NativeJsonTransport } from '../platform/github-transport.js';
+import { checkGitHubRead, hostedOperationSignal, nativeJsonTransport, type ReadLimits, type NativeJsonTransport } from '../platform/github-transport.js';
 import { createNativePublicBranchPolicyObserver, policyReadLimits } from '../platform/github-policy.js';
 import { openGitHubHttpsGit, createOwnedHttpsGitFixture } from '../effects/native-git.js';
 import { createdAcceptanceSession, type CreatedAcceptanceContext, type CreatedAcceptanceSession } from '../platform/hosted-context.js';
@@ -110,10 +110,11 @@ export class HostedIntegrationSession {
                 const signal = hostedOperationSignal(callerSignal), receipts: unknown[] = [];
                 let bytes = 0;
                 const get = async (route: string) => {
-                    signal.throwIfAborted();
+                    checkGitHubRead(signal);
                     if (receipts.length >= limits.pages)
                         throw Error('Read identity global request allowance exhausted');
                     const r = await read(new URL(route, 'https://api.github.com'), { method: 'GET' }, signal).response;
+                    checkGitHubRead(signal);
                     receipts.push({ route, status: r.status, bodyHash: r.bodyHash, requestId: r.requestId });
                     bytes += r.bodyBytes;
                     if (bytes > limits.collectionBytes)
@@ -205,6 +206,7 @@ export class HostedIntegrationSession {
             action: 'create-comment'
         },
             signal);
+        checkGitHubRead(signal);
         if (observation.state !== 'matched')
             throw Error('Supported same-account canonical read identity unavailable: ' + observation.conditions.join('; '));
         return { credentialSessionId: this.identity, observation, scope: 'read-only-identity-not-write-standing' as const };
@@ -218,6 +220,7 @@ export class HostedIntegrationSession {
             branch: target.target.ref.slice('refs/heads/'.length), expectedBase
         },
             signal);
+        checkGitHubRead(signal);
         if (!policy.completeVisibleInputs || !policy.fingerprint || policy.capability?.state !== 'matched')
             throw Error('Complete actual native hosted account/policy inputs unavailable: ' + policy.conditions.join('; '));
         if (this.normal && (!policy.normalVisibility || policy.normalVisibility.fingerprintVersion !== 'hosted-authority-fingerprint/v1'))

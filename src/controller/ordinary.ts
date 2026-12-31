@@ -6,7 +6,7 @@ import { originalFailedWaitOutcome } from './original-wait-outcome.js';
 import { assertMergeDiagnosticAdmission, assertMergeDiagnosticDispatch, settleConsumedMergeDiagnostics } from './consumed-wait.js';
 import { prepareGovernedResult } from './governed-result.js';
 import { matchesEffectAssignmentProfile } from './effect-assignment-provenance.js';
-import { defaultConversationExecutionLimit, defaultConversationResolutionLimit, workCleanupUnconfirmed } from './work-recovery.js';
+import { initializeWorkAllowances, workCleanupUnconfirmed } from './work-recovery.js';
 import { pendingOwnerRoot, type OwnerRootProfile } from './owner-activation.js';
 import { assignmentDispatchToken, recoveredCompletionHold } from './assignment-authority.js';
 import { assertConversationExecutable, type CompletedResources } from './completed-resources.js';
@@ -269,9 +269,7 @@ export class Ordinary {
                             ...(ownerRoot ? { ownerRootActivation: pendingOwnerRoot(ownerProfile!) } : {})
                         }));
                     if (context.initializeBudgets)
-                        for (const kind of ['execution', 'resolution'])
-                            this.h.store.run('INSERT INTO budgets VALUES(?,?,?,0,0)', context.lineage, kind,
-                                kind === 'execution' ? defaultConversationExecutionLimit() : defaultConversationResolutionLimit());
+                        initializeWorkAllowances(this.h.store, context.lineage);
                     this.h.store.run('INSERT INTO requirements VALUES(?,?,?,?)', wid, 1, input.text,
                         JSON.stringify({ status: 'unconfirmed', english: 'Ordinary dialogue; no implementation or external-action authority.' }));
                     // Activate before reserving a run, within this admission transaction.

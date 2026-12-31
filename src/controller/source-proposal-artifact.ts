@@ -4,6 +4,7 @@ import { constants, type Stats } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { sha256 } from '../shared/digest.js';
+import { operationalDefaults } from '../app/operational-limits.js';
 
 export const sourceProposalLimit = 16 * 1024 * 1024;
 export interface SourceProposalArtifact { hash: string; bytes: number }
@@ -44,8 +45,11 @@ async function sync(directory: string) {
     try { await h.sync(); } finally { await h.close(); }
 }
 function observedGuard(guard: () => void) {
-    const started = performance.now();
-    return () => { guard(); if (performance.now() - started > 5000) throw Error('Source proposal artifact IO exceeded 5 seconds; owned tail joined'); };
+    const deadline = performance.now() + operationalDefaults.artifactTimeoutMs;
+    return () => {
+        guard();
+        if (performance.now() >= deadline) throw Error('Source proposal artifact IO exceeded its time limit; owned tail joined');
+    };
 }
 async function readOwnedArtifact<T>(home: string, ref: SourceProposalArtifact, guard: () => void,
     read: (bytes: Buffer) => T): Promise<{ body: T; assertCurrentMetadata(): void }> {

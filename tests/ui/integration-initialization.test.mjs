@@ -14,7 +14,7 @@ for(const [stage,unknown] of [['--version',false],['init',false],['init',true]])
  const f=await firstWorld(t),held=await heldInitializer(f,stage),bytes=await receiverSnapshot(f.receiver);
  f.c.options.effectsProfile={gitBinary:held.binary,commandTimeoutMs:20000};
  f.c.changeCore.drive=()=>{throw Error('No model drive may follow closing initialization');};
- const h=readCommand(f,firstChoices(f),[],{model:f.model}),task=h.run();void task.catch(()=>{});await waitFile(held.marker);
+ const h=readCommand(f,firstChoices(f),[],{model:f.model,acceptReviewPages:title=>title!=='First integration preparation retained'}),task=h.run();void task.catch(()=>{});await waitFile(held.marker);
  const open=fsSync.openSync;if(unknown)fsSync.openSync=(file,...args)=>{if(String(file).startsWith(f.home+'/effects/')&&String(file).endsWith('/terminal.json')){const error=Error('Owned fixture denies terminal cleanup observation');error.code='EPERM';throw error;}return open(file,...args);};
  const started=Date.now();try{await h.ui.close();await Promise.allSettled([task]);}finally{fsSync.openSync=open;}
  assert.ok(Date.now()-started<3000,'Close must abort initialization instead of waiting for20s timeout');await assertGone(held.pids);

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {nativeConfigurationFixture,createdProtection} from './repository-configuration-fixture.mjs';
+import {nativeConfigurationFixture,createdProtection,cancelAtResponseEnd} from './repository-configuration-fixture.mjs';
 import {recommendedConfiguration} from '../../dist/platform/repository-recommendation.js';
 import {parseProviderConfigurationProfile} from '../../dist/platform/repository-configuration-profile.js';
 const writes=f=>f.requests.filter(r=>r.method!=='GET');
@@ -27,6 +27,46 @@ test('complete absent inventory and fresh account are required; denied/partial/d
 test('same-name create race after sealed prepare never updates the rival rule or retries POST',async()=>{
  const f=await nativeConfigurationFixture('gitlab',{absent:true});try{const c=await f.client(),plan=await preview(f,c),handle=await prepare(c,plan);f.state.protection=createdProtection('gitlab',{...plan.steps[0].payload,allow_force_push:true},99);const result=await c.invokePreparedConfigurationStep(handle);assert.equal(result.outcome,'unknown');assert.equal(f.state.protection.id,99);assert.equal(f.state.protection.allow_force_push,true);assert.equal(writes(f).length,1);const observed=await c.reconcileConfigurationStep({plan,stepId:'create-native-protection'});assert.equal(observed.outcome,'unknown');assert.equal(writes(f).length,1);}finally{await f.close();}
 });
+for (const stage of ['POST', 'first resource read', 'final account read']) {
+    test('GitLab retains the original creation ID when cancelled at the end of ' + stage, async t => {
+        const f = await nativeConfigurationFixture('gitlab', {absent:true, intercept:({req, res, body, state}) => {
+            if (stage !== 'POST' && req.method === 'POST') {
+                state.protection = createdProtection('gitlab', body);
+                res.destroy();
+                return true;
+            }
+        }});
+        t.after(() => f.close());
+        const c = await f.client(), plan = await preview(f, c), stepId = 'create-native-protection';
+        const owner = new AbortController();
+        const handle = await c.prepareConfigurationStep({plan, stepId, revisionId:'original-journal'}, owner.signal);
+        let atAbort, observed = false;
+        const hook = cancelAtResponseEnd(t, owner, pending => {
+            const resource = pending.path.endsWith('/protected_branches/main');
+            const match = stage === 'POST' ? pending.method === 'POST' :
+                stage === 'first resource read' ? resource : observed && pending.path.endsWith('/projects/9');
+            observed ||= resource;
+            if (match) atAbort = f.requests.length;
+            return match;
+        });
+        const attempt = await c.invokePreparedConfigurationStep(handle);
+        assert.equal(attempt.outcome, 'unknown');
+        assert.equal(attempt.handoff, 'request-created');
+        const result = stage === 'POST' ? attempt : await c.reconcileConfigurationStep({plan, stepId}, owner.signal);
+        hook.mock.restore();
+        assert.equal(f.requests.length, atAbort);
+        assert.equal(result.outcome, 'unknown');
+        assert.equal(result.observed, null);
+        assert.equal(result.receipts.at(-1).status, stage === 'POST' ? 201 : 200);
+        assert.equal(result.nativeResource?.id, 21);
+        assert.doesNotMatch(JSON.stringify(result), /private owner reason/);
+        f.state.protection = createdProtection('gitlab', plan.steps[0].payload, 22);
+        const reopened = await (await f.client()).reconcileConfigurationStep({plan, stepId, nativeResource:result.nativeResource});
+        assert.equal(reopened.outcome, 'unknown');
+        assert.equal(reopened.nativeResource?.id, 21);
+        assert.equal(writes(f).length, 1);
+    });
+}
 test('accepted native creation with lost response is accounted by read-only current configuration without ownership or replay',async()=>{
  for(const provider of ['gitea','gitlab']){const f=await nativeConfigurationFixture(provider,{absent:true,intercept:({req,res,body,state})=>{if(req.method==='POST'){state.protection=createdProtection(provider,body);res.destroy();return true;}}});try{const c=await f.client(),plan=await preview(f,c),result=await c.invokePreparedConfigurationStep(await prepare(c,plan));assert.equal(result.outcome,'unknown');assert.equal(result.handoff,'request-created');const observed=await c.reconcileConfigurationStep({plan,stepId:'create-native-protection'});assert.equal(observed.outcome,'confirmed',JSON.stringify(observed));assert.match(observed.reason,/not product ownership or causation/);assert.equal(writes(f).length,1);}finally{await f.close();}}
 });

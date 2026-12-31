@@ -146,7 +146,7 @@ test('actual assignment transactions retain known originals and revalidate queue
     assert.equal(governedData.contextContinuation.sourceWorkId, 'B'); assert.equal(governedData.contextContinuation.sourceEventId, qState.contextOrigin.sourceEventId);
     assert.deepEqual(governedData.invocation, invocation); assert.equal(admitted.w.lineage, admitted.w.id); assert.notEqual(admitted.w.lineage, 'W');
     assert.deepEqual(store.all('SELECT lineage,kind,lim,consumed,reserved FROM budgets WHERE lineage=? ORDER BY kind', admitted.w.id).map(row => ({ ...row })),
-        [{ lineage: admitted.w.id, kind: 'execution', lim: 8, consumed: 0, reserved: 1 }, { lineage: admitted.w.id, kind: 'resolution', lim: 8, consumed: 0, reserved: 0 }]);
+        [{ lineage: admitted.w.id, kind: 'execution', lim: Number(process.env.GITJIG_WORK_EXECUTION_LIMIT ?? 8192), consumed: 0, reserved: 1 }, { lineage: admitted.w.id, kind: 'resolution', lim: Number(process.env.GITJIG_WORK_EXECUTION_LIMIT ?? 8192), consumed: 0, reserved: 0 }]);
     assert.deepEqual(controller.effects.ancestry(admitted.w.id), [admitted.w.id, 'B', 'W']);
     const grantsBeforeGovernedActivation = store.all('SELECT * FROM effect_delegations ORDER BY id');
     controller.effects.activateOwnerRoot(admitted.w.id);

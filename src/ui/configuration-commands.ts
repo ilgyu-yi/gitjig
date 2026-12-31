@@ -343,18 +343,34 @@ export function configurationCommands(host: ConfigurationCommands): HostCommand[
             }
         },
         {
-            name: 'settings', descriptionId: 'command.description.settings', argumentHint: '[inspect|key [JSON value]]', run: async (argument, target) => {
+            name: 'settings', descriptionId: 'command.description.settings', argumentHint: '[inspect|limits|key [JSON value]]', run: async (argument, target) => {
                 const edit = preferenceEdit(target), inspected = edit.view;
                 const inspect = 'Inspect effective values and sources';
-                const reset = uiText(host.uiLocale?.(target) ?? 'en', 'reset.settingsEntry');
+                const t = translator(host.uiLocale?.(target) ?? 'en');
+                const limits = t('settings.limits'), reset = t('reset.settingsEntry');
                 const match = /^(\S+)(?:\s+([\s\S]+))?$/u.exec(argument);
                 const key = match?.[1] || await host.choose('Application preferences · values may be overridden by approved project preferences',
-                    [inspect, ...inspected.supportedPreferences, ...(host.reset ? [reset] : [])]);
+                    [inspect, limits, ...inspected.supportedPreferences, ...(host.reset ? [reset] : [])]);
                 edit.assertCurrent();
                 if (!key)
                     return 'cancelled';
                 if (key === reset && host.reset)
                     return host.reset(target);
+                if (key === 'limits' || key === limits) {
+                    if (match?.[2])
+                        throw Error(t('settings.limitsUsage'));
+                    const rows = Object.entries(inspected.operationalDefaults)
+                        .sort(([, a], [, b]) => Number(a.source === 'default') - Number(b.source === 'default'))
+                        .map(([name, setting]) => {
+                            const source = setting.source === 'default' ? t('settings.limitDefault') : setting.source;
+                            const value = setting.value ?? t('settings.limitInvalid');
+                            const range = t('settings.limitRange', { fallback: setting.default, min: setting.minimum, max: setting.maximum });
+                            return `${name} = ${value} · ${source}\n  ${range}`;
+                        });
+                    await host.show(limits, t('settings.limitsScope') + '\n\n' + rows.join('\n'));
+                    edit.assertCurrent();
+                    return 'completed';
+                }
                 if (key === 'inspect' || key === inspect) {
                     if (match?.[2])
                         throw Error('Use /settings inspect');

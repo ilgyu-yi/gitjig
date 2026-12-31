@@ -65,7 +65,8 @@ export async function copyReviewedResultFolder(host: SourceSaveHost, controller:
         } catch (error) {
             fresh();
             const reason = error instanceof FolderCopyRefused ? error.reason : 'unknown';
-            await host.show(t('copy.unavailable'), t(`copy.refusal.${reason}`) + '\n\n' + t('copy.noEffect') + '\n\n' +
+            const explanation = reason === 'capture-limit' ? t('copy.compatibility.capture-limit') : t(`copy.refusal.${reason}`);
+            await host.show(t('copy.unavailable'), explanation + '\n\n' + t('copy.noEffect') + '\n\n' +
                 t('copy.diagnostics') + '\n' + quoteIdentity(String(error)) +
                 (error instanceof Error && error.cause ? '\n' + quoteIdentity(String(error.cause)) : ''));
             fresh(); continue;

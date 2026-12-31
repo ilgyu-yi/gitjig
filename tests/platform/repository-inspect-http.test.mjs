@@ -37,6 +37,37 @@ test('foreign or scope-changing continuation is refused before any credential fo
   try{const v=await f.inspect();assert.equal(v.status,'PARTIAL');assert.equal(v.observations.protectionInventory.state,'UNAVAILABLE');assert.equal(f.requests.filter(r=>r.path.includes('/protected_branches')).length,1);}finally{await f.close();}
  }}finally{await new Promise(r=>foreign.close(r));}assert.equal(leaked,0);
 });
+for (const provider of ['gitea','gitlab']) {
+ test(provider+' inspection shares one operation allowance across native requests and retains shorter request choices', async t=>{
+  const f=await inspectionFixture(provider);
+  t.after(()=>f.close());
+  const deadlines=t.mock.method(AbortSignal,'timeout'),timers=t.mock.method(globalThis,'setTimeout');
+  for(const requestTimeoutMs of [undefined,2345]){
+   const before=f.requests.length;
+   const view=await f.inspect(requestTimeoutMs?{requestTimeoutMs}:{});
+   assert.equal(view.status,'OBSERVED');
+   const calls=f.requests.length-before;
+   assert.ok(calls>4);
+   assert.equal(timers.mock.calls.filter(c=>c.arguments[1]===(requestTimeoutMs??120000)).length,calls);
+  }
+  assert.deepEqual(deadlines.mock.calls.map(c=>c.arguments[0]),Array(2).fill(Number(process.env.GITJIG_HOSTED_OPERATION_MS??3600000)));
+ });
+ test(provider+' inspection stops the operation when a deadline interrupts an optional endpoint', async t=>{
+  const expiry=new AbortController();
+  t.mock.method(AbortSignal,'timeout',()=>expiry.signal);
+  let interrupted;
+  const f=await inspectionFixture(provider,{intercept:({relative,requests})=>{
+   if(relative.includes('protected_branches')||relative.includes('branch_protections')){
+    interrupted=requests.length;
+    expiry.abort(new DOMException('Private deadline marker','TimeoutError'));
+    return true;
+   }
+  }});
+  t.after(()=>f.close());
+  await assert.rejects(f.inspect(),{message:'Repository operation deadline exceeded'});
+  assert.ok(interrupted>1);assert.equal(f.requests.length,interrupted);
+ });
+}
 test('global request/byte/item bounds, response limits and cancellation produce no falsely complete observation',async()=>{
  for(const limits of [{pages:1},{collectionBytes:1},{collectionItems:1},{responseBytes:1}]){const f=await inspectionFixture('gitea');try{await assert.rejects(f.inspect(limits),/limit|unavailable/);if(limits.pages)assert.ok(f.requests.length<=limits.pages);}finally{await f.close();}}
  const f=await inspectionFixture('gitlab');try{const abort=new AbortController();abort.abort();await assert.rejects(f.inspect({},abort.signal));assert.equal(f.requests.length,0);}finally{await f.close();}

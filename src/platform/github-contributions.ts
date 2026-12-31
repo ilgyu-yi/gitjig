@@ -1,5 +1,5 @@
-import { nativeReadTransport, type ReadResponse } from './github-transport.js';
-import { nextGitHubPage } from './github-read-client.js';
+import { checkGitHubRead, hostedOperationSignal, nativeReadTransport, repositoryReadDefaults, type ReadResponse } from './github-transport.js';
+import { gitHubPagination } from './github-read-client.js';
 export interface ContributionRepository {
     owner: string;
     repository: string;
@@ -89,28 +89,36 @@ export function validateContributionResource(input: ContributionResource) {
 }
 /** Fixed native reader. It observes records, never grants write/agent standing. */
 export interface ContributionReader {
-    observe(request: ContributionResource, signal?: AbortSignal): Promise<ContributionBundle>;
+    observe(request: ContributionResource, signal?: AbortSignal, mode?: 'foreground' | 'automatic'): Promise<ContributionBundle>;
 }
+const automaticLimits = { requests: 16, bytes: 2 * 1024 ** 2, pages: 10 } as const;
 class NativeContributionReader implements ContributionReader {
     #read: ReturnType<typeof nativeReadTransport>;
     constructor(private origin: string, options: ContributionReadOptions) {
-        this.#read = nativeReadTransport(options.token,
-            { requestTimeoutMs: 5000, responseBytes: 1024 * 1024, pages: 10, collectionBytes: 8 * 1024 * 1024, collectionItems: 10000 });
+        this.#read = nativeReadTransport(options.token, repositoryReadDefaults);
     }
-    async observe(request: ContributionResource, signal?: AbortSignal): Promise<ContributionBundle> {
+    async observe(request: ContributionResource, signal?: AbortSignal, mode: 'foreground' | 'automatic' = 'foreground'): Promise<ContributionBundle> {
         const input = structuredClone(request);
         validateContributionResource(input);
         const root = `/repos/${encodeURIComponent(input.repository.owner)}/${encodeURIComponent(input.repository.repository)}`;
         const receipts: ContributionBundle['receipts'] = [];
+        // A foreground observation has four identity/detail reads plus at most
+        // three bounded collections. A large list must not spend the final rechecks.
+        // Preserve the smaller aggregate traffic allowance for automatic rounds.
+        const automatic = mode === 'automatic';
         let bytes = 0, requests = 0;
-        const deadline = AbortSignal.timeout(15000), combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
+        const combined = hostedOperationSignal(signal);
         const get = async (route: string): Promise<ReadResponse> => {
-            if (++requests > 16 || combined.aborted)
-                throw Error('Contribution observation request/deadline budget exhausted');
+            checkGitHubRead(combined);
+            if (automatic && bytes >= automaticLimits.bytes)
+                throw Error('Contribution observation byte budget exhausted');
+            if (automatic && ++requests > automaticLimits.requests)
+                throw Error('Contribution observation request budget exhausted');
             const r = await this.#read(new URL(route, this.origin), combined);
+            checkGitHubRead(combined);
             bytes += r.bodyBytes;
             receipts.push({ route, status: r.status, bodyHash: r.bodyHash });
-            if (bytes > 2 * 1024 * 1024)
+            if (automatic && bytes > automaticLimits.bytes)
                 throw Error('Contribution observation byte budget exhausted');
             if (r.status !== 200)
                 throw Error(`Contribution read unavailable (${r.status})`);
@@ -158,21 +166,41 @@ class NativeContributionReader implements ContributionReader {
         catch (e) {
             missing.push('intent: ' + String(e));
         }
-        const collection = async (route: string, key?: string): Promise<unknown[]> => {
+        const collection = async (route: string, key?: 'check_runs'): Promise<unknown[]> => {
             const initial = new URL(route, this.origin);
+            const nextPage = gitHubPagination(initial);
             let current = initial;
-            const all: unknown[] = [];
-            for (let page = 0; page < 10; page++) {
+            const all: unknown[] = [], ids = new Set<number>();
+            let received = 0, expected: number | undefined;
+            const { pages, collectionBytes, collectionItems } = repositoryReadDefaults;
+            for (let page = 0; page < (automatic ? automaticLimits.pages : pages); page++) {
                 const r = await get(current.pathname + current.search);
-                const values = key ? obj(r.data)[key] : r.data;
-                if (!Array.isArray(values) || all.length + values.length > 10000)
+                received += r.bodyBytes;
+                if (received > collectionBytes)
+                    throw Error('Contribution collection byte budget exhausted');
+                const body = key ? obj(r.data) : undefined;
+                const values = body ? body.check_runs : r.data;
+                if (!Array.isArray(values) || all.length + values.length > collectionItems)
                     throw Error('Contribution collection incomplete');
-                if (values.some(v => all.some(old => obj(old).id === obj(v).id)) || new Set(values.map(v => positive(obj(v).id))).size !== values.length)
-                    throw Error('Duplicate native contribution producer identity; collection incomplete');
+                const count = body?.total_count;
+                if (page === 0)
+                    expected = count;
+                if (count !== expected || count !== undefined && (!Number.isSafeInteger(count) || count > collectionItems ||
+                    count < all.length + values.length))
+                    throw Error('Contribution check count inconsistent');
+                for (const value of values) {
+                    const id = positive(obj(value).id);
+                    if (ids.has(id))
+                        throw Error('Duplicate native contribution producer identity; collection incomplete');
+                    ids.add(id);
+                }
                 all.push(...values);
-                const next = nextGitHubPage(r.link, current, initial);
-                if (!next)
+                const next = nextPage(r.link, current);
+                if (!next) {
+                    if (expected !== undefined && expected !== all.length)
+                        throw Error('Contribution check count incomplete');
                     return all;
+                }
                 current = next;
             }
             throw Error('Contribution collection page bound exhausted');
@@ -235,6 +263,7 @@ class NativeContributionReader implements ContributionReader {
         }
         const last = detail((await get(detailRoute)).data);
         await get(root).then(r => repo(r.data));
+        checkGitHubRead(combined);
         const binding = (r: any) => JSON.stringify([r.id, r.node_id, r.title, r.body, r.updated_at, r.head?.sha, r.base?.sha, r.merged,
         r.merge_commit_sha, r.merged_at, r.merged_by?.id]);
         if (binding(first) !== binding(last))

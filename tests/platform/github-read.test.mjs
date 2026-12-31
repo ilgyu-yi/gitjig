@@ -5,6 +5,7 @@ import { GitHubReadClient } from '../../dist/platform/github-read-client.js';
 import { nativeReadTransport } from '../../dist/platform/github-transport.js';
 import { openGitHubReadClient } from '../../dist/platform/github.js';
 import { inspectGitHubRepository } from '../../dist/platform/github-inspect.js';
+import { cancelAtResponseEnd } from './repository-configuration-fixture.mjs';
 
 const limits = { requestTimeoutMs: 1000, responseBytes: 4096, pages: 4, collectionBytes: 8192, collectionItems: 100 };
 async function fixture(handler, overrides = {}) {
@@ -85,6 +86,24 @@ test('pagination fails closed on foreign/changed/ambiguous links, page errors an
   }
 });
 
+for (const mode of ['short', 'revised', 'overrun', 'complete']) test('pagination retains its original last page across replies · '+mode,async()=>{
+  const f=await fixture((request,response,origin)=>{
+    const url=new URL(request.url,origin),page=Number(url.searchParams.get('page'));
+    const link=(n,rel)=>{const x=new URL(url);x.searchParams.set('page',String(n));return '<'+x.href+'>; rel="'+rel+'"';};
+    const links=[];
+    if(page===1)links.push(link(2,'next'),link(mode==='overrun'?2:3,'last'));
+    if(page===2&&mode!=='short')links.push(link(3,'next'));
+    if(page===2&&mode==='revised')links.push(link(4,'last'));
+    json(response,[{id:page}],links.length?{Link:links.join(', ')}:{});
+  });
+  try{
+    const read=f.client.repositoryRulesets('owner','repo');
+    if(mode==='complete') assert.deepEqual((await read).items,[{id:1},{id:2},{id:3}]);
+    else await assert.rejects(read,/pagination/);
+    assert.equal(f.seen.length,mode==='complete'?3:2);
+  }finally{await f.close();}
+});
+
 test('actual native response reader refuses malformed/truncated/oversize/encoded bytes and does not follow redirect', async () => {
   for (const mode of ['duplicate-json', 'utf8', 'oversize', 'truncated', 'encoding', 'media', 'redirect']) {
     const f = await fixture((request, response) => {
@@ -102,6 +121,17 @@ test('actual native response reader refuses malformed/truncated/oversize/encoded
       assert.equal(f.seen.length, 1);
     } finally { await f.close(); }
   }
+});
+
+test('native final read interrupted at response end yields no usable observation or private reason', async t => {
+  const f = await fixture((request, response) => json(response, { id: 7 }));
+  try {
+    const owner = new AbortController();
+    cancelAtResponseEnd(t, owner, request => request.path === '/user');
+    await assert.rejects(f.client.authenticatedUser(owner.signal), { message: 'GitHub read cancelled' });
+    assert.ok(owner.signal.aborted);
+    assert.deepEqual(f.seen, ['/user']);
+  } finally { await f.close(); }
 });
 
 test('whole-request deadline and caller cancellation close a real streaming socket', async () => {

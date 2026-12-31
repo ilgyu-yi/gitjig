@@ -1,4 +1,4 @@
-import {applyCurrentVerificationFixture} from '../workflow/current-verification-fixture.mjs';
+import {applyCurrentVerificationFixture,readFixtureMetadataContext,writeFixtureSubjectActions} from '../workflow/current-verification-fixture.mjs';
 import { runtimeFixtureProfile, runtimeFixtureConfig } from '../runtime/profile.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -39,6 +39,7 @@ globalThis.fetch = async (url, init) => {
     assert.ok(ordinal <= 10, 'Hard safety ceiling'); assert.ok(ordinal <= 9, 'Tenth safety position UNSERVED'); abort.signal.throwIfAborted();
     assert.equal(String(url), 'http://127.0.0.1:9/v1/chat/completions'); assert.equal(new Headers(init.headers).get('authorization'), 'Bearer ' + key);
     const prompt = text(body.messages.find(m => m.role === 'user' && text(m).startsWith('Perform the assigned '))), bundle = JSON.parse(prompt.split('\n')[1]);
+    bundle.context = readFixtureMetadataContext(bundle.context);
     const role = prompt.match(/assigned (\w+) task/)[1], expected = role === 'reviewer' ? 'beta' : role === 'adjudicator' ? 'gamma' : 'alpha';
     assert.equal(body.model, expected); assert.equal(bundle.context.stage, stages[ordinal - 1]); assert.equal(phase, ordinal <= 7 ? 'initial' : 'derived');
     const runs = c.store.all("SELECT * FROM runs WHERE phase='RUNNING'"); assert.equal(runs.length, 1);
@@ -62,7 +63,7 @@ globalThis.fetch = async (url, init) => {
     applyCurrentVerificationFixture(result, bundle.context);
     record.actual = { runId: run.id, launchId: launch.id, workId, role, owner, modelIdentity: data.modelIdentity, modelMode: data.modelMode, inputVersions: JSON.parse(launch.data).inputVersions };
     served++; await fs.writeFile(path.join(root, 'request-' + ordinal + '.json'), JSON.stringify(record)); await save();
-    return wireResponse('openai-completions', expected, { text: JSON.stringify(result), tool });
+    return wireResponse('openai-completions', expected, { text: JSON.stringify(writeFixtureSubjectActions(result, bundle.context)), tool });
 };
 const ledger = () => Object.fromEntries(['works', 'runs', 'budgets', 'effect_operations', 'effect_delegations', 'capacity_leases'].map(t => [t, c.store.all('SELECT * FROM ' + t + ' ORDER BY rowid')]));
 try {

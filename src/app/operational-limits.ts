@@ -3,6 +3,13 @@
  * Historical evidence validators must not use these mutable operational choices. */
 import { constants as bufferConstants } from 'node:buffer';
 export const maximumTimerMs = 2 ** 31 - 1;
+// A multi-step operation can contain many HTTP reads or several bulk transfers.
+// These are foreground allowances. Read freshness and teardown use their own clocks.
+export const defaultOperationTimeoutMs = 60 * 60_000;
+export const defaultTransferTimeoutMs = 10 * 60_000;
+export const defaultServiceRequestTimeoutMs = 2 * 60_000;
+export const maximumNativeGitCommandTimeoutMs = 3_600_000;
+export const maximumGitOutputBytes = 16 * 1024 ** 2;
 // These consumers materialize UTF-8 text. A Buffer-only limit overstates support.
 export const maximumTextBytes = Math.min(bufferConstants.MAX_STRING_LENGTH, bufferConstants.MAX_LENGTH - 1);
 // Project reads return base64 inside a JSON stdout envelope.
@@ -20,19 +27,21 @@ const definitions = {
     goalTurns: ['GITJIG_GOAL_TURNS', 256, maximumAllowance],
     goalEvidenceBytes: ['GITJIG_GOAL_EVIDENCE_MAX_BYTES', 1024 ** 2, maximumGoalEvidenceBytes],
     rolePromptBytes: ['GITJIG_ROLE_PROMPT_MAX_BYTES', 4 * 1024 ** 2, maximumRolePromptBytes],
-    workExecution: ['GITJIG_WORK_EXECUTION_LIMIT', 1000, maximumAllowance],
-    driveSteps: ['GITJIG_MAX_DRIVE_STEPS', 1000, maximumAllowance],
+    // Size for 256 turns with several checks and recovery per turn. These are
+    // independent startup defaults. Changing one limit never increases another.
+    workExecution: ['GITJIG_WORK_EXECUTION_LIMIT', 8192, maximumAllowance],
+    driveSteps: ['GITJIG_MAX_DRIVE_STEPS', 4096, maximumAllowance],
     baseRepairs: ['GITJIG_BASE_REPAIRS', 128, maximumAllowance],
     technicalReentries: ['GITJIG_TECHNICAL_REENTRIES', 128, maximumAllowance],
     providerRequests: ['GITJIG_MAX_PROVIDER_REQUESTS', 1000, maximumAllowance],
     captureEntries: ['GITJIG_CAPTURE_MAX_ENTRIES', 1000000, maximumAllowance],
     captureBytes: ['GITJIG_CAPTURE_MAX_BYTES', 8 * 1024 ** 3, maximumAllowance],
-    hostedOperationMs: ['GITJIG_HOSTED_OPERATION_MS', 120000, 600000],
-    captureTimeoutMs: ['GITJIG_CAPTURE_TIMEOUT_MS', 600000, maximumTimerMs],
+    hostedOperationMs: ['GITJIG_HOSTED_OPERATION_MS', defaultOperationTimeoutMs, maximumTimerMs],
+    captureTimeoutMs: ['GITJIG_CAPTURE_TIMEOUT_MS', defaultOperationTimeoutMs, maximumTimerMs],
     scopeFreeDiskBytes: ['GITJIG_SCOPE_FREE_DISK_BYTES', 1024 ** 3, Number.MAX_SAFE_INTEGER, 0],
     readBytes: ['GITJIG_MAX_READ_BYTES', 16 * 1024 ** 2, maximumReadBytes],
     resultBytes: ['GITJIG_RESULT_MAX_BYTES', 256 * 1024 ** 2, maximumTextBytes],
-    artifactTimeoutMs: ['GITJIG_ARTIFACT_TIMEOUT_MS', 600000, maximumTimerMs],
+    artifactTimeoutMs: ['GITJIG_ARTIFACT_TIMEOUT_MS', defaultTransferTimeoutMs, maximumTimerMs],
     inputQueue: ['GITJIG_INPUT_QUEUE_LIMIT', 1000, maximumAllowance],
     nativeCacheBytes: ['GITJIG_NATIVE_CACHE_BYTES', 256 * 1024 ** 2, maximumAllowance, 0],
     nativeCacheEntries: ['GITJIG_NATIVE_CACHE_ENTRIES', 32, maximumAllowance, 0],

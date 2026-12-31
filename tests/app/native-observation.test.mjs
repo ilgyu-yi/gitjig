@@ -13,6 +13,15 @@ async function fixture(t, script) {
     return {file, options: {cwd: home, env: {PATH: '/usr/bin:/bin'}, signal: new AbortController().signal, kind: 'Claude setup'}};
 }
 
+for (const [kind, ms] of [['Git', 5000], ['Docker discovery', 120000], ['Claude setup', 120000]]) {
+    test(kind + ' uses its own command allowance and confirms closure', async t => {
+        const f = await fixture(t, 'printf ok');
+        const timer = t.mock.method(globalThis, 'setTimeout');
+        assert.equal((await readNativeObservation(f.file, [], {...f.options, kind})).toString(), 'ok');
+        assert.equal(timer.mock.calls[0].arguments[1], ms);
+    });
+}
+
 test('explicit logged-out status preserves structured exit while legacy observation still rejects it', async t => {
     const f = await fixture(t, 'echo \'{"loggedIn":false}\'\nexit 1\n');
     const result = await readNativeObservationResult(f.file, [], {...f.options, allowedExitCodes: [0, 1]});

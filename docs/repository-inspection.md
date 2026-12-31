@@ -51,7 +51,9 @@ The GitLab terminal policy screen starts with the project settings for pipeline 
 
 ## Bounds and recovery
 
-Gitea/GitLab inspection has a 30-second overall bound and default per-request limits of 5 seconds and 1MiB. The operation allows at most 100 requests,8MiB of response bytes and 10,000 collection items across all reads and rechecks. Response-byte accounting includes error and invalid-JSON bodies. Aggregate exhaustion stops further dispatch and produces no complete view.
+GitHub `repo inspect` shares one [operation deadline](limits.md) across identity, rulesets, effective branch rules and classic protection reads. A missing classic inventory is shown as unavailable. Cancellation or exhaustion of the full operation stops inspection with exit 2, even during the optional inventory.
+
+GitHub, Gitea and GitLab use the same [operation deadline](limits.md#repository-requests). The defaults allow one hour overall and two minutes per HTTP request. Gitea and GitLab default to 1 MiB per response, with up to 100 requests, 8 MiB of response bytes and 10,000 collection items across all reads and rechecks. Response-byte accounting includes error and invalid-JSON bodies. Aggregate exhaustion stops further dispatch and produces no complete view.
 
 Gitea protection inventory follows its native unpaginated contract: one bounded GET without `page` or `limit`, returning the complete visible array. Duplicate or malformed rule identities, unexpected continuation, or a declared total that differs from the returned count make the inventory unavailable. It never follows a collection link or probes another Gitea page. This matches the [Gitea endpoint contract](https://docs.gitea.com/api/operations/repo-list-branch-protection/) and [native implementation](https://github.com/go-gitea/gitea/blob/main/routers/api/v1/repo/branch.go).
 

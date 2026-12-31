@@ -6,6 +6,7 @@ import {
     type NativeMergeIdentity, type NativeMergeAttempt
 } from '../platform/github-merge-session.js';
 import { mergeCommitId, mergeBranchName, isNativeMergeRejectionStatus } from '../platform/github-merge-protocol.js';
+import { githubReadSignal, GitHubReadInterruption, hostedDeadlineExpired, hostedOperationSignal } from '../platform/github-transport.js';
 import { hash } from './change-files.js';
 import { historicalGrantRoot } from './historical-grant.js';
 import {
@@ -1425,7 +1426,10 @@ export class Merges {
                 throw Error('Original merge work busy');
             if (phase !== 'reconcile' && ['CANCELLED', 'UNKNOWN', 'INTERRUPTED'].includes(work.state))
                 throw Error('Original work requires separate recovery');
-            const abort = new AbortController(), signal = AbortSignal.any([abort.signal, this.closing.signal, ...outer ? [outer] : []]), run = randomUUID();
+            // Identity and preparation, or candidate lookup and comparison,
+            // share the original charged operation's deadline.
+            const abort = new AbortController(), run = randomUUID();
+            const signal = hostedOperationSignal(githubReadSignal([abort.signal, this.closing.signal, outer]));
             signal.throwIfAborted();
             admission?.();
             this.s.tx(() => {
@@ -1456,13 +1460,17 @@ export class Merges {
                     this.h.patchRun(run, 'RUNNING', { readPhase: 'observed' });
                 return result;
             }
-            catch (error) {
+            catch (cause) {
                 const current = this.op(id);
+                // A signal check can throw the timer's raw reason. Only our
+                // timer proves expiry. Keep the caller's abort reason private.
+                const error = hostedDeadlineExpired(signal) ? new GitHubReadInterruption(signal) : cause;
+                const diagnostic = signal.aborted && Object.is(error, signal.reason) ? 'Merge operation cancelled' : String(error);
                 if (phase === 'reconcile')
-                    this.h.patchRun(run, 'RUNNING', { readPhase: 'unavailable', readDiagnostic: String(error).slice(0, 4096) });
+                    this.h.patchRun(run, 'RUNNING', { readPhase: 'unavailable', readDiagnostic: diagnostic.slice(0, 4096) });
                 else if (current.phase !== 'CONFIRMED') this.s.tx(() => {
                     this.patch(id, ['INVOKING', 'UNKNOWN'].includes(current.phase) ? 'UNKNOWN' : 'REFUSED',
-                        { blocked: [String(error)], nextAction: 'Inspect original retained merge; no automatic retry or authority renewal' });
+                        { blocked: [diagnostic], nextAction: 'Inspect original retained merge; no automatic retry or authority renewal' });
                     if (phase === 'prepare' && !signal.aborted && error instanceof NativeMergeSourceChanged)
                         this.h.patchRun(run, 'RUNNING', { sourceAdvanceRequired: true });
                 });

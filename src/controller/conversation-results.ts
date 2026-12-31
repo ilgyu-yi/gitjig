@@ -1744,7 +1744,7 @@ export async function inspectConversationResultDetail(s: Store, home: string,
                 : 'governed-work-detail-page/v1',
             resultId: request.resultId, fingerprint: result.detailRef.sha256,
             bytes: result.detailRef.bytes, cursor, nextCursor: next === result.detailRef.bytes ? null : next, encoding: 'utf8',
-            text: new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(offset, end))
+            text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(offset, end))
         };
         if (jsonByteLength(page) <= 8 * 1024) return page;
         end = offset + Math.floor((end - offset) * 0.75);

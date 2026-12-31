@@ -1,6 +1,7 @@
-import { RepositoryReadError, repositoryReadTransport, type RepositoryReadOptions, type RepositoryProvider } from './repository-inspect-transport.js';
+import { checkRepositoryRead, RepositoryReadError, repositoryReadTransport, type RepositoryReadOptions, type RepositoryProvider } from './repository-inspect-transport.js';
 import type { ProviderConfigurationTarget } from './repository-configuration-profile.js';
 import type { GitHubReadClient } from './github-read-client.js';
+import { checkGitHubRead, hostedOperationSignal } from './github-transport.js';
 import type { ConfigurationTarget } from './github-configuration-types.js';
 import { sameJson } from '../shared/values.js';
 const fail = (message: string) => new RepositoryReadError(message);
@@ -51,10 +52,10 @@ export async function observeNativeConfigurationTarget(options: RepositoryReadOp
 }, fixture = false): Promise<ProviderConfigurationTarget> {
     const client = repositoryReadTransport(options, fixture),
         { owner, repository } = validateRepositoryIdentityPath(client.provider, input.owner, input.repository),
-        signal = AbortSignal.any([AbortSignal.timeout(30000), ...(input.signal ? [input.signal] : [])]);
+        signal = hostedOperationSignal(input.signal);
     let bytes = 0, count = 0;
     const read = async (route: string) => {
-        signal.throwIfAborted();
+        checkRepositoryRead(signal);
         if (count++ >= client.limits.pages)
             throw fail('Repository identity request limit reached');
         const response = await client.get(new URL(client.base.href + route), signal, size => {
@@ -62,6 +63,7 @@ export async function observeNativeConfigurationTarget(options: RepositoryReadOp
             if (bytes > client.limits.collectionBytes)
                 throw fail('Repository identity byte limit reached');
         });
+        checkRepositoryRead(signal);
         if (response.status !== 200)
             throw fail('Repository identity unavailable (HTTP ' + response.status + '); verify host, path and credential visibility');
         return response.data;
@@ -74,6 +76,7 @@ export async function observeNativeConfigurationTarget(options: RepositoryReadOp
     const laterActor = nativeActorIdentity(client.provider, await read('/user')),
         laterRepo = nativeRepositoryIdentity(client.provider, await read(client.provider === 'gitea' ? lookup : '/projects/' + repo.id),
             owner + '/' + repository);
+    checkRepositoryRead(signal);
     if (actor.id !== laterActor.id || actor.login !== laterActor.login || repo.id !== laterRepo.id)
         throw fail('Repository or authenticated actor changed during registration; inspect and retry deliberately');
     return { provider: client.provider, apiBase: client.base.href, repositoryId: repo.id, owner, repository, actorUserId: actor.id };
@@ -91,7 +94,7 @@ export async function observeGitHubConfigurationTarget(client: Pick<GitHubReadCl
 }): Promise<ConfigurationTarget> {
     const { owner, repository } = input;
     validateGitHubConfigurationPath(owner, repository);
-    const signal = AbortSignal.any([AbortSignal.timeout(30000), ...(input.signal ? [input.signal] : [])]);
+    const signal = hostedOperationSignal(input.signal);
     const actorOf = (value: unknown) => {
         const row = object(value);
         if (row.type !== 'User')
@@ -105,17 +108,18 @@ export async function observeGitHubConfigurationTarget(client: Pick<GitHubReadCl
             throw fail('Canonical GitHub repository identity/visibility unavailable');
         return { id: positive(row.id), nodeId: text(row.node_id), visibility: row.visibility as 'public' | 'private' };
     };
-    const read = async (response: ReturnType<GitHubReadClient['authenticatedUser']>) => {
-        signal.throwIfAborted();
-        const result = await response;
+    const read = async (start: () => ReturnType<GitHubReadClient['authenticatedUser']>) => {
+        checkGitHubRead(signal);
+        const result = await start();
+        checkGitHubRead(signal);
         if (result.status !== 200)
             throw fail('GitHub identity unavailable (HTTP ' + result.status + '); verify host, path and credential visibility');
         return result.data;
     };
-    const actor = actorOf(await read(client.authenticatedUser(signal))),
-        repo = repoOf(await read(client.repository(owner, repository, signal))),
-        laterActor = actorOf(await read(client.authenticatedUser(signal))),
-        laterRepo = repoOf(await read(client.repository(owner, repository, signal)));
+    const readActor = () => client.authenticatedUser(signal), readRepo = () => client.repository(owner, repository, signal);
+    const actor = actorOf(await read(readActor)), repo = repoOf(await read(readRepo)),
+        laterActor = actorOf(await read(readActor)), laterRepo = repoOf(await read(readRepo));
+    checkGitHubRead(signal);
     if (!sameJson(actor, laterActor) || !sameJson(repo, laterRepo))
         throw fail('Repository or authenticated actor changed during registration; inspect and retry deliberately');
     return { host: 'github.com', owner, repository, repositoryId: repo.id, repositoryNodeId: repo.nodeId, actorUserId: actor.id, visibility: repo.visibility };

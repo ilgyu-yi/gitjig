@@ -6,7 +6,11 @@ Audience: users tracking and inspecting existing GitHub issues and pull requests
 
 In `/repo`, register a GitHub repository through **Register repository**, then choose it from **Registered targets**. Select **Track existing issue or pull request**, choose the kind and enter its existing positive issue/PR number. The scope view shows the exact repository IDs and resource request. Enter the canonical path to a private credential file when asked; never enter token text in a normal field. No repository profile file or internal resource ID is needed.
 
-This action sends read requests to GitHub.com and stores local observations. It does not create a remote issue or PR, edit policy, publish or merge. The native reader rechecks repository/resource identities. It uses the supplied credential for read access; it does not authenticate the registered target's actor or certify that actor's authority. An already tracked resource is refreshed under its original ID, rather than registered again.
+This action sends read requests to GitHub.com and stores local observations. It does not create a remote issue or PR, edit policy, publish or merge. The native reader rechecks repository and resource identities. It uses the supplied credential for read access. It does not authenticate the registered target's actor or certify that actor's authority. Tracking the same resource again refreshes its original ID.
+
+Check the latest read before relying on the displayed details. In `repo track` output, `observation` describes this attempt. For `observed`, check `missing` for incomplete information. For `unavailable`, read `reason`. The original identity and previous observations remain available for inspection. They do not establish the current state on GitHub.
+
+Both `repo track` and `repo refresh` exit with status 2 for incomplete or unavailable observations. A resource can still be tracked locally after that result. Status 0 means all requested resources were observed with no missing facets.
 
 Gitea/GitLab targets do not offer this GitHub-only action. Cancelling any field or credential prompt sends no contribution request. Changed target/source before dispatch refuses. Once a request is accepted, its original local result may remain even if you navigate away or close; find it through the retained list. Shutdown aborts and joins owned requests and does not claim rollback of completed observations.
 
@@ -40,6 +44,10 @@ gitjig repo summary --resource RESOURCE_ID --home /absolute/gitjig-home
 `complete: true` means the declared summary facets were observed within their native endpoint scope. It does not establish test adequacy, independent review, historical authority, current workflow acceptance or publication. `publication: not-prepared` remains explicit. No merged contribution or missing facets produce an incomplete result; the CLI returns exit 2 while retaining that local revision. The terminal shortens very large detail with an explicit notice; use the original CLI command for full JSON.
 
 ## Refresh explicitly
+
+Tracking and manual refresh use the [GitHub operation limit](limits.md#repository-requests) for each resource. The default is one hour overall and two minutes per request. Each response may contain up to 1 MiB. Reviews, checks and statuses each have a separate allowance of 100 pages, 10,000 records and 8 MiB. The first limit reached applies. If a list is incomplete or a check count disagrees with the received records, the affected facet stays missing. Gitjig still has to recheck the original PR and repository before retaining any observed facets.
+
+Starting `conversation ui` with `--credential-profile` also starts a background collector. It checks up to four resources at startup and once a minute, skipping busy rounds. Each round has at most 15 seconds, and a shorter configured operation limit still applies. Automatic reads stop at 16 requests per resource, 10 pages per list or after a response takes the total over 2 MiB. A manual refresh can use the larger allowances after that round settles.
 
 Choose **Refresh selected native observations · read requests** on an original retained resource, then provide its private credential-file path. This is an explicit one-resource read, not a background collector. The result distinguishes `observed` from `unavailable` and preserves missing-facet diagnostics. `observed` can still have missing facets; command settlement alone does not establish successful or complete observation. A failed refresh retains the original resource/native identity and previous observations. It does not reset work or allowance, allocate replacement tracking or publish a summary. After the outcome, the list rereads the changed retained facts.
 

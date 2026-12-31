@@ -1,4 +1,6 @@
 import { settleWithCapacity } from './capacity-settlement.js';
+import { maximumGitOutputBytes, maximumNativeGitCommandTimeoutMs } from '../app/operational-limits.js';
+import { hostedOperationSignal } from '../platform/github-transport.js';
 import { captureSourceNativeProfile, type SourceNativeProfileControls } from './source-native-profile.js';
 import { hasNoAllocatedProducer } from './capacity-settlement.js';
 import { effectiveAssignmentAuthority, propagateRecoveredOwnerSources } from './assignment-authority.js';
@@ -471,9 +473,9 @@ export class Effects {
         const profile = input && structuredClone(input);
         if (profile && (Object.keys(profile).some(key => !['gitBinary', 'commandTimeoutMs', 'maxOutputBytes'].includes(key)) ||
             profile.commandTimeoutMs !== undefined && (!Number.isSafeInteger(profile.commandTimeoutMs) || profile.commandTimeoutMs < 1 ||
-                profile.commandTimeoutMs > 120000) ||
+                profile.commandTimeoutMs > maximumNativeGitCommandTimeoutMs) ||
             profile.maxOutputBytes !== undefined && (!Number.isSafeInteger(profile.maxOutputBytes) || profile.maxOutputBytes < 1 ||
-                profile.maxOutputBytes > 16777216)))
+                profile.maxOutputBytes > maximumGitOutputBytes)))
             throw Error('Finite trusted Git limits required');
         if (!profile)
             throw Error('Explicit trusted effectsProfile.gitBinary prerequisite unavailable');
@@ -1373,7 +1375,9 @@ export class Effects {
                 this.patch(id, op.phase, { clientRoot, ...kind === 'projection' || kind === 'dispatch' ? { noLaunchReceipt: undefined } : {} });
         });
         if (source) source.runId = runId;
-        const abort = new AbortController(), stop = () => abort.abort(signal?.reason);
+        // Dispatch records native errors in durable evidence. A retained reader
+        // instead returns the original cancellation to its observing caller.
+        const abort = new AbortController(), stop = () => abort.abort(kind === 'dispatch' ? undefined : signal?.reason);
         const handle = {
             abort, ...retainedRead ? { retainedIntegrationRead: true as const } : {},
             ...source ? { sourceSnapshotRun: { operationId: id, runId } } : {}
@@ -1668,7 +1672,7 @@ export class Effects {
         let allocated: string | undefined, fingerprint: string | undefined;
         const guard = () => {
             this.h.assertOpen();
-            input.signal.throwIfAborted();
+            if (input.signal.aborted) throw Error('Integration preparation cancelled');
             validate?.();
             if (allocated && hash(scope(integrationSendReview(this.s, allocated, true).reviewed)) !== fingerprint)
                 throw Error('Original first integration authority/source changed');
@@ -1760,7 +1764,7 @@ export class Effects {
         });
         const fingerprint = hash(scope(expected.reviewed)), guard = () => {
             this.h.assertOpen();
-            input.signal?.throwIfAborted();
+            if (input.signal?.aborted) throw Error('Integration preparation cancelled');
             validate?.();
             if (hash(scope(integrationSendReview(this.s, input.operationId, true).reviewed)) !== fingerprint)
                 throw Error('Reviewed integration preparation authority/source changed');
@@ -1783,7 +1787,8 @@ export class Effects {
         if (this.drivers.has(options.workId))
             return Promise.reject(Error('Effect preparation already active'));
         const abort = new AbortController();
-        const stop = () => abort.abort(options.signal?.reason);
+        // A caller's arbitrary reason must not reach preparation or cleanup records.
+        const stop = () => abort.abort();
         options.signal?.addEventListener('abort', stop, { once: true });
         if (options.signal?.aborted)
             stop();
@@ -1939,11 +1944,14 @@ export class Effects {
             ensurePrevious();
             if (!session?.normal)
                 throw Error('Current public hosted credential required for publication continuation');
-            const identity = await session.observeReadIdentity(target.data, signal);
+            // The source, base and any write policy form one hosted observation.
+            // Keep the native Git phases on their captured command and phase limits.
+            const hosted = hostedOperationSignal(signal);
+            const identity = await session.observeReadIdentity(target.data, hosted);
             const basis = await client.fetchHttpsPinnedBasis(endpoint, previous.commit, signal);
             if (!('commit' in identity) || basis.observedBase !== identity.commit || basis.observedBase === previous.commit)
                 throw Error('Exact hosted source must advance from the previous publication; synchronize it on GitHub or through ordinary Git first');
-            const baseIdentity = await session.observeReadIdentity({ ...target.data, target: baseEndpoint }, signal);
+            const baseIdentity = await session.observeReadIdentity({ ...target.data, target: baseEndpoint }, hosted);
             if (!('commit' in baseIdentity) || typeof baseIdentity.commit !== 'string')
                 throw Error('Current registered PR base identity unavailable');
             await client.fetchHttpsBasis(baseEndpoint, baseIdentity.commit, signal);
@@ -1996,7 +2004,7 @@ export class Effects {
             if (observed.commit !== received.commit)
                 throw Error('Hosted source advanced while deriving exact publication; prepare the same operation again');
             const noWrite = integrated.commit === received.commit;
-            const authority = noWrite ? null : await session.observe(target.data, grant.data.mode, received.commit, signal);
+            const authority = noWrite ? null : await session.observe(target.data, grant.data.mode, received.commit, hosted);
             this.assertHostedCapture(session, client);
             ensurePrevious();
             const integrationReceipt = this.receipt(id, 'integration', integrated);
@@ -2380,7 +2388,7 @@ export class Effects {
         if (hosted)
             this.assertHostedCapture(session);
         const guard = () => {
-            input.signal?.throwIfAborted();
+            if (input.signal?.aborted) throw Error('Integration send cancelled');
             validate?.();
             if (integrationSendReview(this.s, input.operationId).fingerprint !== expected.fingerprint)
                 throw Error('Reviewed integration operands changed during native preflight; no send');

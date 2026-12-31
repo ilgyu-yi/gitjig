@@ -18,13 +18,65 @@ const K='user=A0\n'+spacer+'agent=B0\n',S='user=A1\n'+spacer+'agent=B0\n',C='use
 async function fixture(options={}){
  const root=await temporaryDirectory('native-git');fixtures.push(root);const receiver=path.join(root,'receiver.git');await exec(git,['init','--bare','--template=',receiver],{env:env(root)});
  const baseFiles=options.baseFiles??{'file.txt':K,'.gitattributes':'* merge=union\n'};const basis=await commit(root,receiver,baseFiles);await command(root,receiver,['update-ref','refs/heads/main',basis]);
- const client=await openNativeGit({gitBinary:options.gitBinary??git,ownedClientRoot:path.join(root,'client'),...(options.timeout?{commandTimeoutMs:options.timeout}:{})});
+ const client=await openNativeGit({gitBinary:options.gitBinary??git,ownedClientRoot:path.join(root,'client'),...(options.timeout?{commandTimeoutMs:options.timeout}:{}),
+   ...(options.phaseTimeout ? {operationTimeoutMs: options.phaseTimeout} : {})});
  const target=await client.registerLocalTarget({targetId:'owned-local',path:receiver,ref:'refs/heads/main'});await client.fetchLocalBasis(target,basis);
  const source=async(name,files)=>{const live=path.join(root,name),captured=path.join(root,name+'-captured');await fs.mkdir(live,{mode:0o700});for(const [name,value]of Object.entries(files)){const item=typeof value==='string'?{text:value,exec:false}:value;await fs.mkdir(path.dirname(path.join(live,name)),{recursive:true,mode:0o700});await fs.writeFile(path.join(live,name),item.text,{mode:item.exec?0o755:0o644});}const actual=await freeze(live,captured,{});return {live,tree:{versionId:name,...actual,root:captured}};};
  const operationId='O-native';return {root,receiver,basis,client,target,source,operationId,async project(s=S,c=C,extra={}){const a=await source('S',{'file.txt':s,'.gitattributes':'* merge=union\n',...(extra.base??{})}),b=await source('C',{'file.txt':c,'.gitattributes':'* merge=union\n',...(extra.after??{})});const inventory=extra.inventory??['file.txt','.gitattributes'];return {a,b,result:await client.project({operationId,base:a.tree,candidate:b.tree,basisCommit:basis,authorizedDeltaPaths:extra.allowed??['file.txt'],publicationInventory:inventory})};}};
 }
 async function head(f){return (await command(f.root,f.receiver,['rev-parse','refs/heads/main'])).toString().trim();}
 async function healthy(f){const p=await f.project();assert.equal(p.result.kind,'projected',JSON.stringify(p.result));return p;}
+
+test('Git output limits count command bytes before journal JSON escaping', async t => {
+    const root = await temporaryDirectory('native-git-escaped'), binary = path.join(root, 'git-driver');
+    const ownedClientRoot = path.join(root, 'client');
+    let passed = false;
+    t.after(async () => {
+        if (passed) await fs.rm(root, {recursive:true, force:true});
+        else t.diagnostic('Retained Git byte-boundary evidence ' + root);
+    });
+    await fs.writeFile(binary, '#!/bin/sh\n/usr/bin/head -c 30000 /dev/zero >&2\nexec "' + git + '" "$@"\n', {mode:0o700});
+    const profile = {gitBinary:binary, ownedClientRoot, commandTimeoutMs:30000, maxOutputBytes:32768};
+    const client = await openNativeGit(profile);
+    await client.close();
+    const runs = path.join(ownedClientRoot, 'runs');
+    const ids = await fs.readdir(runs);
+    assert.ok(ids.length >= 2);
+    for (const id of ids) {
+        const body = await fs.readFile(path.join(runs, id, 'result.json'));
+        assert.ok(body.length > 2 * profile.maxOutputBytes + 65536);
+        const result = JSON.parse(body);
+        assert.ok(result.stderr.startsWith('\0'.repeat(30000)));
+        assert.equal(result.truncated, false);
+    }
+    const {reconcileOwnedGitProcesses} = await import('../../dist/effects/native-git.js');
+    assert.equal((await reconcileOwnedGitProcesses(ownedClientRoot)).cleanup, 'confirmed');
+    await assert.rejects(openNativeGit({...profile, maxOutputBytes:16384, ownedClientRoot:path.join(root, 'small')}),
+        /Native Git command unavailable/);
+    passed = true;
+});
+
+for (const phaseTimeout of [undefined, 42_789]) {
+  test(`Native Git preserves the ${phaseTimeout ?? 'default'} phase limit through verified tree capture`, async t => {
+    const f = await fixture({phaseTimeout});
+    try {
+      const tree = (await command(f.root, f.receiver, ['rev-parse', f.basis + '^{tree}'])).toString().trim();
+      const phase = t.mock.method(AbortSignal, 'timeout');
+      const timers = t.mock.method(globalThis, 'setTimeout');
+      const capture = await f.client.materializeVerifiedTree(tree, path.join(f.root, 'materialized'));
+      assert.equal(await fs.readFile(path.join(capture.root, 'file.txt'), 'utf8'), K);
+      const expected = phaseTimeout ?? 3_600_000;
+      assert.equal(phase.mock.calls[0].arguments[0], expected);
+      assert.ok(timers.mock.calls.some(call => call.arguments[1] === expected), 'capture worker deadline');
+      for (const {commandId} of capture.commands) {
+        const descriptor = path.join(f.root, 'client', 'runs', commandId, 'descriptor.json');
+        const recorded = JSON.parse(await fs.readFile(descriptor, 'utf8'));
+        assert.equal(recorded.timeoutMs, 600_000);
+        assert.equal(recorded.excerptBytes, 16 * 1024 ** 2);
+      }
+    } finally { await f.client.close(); }
+  });
+}
 
 test('actual S/C/K text projection isolates user line, literal modes/NUL names roundtrip, H parent is real K',async t=>{const f=await fixture({baseFiles:{'file.txt':K,'.gitattributes':'* merge=union\n','remove.txt':'old\n'}});try{
  const a=await f.source('S',{'file.txt':S,'.gitattributes':'* merge=union\n','remove.txt':'old\n','.git/config':'captured check context\n'}),b=await f.source('C',{'file.txt':C,'.gitattributes':'* merge=union\n','-new\tline\nfile.txt':{text:'#!/bin/sh\nprintf hello\n',exec:true},'.git/config':'captured check context\n'});

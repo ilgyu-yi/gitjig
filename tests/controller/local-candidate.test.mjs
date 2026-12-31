@@ -18,6 +18,18 @@ async function setup(t,format='sha1',unborn=false,prepare){
  const audit=(candidateId,commitRef='HEAD')=>f.controller.auditLocalCommit({projectId:'p',candidateId,commitRef,gitBinary:git});
  return {...f,messageFile,conventions,candidate,audit};
 }
+test('candidate recording allows both file passes while audit only needs Git and metadata', async t => {
+    const f = await setup(t);
+    const timer = t.mock.method(AbortSignal, 'timeout');
+    const {candidate} = await f.candidate();
+    const profile = f.controller.listProjects().find(p => p.id === 'p').captureProfile;
+    assert.equal(timer.mock.calls[0].arguments[0], Math.min(2147483647, 2 * profile.timeoutMs + 600000));
+    await f.native('commit', '--cleanup=verbatim', '-F', f.messageFile);
+    timer.mock.resetCalls();
+    assert.equal((await f.audit(candidate.id)).status, 'MATCH');
+    assert.equal(timer.mock.calls[0].arguments[0], 600000);
+    f.accept();
+});
 test('healthy native Git commit matches complete index roster for both object formats and historical evidence survives later work/policy',async t=>{
  for(const format of ['sha1','sha256']){
   const f=await setup(t,format),recorded=await f.candidate(),id=recorded.candidate.id;assert.equal(recorded.status,'RECORDED');assert.equal(listLocalCandidates(f.controller,'p').candidates[0].candidateId,id);
@@ -30,6 +42,24 @@ test('healthy native Git commit matches complete index roster for both object fo
   f.mutate(db=>{const data=JSON.parse(db.prepare("SELECT data FROM observations WHERE id='observation'").get().data);db.prepare("UPDATE observations SET data=? WHERE id='observation'").run(JSON.stringify({...data,command:'wrong'}));});
   await assert.rejects(f.audit(id,commit),/bindings disagree|no longer matches/);f.accept();
  }
+});
+test('a literal (detached) branch has an unambiguous receipt and remains auditable after actual detachment',async t=>{
+ const f=await setup(t,'sha1',false,({native})=>native('checkout','-b','(detached)'));
+ const evidence=await f.inspect();
+ assert.equal(evidence.index.branch,'(detached)');assert.equal(evidence.index.detached,false);
+ const {candidate}=await f.candidate();
+ assert.equal(candidate.index.intendedBranch,'(detached)');assert.equal(candidate.version,2);
+ await f.native('commit','--cleanup=verbatim','-F',f.messageFile);
+ const attached=await f.audit(candidate.id);
+ assert.equal(attached.status,'MATCH');assert.equal(attached.current.detached,false);
+ await f.native('checkout','--detach');
+ const detached=await f.audit(candidate.id);
+ assert.equal(detached.status,'MATCH');assert.equal(detached.current.detached,true);
+ assert.equal(detached.current.head,attached.current.head);
+ const file=path.join(f.home,'local-candidates',candidate.id+'.json');
+ await fs.writeFile(file,JSON.stringify({...candidate,version:1}));
+ await assert.rejects(f.audit(candidate.id),/malformed|Malformed/);
+ f.accept();
 });
 test('whole roster detects native hook deleting a checked file, added files, mode changes and empty tree entries',async t=>{
  for(const kind of ['delete','add','mode','empty-tree']){

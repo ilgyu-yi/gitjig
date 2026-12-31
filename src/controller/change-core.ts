@@ -56,7 +56,7 @@ import {
     manifestScopeComparison, validateScopeManifest, verificationSourcePaths, type ScopeStrategy, type ScopeViolationSample
 } from './verification-strategies.js';
 import { createResultChangesReader, recordedCheckProduction, resultEntries } from './change-result.js';
-import { defaultConversationExecutionLimit, workCleanupUnconfirmed, workFamilyUnsettled } from './work-recovery.js';
+import { type InitialWorkLimits, workCleanupUnconfirmed, workFamilyUnsettled } from './work-recovery.js';
 import {
     nextChangeStage, changeStageRoles, roleUsesResolutionAllowance, rolePreparesCandidate,
     isPlanningLaunchStage, producerContinuation, interruptedProducerContinuation, continuationFromAction
@@ -216,7 +216,8 @@ export interface ChangeHost {
     options: ControllerOptions;
     state: string;
     assertOpen(): void;
-    admit(project: string, kind: string, raw: string, invocation?: Record<string, unknown>, baseline?: WorkModelBaseline, initialize?: (workId: string) => void): any;
+    admit(project: string, kind: string, raw: string, invocation: Record<string, unknown> | undefined, baseline: WorkModelBaseline | undefined,
+        limits: InitialWorkLimits, initialize: (workId: string) => void): any;
     entry(runId: string): void;
     patchRun(id: string, phase: string, data: Record<string, unknown>): void;
     settleBudget(id: string): void;
@@ -2247,24 +2248,18 @@ export class ChangeCore {
                 ? { applicationModelBaseline: captureWorkModelBaseline(options.applicationModelBaseline) }
                 : {})
         };
-        bounded(options.resolutionLimit ?? options.executionLimit ?? defaultConversationExecutionLimit(), 'resolution allowance');
-        bounded(options.executionLimit ?? defaultConversationExecutionLimit(), 'execution allowance');
+        const execution = bounded(options.executionLimit ?? operationalDefaults.workExecution, 'execution allowance');
+        const resolution = bounded(options.resolutionLimit ?? execution, 'resolution allowance');
         if (!options.request.trim())
             throw new Error('Owner request required');
         options.signal?.throwIfAborted();
         const criteria = await loadCriteria();
         options.signal?.throwIfAborted();
-        const a = this.h.admit(options.projectId, 'governed-change', options.request, invocation, options.applicationModelBaseline, work => {
+        const a = this.h.admit(options.projectId, 'governed-change', options.request, invocation, options.applicationModelBaseline, { execution, resolution }, work => {
             // The owning admission transaction also installs discoverable governed state.
             const w = this.work(work);
-            if (w.lineage === w.id) {
-                this.s.run('UPDATE budgets SET lim=? WHERE lineage=? AND kind=?', options.resolutionLimit ?? options.executionLimit ??
-                    defaultConversationExecutionLimit(),
-                    w.lineage, 'resolution');
-                this.s.run('UPDATE budgets SET lim=? WHERE lineage=? AND kind=?', options.executionLimit ?? defaultConversationExecutionLimit(),
-                    w.lineage, 'execution');
-            }
-            else if (options.resolutionLimit !== undefined && options.resolutionLimit !== this.budget(w.id, 'resolution').limit || options.executionLimit !== undefined && options.executionLimit !== this.budget(w.id, 'execution').limit) {
+            if (w.lineage !== w.id && (options.resolutionLimit !== undefined && resolution !== this.budget(w.id, 'resolution').limit ||
+                options.executionLimit !== undefined && execution !== this.budget(w.id, 'execution').limit)) {
                 throw Error('Shared family allowances cannot be reset by managed entry; use an explicit original-work extension');
             }
             if (this.s.all('SELECT id,data FROM works WHERE lineage=? AND id!=?', w.lineage, w.id).some(row => Object.hasOwn(JSON.parse(row.data), 'developmentAllowanceSource')))
@@ -7544,7 +7539,7 @@ export class ChangeCore {
                 JSON.parse(run.data).cleanup !== 'removed' ||
                 hash(data.argv) !== hash(['/bin/bash', '-lc', check.command]) || data.cwd !== '/work' ||
                 data.actual?.exitCode !== 0 || data.actual.termination || data.parsed?.issues?.length || !data.parsed?.value) return undefined;
-            const actualParsed = parseCheckOutput(data.actual.stdout);
+            const actualParsed = parseCapturedCheck(data.actual);
             if (requireExactOracle && (this.expectations(r.base, check) === null || hash(data.expectations) !== hash(this.expectations(r.base, check))))
                 return undefined;
             if (!actualParsed.value || actualParsed.issues.length || hash(actualParsed) !== hash(data.parsed) ||
@@ -8060,7 +8055,7 @@ export class ChangeCore {
         for (const row of this.s.all("SELECT * FROM check_runs WHERE work=? AND status='fail' ORDER BY rowid", work)) {
             const data = JSON.parse(row.data);
             if (data.purpose !== 'baseline' || data.cleanup !== 'removed' || !data.actual || data.actual.termination) continue;
-            const parsed = parseCheckOutput(data.actual.stdout), run = this.s.one('SELECT * FROM runs WHERE id=?', row.run);
+            const parsed = parseCapturedCheck(data.actual), run = this.s.one('SELECT * FROM runs WHERE id=?', row.run);
             if (!parsed.value || parsed.issues.length || !run || run.work !== work || run.phase !== 'SETTLED' || run.reservation !== 'consumed' ||
                 !Number.isSafeInteger(run.epoch) || run.epoch < 1 || run.epoch > this.work(work).epoch || !Number.isSafeInteger(run.generation) ||
                 run.generation < 1 || run.generation > this.work(work).generation)
@@ -9224,8 +9219,7 @@ export class ChangeCore {
             activity.phase = 'running';
             const began = performance.now(),
                 actual = await scope.execute(check.command, { cwd: '/work', timeoutMs: check.timeoutMs, signal: handle.abort.signal });
-            const { parseCheckOutput } = await import('../workflow/index.js');
-            const parsed = parseCheckOutput(actual.stdout);
+            const parsed = parseCapturedCheck(actual);
             const assertions = parsed.value?.assertions ?? [];
             const { comparison: caseResults, diagnosis: outputDiagnosis } = observeCheckOutput(check, descriptor, parsed.value);
             const assertionsMatch = purpose === 'baseline'
@@ -9896,7 +9890,10 @@ export class ChangeCore {
                 } else if (status === 'unavailable' && actual.exitCode !== 0 && !value && parsed.issues.length &&
                     typeof actual.stdout === 'string' && typeof actual.stderr === 'string' && (actual.stdout || actual.stderr)) {
                     // Nonzero client output can recur without proving why it failed.
-                    resultHash = hash({ kind: 'unparsed', exitCode: actual.exitCode, stdout: actual.stdout, stderr: actual.stderr });
+                    resultHash = hash({
+                        kind: 'unparsed', exitCode: actual.exitCode, stdout: actual.stdout, stderr: actual.stderr,
+                        invalidStdoutSha256: actual.invalidStdoutSha256, invalidStderrSha256: actual.invalidStderrSha256
+                    });
                 } else return;
                 return { receipt, inputHash: data.inputHash, bindings, resultHash };
             };
@@ -11847,11 +11844,18 @@ function settledCheckSource(check: CheckSpec, candidate: { id: string; hash: str
     return data;
 }
 
+function parseCapturedCheck(actual: { stdout?: unknown; invalidStdoutSha256?: unknown }) {
+    if (typeof actual.stdout !== 'string') throw Error('Original check execution output is unavailable');
+    if (actual.invalidStdoutSha256 !== undefined)
+        return { value: null, issues: ['CHECK_PROTOCOL: Check stdout is not valid UTF-8'] };
+    return parseCheckOutput(actual.stdout);
+}
+
 function readBoundCheckReport(check: CheckSpec, candidate: Parameters<typeof caseDescriptor>[1],
-    bound: unknown, runId: string, data: { actual?: { stdout?: unknown }; parsed?: unknown; caseDescriptor?: unknown; caseResults?: unknown }) {
+    bound: unknown, runId: string, data: { actual?: { stdout?: unknown; invalidStdoutSha256?: unknown }; parsed?: unknown; caseDescriptor?: unknown; caseResults?: unknown }) {
     if (typeof data.actual?.stdout !== 'string')
         throw Error('Original check execution output is unavailable');
-    const parsed = parseCheckOutput(data.actual.stdout);
+    const parsed = parseCapturedCheck(data.actual);
     if (hash(parsed) !== hash(data.parsed))
         throw Error('Original parsed check output does not match its source');
     const descriptor = caseDescriptor(check, candidate, bound, runId);
@@ -11864,6 +11868,7 @@ function readBoundCheckReport(check: CheckSpec, candidate: Parameters<typeof cas
 function checkReceiptPassed(row: any, check: any, candidate: () => ReturnType<ChangeCore['version']>): boolean {
     if (!row || row.status !== 'pass') return false;
     const data = JSON.parse(row.data);
+    if (data.actual?.invalidStdoutSha256 !== undefined) return false;
     try {
         const descriptor = caseDescriptor(check, candidate(), data.boundVersions, row.run);
         const comparison = compareCases(check, descriptor, data.parsed?.value ?? null);

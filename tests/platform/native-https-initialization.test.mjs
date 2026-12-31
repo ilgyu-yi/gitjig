@@ -11,6 +11,7 @@ import {createOwnedPublicationSession} from '../../dist/platform/github-publicat
 import {createOwnedAcceptanceSetup, createdAcceptanceSession} from '../../dist/platform/hosted-context.js';
 import {fixture} from '../controller/hosted-integration-fixture.mjs';
 import {gitFixture,git} from './acceptance-git-fixture.mjs';
+import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
 import {heldInitializer,assertGone} from '../ui/integration-initialization-fixture.mjs';
 import {waitFile} from '../ui/integration-send-fixture.mjs';
 test('canonical HTTPS helper trust cancellation constructs no client or process',async t=>{
@@ -27,7 +28,7 @@ test('owned publication session forwards initialization cancellation',async t=>{
  try{await waitFile(held.marker);const started=Date.now();abort.abort(Error('Cancel publication native init'));await assert.rejects(task);assert.ok(Date.now()-started<3000);await assertGone(held.pids);assert.equal(f.requests.length,0);await f.close();await fs.rm(f.root,{recursive:true,force:true});}catch(error){await f.close();t.diagnostic('Retained native fixture '+f.root);throw error;}
 });
 for(const stage of ['before-intent','expired-before-intent','during-trust','during-init','after-init'])test('created acceptance initialization cancellation '+stage+' preserves counters and cleanup',{timeout:12000},async t=>{
- const f=await gitFixture();let setup,passed=false;const realpath=fs.realpath,now=Date.now;
+ const f=await gitFixture(temporaryDirectory);let setup,passed=false;const realpath=fs.realpath,now=Date.now;
  try{
   setup=await createOwnedAcceptanceSetup({...f.setupOptions,ownedHttps:f.ownedHttps});const context=await setup.create(),session=createdAcceptanceSession(context),profile=f.profile('cancel-'+stage),abort=new AbortController(),before=setup.inspect().counters.nativeOperations;
   let held;

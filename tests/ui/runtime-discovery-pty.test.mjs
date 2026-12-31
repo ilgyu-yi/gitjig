@@ -164,7 +164,7 @@ syncBuiltinESMExports();process.on('exit',()=>{if(denied)process.exitCode=1;});
         const result=JSON.parse((await execute('/usr/bin/python3',['tests/cli/fork-ui-pty.py',file],{timeout:13000,maxBuffer:2**20})).stdout);ids=await heldIds(f);
         assert.equal(result.stages,steps.length);assert.equal(result.exitCode,unknown?2:0);assert.equal(result.terminalRestored,true);
         const progress=JSON.parse(await fs.readFile(file+'.terminal.progress.json')),output=await fs.readFile(file+'.terminal','utf8');
-        assert.ok(progress.elapsedSeconds<4.5,'Close waited for the five-second discovery deadline');
+        assert.ok(progress.elapsedSeconds<4.5,'Close did not cancel discovery promptly');
         if(cancel) {
             const heading=label(images?'runtime.discoveryImagesProgress':'runtime.discoveryContextsProgress',{context:'"owned"'});
             assert.ok(output.slice(0,progress.actionOutputOffsets[4]).includes(heading));

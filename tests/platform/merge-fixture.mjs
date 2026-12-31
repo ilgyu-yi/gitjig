@@ -8,6 +8,30 @@ import {fixture, set, pr} from './policy-fixture.mjs';
 import {createOwnedOrdinaryMergeSession} from '../../dist/platform/github-merge-session.js';
 const execute=promisify(execFile);
 
+// Fill up to the supported review inventory on the same PR for tracking and handoff.
+export function paginatedEvidence({pages=100,statuses=false,lateObjection=false,bodyBytes=0,origin=()=>'https://api.github.com'}={}) {
+    const submitted = '2026-01-03T00:00:00Z', body = 'r'.repeat(bodyBytes);
+    return ({req,send,options}) => {
+        const url = new URL(req.url, origin(req));
+        const reviews = url.pathname.endsWith('/reviews');
+        if (!reviews && !(statuses && url.pathname.endsWith('/statuses'))) return false;
+        const page = Number(url.searchParams.get('page')), headers = {};
+        if (page < pages) {
+            url.searchParams.set('page',String(page + 1));
+            headers.link = '<' + url.href + '>; rel="next"';
+        }
+        const rows = Array.from({length:100}, (_, i) => {
+            const id = 100 * (page - 1) + i + 1;
+            if (!reviews) return {id,context:'previous',state:'success',created_at:submitted,target_url:'https://example.invalid/'+body};
+            const objection = lateObjection && page === pages && i === 99;
+            return {id,node_id:'review-'+id,user:{id:objection ? 24 : 22},commit_id:options.head,submitted_at:submitted,
+                state:objection ? 'CHANGES_REQUESTED' : id === 1 ? 'APPROVED' : 'COMMENTED',body};
+        });
+        send(rows,200,headers);
+        return true;
+    };
+}
+
 // Native API identity/review/policy are owned fixtures; Git objects, checks,
 // conditional ref updates and resulting merge topology are actual native work.
 export async function mergeFixture(t, changes={}) {

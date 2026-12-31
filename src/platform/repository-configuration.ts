@@ -9,7 +9,8 @@ import {
     type RepositoryPlan, type RepositoryStep, type RepositoryAttempt, type RepositoryReconciliation, type NativeProtectionResource
 } from './configuration-session.js';
 import { validateProviderConfigurationTarget, parseProviderConfigurationProfile, type ProviderConfigurationTarget, type ProviderConfigurationProfile } from './repository-configuration-profile.js';
-import { repositoryConfigurationTransport, type RepositoryReadOptions } from './repository-inspect-transport.js';
+import { checkRepositoryRead, repositoryConfigurationTransport, type RepositoryReadOptions } from './repository-inspect-transport.js';
+import { hostedOperationSignal } from './github-transport.js';
 import { openRepositoryInspector, createOwnedRepositoryInspectionFixture } from './repository-inspect.js';
 import { sha256 } from '../shared/digest.js';
 type Row = Record<string, unknown>;
@@ -45,6 +46,7 @@ class NativeConfigurationSession implements ConfigurationSession {
         step: RepositoryStep;
         budget: Budget;
         bytes: Buffer;
+        expiresAt: number;
         invoked: boolean;
     }>();
     constructor(options: RepositoryReadOptions, target: ProviderConfigurationTarget, fixtureOrigin?: string) {
@@ -61,10 +63,10 @@ class NativeConfigurationSession implements ConfigurationSession {
         return this.target;
     }
     private budget(signal?: AbortSignal): Budget {
-        return { signal: AbortSignal.any([AbortSignal.timeout(30000), ...(signal ? [signal] : [])]), requests: 0, bytes: 0, items: 0, receipts: [] };
+        return { signal: hostedOperationSignal(signal), requests: 0, bytes: 0, items: 0, receipts: [] };
     }
     private start(b: Budget, route: string, method: 'GET' | 'PATCH' | 'PUT' | 'POST', body?: Buffer) {
-        b.signal.throwIfAborted();
+        checkRepositoryRead(b.signal);
         if (b.requests >= this.transport.limits.pages)
             throw Error('Native configuration operation request limit reached');
         b.requests++;
@@ -75,6 +77,8 @@ class NativeConfigurationSession implements ConfigurationSession {
         });
         const response = pending.response.then(value => {
             b.receipts.push({ route, method, status: value.status, bodyHash: value.bodyHash, bodyBytes: value.bodyBytes, requestId: null });
+            // A completed POST or first readback may hold the only original rule ID.
+            // Account for it before refusing further requests or a successful verdict.
             return value;
         });
         return { handoff: pending.handoff, response };
@@ -203,6 +207,7 @@ class NativeConfigurationSession implements ConfigurationSession {
             b = this.budget(signal),
             snapshot = await this.snapshot(b, profile, true),
             steps: RepositoryStep[] = [];
+        checkRepositoryRead(b.signal);
         for (const group of ['repository', 'protection'] as const) {
             const resource = snapshot.resources[group], desired = group === 'repository' ? profile.repository : profile.protection?.fields;
             if (!resource || !desired)
@@ -254,6 +259,7 @@ class NativeConfigurationSession implements ConfigurationSession {
         this.checkTarget(target);
         const b = this.budget(signal);
         await this.account(b);
+        checkRepositoryRead(b.signal);
         return {
             credentialSessionId: this.credentialSessionId, native: { state: 'matched' },
             scope: 'Fresh native actor/repository/administration preconditions only; no token-write or merge authorization proof',
@@ -346,7 +352,9 @@ class NativeConfigurationSession implements ConfigurationSession {
                 operationId: captured.plan.operationId, stepId: captured.step.id, payloadHash: captured.step.payloadHash,
                 credentialSessionId: this.credentialSessionId, revisionId: input.revisionId
             };
-        this.prepared.set(handle, { plan: captured.plan, step: captured.step, budget: b, bytes, invoked: false });
+        checkRepositoryRead(b.signal);
+        // More time to read the settings must not leave a prepared write usable for an hour.
+        this.prepared.set(handle, { plan: captured.plan, step: captured.step, budget: b, bytes, expiresAt: performance.now() + 30_000, invoked: false });
         return handle;
     }
     inspectPreparedConfigurationPayload(handle: PreparedConfigurationStep) {
@@ -360,8 +368,11 @@ class NativeConfigurationSession implements ConfigurationSession {
         if (!entry || entry.invoked)
             throw Error('Exact unused native handle required');
         entry.invoked = true;
+        const expired = performance.now() >= entry.expiresAt;
         let handoff: 'not-started' | 'request-created' = 'not-started', nativeResource: NativeProtectionResource | undefined;
         try {
+            if (expired)
+                throw Error('Native configuration preflight expired');
             const pending = this.start(entry.budget, entry.step.route, entry.step.method as 'PATCH' | 'PUT' | 'POST', entry.bytes);
             handoff = pending.handoff;
             const response = await pending.response;
@@ -372,6 +383,7 @@ class NativeConfigurationSession implements ConfigurationSession {
                 assertNativeResource(this.target, (entry.plan.profile as ProviderConfigurationProfile).protection!.name, candidate);
                 nativeResource = candidate;
             }
+            checkRepositoryRead(entry.budget.signal);
             const readback = entry.step.kind === 'create-native-protection'
                 ? await this.reconcileCreated(entry.plan, entry.step, entry.budget, nativeResource)
                 : await this.reconcile(entry.plan, entry.step, entry.budget);
@@ -382,7 +394,7 @@ class NativeConfigurationSession implements ConfigurationSession {
                 ...nativeResource ? { nativeResource } : {}, operationId: entry.plan.operationId, stepId: entry.step.id, handoff,
                 outcome: handoff === 'not-started' ? 'refused' : 'unknown', creationHint: null,
                 fieldObservations: entry.step.fields.map(f => ({ path: f.path, state: 'unknown', actual: null })), observed: null,
-                receipts: entry.budget.receipts, reason: handoff === 'not-started'
+                receipts: entry.budget.receipts, reason: expired ? 'Native configuration preflight expired. Prepare the original step again.' : handoff === 'not-started'
                     ? 'Native request not started; inspect cancellation and retained prerequisites'
                     : 'Native result or readback unavailable; reconcile the exact original step without replay'
             };
@@ -400,6 +412,7 @@ class NativeConfigurationSession implements ConfigurationSession {
             if (known && !same(known, actual))
                 throw Error('Recorded native creation identity differs from the current same-name resource');
             resource = actual;
+            checkRepositoryRead(b.signal);
             if (this.target.provider === 'gitlab' && row.inherited !== false)
                 throw Error('Explicit project-owned native creation readback unavailable');
             const settings = nativeCreationSettings(profile), fieldObservations = step.fields.map(field => {
@@ -412,6 +425,7 @@ class NativeConfigurationSession implements ConfigurationSession {
                 }
             });
             await this.account(b, false);
+            checkRepositoryRead(b.signal);
             const matching = fieldObservations.every(field => field.state === 'matching');
             return {
                 operationId: plan.operationId, stepId: step.id, outcome: matching ? 'confirmed' : 'unknown', creationHint: null,
@@ -442,6 +456,7 @@ class NativeConfigurationSession implements ConfigurationSession {
                 : { provider: profile.provider, version: profile.version, protection: profile.protection! },
             snapshot = await this.snapshot(b, selectedProfile, false),
             resource = snapshot.resources[group];
+        checkRepositoryRead(b.signal);
         if (!resource || !same(resource.identity, object(step.basis).identity))
             throw Error('Native original resource identity differs during readback');
         const fieldObservations = step.fields.map(f => {

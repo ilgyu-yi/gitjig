@@ -6,8 +6,18 @@ import os from 'node:os';
 import {createHash} from 'node:crypto';
 import {writeSourceProposalArtifact,readSourceProposalArtifact,verifySourceProposalArtifactBytes,sourceProposalLimit} from '../../dist/controller/source-proposal-artifact.js';
 import {openController} from '../../dist/controller/index.js';
+import {operationalDefaults} from '../../dist/app/operational-limits.js';
 
 async function fixture(t){const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-proposal-io-')));t.after(()=>fs.rm(root,{recursive:true,force:true}));return root;}
+test('proposal IO honors the selected artifact allowance across guard checks', async t => {
+    const root = await fixture(t), body = {text:'exact'};
+    const limit = operationalDefaults.artifactTimeoutMs;
+    let clock = 0;
+    t.mock.method(performance, 'now', () => clock);
+    const ref = await writeSourceProposalArtifact(root, body, () => {clock = limit - 1;});
+    assert.deepEqual(await readSourceProposalArtifact(root, ref, () => {clock = 2 * (limit - 1);}), body);
+    await assert.rejects(readSourceProposalArtifact(root, ref, () => {clock += limit;}), /exceeded its time limit/);
+});
 test('owned proposal artifact is immutable exact JSON with private same-FD readback',async t=>{
  const root=await fixture(t),body={protocol:'mechanical-IO-only',text:'exact 한글 bytes',list:[1,2]},ref=await writeSourceProposalArtifact(root,body,()=>{});
  assert.deepEqual(await readSourceProposalArtifact(root,ref,()=>{}),body);assert.equal(ref.bytes,Buffer.byteLength(JSON.stringify(body)));

@@ -1,10 +1,11 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {tmpdir} from 'node:os';
 import {integrationReadWorld} from './integration-read-fixture.mjs';
 import {fixture,policyFixture} from '../controller/hosted-integration-fixture.mjs';
 import {configureOwnedNormalHostedIntegrationFixture} from '../../.qualification/controller-testing.js';
 export async function hostedReadWorld(t,policyOptions={}){
- const f=await integrationReadWorld(t),native=await fixture(),rest=await policyFixture(native,policyOptions);let passed=false;t.after(async()=>{const settled=await Promise.allSettled([f.c.close(),rest.close(),native.close()]);if(settled.some(result=>result.status==='rejected'))t.diagnostic('Hosted fixture cleanup had a failure; native services were still closed');if(passed)await fs.rm(native.root,{recursive:true,force:true});else t.diagnostic('Retained hosted read native fixture: '+native.root);});
+ const f=await integrationReadWorld(t),native=await fixture({fixtureRoot:tmpdir()}),rest=await policyFixture(native,policyOptions);let passed=false;t.after(async()=>{const settled=await Promise.allSettled([f.c.close(),rest.close(),native.close()]);if(settled.some(result=>result.status==='rejected'))t.diagnostic('Hosted fixture cleanup had a failure; native services were still closed');if(passed)await fs.rm(native.root,{recursive:true,force:true});else t.diagnostic('Retained hosted read native fixture: '+native.root);});
  const configure=options=>configureOwnedNormalHostedIntegrationFixture(f.c,{...options,origin:rest.origin,https:{origin:native.origin,caFile:native.ca,execPath:native.execPath}});configure({token:native.token});
  const repository={owner:'owner',repository:'repo',repositoryId:9,repositoryNodeId:'R9',visibility:'public'},targetId=(await f.c.registerHostedIntegrationTarget({projectId:'P',repository,expectedUserId:policyOptions.actor?.id??7,ref:'refs/heads/main',basisCommit:native.B,publicationInventory:['file.txt'],authorizedDeltaPaths:['file.txt']})).targetId;f.c.delegateHostedIntegration({workId:f.op.workId,targetId,mode:'ordinary',operationLimit:4});
  const evidence=JSON.parse(f.c.store.one('SELECT data FROM effect_operations WHERE id=?',f.op.operationId).data).evidence,operationId=f.c.effects.allocate(f.op.workId,targetId,evidence),op={operationId,workId:f.op.workId,targetId};f.c.store.run("UPDATE effect_operations SET phase='UNKNOWN',data=json_set(data,'$.expectedBase',?,'$.integrationCommit',?,'$.headCommit',?,'$.dispatchRun',1) WHERE id=?",native.B,native.B,native.B,operationId);

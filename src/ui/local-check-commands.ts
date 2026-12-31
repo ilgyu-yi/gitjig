@@ -1,6 +1,6 @@
 import { chooseRecoveryEntry, type RecoveryNavigation } from './recovery-navigation.js';
 import type { Controller } from '../controller/controller.js';
-import { initialWorkAllowance } from '../controller/local-checks.js';
+import { operationalDefaults } from '../app/operational-limits.js';
 import { localCheckResultText, localCheckReviewText, localCheckHistoryText, localCheckResumeHold, offersLocalCheckEvidence, isLocalCheckUnallocated } from './local-check-result.js';
 import { appendObservation } from './inspection-text.js';
 import { translator, uiText, type UiLocale } from './i18n.js';
@@ -191,7 +191,7 @@ export function localCheckCommands(h: Host) {
             const { command, directory } = checkDraft;
             const review = localCheckReviewText({
                 projectId: h.projectId, command, cwd: '/' + directory, nextAttemptRuntime: JSON.parse(profile),
-                executionAllowance: initialWorkAllowance,
+                executionAllowance: operationalDefaults.workExecution,
                 scope: 'New independent owner check, not agent procedure or commit approval. /scratch cannot establish source correspondence. Project code executes only in the configured restricted runtime.'
             });
             if (!await showReviewAction(h, 'Review new independent local check', review, uiText(locale, 'localCheck.openConfirmation')))
