@@ -32,6 +32,8 @@ export class GitHubReadInterruption extends Error {
         super(expired ? 'GitHub read deadline exceeded' : 'GitHub read cancelled');
     }
 }
+/** A native read reported missing visibility. Malformed or contradictory observations stay separate. */
+export class GitHubReadUnavailable extends Error {}
 export function checkGitHubRead(signal?: AbortSignal) {
     if (signal?.aborted)
         throw new GitHubReadInterruption(signal);
@@ -108,9 +110,12 @@ export function nativeJsonTransport(token: string, limits: ReadLimits): NativeJs
 export function nativeConfigurationTransport(token: string, limits: ReadLimits): NativeConfigurationTransport {
     return nativeFixedJsonTransport(token, limits, ['GET', 'POST', 'PUT', 'PATCH']);
 }
-function nativeFixedJsonTransport(token: string, limits: ReadLimits, allowed: readonly string[]): NativeConfigurationTransport {
-    if (!token || token.length > 8192 || /[^\x21-\x7e]/.test(token))
+export function assertGitHubCredential(token: string) {
+    if (typeof token !== 'string' || !token || token.length > 8192 || /[^\x21-\x7e]/.test(token))
         throw Error('An explicit credential without header controls is required');
+}
+function nativeFixedJsonTransport(token: string, limits: ReadLimits, allowed: readonly string[]): NativeConfigurationTransport {
+    assertGitHubCredential(token);
     const timeoutMs = limits.requestTimeoutMs, byteLimit = limits.responseBytes;
     return (inputUrl, input, signal) => {
         const url = new URL(inputUrl.href);

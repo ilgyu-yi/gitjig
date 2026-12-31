@@ -12,7 +12,7 @@ import { sourcePublicationReader } from './source-publication-reader.js';
 import type { SourceSnapshotAnchor } from './source-snapshot-records.js';
 import { isSourceSaveBranchName, resolveCapturedGitBasis, type CapturedGitBasis } from './source-save-basis.js';
 import { writeSourceProposalArtifact, verifySourceProposalArtifactBytes, verifySourceProposalArtifact, type SourceProposalArtifact } from './source-proposal-artifact.js';
-import { assertObservedSourcePolicy, type SourceGitRoute } from '../effects/source-policy.js';
+import { assertObservedSourcePolicy, assertSourceReferences, type SourceGitRoute } from '../effects/source-policy.js';
 import { inspectSourceCapture, assertSourceCaptureMetadata, sourceCaptureLimits } from '../effects/source-snapshot-projection.js';
 import type { NativeGitInitializedProof, SourceBranchTarget, SourceSnapshotProjectionReceipt } from '../effects/types.js';
 import { jsonSha256 } from '../shared/digest.js';
@@ -410,6 +410,7 @@ export class SourceSnapshotProposals {
             };
             const assertCurrent = () => {
                 assertScope(); assertObservedSourcePolicy(body.target); this.initializedCurrent(body);
+                assertSourceReferences(body.target.commonDirectory, body.target.destinationRef, body.target.objectFormat, true);
                 assertSourceCaptureMetadata(base); assertSourceCaptureMetadata(candidate);
             };
             assertCurrent(); return { anchor, native, assertCurrent, assertScope };

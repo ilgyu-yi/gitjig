@@ -1,8 +1,45 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {inspectionFixture,HEAD} from './repository-inspect-fixture.mjs';
-import {openRepositoryInspector,validateRepositoryInspectionTarget} from '../../dist/platform/repository-inspect.js';
+import {createOwnedRepositoryInspectionFixture,openRepositoryInspector,validateRepositoryInspectionTarget} from '../../dist/platform/repository-inspect.js';
 import {repositoryApiBase} from '../../dist/platform/repository-inspect-transport.js';
+import {selectRepositoryInspection} from '../../dist/platform/repository-observation.js';
+test('inspection admits literal nested refs and rejects expressions independently of the provider',()=>{
+ for(const provider of ['github','gitea','gitlab']){
+  const base=provider==='github'?undefined:'https://forge.example/api/'+(provider==='gitea'?'v1':'v4');
+  const select=branch=>selectRepositoryInspection(provider,'owner','repo',base,branch);
+  for(const name of ['release/*','main~1','a..b','space here','@{1}','bad.lock/head','branch.','a//b','\ud800'])
+   assert.throws(()=>select(name),/branch/);
+  for(const name of ['한글/기능','topic./literal','active@v2'])
+   assert.equal(select(name).branch,name);
+ }
+});
+test('unusable defaults preserve native inventory and explicit branch reads while drift still stops inspection',async()=>{
+ for(const provider of ['gitea','gitlab']){
+  let value;
+  const f=await inspectionFixture(provider,{intercept:({relative,send})=>{
+   if(relative!=='/repos/owner/repo'&&!/^\/projects\/[^/]+$/u.test(relative))return;
+   send({id:9,full_name:'owner/repo',path_with_namespace:'group/subgroup/repo',default_branch:value()});return true;
+  }});
+  try{
+   const inspector=createOwnedRepositoryInspectionFixture({provider,apiBase:f.apiBase,token:'fixture-only-token'});
+   const inspect=branch=>inspector.inspect({owner:f.namespace,repository:'repo',branch});
+   for(const invalid of [undefined,'x'.repeat(2049),{hidden:'private-body'},'release/*']){
+    value=()=>invalid;
+    const start=f.requests.length,view=await inspect();
+    assert.equal(view.status,'PARTIAL');assert.equal(view.observations.branch.state,'UNAVAILABLE');
+    assert.equal(view.observations.protectionInventory.state,'OBSERVED');
+    assert.equal(view.repository.defaultBranch,null);
+    assert.ok(f.requests.slice(start).every(r=>!r.path.includes('/branches/')));
+    const explicit=await inspect(f.selected);
+    assert.equal(explicit.status,'OBSERVED');assert.equal(explicit.observations.branch.value.head,HEAD);
+    assert.doesNotMatch(JSON.stringify(explicit),/private-body/);
+   }
+   const drift=[undefined,'release/*'];value=()=>drift.shift();
+   await assert.rejects(inspect(f.selected),/identity changed/);
+  }finally{await f.close();}
+ }
+});
 test('native Gitea/GitLab observations preserve distinct fields, nested namespace, capped pagination and private body exclusion',async t=>{
  for(const provider of ['gitea','gitlab']){
   const f=await inspectionFixture(provider);try{
@@ -77,6 +114,42 @@ test('production bases and credentials reject cleartext, aliases/escapes, unknow
  for(const token of ['', 'line\nvalue','space value'])assert.throws(()=>openRepositoryInspector({provider:'gitea',apiBase:'https://forge.example/api/v1',token}));
  assert.equal(repositoryApiBase('gitlab','https://forge.example/team.v2/api/v4/').pathname,'/team.v2/api/v4');assert.throws(()=>validateRepositoryInspectionTarget('gitea','owner/sub','repo'));assert.throws(()=>validateRepositoryInspectionTarget('gitlab','group/..','repo'));assert.throws(()=>validateRepositoryInspectionTarget('gitlab','group','repo','line\nbranch'));
 });
+test('GitLab collection retains earlier continuation and terminal claims across capped pages',async()=>{
+ for(const [kind,count] of [['next',2],['link-next',2],['link-last',2],['early-end',2],['past-end',2],
+    ['changed-last',2],['missing-last',3],['total-conflict',1],['complete',3],['headerless',3]]){
+  const pages=[];
+  const f=await inspectionFixture('gitlab',{intercept:({url,res,relative,send})=>{
+   if(!relative.endsWith('/protected_branches'))return;
+   const page=Number(url.searchParams.get('page'));pages.push(page);
+   if(page===1){
+    if(kind==='next'||kind==='total-conflict')res.setHeader('x-next-page','2');
+    if(kind==='total-conflict')res.setHeader('x-total','1');
+    if(kind==='past-end')res.setHeader('x-next-page','');
+    if(kind==='complete')res.setHeader('x-total-pages','2');
+    if(['missing-last','early-end','changed-last'].includes(kind))res.setHeader('x-total-pages','3');
+    if(kind.startsWith('link-')){
+     const target=new URL(url.pathname+url.search,f.apiBase);
+     target.searchParams.set('page',kind==='link-next'?'2':'3');
+     res.setHeader('Link','<'+target.href+'>; rel="'+kind.slice(5)+'"');
+    }
+   }
+   if(page===2){
+    if(kind==='next'||kind.startsWith('link-')){send([]);return true;}
+    if(kind==='early-end'||kind==='complete')res.setHeader('x-next-page','');
+    if(kind==='changed-last')res.setHeader('x-total-pages','2');
+   }
+  }});
+  try{
+   const view=await f.inspect(),inventory=view.observations.protectionInventory;
+   const valid=kind==='complete'||kind==='headerless';
+   assert.equal(view.status,valid?'OBSERVED':'PARTIAL',kind);
+   assert.equal(inventory.state,valid?'OBSERVED':'UNAVAILABLE',kind);
+   if(valid)assert.equal(inventory.value.length,2);
+   else assert.equal(inventory.value,undefined);
+   assert.deepEqual(pages,Array.from({length:count},(_,i)=>i+1),kind);
+  }finally{await f.close();}
+ }
+});
 test('early empty page or explicit end cannot hide declared later pages',async()=>{
  for(const headers of [{'x-total-pages':'2'},{'x-total-pages':'2','x-next-page':''},{'x-next-page':'2'}]){
   const f=await inspectionFixture('gitlab',{intercept:({relative,send})=>{if(relative.endsWith('/protected_branches')){send([],200,headers);return true;}}});
@@ -93,8 +166,37 @@ test('operation-global bytes and items stop dispatch immediately at inventory ov
  const f=await inspectionFixture('gitlab',{intercept:({relative,send})=>{if(relative.endsWith('/protected_branches')){send('not-json '.repeat(1000));return true;}}});try{await assert.rejects(f.inspect({collectionBytes:byteLimit}),/Operation-global.*byte/);assert.equal(f.requests.length,4);}finally{await f.close();}
 });
 
-test('inconsistent Gitea native branch/rule requirements stay unavailable without local rule arbitration',async()=>{
- const f=await inspectionFixture('gitea',{branchPatch:{required_approvals:9}});try{const view=await f.inspect();assert.equal(view.status,'PARTIAL');assert.equal(view.observations.effectiveRule.state,'UNAVAILABLE');assert.match(view.observations.effectiveRule.reason,/disagree/);}finally{await f.close();}
+for (const [label, branchPatch] of [
+ ['approval count', {required_approvals: 9}],
+ ['unprotected branch naming a rule', {protected: false}],
+ ['missing protection flag with contradictory approvals', {protected: undefined, required_approvals: 9}],
+]) test('inconsistent Gitea branch and effective rule stay unavailable · ' + label, async () => {
+ const f = await inspectionFixture('gitea', {branchPatch});
+ try {
+  const view = await f.inspect(), {branch, protectionInventory, effectiveRule} = view.observations;
+  assert.equal(view.status, 'PARTIAL');
+  assert.equal(effectiveRule.state, 'UNAVAILABLE');
+  assert.match(effectiveRule.reason, /disagree/);
+  assert.equal(branch.value.fields.effective_branch_protection_name.value, 'feature/*');
+  assert.equal(protectionInventory.value[1].required_approvals.value, 2);
+  assert.equal(f.requests.filter(r => r.path.includes('/branch_protections')).length, 1);
+ } finally { await f.close(); }
+});
+test('Gitea keeps an explicit unprotected result distinct from missing protection metadata', async () => {
+ const branchPatch = {protected: false, effective_branch_protection_name: ''};
+ const f = await inspectionFixture('gitea', {branchPatch});
+ try {
+  const unprotected = await f.inspect();
+  assert.equal(unprotected.status, 'OBSERVED');
+  assert.equal(unprotected.observations.branch.value.fields.protected.value, false);
+  assert.equal(unprotected.observations.effectiveRule.state, 'UNAVAILABLE');
+  branchPatch.protected = undefined;
+  branchPatch.effective_branch_protection_name = 'feature/*';
+  const named = await f.inspect();
+  assert.equal(named.status, 'OBSERVED');
+  assert.equal(named.observations.branch.value.fields.protected.state, 'UNAVAILABLE');
+  assert.equal(named.observations.effectiveRule.value.rule_name.value, 'feature/*');
+ } finally { await f.close(); }
 });
 test('live request cancellation joins the read path without subsequent endpoint dispatch',async()=>{
  let entered;const arrived=new Promise(resolve=>{entered=resolve;});const f=await inspectionFixture('gitea',{intercept:({relative})=>{if(relative==='/user'){entered();return true;}}}),abort=new AbortController();

@@ -19,7 +19,7 @@ import type { HostCommand, HostCommandExecutor, HostCommandOutcome } from './hos
 import { commandTasks } from './command-tasks.js';
 import { readOwnerJson } from '../app/owner-json.js';
 import { readRepositoryCredential } from '../app/repository-credential.js';
-import { observeNativeConfigurationTarget, observeGitHubConfigurationTarget, validateGitHubConfigurationPath, validateRepositoryIdentityPath } from '../platform/repository-identity.js';
+import { isRepositoryGuidanceBranch, observeNativeConfigurationTarget, observeGitHubConfigurationTarget, validateGitHubConfigurationPath, validateRepositoryIdentityPath } from '../platform/repository-identity.js';
 import { repositoryApiBase } from '../platform/repository-inspect-transport.js';
 import { openGitHubReadClient } from '../platform/github.js';
 import { parseRepositoryConfigurationProfile, type RepositoryProfile, type RepositoryTarget } from '../platform/configuration-session.js';
@@ -29,7 +29,7 @@ import {
     repositoryApplicationReviewAvailable, repositoryAuditText, repositoryGuidanceText, repositoryPhaseText, repositoryPlanNextAction,
     repositoryPlanReadAction, repositoryPlanText, repositoryProfileText, repositoryTargetText
 } from './repository-presentation.js';
-import { isRepositoryGuidanceBranch, type RepositoryConfigurationAudit, type RepositoryConfigurationView } from '../controller/configuration-types.js';
+import { type RepositoryConfigurationAudit, type RepositoryConfigurationView } from '../controller/configuration-types.js';
 import { sameJson } from '../shared/values.js';
 export type RepositoryInterruptHint = 'interaction.interruptibleObservation';
 interface Host {
@@ -804,7 +804,7 @@ export function repositoryCommands(host: Host) {
                     if (entered === undefined)
                         return;
                     branch = entered;
-                    if (!isRepositoryGuidanceBranch(branch)) {
+                    if (!isRepositoryGuidanceBranch(branch, target)) {
                         title = uiText(locale, 'repository.invalidGuidanceBranch');
                         continue;
                     }

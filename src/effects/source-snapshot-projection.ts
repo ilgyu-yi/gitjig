@@ -1,7 +1,7 @@
 import fsSync, { constants, type Stats } from 'node:fs';
-import fs from 'node:fs/promises';
+import fs, { type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, type Hash } from 'node:crypto';
 import { validateManifest } from '../controller/capture.js';
 import { effective } from '../controller/change-files.js';
 import { validateDependencyLinks } from '../controller/capture-links.js';
@@ -103,40 +103,78 @@ export function assertSourceCaptureMetadata(capture: SourceCapture): void {
     for (const [relative, identity] of capture.identities)
         if (sourceStat(fsSync.lstatSync(path.join(capture.input.root, relative))) !== identity) throw Error('Original source capture changed before retention');
 }
+/** Check the opened file and the approved name together, without yielding before the next effect. */
+export function capturedOutputMode(fd: number, target: string, bytes: number): number {
+    const opened = fsSync.fstatSync(fd, { bigint: true }), named = fsSync.lstatSync(target, { bigint: true });
+    if (!opened.isFile() || !named.isFile() || opened.dev !== named.dev || opened.ino !== named.ino ||
+        opened.uid !== BigInt(process.getuid?.() ?? -1) || opened.uid !== named.uid || opened.nlink !== 1n || named.nlink !== 1n ||
+        opened.size !== BigInt(bytes) || named.size !== opened.size || opened.mode !== named.mode || (opened.mode & 0o7077n) !== 0n ||
+        opened.mtimeNs !== named.mtimeNs || opened.ctimeNs !== named.ctimeNs)
+        throw Error('Copy output no longer matches the owned destination');
+    return Number(opened.mode & 0o777n);
+}
+
+/** Both folder delivery and private Git preparation transfer the same verified capture.
+ * The caller supplies the destination-specific synchronous guard for each actual write. */
+export async function writeCapturedBytes(input: {
+    capture: SourceCapture; file: SourceCaptureFile; source: FileHandle; output: FileHandle; destination: string;
+    signal: AbortSignal; buffer: Buffer; beforeWrite(): void; blobHash?: Hash;
+}) {
+    const { capture, file, source, output, destination, signal, buffer } = input;
+    const name = path.join(capture.input.root, file.path), hash = createHash('sha256');
+    const assertOriginal = () => {
+        if (sourceStat(fsSync.fstatSync(source.fd)) !== file.identity || sourceStat(fsSync.lstatSync(name)) !== file.identity)
+            throw Error('Original selected file changed');
+    };
+    let size = 0;
+    while (true) {
+        signal.throwIfAborted();
+        const { bytesRead } = await source.read(buffer, 0, buffer.length, null);
+        if (!bytesRead) break;
+        if (size + bytesRead > file.size) throw Error('Original selected file grew');
+        const chunk = buffer.subarray(0, bytesRead);
+        hash.update(chunk);
+        input.blobHash?.update(chunk);
+        for (let offset = 0; offset < bytesRead;) {
+            input.beforeWrite();
+            signal.throwIfAborted();
+            assertOriginal();
+            capturedOutputMode(output.fd, destination, size);
+            const { bytesWritten } = await output.write(buffer, offset, bytesRead - offset, null);
+            if (!bytesWritten) throw Error('Copy output write made no progress');
+            offset += bytesWritten;
+            size += bytesWritten;
+        }
+    }
+    assertOriginal();
+    if (size !== file.size || hash.digest('hex') !== file.sha256)
+        throw Error('Original selected file bytes changed');
+}
+
 /** Copy only original bytes into a newly owned spool FD; no caller path reaches Git. */
 export async function copySourceBlob(capture: SourceCapture, file: SourceCaptureFile, destination: string, signal: AbortSignal,
-    assertDestination: () => Promise<void>, buffer: Buffer) {
+    assertDestination: () => void, buffer: Buffer, format: ObjectFormat) {
     const name = path.join(capture.input.root, file.path), source = await fs.open(name, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     let output: Awaited<ReturnType<typeof fs.open>> | undefined, complete = false, failed = false, failure: unknown;
     try {
         if (sourceStat(await source.stat()) !== file.identity) throw Error('Original selected file changed');
-        // Source FD preparation awaited: recheck the captured destination
-        // namespace for EVERY new leaf, then again before writing its bytes.
-        await assertDestination();
+        assertDestination();
+        signal.throwIfAborted();
         output = await fs.open(destination, 'wx', 0o600);
-        await assertDestination();
+        assertDestination();
+        signal.throwIfAborted();
+        capturedOutputMode(output.fd, destination, 0);
         await output.chmod(0o600);
-        const hash = createHash('sha256');
-        let size = 0;
-        while (true) {
-            signal.throwIfAborted();
-            const { bytesRead } = await source.read(buffer, 0, buffer.length, null);
-            if (!bytesRead) break;
-            size += bytesRead;
-            if (size > file.size) throw Error('Original selected file grew');
-            const chunk = buffer.subarray(0, bytesRead);
-            hash.update(chunk); await output.writeFile(chunk);
-        }
-        if (size !== file.size || hash.digest('hex') !== file.sha256 || sourceStat(await source.stat()) !== file.identity ||
-            sourceStat(await fs.lstat(name)) !== file.identity)
-            throw Error('Original selected file bytes changed');
+        // Compute the expected Git identity from the selected bytes, independently of the private file Git reads.
+        const blobHash = createHash(format).update(`blob ${file.size}\0`);
+        await writeCapturedBytes({ capture, file, source, output, destination, signal, buffer, beforeWrite: assertDestination, blobHash });
         // Git reads the closed temporary file in this invocation. Restart
         // recovery joins the original command and never replays its spool.
-        const stat = await output.stat();
-        if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.nlink !== 1 || (stat.mode & 0o777) !== 0o600 || stat.size !== file.size)
-            throw Error('Owned spool file differs');
+        assertDestination();
+        signal.throwIfAborted();
+        if (capturedOutputMode(output.fd, destination, file.size) !== 0o600) throw Error('Owned spool file differs');
         complete = true;
-        return sourceStat(stat);
+        return { identity: sourceStat(fsSync.fstatSync(output.fd)), expectedId: blobHash.digest('hex') };
     } catch (error) { failed = true; failure = error; throw error; } finally {
         try {
             if (output) {
@@ -145,9 +183,9 @@ export async function copySourceBlob(capture: SourceCapture, file: SourceCapture
                     if (!complete) residue = await output.stat();
                 } finally { await output.close(); }
                 if (residue) {
-                    await assertDestination();
-                    const current = await fs.lstat(destination);
-                    if (sourceStat(current) !== sourceStat(residue)) throw Error('Failed spool residue identity changed');
+                    assertDestination();
+                    const current = fsSync.lstatSync(destination);
+                    if (current.nlink !== 1 || sourceStat(current) !== sourceStat(residue)) throw Error('Failed spool residue identity changed');
                     await fs.unlink(destination);
                 }
             }

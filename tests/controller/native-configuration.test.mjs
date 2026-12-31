@@ -3,10 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
 import {DatabaseSync} from 'node:sqlite';
 import {openController} from '../../dist/controller/index.js';
 import {configureOwnedRepositoryConfigurationFixture} from '../../.qualification/controller-testing.js';
 import {nativeConfigurationFixture} from '../platform/repository-configuration-fixture.mjs';
+import {repositoryPlanText} from '../../dist/ui/repository-presentation.js';
 async function fixture(t,provider,options={}){
  const server=await nativeConfigurationFixture(provider,options),root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-native-config-'))),home=path.join(root,'home');let controller=await openController({installationHome:home},{managementOnly:true});
  t.after(async()=>{await controller.close();await server.close();await fs.rm(root,{recursive:true,force:true});});
@@ -21,6 +24,152 @@ test('original model-free owner engine applies native provider plans, preserves 
   await assert.rejects(f.controller.runLocalCheck({projectId:'unbound',command:'true'}),/MANAGEMENT_ONLY/);
  }
 });
+for (const [boundary, confirmed, charges] of [
+    ['preflight', 0, 1], ['retry', 0, 1], ['readback', 1, 1], ['settled', 1, 1], ['preflight', 1, 2], ['readback', 2, 2], ['settled', 2, 2]
+])
+test('native restart at ' + boundary + ' with ' + confirmed + ' confirmed steps preserves the exact remaining work', {timeout:30000}, async t => {
+    let unavailable = false;
+    const f = await fixture(t, boundary === 'settled' ? 'gitea' : 'gitlab', {intercept({send}) {
+        if (!unavailable) return;
+        send({}, 503);
+        return true;
+    }});
+    const {planId, workId} = await f.preview();
+    let retry;
+    if (boundary === 'retry') {
+        unavailable = true;
+        retry = await f.controller.applyRepositoryConfiguration({planId});
+        unavailable = false;
+        assert.equal(retry.phase, 'REFUSED');
+    }
+    const before = f.controller.inspectWork(workId).allowance;
+    await f.controller.close();
+    const child = promisify(execFile)(process.execPath, [
+        '--import', './tests/normal-hosted/no-external.mjs', '--input-type=module', '--eval', `
+            import {openController} from './dist/controller/index.js';
+            import {configureOwnedRepositoryConfigurationFixture} from './.qualification/controller-testing.js';
+            const [,installationHome, origin, planId, boundary, count] = process.argv;
+            const c = await openController({installationHome}, {managementOnly:true});
+            configureOwnedRepositoryConfigurationFixture(c, {origin, token:'fixture-native-token'});
+            const tx = c.store.tx.bind(c.store);
+            function stopAt(stage) {
+                if (boundary !== stage) return;
+                const view = c.inspectRepositoryConfiguration(planId);
+                if (view.steps.filter(s => s.state === 'CONFIRMED').length !== Number(count) ||
+                    view.steps.some(s => s.state !== 'PENDING' && s.state !== 'CONFIRMED')) return;
+                const {reserved} = c.inspectWork(view.workId).allowance;
+                if (reserved === (stage === 'settled' ? 0 : 1)) process.kill(process.pid, 'SIGKILL');
+            }
+            c.store.tx = fn => {
+                stopAt('readback');
+                const value = tx(fn);
+                stopAt('settled');
+                stopAt('preflight');
+                return value;
+            };
+            try { await c.applyRepositoryConfiguration({planId}); }
+            finally { await c.close(); }
+        `, f.home, f.server.origin, planId, retry ? 'preflight' : boundary, String(confirmed)
+    ], {cwd:new URL('../../', import.meta.url), signal:t.signal});
+    await assert.rejects(child, {signal:'SIGKILL'});
+    const requests = f.server.requests.length;
+    assert.equal(f.writes().length, confirmed);
+    let original;
+    for (let i = 0; i < 2; i++) {
+        const c = await f.reopen();
+        const view = c.inspectRepositoryConfiguration(planId), work = c.inspectWork(workId);
+        if (retry) assert.deepEqual(view, retry);
+        else {
+            assert.equal(view.phase, ['PREVIEWED', 'PARTIAL', 'CONFIRMED'][confirmed]);
+            assert.equal(view.nextAction, confirmed === 2 ? 'auditRepositoryConfiguration' : 'applyRepositoryConfiguration');
+        }
+        assert.equal(work.state, confirmed === 2 ? 'DELIVERED' : 'ACTIVE');
+        assert.deepEqual({...work.allowance}, {...before, consumed:before.consumed + charges, reserved:0});
+        assert.equal(f.server.requests.length, requests);
+        original ??= view;
+        assert.deepEqual(view, original);
+    }
+    const result = await f.controller.applyRepositoryConfiguration({planId});
+    assert.equal(result.phase, 'CONFIRMED');
+    assert.equal(result.workId, workId);
+    assert.deepEqual(result.steps.slice(0, confirmed), original.steps.slice(0, confirmed));
+    assert.equal(f.writes().length, 2);
+    if (confirmed === 2) assert.equal(f.server.requests.length, requests);
+});
+
+for (const scenario of ['confirmed', 'partial', 'uncertain', 'noop'])
+test('interrupted audit retains the original ' + scenario + ' configuration and charges only its read', {timeout: 30000}, async t => {
+    let child, applying, interrupted = false;
+    const f = await fixture(t, scenario === 'partial' ? 'gitea' : 'gitlab', {intercept({req, res, body, state, send}) {
+        if (child && req.method === 'GET') {
+            interrupted = child.kill('SIGKILL');
+            return true;
+        }
+        if (!applying) return;
+        if (scenario === 'partial' && req.method === 'GET' &&
+            f.controller.inspectRepositoryConfiguration(applying).steps[0].state === 'CONFIRMED') {
+            send({}, 503);
+            return true;
+        }
+        if (scenario === 'uncertain' && req.method === 'PUT') {
+            Object.assign(state.repository, body);
+            res.destroy();
+            return true;
+        }
+    }});
+    const {planId, workId} = await f.preview(scenario === 'noop'
+        ? {provider: 'gitlab', version: 'audit-noop', repository: {merge_method: 'merge'}} : undefined);
+    applying = planId;
+    const original = await f.controller.applyRepositoryConfiguration({planId});
+    applying = undefined;
+    assert.equal(original.phase, scenario === 'partial' ? 'PARTIAL' : scenario === 'uncertain' ? 'UNKNOWN' : 'CONFIRMED');
+    if (scenario === 'partial') assert.deepEqual(original.steps.map(step => step.state), ['CONFIRMED', 'PENDING']);
+    if (scenario === 'noop') assert.equal(original.steps.length, 0);
+    const work = f.controller.inspectWork(workId), writes = f.writes().length, requests = f.server.requests.length;
+    await f.controller.close();
+    // The parent owns the fixture. Only the process holding the audit GET is killed.
+    const owner = promisify(execFile)(process.execPath, [
+        '--import', './tests/normal-hosted/no-external.mjs', '--input-type=module', '--eval', `
+            import {openController} from './dist/controller/index.js';
+            import {configureOwnedRepositoryConfigurationFixture} from './.qualification/controller-testing.js';
+            const [,installationHome, origin, planId] = process.argv;
+            const c = await openController({installationHome}, {managementOnly:true});
+            configureOwnedRepositoryConfigurationFixture(c, {origin, token:'fixture-native-token'});
+            try { await c.auditRepositoryConfiguration({planId}); }
+            finally { await c.close(); }
+        `, f.home, f.server.origin, planId
+    ], {cwd: new URL('../../', import.meta.url), signal: t.signal});
+    child = owner.child;
+    await assert.rejects(owner, {signal: 'SIGKILL'});
+    child = undefined;
+    assert.ok(interrupted);
+    const charged = {...work.allowance, consumed: work.allowance.consumed + 1, reserved: 0};
+    for (let reopen = 0; reopen < 2; reopen++) {
+        const c = await f.reopen();
+        assert.equal(f.server.requests.length, requests + 1);
+        assert.equal(f.writes().length, writes);
+        const run = c.store.one('SELECT * FROM runs WHERE work=? ORDER BY rowid DESC LIMIT 1', workId);
+        assert.equal(JSON.parse(run.data).stage, 'audit');
+        assert.equal(run.phase, 'INTERRUPTED');
+        assert.equal(run.reservation, 'consumed');
+        assert.deepEqual({...c.inspectWork(workId).allowance}, charged);
+        assert.equal(c.inspectWork(workId).state, work.state);
+        assert.deepEqual(c.inspectRepositoryConfiguration(planId), original);
+    }
+    const audit = await f.controller.auditRepositoryConfiguration({planId});
+    assert.equal(audit.view.phase, original.phase);
+    assert.equal(f.writes().length, writes);
+    if (scenario === 'partial') {
+        assert.equal(audit.complete, false);
+        assert.equal((await f.controller.applyRepositoryConfiguration({planId})).phase, 'CONFIRMED');
+        assert.equal(new Set(f.writes().map(row => row.path)).size, 2);
+        assert.equal(f.writes().length, 2);
+    } else if (scenario === 'uncertain') {
+        assert.equal((await f.controller.reconcileRepositoryConfiguration({planId})).steps[0].state, 'CONFIRMED');
+        assert.equal(f.writes().length, writes);
+    } else assert.ok(audit.complete);
+});
+
 test('a read interrupted by restart keeps an earlier lost response UNKNOWN instead of relabelling it refused',async t=>{
  const f=await fixture(t,'gitlab',{intercept:({req,res,body,state})=>{if(req.method==='PUT'){Object.assign(state.repository,body);res.destroy();return true;}}}),plan=await f.preview();
  assert.equal((await f.controller.applyRepositoryConfiguration({planId:plan.planId})).phase,'UNKNOWN');
@@ -33,6 +182,120 @@ test('a read interrupted by restart keeps an earlier lost response UNKNOWN inste
  const retained=f.controller.inspectRepositoryConfiguration(plan.planId);
  assert.equal(retained.phase,'UNKNOWN',JSON.stringify(retained.blocked));assert.ok(retained.steps.some(step=>step.state==='UNKNOWN'));assert.equal(f.writes().length,1);
 });
+
+async function lostFirstResponse(t) {
+    const f = await fixture(t, 'gitlab', {intercept({req,res,body,state}) {
+        if (req.method === 'PUT') {
+            Object.assign(state.repository,body);
+            res.destroy();
+            return true;
+        }
+    }});
+    const {planId} = await f.preview(), c = f.controller;
+    const lost = await c.applyRepositoryConfiguration({planId});
+    assert.equal(lost.phase, 'UNKNOWN');
+    return {f, c, planId, workId: lost.workId, lost};
+}
+
+for (const fault of ['missing attempt', 'conflicting transport', 'missing receipt'])
+test('a confirmed native prefix with a ' + fault + ' cannot authorize the next write after restart', async t => {
+    const {f, c, planId, workId} = await lostFirstResponse(t);
+    const partial = await c.reconcileRepositoryConfiguration({planId});
+    assert.equal(partial.phase, 'PARTIAL');
+    const before = c.inspectWork(workId).allowance, requests = f.server.requests.length;
+    const prefix = partial.steps[0];
+    c.store.run("UPDATE effect_operations SET phase='APPLYING' WHERE id=?", planId);
+    if (fault === 'missing attempt')
+        c.store.run("UPDATE effect_operations SET data=json_set(data,'$.steps[0].intent.runId','absent') WHERE id=?", planId);
+    else if (fault === 'conflicting transport')
+        c.store.run("UPDATE effect_operations SET data=json_set(data,'$.steps[0].transportOutcome','not-started') WHERE id=?", planId);
+    else c.store.run('DELETE FROM effect_receipts WHERE id=?', prefix.receiptIds.at(-1));
+    const reopened = await f.reopen();
+    const retained = reopened.inspectRepositoryConfiguration(planId);
+    assert.equal(retained.phase, 'UNKNOWN');
+    assert.match(retained.nextAction, /inspect.*original.*records/i);
+    assert.throws(() => reopened.applyRepositoryConfiguration({planId}), /journal/i);
+    assert.equal(f.server.requests.length, requests);
+    assert.deepEqual(reopened.inspectWork(workId).allowance, before);
+});
+
+test('one native reconciliation cannot confirm two steps through a duplicate journal identity', async t => {
+    const {f, c, planId, lost} = await lostFirstResponse(t);
+    const update = (field, value) => c.store.run('UPDATE effect_operations SET data=json_set(data,?,?) WHERE id=?', field, value, planId);
+    const second = {...lost.steps[1], state:'CONFIRMED',
+        intent:{revision:lost.revision,payloadHash:lost.plan.steps[1].payloadHash}};
+    for (const [field, value] of [
+        ['$.steps[1].journalId',lost.steps[0].journalId],
+        ['$.steps[1].stepId',lost.steps[0].stepId],
+        ['$.steps[1].transportOutcome','uncertain'],
+        ['$.steps[0].intent.payloadHash','0'.repeat(64)],
+        ['$.steps[1]',second]
+    ]) {
+        const row = c.store.one('SELECT data FROM effect_operations WHERE id=?',planId);
+        if (value === second)
+            c.store.run("UPDATE effect_operations SET data=json_set(data,?,json(?)) WHERE id=?", field, JSON.stringify(value), planId);
+        else update(field, value);
+        const requests = f.server.requests.length, snapshot = c.inspectRepositoryConfiguration(planId);
+        await assert.rejects(c.reconcileRepositoryConfiguration({planId}), /journal/i);
+        assert.equal(f.server.requests.length, requests);
+        assert.deepEqual(c.inspectRepositoryConfiguration(planId),snapshot);
+        c.store.run('UPDATE effect_operations SET data=? WHERE id=?', row.data, planId);
+    }
+    assert.equal((await c.reconcileRepositoryConfiguration({planId})).phase, 'PARTIAL');
+    assert.equal(f.writes().length, 1);
+});
+
+test('failure saving the next action rolls back the native verdict without refunding a completed read', async t => {
+    const {f, c, planId, workId, lost} = await lostFirstResponse(t);
+    const before = c.inspectWork(workId).allowance, run = c.store.run;
+    let reached = false;
+    c.store.run = function(sql, ...values) {
+        if (sql.startsWith('UPDATE effect_operations SET phase=') && values[0] === 'PARTIAL') {
+            reached = true;
+            throw Error('Controlled status persistence failure');
+        }
+        return run.call(this, sql, ...values);
+    };
+    try {
+        assert.equal((await c.reconcileRepositoryConfiguration({planId})).phase, 'UNKNOWN');
+    } finally {
+        c.store.run = run;
+    }
+    assert.ok(reached);
+    const reopened = await f.reopen(), retained = reopened.inspectRepositoryConfiguration(planId);
+    assert.deepEqual(retained.steps, lost.steps);
+    assert.deepEqual(retained.receiptIds, lost.receiptIds);
+    assert.deepEqual({...reopened.inspectWork(workId).allowance}, {...before, consumed: before.consumed+1, reserved: 0});
+    assert.equal((await reopened.reconcileRepositoryConfiguration({planId})).nextAction, 'applyRepositoryConfiguration');
+    assert.equal(f.writes().length, 1);
+});
+
+for (const stop of ['cancel', 'replace-intent'])
+test('native read settlement cannot publish a stale verdict after ' + stop, async t => {
+    const {f, c, planId, workId, lost} = await lostFirstResponse(t);
+    const before = c.inspectWork(workId).allowance, run = c.store.run, abort = new AbortController();
+    let reached = false;
+    c.store.run = function(sql, ...values) {
+        const result = run.call(this, sql, ...values);
+        if (sql.startsWith('UPDATE runs SET phase=') && values[0] === 'SETTLED') {
+            reached = true;
+            if (stop === 'cancel') abort.abort();
+            else run.call(this, "UPDATE effect_operations SET data=json_set(data,'$.steps[0].intent.runId','replaced') WHERE id=?", planId);
+        }
+        return result;
+    };
+    try {
+        const result = await c.reconcileRepositoryConfiguration({planId, signal: abort.signal});
+        assert.equal(result.phase, 'UNKNOWN');
+        assert.deepEqual(result.receiptIds, lost.receiptIds);
+        assert.deepEqual(result.steps.map(step => step.state), ['UNKNOWN', 'PENDING']);
+    } finally {
+        c.store.run = run;
+    }
+    assert.ok(reached);
+    assert.deepEqual({...c.inspectWork(workId).allowance}, {...before, consumed: before.consumed+1, reserved: 0});
+    assert.equal(f.writes().length, 1);
+});
 test('lost native response keeps UNKNOWN across restart; read-only original reconciliation admits remaining step without replay',async t=>{
  let drop=true;const f=await fixture(t,'gitlab',{intercept:({req,res,relative,body,state})=>{if(drop&&req.method==='PUT'){Object.assign(state.repository,body);res.destroy();return true;}}}),plan=await f.preview(),first=await f.controller.applyRepositoryConfiguration({planId:plan.planId});assert.equal(first.phase,'UNKNOWN');assert.equal(f.writes().length,1);const used=f.controller.inspectWork(plan.workId).allowance.consumed;await f.reopen();assert.equal(f.controller.inspectWork(plan.workId).allowance.consumed,used);assert.throws(()=>f.controller.previewRepositoryConfiguration({targetId:f.targetId,continuationPlanId:plan.planId,profile:f.server.profile}),/Reconcile.*native/);
  const reconciled=await f.controller.reconcileRepositoryConfiguration({planId:plan.planId});assert.equal(reconciled.steps[0].state,'CONFIRMED');assert.equal(f.writes().length,1);drop=false;const complete=await f.controller.applyRepositoryConfiguration({planId:plan.planId});assert.equal(complete.phase,'CONFIRMED',JSON.stringify(complete));assert.equal(f.writes().length,2);assert.equal(f.writes().filter(r=>r.method==='PUT').length,1);assert.equal(f.controller.inspectWork(plan.workId).allowance.reserved,0);
@@ -42,6 +305,163 @@ test('partially ignored field and another operation cannot replace a pending nat
  const onlyRule={...f.server.profile,repository:undefined};delete onlyRule.repository;const plan=await f.preview(onlyRule),unknown=await f.controller.applyRepositoryConfiguration({planId:plan.planId});assert.equal(unknown.phase,'UNKNOWN');assert.equal(f.writes().length,1);const observed=await f.controller.reconcileRepositoryConfiguration({planId:plan.planId});assert.equal(observed.phase,'UNKNOWN');assert.ok(observed.steps[0].observations.some(o=>o.state==='matching'));assert.ok(observed.steps[0].observations.some(o=>o.state==='conflicting'));
  const other=await f.preview({provider:'gitea',version:'other-owner',repository:{allow_merge_commits:false}}),blocked=await f.controller.applyRepositoryConfiguration({planId:other.planId});assert.equal(blocked.phase,'REFUSED');assert.match(blocked.blocked.join(' '),/Pending native/);assert.equal(f.writes().length,1);
  const noop=await f.preview({provider:'gitea',version:'noop',repository:{allow_merge_commits:true}});assert.equal(noop.plan.steps.length,0);assert.equal((await f.controller.applyRepositoryConfiguration({planId:noop.planId})).phase,'REFUSED');assert.equal((await f.controller.auditRepositoryConfiguration({planId:noop.planId})).complete,false);assert.equal(f.writes().length,1);
+});
+
+test('known drift of a later native step refuses the entire first write', async t => {
+    const f = await fixture(t, 'gitlab'), {planId} = await f.preview();
+    f.server.state.protection.id++;
+    const refused = await f.controller.applyRepositoryConfiguration({planId});
+    assert.equal(f.writes().length, 0);
+    assert.equal(refused.phase, 'REFUSED');
+});
+
+test('remaining native apply stops when the confirmed repository setting has drifted since reconciliation', async t => {
+    const {f, c, planId} = await lostFirstResponse(t);
+    const recovered = await c.reconcileRepositoryConfiguration({planId});
+    assert.equal(recovered.phase, 'PARTIAL');
+    f.server.state.repository.only_allow_merge_if_pipeline_succeeds = false;
+    const held = await c.applyRepositoryConfiguration({planId});
+    assert.deepEqual(f.writes().map(r => r.method), ['PUT']);
+    assert.deepEqual(held.steps[0], recovered.steps[0]);
+    assert.equal(held.steps[1].state, 'PENDING');
+    assert.notEqual(held.phase, 'CONFIRMED');
+});
+
+test('audit refuses a retained plan whose transmission journals disappeared', async t => {
+    const f = await fixture(t, 'gitlab'), {planId, workId} = await f.preview();
+    assert.equal((await f.controller.applyRepositoryConfiguration({planId})).phase, 'CONFIRMED');
+    const requests = f.server.requests.length, before = f.controller.inspectWork(workId).allowance;
+    f.controller.store.run("UPDATE effect_operations SET data=json_set(data,'$.steps',json('[]')) WHERE id=?", planId);
+    const audit = await f.controller.auditRepositoryConfiguration({planId});
+    assert.equal(audit.complete, false);
+    assert.match(audit.unknowns.join(' '), /journal/i);
+    assert.equal(f.server.requests.length, requests);
+    assert.deepEqual(f.controller.inspectWork(workId).allowance, before);
+});
+
+for (const provider of ['gitea', 'gitlab']) for (const unchanged of ['repository', 'protection']) {
+    const setup = async t => {
+        const f = await fixture(t, provider);
+        const {state, profile} = f.server;
+        const selected = unchanged === 'repository' ? profile.repository : profile.protection.fields;
+        const key = Object.keys(selected)[0], original = state[unchanged][key];
+        Object.assign(state[unchanged], selected);
+        const preview = await f.preview();
+        assert.equal(preview.plan.steps.length, 1);
+        const op = {planId: preview.planId};
+        return {f, op, drift() { state[unchanged][key] = original; }, path: unchanged + '.' + key};
+    };
+    test(provider + ' audit covers selected ' + unchanged + ' settings that needed no write', async t => {
+        const {f, op, drift, path} = await setup(t);
+        const applied = await f.controller.applyRepositoryConfiguration(op);
+        assert.equal(applied.phase, 'CONFIRMED');
+        await f.reopen();
+        const matched = await f.controller.auditRepositoryConfiguration(op);
+        assert.equal(matched.complete, true);
+        drift();
+        const audit = await f.controller.auditRepositoryConfiguration(op);
+        assert.equal(audit.complete, false, 'A previously matching group has drifted');
+        assert.ok(audit.steps.some(row => row.result.fieldObservations?.some(field => field.path === path && field.state === 'conflicting')));
+        assert.deepEqual(audit.view.steps, applied.steps);
+        assert.equal(audit.view.phase, 'CONFIRMED');
+        assert.equal(f.writes().length, 1);
+    });
+    test(provider + ' preflight refuses known drift in selected ' + unchanged + ' settings that needed no write', async t => {
+        const {f, op, drift} = await setup(t);
+        drift();
+        const refused = await f.controller.applyRepositoryConfiguration(op);
+        assert.equal(f.writes().length, 0);
+        assert.equal(refused.phase, 'REFUSED');
+        assert.ok(refused.blocked.some(message => /changed|drift|revise/i.test(message)));
+    });
+}
+
+for (const noop of [false, true]) {
+    test('GitLab binds an already matching rule before ' + (noop ? 'no-op acceptance' : 'a repository write'), async t => {
+        const f = await fixture(t, 'gitlab'), {state, profile} = f.server;
+        Object.assign(state.protection, profile.protection.fields);
+        if (noop) Object.assign(state.repository, profile.repository);
+        const preview = await f.preview(), op = {planId: preview.planId};
+        assert.equal(preview.plan.steps.length, noop ? 0 : 1);
+        assert.equal(preview.plan.matchedGitLabProtectionId, state.protection.id);
+        await f.reopen();
+        state.protection.id++;
+        const refused = await f.controller.applyRepositoryConfiguration(op);
+        assert.equal(refused.phase, 'REFUSED');
+        assert.match(refused.blocked.join(' '), /protection identity changed/i);
+        if (noop) {
+            const audit = await f.controller.auditRepositoryConfiguration(op);
+            assert.equal(audit.complete, false);
+            assert.match(audit.unknowns.join(' '), /protection identity changed/i);
+            assert.equal((await f.controller.reconcileRepositoryConfiguration(op)).phase, 'REFUSED');
+        }
+        assert.equal(f.writes().length, 0);
+        const revised = await f.controller.previewRepositoryConfiguration({
+            targetId: f.targetId, profile, continuationPlanId: preview.planId
+        });
+        assert.equal(revised.workId, preview.workId);
+        assert.equal(revised.plan.matchedGitLabProtectionId, state.protection.id);
+        assert.equal((await f.controller.applyRepositoryConfiguration(op)).phase, 'CONFIRMED');
+        assert.equal((await f.controller.auditRepositoryConfiguration(op)).complete, true);
+        assert.deepEqual(f.writes().map(r => r.method), noop ? [] : ['PUT']);
+    });
+}
+test('older GitLab previews without rule identity refuse acceptance before any request or budget allocation', async t => {
+    for (const noop of [true, false]) {
+        const f = await fixture(t, 'gitlab'), {target, state, profile} = f.server;
+        Object.assign(state.protection, profile.protection.fields);
+        if (noop) Object.assign(state.repository, profile.repository);
+        // Simulate the earlier adapter result before the real controller seals it.
+        const session = f.controller.configurationEngine.sessionFor(target);
+        const preview = session.previewConfiguration.bind(session);
+        t.mock.method(session, 'previewConfiguration', async (...args) => {
+            const result = await preview(...args);
+            delete result.matchedGitLabProtectionId;
+            return result;
+        }, {times:1});
+        const {planId, workId, plan} = await f.preview();
+        assert.equal(Object.hasOwn(plan, 'matchedGitLabProtectionId'), false);
+        await f.reopen();
+        const before = f.controller.inspectWork(workId).allowance, count = f.server.requests.length;
+        const refused = await f.controller.applyRepositoryConfiguration({planId});
+        assert.equal(refused.phase, 'REFUSED');
+        assert.match(refused.blocked.join(' '), /protection identity unavailable/i);
+        if (noop) assert.equal((await f.controller.reconcileRepositoryConfiguration({planId})).phase, 'REFUSED');
+        assert.equal(f.server.requests.length, count);
+        assert.deepEqual(f.controller.inspectWork(workId).allowance, before);
+        if (noop) {
+            const audit = await f.controller.auditRepositoryConfiguration({planId});
+            assert.equal(audit.complete, false);
+            assert.ok(f.server.requests.length > count);
+            assert.equal(f.writes().length, 0);
+        }
+    }
+});
+test('GitLab only reconciles the lost write and reports an already matching rule replacement in audit', async t => {
+    const f = await fixture(t, 'gitlab', {intercept: ({req, res, body, state}) => {
+        if (req.method !== 'PUT') return false;
+        Object.assign(state.repository, body);
+        res.destroy();
+        return true;
+    }});
+    Object.assign(f.server.state.protection, f.server.profile.protection.fields);
+    const {planId} = await f.preview();
+    assert.equal((await f.controller.applyRepositoryConfiguration({planId})).phase, 'UNKNOWN');
+    f.server.state.protection.id++;
+    await f.reopen();
+    const requests = f.server.requests.length;
+    const reconciled = await f.controller.reconcileRepositoryConfiguration({planId});
+    assert.equal(reconciled.phase, 'CONFIRMED');
+    assert.ok(f.server.requests.slice(requests).every(r => !r.path.includes('protected_branches')));
+    const audit = await f.controller.auditRepositoryConfiguration({planId});
+    assert.equal(audit.complete, false);
+    assert.match(audit.unknowns.join(' '), /protection identity changed/i);
+    const fields = audit.steps[0].result.fieldObservations;
+    assert.equal(fields.find(field => field.path.startsWith('repository.')).state, 'matching');
+    assert.equal(fields.find(field => field.path.startsWith('protection.')).state, 'unknown');
+    assert.equal(audit.view.phase, 'CONFIRMED');
+    assert.deepEqual(audit.view.steps, reconciled.steps);
+    assert.deepEqual(f.writes().map(r => r.method), ['PUT']);
 });
 
 test('native reconciliation observes only the unresolved step when an already confirmed step has drifted',async t=>{

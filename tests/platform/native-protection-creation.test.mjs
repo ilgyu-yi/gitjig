@@ -24,6 +24,26 @@ test('complete absent inventory and fresh account are required; denied/partial/d
  }
  const f=await nativeConfigurationFixture('gitlab',{absent:true,pageSize:1,intercept:({req,url,relative,send})=>{if(relative.endsWith('/protected_branches')&&req.method==='GET'&&url.searchParams.get('page')==='2'){send({},500);return true;}}});try{f.state.inventory=[{id:1,name:'other'},{id:2,name:'third'}];await assert.rejects(preview(f,await f.client()));assert.equal(writes(f).length,0);}finally{await f.close();}
 });
+for(const phase of ['preview','prepare'])test('GitLab create cannot infer absence after a promised page disappears at '+phase,async()=>{
+ let interrupted=phase==='preview';
+ const f=await nativeConfigurationFixture('gitlab',{absent:true,intercept:({req,url,relative,res})=>{
+  if(interrupted&&req.method==='GET'&&relative.endsWith('/protected_branches')&&url.searchParams.get('page')==='1'){
+   res.setHeader('x-next-page','2');res.setHeader('x-total-pages','3');
+  }
+ }});
+ try{
+  f.state.inventory=[{id:1,name:'unrelated'}];
+  const c=await f.client();
+  if(phase==='preview')await assert.rejects(preview(f,c),/continuation|page/i);
+  else{
+   const plan=await preview(f,c);
+   interrupted=true;
+   await assert.rejects(prepare(c,plan),/continuation|page/i);
+  }
+  assert.deepEqual(writes(f),[]);
+  assert.equal(f.state.protection,null);
+ }finally{await f.close();}
+});
 test('same-name create race after sealed prepare never updates the rival rule or retries POST',async()=>{
  const f=await nativeConfigurationFixture('gitlab',{absent:true});try{const c=await f.client(),plan=await preview(f,c),handle=await prepare(c,plan);f.state.protection=createdProtection('gitlab',{...plan.steps[0].payload,allow_force_push:true},99);const result=await c.invokePreparedConfigurationStep(handle);assert.equal(result.outcome,'unknown');assert.equal(f.state.protection.id,99);assert.equal(f.state.protection.allow_force_push,true);assert.equal(writes(f).length,1);const observed=await c.reconcileConfigurationStep({plan,stepId:'create-native-protection'});assert.equal(observed.outcome,'unknown');assert.equal(writes(f).length,1);}finally{await f.close();}
 });

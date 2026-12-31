@@ -131,14 +131,49 @@ export function normalizePolicyRule(value: unknown, effective = false): NativePo
         unsupported.push('Unimplemented native rule type');
     return { type, supported: !unsupported.length, meaning, unsupported };
 }
+/** The effective-branch endpoint can include inherited rules. Keep their
+ * original native source even when the caller cannot inspect the full set. */
+export function assertRuleSource(type: string, source: string, owner: string, repository: string) {
+    if (type === 'Repository' ? source !== owner + '/' + repository : type === 'Organization' ? source !== owner : type !== 'Enterprise')
+        throw Error('Effective rule source does not match the shared repository');
+}
+export function normalizeEffectiveRule(value: unknown, owner: string, repository: string) {
+    const row = policyObject(value);
+    const id = policyId(row.ruleset_id), type = policyText(row.ruleset_source_type), source = policyText(row.ruleset_source);
+    assertRuleSource(type, source, owner, repository);
+    return { type, source, id, rule: normalizePolicyRule(row, true) };
+}
+/** Only supported parameters can be displayed. Unknown native payloads stay
+ * inside the policy reader even when their rule type and source are visible. */
+export function guidanceRule(sourceType: string, source: string, rulesetId: number, rule: NativePolicyRule) {
+    return {
+        sourceType, source, rulesetId, type: rule.type, supported: rule.supported,
+        ...(rule.supported && Object.hasOwn(rule.meaning, 'parameters') ? { parameters: rule.meaning.parameters } : {})
+    };
+}
+export function visibleBranchRules(items: readonly unknown[], owner: string, repository: string) {
+    const seen = new Set<string>();
+    return items.map(item => {
+        const { type, source, id, rule } = normalizeEffectiveRule(item, owner, repository);
+        const key = policyCanonical([type, source, id, rule.type]);
+        if (seen.has(key)) throw Error('Repeated rule type in a single effective rule set');
+        seen.add(key);
+        return guidanceRule(type, source, id, rule);
+    });
+}
 export function policySetKey(set: Pick<NativePolicySet, 'sourceType' | 'source' | 'id'>): string {
     return policyCanonical([set.sourceType, set.source, set.id]);
 }
-export function normalizePolicySet(value: unknown): NativePolicySet {
-    const r = policyObject(value), id = policyId(r.id), nodeId = policyText(r.node_id), source = policyText(r.source);
+export function assertPolicySetKinds(r: Record<string, unknown>) {
     if ((typeof r.source_type !== 'string' || !['Repository', 'Organization', 'Enterprise'].includes(r.source_type)) ||
         (typeof r.target !== 'string' || !['branch', 'tag', 'push', 'repository'].includes(r.target)) ||
-        (typeof r.enforcement !== 'string' || !['active', 'evaluate', 'disabled'].includes(r.enforcement)) || !Array.isArray(r.rules))
+        (typeof r.enforcement !== 'string' || !['active', 'evaluate', 'disabled'].includes(r.enforcement)))
+        throw Error('Policy source/target/enforcement/rules schema unsupported');
+}
+export function normalizePolicySet(value: unknown): NativePolicySet {
+    const r = policyObject(value), id = policyId(r.id), nodeId = policyText(r.node_id), source = policyText(r.source);
+    assertPolicySetKinds(r);
+    if (!Array.isArray(r.rules))
         throw Error('Policy source/target/enforcement/rules schema unsupported');
     let currentBypass: NativePolicySet['currentBypass'] = null;
     if ('current_user_can_bypass' in r) {

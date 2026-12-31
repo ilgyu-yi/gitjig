@@ -193,9 +193,10 @@ test('repository observation binds actual User/repository and exposes unknown cl
     const f = await fixture((request, response) => {
       if (request.url === '/user') json(response, { id: 7, login: 'owner', type: mode === 'wrong-user' ? 'Bot' : 'User' });
       else if (request.url === '/repos/owner/repo') json(response, { id: 8, full_name: mode === 'wrong-repo' ? 'other/repo' : 'owner/repo', default_branch: 'main' });
+      else if (request.url === '/repos/owner/repo/branches/main') json(response, { name:'main', commit:{sha:'a'.repeat(40)} });
       else if (request.url.endsWith('/protection')) json(response, { message: 'Not Found' }, {}, 404);
       else json(response, []);
-    });
+    }, { pages: 9 });
     try {
       if (mode === 'healthy') {
         const value = await inspectGitHubRepository(f.client, 'owner', 'repo');
@@ -203,10 +204,13 @@ test('repository observation binds actual User/repository and exposes unknown cl
         assert.deepEqual(value.repository, { id: 8, fullName: 'owner/repo', branch: 'main' });
         assert.equal(value.observations.classicTargetProtection.status, 404);
         assert.match(value.limitations.join('\n'), /404 is not absence proof/);
-        assert.equal('allowed' in value, false); assert.equal(f.seen.length, 5);
+        assert.equal('allowed' in value, false);
+        const repo='/repos/owner/repo',branch=repo+'/branches/main';
+        assert.deepEqual(f.seen, ['/user',repo,branch,repo+'/rulesets?includes_parents=true&per_page=100&page=1',
+          repo+'/rules/branches/main?per_page=100&page=1',branch+'/protection',branch,'/user',repo]);
       } else {
         await assert.rejects(inspectGitHubRepository(f.client, 'owner', 'repo'), /identity unavailable/);
-        assert.equal(f.seen.length, 2);
+        assert.deepEqual(f.seen,mode==='wrong-user'?['/user']:['/user','/repos/owner/repo']);
       }
     } finally { await f.close(); }
   }

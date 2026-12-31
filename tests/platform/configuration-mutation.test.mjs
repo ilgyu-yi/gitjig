@@ -57,7 +57,8 @@ const step=plan=>({plan,stepId:plan.steps[0].id});
 
 test('actual native create/update and merge PATCH preserve unrelated settings; private exact bytes/same credential/one-use',async()=>{
  const f=await fixture();try{const options=f.options(),reader=createOwnedConfigurationFixture(options);options.token='changed';const p=await reader.previewConfiguration(planInput());const first=await reader.prepareConfigurationStep({plan:p,stepId:'create-ruleset'},new AbortController().signal),sealed=reader.inspectPreparedConfigurationPayload(first);const hash=createHash('sha256').update(sealed.jsonUtf8).digest('hex');sealed.jsonUtf8.fill(0);assert.throws(()=>f.reader().invokePreparedConfigurationStep(first),/Foreign/);const originalName=p.steps[0].payload.name;p.steps[0].payload.name='caller-mutated-after-private-prepare';const created=await reader.invokePreparedConfigurationStep(first);assert.equal(created.outcome,'confirmed',JSON.stringify(created));p.steps[0].payload.name=originalName;assert.ok(created.fieldObservations.every(f=>f.state==='matching'));assert.equal(f.state.rules[0].name,'external');assert.equal(createHash('sha256').update(f.state.writes[0].bytes).digest('hex'),hash);assert.throws(()=>reader.invokePreparedConfigurationStep(first),/consumed/);
- const patch=await reader.prepareConfigurationStep({plan:p,stepId:'patch-merge-methods'},new AbortController().signal);assert.equal((await reader.invokePreparedConfigurationStep(patch)).outcome,'confirmed');assert.deepEqual(JSON.parse(f.state.writes[1].bytes),{allow_merge_commit:false,allow_rebase_merge:true});assert.equal(f.state.repo.allow_squash_merge,true);assert.equal(f.state.repo.description,'preserve');assert.ok(f.state.writes.every(w=>w.auth==='Bearer fixture-original'));
+ await assert.rejects(reader.prepareConfigurationStep({plan:p,stepId:'patch-merge-methods'},new AbortController().signal), /ruleset changed or unavailable/);
+ const patch=await reader.prepareConfigurationStep({plan:p,stepId:'patch-merge-methods',ownedRuleset:created.creationHint},new AbortController().signal);assert.equal((await reader.invokePreparedConfigurationStep(patch)).outcome,'confirmed');assert.deepEqual(JSON.parse(f.state.writes[1].bytes),{allow_merge_commit:false,allow_rebase_merge:true});assert.equal(f.state.repo.allow_squash_merge,true);assert.equal(f.state.repo.description,'preserve');assert.ok(f.state.writes.every(w=>w.auth==='Bearer fixture-original'));
  const id=created.creationHint,newProfile=profile();newProfile.ruleset.name='revised';newProfile.ruleset.enforcement='disabled';delete newProfile.mergeMethods;const update=await reader.previewConfiguration(planInput('owner-update',newProfile,{ownedRuleset:id}));const prepared=await reader.prepareConfigurationStep(step(update),new AbortController().signal);assert.equal((await reader.invokePreparedConfigurationStep(prepared)).outcome,'confirmed');assert.equal(f.state.rules.find(r=>r.id===id.id).enforcement,'disabled');assert.equal(f.state.rules[0].enforcement,'active');
  }finally{await f.close();}
 });
@@ -94,6 +95,28 @@ test('explicit host revision allows remaining-delta PUT/PATCH recovery but canno
 });
 
 
+test('observed branch rules exclude separate push obligations and reuse the full-policy collection',async()=>{
+ const f=await fixture({guidance:true});
+ try{
+  f.state.rules.push({...rule(27),target:'push'});
+  const result=await f.reader().observeConfigurationGuidance({target,branch:'main'});
+  assert.equal(result.policy.completeVisibleInputs,true);
+  assert.equal(result.policy.applicableSetKeys.length,2);
+  assert.equal(result.branchRules.state,'OBSERVED');
+  assert.deepEqual(result.branchRules.rules.map(row=>row.rulesetId),[99,99]);
+  assert.equal(f.state.reads.filter(path=>path.includes('/rules/branches/')).length,2);
+  assert.equal(f.state.writes.length,0);
+ }finally{await f.close();}
+});
+test('an exhausted shared-rule collection dispatches no further read',async()=>{
+ const f=await fixture({guidance:true});
+ try{
+  f.state.repo.permissions.admin=false;
+  await assert.rejects(f.reader({collectionItems:1}).observeConfigurationGuidance({target,branch:'main'}),/byte\/item allowance exhausted/);
+  assert.match(f.state.reads.at(-1),/\/rules\/branches\/main/);
+  assert.equal(f.state.writes.length,0);
+ }finally{await f.close();}
+});
 test('actual guidance uses the same native normalized active rules and separately observed merge tuple, without writes',async()=>{
  const f=await fixture({guidance:true});try{const r=await f.reader().observeConfigurationGuidance({target,branch:'main'});assert.ok(r.policy,JSON.stringify(r));assert.equal(r.policy.completeVisibleInputs,true,JSON.stringify(r));assert.equal(r.policy.applicableSetKeys.length,1);assert.deepEqual(r.policy.sets[0].rules.map(r=>r.type),['deletion','non_fast_forward']);assert.equal(r.mergeMethods.allow_squash_merge,true);assert.equal(r.policy.classic.visibility,'not-established');assert.equal(r.activation,'disabled');assert.equal(f.state.writes.length,0);}finally{await f.close();}
 });

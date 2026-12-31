@@ -5,13 +5,14 @@ import { randomUUID } from 'node:crypto';
 import { policyCanonical, policyHash } from './github-policy-schema.js';
 import type { ConfigurationReconciliation, ConfigurationReceipt, PreparedConfigurationStep } from './github-configuration-types.js';
 import {
-    nativeConfigurationTarget, type ConfigurationSession, type RepositoryTarget, type RepositoryPreview, type RepositoryRetained,
-    type RepositoryPlan, type RepositoryStep, type RepositoryAttempt, type RepositoryReconciliation, type NativeProtectionResource
+    nativeConfigurationTarget, previewedGitLabProtectionId, type ConfigurationSession, type RepositoryTarget, type RepositoryPreview, type RepositoryRetained,
+    type RepositoryPlan, type RepositoryStep, type RepositoryAttempt, type RepositoryReconciliation, type NativeProtectionResource, type RetainNativeResource
 } from './configuration-session.js';
 import { validateProviderConfigurationTarget, parseProviderConfigurationProfile, type ProviderConfigurationTarget, type ProviderConfigurationProfile } from './repository-configuration-profile.js';
 import { checkRepositoryRead, repositoryConfigurationTransport, type RepositoryReadOptions } from './repository-inspect-transport.js';
 import { hostedOperationSignal } from './github-transport.js';
 import { openRepositoryInspector, createOwnedRepositoryInspectionFixture } from './repository-inspect.js';
+import { isRepositoryGuidanceBranch } from './repository-identity.js';
 import { sha256 } from '../shared/digest.js';
 type Row = Record<string, unknown>;
 const object = (v: unknown): Row => {
@@ -35,6 +36,37 @@ type Snapshot = {
         selected: Row;
     }>;
 };
+type UnchangedSelection = { group: 'repository' | 'protection'; fields: Row };
+
+export const missingGitLabProtection = 'Original GitLab protection identity unavailable; revise the original preview';
+
+/** An older preview without this identity cannot authorize adoption of today's rule. */
+export function gitLabProtectionDrift(plan: RepositoryPlan, current: unknown): string | undefined {
+    const original = previewedGitLabProtectionId(plan);
+    if (original === undefined) return;
+    if (original === null) return missingGitLabProtection;
+    if (current !== original)
+        return 'Selected GitLab protection identity changed; revise the original preview';
+}
+
+/** A native preview emits at most one write per group. With one write the
+ * other selected group matched at preview and still belongs to the plan. */
+function unchangedSelection(plan: RepositoryPlan, profile: ProviderConfigurationProfile): UnchangedSelection | undefined {
+    if (plan.steps.length !== 1) return;
+    if (plan.steps[0]!.kind === 'patch-native-repository')
+        return profile.protection && { group: 'protection', fields: profile.protection.fields };
+    return profile.repository && { group: 'repository', fields: profile.repository };
+}
+
+function observeUnchanged(selection?: UnchangedSelection, actual?: Row): ConfigurationReconciliation['fieldObservations'] {
+    if (!selection) return [];
+    return Object.keys(selection.fields).sort().map(key => ({
+        path: selection.group + '.' + key,
+        state: !actual ? 'unknown' : same(actual[key], selection.fields[key]) ? 'matching' : 'conflicting',
+        actual: actual ? actual[key] : null
+    }));
+}
+
 class NativeConfigurationSession implements ConfigurationSession {
     readonly credentialSessionId = randomUUID();
     readonly activation: 'owned-fixture-only' | 'explicit-owner-native/v1';
@@ -197,17 +229,8 @@ class NativeConfigurationSession implements ConfigurationSession {
             throw Error('Native profile provider differs from target');
         return p;
     }
-    async previewConfiguration(input: RepositoryPreview, signal?: AbortSignal): Promise<RepositoryPlan> {
-        this.checkTarget(input.target);
-        if (input.ownedRuleset)
-            throw Error('GitHub owned creation cannot be used for a native provider');
-        if (typeof input.operationId !== 'string' || !input.operationId || input.operationId.length > 200)
-            throw Error('Bounded original configuration operation required');
-        const profile = this.parseProfile(input.desired),
-            b = this.budget(signal),
-            snapshot = await this.snapshot(b, profile, true),
-            steps: RepositoryStep[] = [];
-        checkRepositoryRead(b.signal);
+    private plannedSteps(profile: ProviderConfigurationProfile, snapshot: Snapshot) {
+        const steps: RepositoryStep[] = [];
         for (const group of ['repository', 'protection'] as const) {
             const resource = snapshot.resources[group], desired = group === 'repository' ? profile.repository : profile.protection?.fields;
             if (!resource || !desired)
@@ -242,8 +265,23 @@ class NativeConfigurationSession implements ConfigurationSession {
                     : {})
             });
         }
+        return steps;
+    }
+    async previewConfiguration(input: RepositoryPreview, signal?: AbortSignal): Promise<RepositoryPlan> {
+        this.checkTarget(input.target);
+        if (input.ownedRuleset)
+            throw Error('GitHub owned creation cannot be used for a native provider');
+        if (typeof input.operationId !== 'string' || !input.operationId || input.operationId.length > 200)
+            throw Error('Bounded original configuration operation required');
+        const profile = this.parseProfile(input.desired),
+            b = this.budget(signal),
+            snapshot = await this.snapshot(b, profile, true);
+        const steps = this.plannedSteps(profile, snapshot), protectionId = snapshot.resources.protection?.identity.id;
+        checkRepositoryRead(b.signal);
         return {
             operationId: input.operationId, target: structuredClone(this.target), profile, profileHash: policyHash(profile), steps,
+            ...(typeof protectionId === 'number' && !steps.some(step => step.kind === 'patch-native-protection')
+                ? { matchedGitLabProtectionId: protectionId } : {}),
             preserved: ['Unselected native settings are omitted from sparse requests; effective policy interactions can still change.',
                 profile.protection?.mode === 'create'
                     ? 'Only the explicitly selected new rule is created. Initial push/admin/role choices and fixed inactive allowlists are part of the recorded payload; unrelated native defaults and overlapping policies are not certified.'
@@ -271,6 +309,8 @@ class NativeConfigurationSession implements ConfigurationSession {
         branch: string;
     }, signal?: AbortSignal) {
         this.checkTarget(input.target);
+        if (!isRepositoryGuidanceBranch(input.branch, this.target))
+            throw Error('Literal guidance branch required');
         const factory = this.activation === 'owned-fixture-only' ? createOwnedRepositoryInspectionFixture : openRepositoryInspector;
         const observation = await factory(this.options).inspect({
             owner: this.target.owner, repository: this.target.repository, branch: input.branch,
@@ -344,8 +384,13 @@ class NativeConfigurationSession implements ConfigurationSession {
         const captured = this.step(input);
         if (!input.revisionId || input.revisionId.length > 200)
             throw Error('Original native step journal revision required');
-        const b = this.budget(signal), fresh = await this.snapshot(b, captured.profile, true), resource = fresh.resources[captured.group];
-        if (!resource || !same(captured.basis, { target: this.target, identity: resource.identity, selected: resource.selected }))
+        const b = this.budget(signal), fresh = await this.snapshot(b, captured.profile, true);
+        // Previous writes must still match. Every pending group must still have
+        // its original identity, selected values and exact authorized delta.
+        const remaining = captured.plan.steps.slice(captured.plan.steps.indexOf(captured.step));
+        const drift = gitLabProtectionDrift(captured.plan, fresh.resources.protection?.identity.id);
+        if (drift) throw Error(drift);
+        if (!same(this.plannedSteps(captured.profile, fresh), remaining))
             throw Error('Native relevant selected settings or resource changed; revise the original preview');
         const bytes = encode(captured.step.payload),
             handle = {
@@ -363,7 +408,7 @@ class NativeConfigurationSession implements ConfigurationSession {
             throw Error('Exact unused original native handle required');
         return { jsonUtf8: Buffer.from(entry.bytes), sha256: sha256(entry.bytes) };
     }
-    async invokePreparedConfigurationStep(handle: PreparedConfigurationStep): Promise<RepositoryAttempt> {
+    async invokePreparedConfigurationStep(handle: PreparedConfigurationStep, retain?: RetainNativeResource): Promise<RepositoryAttempt> {
         const entry = this.prepared.get(handle);
         if (!entry || entry.invoked)
             throw Error('Exact unused native handle required');
@@ -382,6 +427,7 @@ class NativeConfigurationSession implements ConfigurationSession {
                 const candidate = nativeProtectionResource(this.target, object(response.data));
                 assertNativeResource(this.target, (entry.plan.profile as ProviderConfigurationProfile).protection!.name, candidate);
                 nativeResource = candidate;
+                retain?.({ ...candidate });
             }
             checkRepositoryRead(entry.budget.signal);
             const readback = entry.step.kind === 'create-native-protection'
@@ -400,7 +446,8 @@ class NativeConfigurationSession implements ConfigurationSession {
             };
         }
     }
-    private async reconcileCreated(plan: RepositoryPlan, step: RepositoryStep, b: Budget, known?: NativeProtectionResource): Promise<RepositoryReconciliation> {
+    private async reconcileCreated(plan: RepositoryPlan, step: RepositoryStep, b: Budget, known?: NativeProtectionResource,
+        unchanged?: UnchangedSelection, retain?: RetainNativeResource): Promise<RepositoryReconciliation> {
         let resource = known;
         try {
             const profile = this.parseProfile(plan.profile), name = profile.protection!.name;
@@ -412,10 +459,11 @@ class NativeConfigurationSession implements ConfigurationSession {
             if (known && !same(known, actual))
                 throw Error('Recorded native creation identity differs from the current same-name resource');
             resource = actual;
+            if (!known) retain?.({ ...actual });
             checkRepositoryRead(b.signal);
             if (this.target.provider === 'gitlab' && row.inherited !== false)
                 throw Error('Explicit project-owned native creation readback unavailable');
-            const settings = nativeCreationSettings(profile), fieldObservations = step.fields.map(field => {
+            const settings = nativeCreationSettings(profile), created = step.fields.map(field => {
                 try {
                     const key = field.path.slice('protection.'.length), value = nativeCreationValue(this.target.provider, row, key, settings[key]);
                     return { path: field.path, state: same(value, field.intended) ? 'matching' as const : 'conflicting' as const, actual: value };
@@ -424,8 +472,10 @@ class NativeConfigurationSession implements ConfigurationSession {
                     return { path: field.path, state: 'unknown' as const, actual: null };
                 }
             });
-            await this.account(b, false);
+            const repository = await this.account(b, false);
             checkRepositoryRead(b.signal);
+            const fieldObservations = [...created, ...observeUnchanged(unchanged,
+                unchanged && this.selected(repository, unchanged.fields, profile, 'repository'))];
             const matching = fieldObservations.every(field => field.state === 'matching');
             return {
                 operationId: plan.operationId, stepId: step.id, outcome: matching ? 'confirmed' : 'unknown', creationHint: null,
@@ -442,47 +492,53 @@ class NativeConfigurationSession implements ConfigurationSession {
         catch {
             return {
                 ...resource ? { nativeResource: resource } : {}, operationId: plan.operationId, stepId: step.id, outcome: 'unknown',
-                creationHint: null, fieldObservations: step.fields.map(field => ({ path: field.path, state: 'unknown', actual: null })),
+                creationHint: null, fieldObservations: [...step.fields.map(field => ({ path: field.path, state: 'unknown' as const, actual: null })),
+                ...observeUnchanged(unchanged)],
                 observed: null, receipts: b.receipts,
                 reason: 'Original native creation resource readback unavailable or identity differs; retain the original intent and any recorded native ID without replay'
             };
         }
     }
-    private async reconcile(plan: RepositoryPlan, step: RepositoryStep, b: Budget): Promise<ConfigurationReconciliation> {
+    private async reconcile(plan: RepositoryPlan, step: RepositoryStep, b: Budget, unchanged?: UnchangedSelection): Promise<ConfigurationReconciliation> {
         const profile = this.parseProfile(plan.profile),
             group = step.kind === 'patch-native-repository' ? 'repository' : 'protection',
             selectedProfile = group === 'repository'
                 ? { provider: profile.provider, version: profile.version, repository: profile.repository! }
                 : { provider: profile.provider, version: profile.version, protection: profile.protection! },
-            snapshot = await this.snapshot(b, selectedProfile, false),
+            snapshot = await this.snapshot(b, unchanged ? profile : selectedProfile, false),
             resource = snapshot.resources[group];
         checkRepositoryRead(b.signal);
         if (!resource || !same(resource.identity, object(step.basis).identity))
             throw Error('Native original resource identity differs during readback');
-        const fieldObservations = step.fields.map(f => {
+        const written = step.fields.map(f => {
             const actual = resource.selected[f.path.slice(group.length + 1)];
             return { path: f.path, state: same(actual, f.intended) ? 'matching' as const : 'conflicting' as const, actual };
         });
+        const drift = unchanged?.group === 'protection' ? gitLabProtectionDrift(plan, snapshot.resources.protection?.identity.id) : undefined;
+        const fieldObservations = [...written, ...observeUnchanged(unchanged, unchanged && !drift ? snapshot.resources[unchanged.group]?.selected : undefined)];
+        const matching = fieldObservations.every(f => f.state === 'matching');
         return {
             operationId: plan.operationId, stepId: step.id,
-            outcome: fieldObservations.every(f => f.state === 'matching') ? 'confirmed' : 'unknown', creationHint: null, fieldObservations,
+            outcome: matching ? 'confirmed' : 'unknown', creationHint: null, fieldObservations,
             observed: { identity: resource.identity, selected: resource.selected }, receipts: b.receipts,
-            reason: fieldObservations.every(f => f.state === 'matching')
+            reason: drift ?? (matching
                 ? 'Current original native resource settings observed matching; causation is not established'
-                : 'Current original native settings differ; retain the exact step and inspect partial effects'
+                : 'Current original native settings differ; retain the exact step and inspect partial effects')
         };
     }
-    async reconcileConfigurationStep(input: RepositoryRetained, signal?: AbortSignal) {
+    async reconcileConfigurationStep(input: RepositoryRetained, signal?: AbortSignal, retain?: RetainNativeResource) {
         const captured = this.step(input), b = this.budget(signal);
+        const unchanged = input.audit ? unchangedSelection(captured.plan, captured.profile) : undefined;
         if (captured.step.kind === 'create-native-protection')
-            return this.reconcileCreated(captured.plan, captured.step, b, input.nativeResource);
+            return this.reconcileCreated(captured.plan, captured.step, b, input.nativeResource, unchanged, retain);
         try {
-            return await this.reconcile(captured.plan, captured.step, b);
+            return await this.reconcile(captured.plan, captured.step, b, unchanged);
         }
         catch {
             return {
                 operationId: captured.plan.operationId, stepId: captured.step.id, outcome: 'unknown' as const, creationHint: null,
-                fieldObservations: captured.step.fields.map(f => ({ path: f.path, state: 'unknown' as const, actual: null })), observed: null,
+                fieldObservations: [...captured.step.fields.map(f => ({ path: f.path, state: 'unknown' as const, actual: null })),
+                ...observeUnchanged(unchanged)], observed: null,
                 receipts: b.receipts, reason: 'Original native readback unavailable; no replay or absence is inferred'
             };
         }

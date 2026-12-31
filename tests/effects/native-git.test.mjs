@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {aliasAtHandoff, changeAtHandoff} from './local-branch-handoff.mjs';
 import {temporaryDirectory} from '../helpers/temporary-directory.mjs';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { openNativeGit } from '../../dist/effects/index.js';
@@ -89,6 +90,87 @@ test('overlap refuses despite project union attribute; unsupported inventory/dir
  const result=await f.client.project({operationId:f.operationId,base:conflict.a.tree,candidate:conflict.b.tree,basisCommit:f.basis,authorizedDeltaPaths:['file.txt'],publicationInventory:['file.txt','.gitattributes','.git/config']});assert.equal(result.kind,'unavailable');assert.match(result.reason,/administration/);
  await fs.appendFile(path.join(conflict.b.tree.root,'file.txt'),'drift');const drift=await f.client.project({operationId:f.operationId,base:conflict.a.tree,candidate:conflict.b.tree,basisCommit:f.basis,authorizedDeltaPaths:['file.txt'],publicationInventory:['file.txt','.gitattributes']});assert.equal(drift.kind,'unavailable');assert.match(drift.reason,/changed/);assert.equal(await head(f),f.basis);
  }finally{await f.client.close();}});
+
+test('a linked checkout holds only its own receiver branch up to the Git launch boundary', async t => {
+    const f = await fixture();
+    try {
+        const p = await healthy(f);
+        const candidate = await f.client.buildIntegration({
+            operationId: f.operationId, head: p.result.receipt.projectedCommit, expectedBase: f.basis
+        });
+        assert.equal(candidate.kind, 'candidate');
+        const input = { operationId: f.operationId, target: f.target, expectedBase: f.basis, integrationCommit: candidate.commit };
+        const prepare = () => f.client.prepareForwardSend(input, t.signal);
+        const linked = path.join(f.root, 'linked');
+        const run = (...args) => command(f.root, f.receiver, args);
+        const contribute = (...args) => execFileSync(git, ['-C', linked, ...args], { env: env(f.root), stdio: 'pipe' });
+        const select = branch => contribute('switch', branch);
+        await run('symbolic-ref', 'HEAD', f.target.ref);
+        await run('worktree', 'add', '-b', 'other', linked, f.basis);
+        const first = await prepare();
+        select('main');
+        await assert.rejects(prepare(), /checked out in a linked worktree/);
+        assert.equal((await f.client.observeLocalRef(f.target)).commit, f.basis);
+        const read = await f.client.reconcileForward(input);
+        assert.equal(read.kind, 'unknown');
+        assert.equal(read.targetCommit, f.basis);
+        assert.match(read.reason, /does not prove the operation integration is contained/);
+        const refused = await f.client.spawnPreparedForwardSend(first);
+        assert.equal(refused.handoff, 'not-started');
+        assert.match(refused.reason, /linked worktree/);
+        select('other');
+        const second = await prepare();
+        await changeAtHandoff(t, () => select('main'), () => f.client.spawnPreparedForwardSend(second));
+        assert.equal(await head(f), f.basis);
+        assert.equal(await fs.readFile(path.join(linked, 'file.txt'), 'utf8'), K);
+        // A bisect and a stopped rebase temporarily detach HEAD but still reserve main.
+        const middle = await commit(f.root, f.receiver, { 'file.txt': S }, f.basis);
+        const tip = await commit(f.root, f.receiver, { 'file.txt': C }, middle);
+        contribute('bisect', 'start', tip, f.basis);
+        assert.equal(contribute('rev-parse', 'HEAD').toString().trim(), middle);
+        await assert.rejects(prepare(), /bisect/);
+        contribute('bisect', 'reset');
+        const unrelated = await commit(f.root, f.receiver, { '.gitattributes': '* -text\n' });
+        assert.throws(() => contribute('rebase', '--root', '--onto', unrelated), /could not apply/i);
+        assert.equal(contribute('rev-parse', 'HEAD').toString().trim(), unrelated);
+        await assert.rejects(prepare(), /rebase/);
+        contribute('rebase', '--abort');
+        select('--detach');
+        const sent = await f.client.spawnPreparedForwardSend(await prepare());
+        assert.equal(sent.handoff, 'started');
+        assert.equal(await head(f), candidate.commit);
+        assert.equal((await run('rev-parse', 'refs/heads/other')).toString().trim(), f.basis);
+    } finally { await f.client.close(); }
+});
+
+test('a symbolic branch at the expected base cannot redirect a prepared local receiver update',async t=>{
+ const f=await fixture();
+ try{
+  const p=await healthy(f),r=await f.client.buildIntegration({operationId:f.operationId,head:p.result.receipt.projectedCommit,expectedBase:f.basis});
+  assert.equal(r.kind,'candidate');
+  const input={operationId:f.operationId,target:f.target,expectedBase:f.basis,integrationCommit:r.commit};
+  const prepared=await f.client.prepareForwardSend(input,new AbortController().signal);
+  const run=(...args)=>command(f.root,f.receiver,args);
+  await run('update-ref','refs/heads/other',f.basis);
+  await run('symbolic-ref',f.target.ref,'refs/heads/other');
+  assert.equal(await head(f),f.basis);
+  const sent=await f.client.spawnPreparedForwardSend(prepared);
+  const other=(await run('rev-parse','refs/heads/other')).toString().trim();
+  assert.deepEqual({handoff:sent.handoff,other},{handoff:'not-started',other:f.basis});
+  assert.equal((await run('symbolic-ref',f.target.ref)).toString().trim(),'refs/heads/other');
+  await assert.rejects(f.client.observeLocalRef(f.target),/symbolic|literal/);
+  await assert.rejects(f.client.registerLocalTarget({targetId:'second',path:f.receiver,ref:f.target.ref}),/symbolic|literal/);
+  assert.equal((await f.client.reconcileForward(input)).kind,'unknown');
+  await run('update-ref','--no-deref',f.target.ref,f.basis);
+  await run('pack-refs','--all');
+  assert.equal((await f.client.observeLocalRef(f.target)).commit,f.basis);
+  const again=await f.client.prepareForwardSend(input,new AbortController().signal);
+  const late=await aliasAtHandoff(t,path.join(f.receiver,f.target.ref),()=>f.client.spawnPreparedForwardSend(again));
+  assert.equal(late.handoff,'started');
+  assert.equal(late.transport,'uncertain');
+  assert.equal((await run('rev-parse','refs/heads/other')).toString().trim(),f.basis);
+ }finally{await f.client.close();}
+});
 
 test('typed prepared forward send lands exactly one ref and reconciles containment without retry',async t=>{const f=await fixture();try{const p=await healthy(f),r=await f.client.buildIntegration({operationId:f.operationId,head:p.result.receipt.projectedCommit,expectedBase:f.basis});assert.equal(r.kind,'candidate');const input={operationId:f.operationId,target:f.target,expectedBase:f.basis,integrationCommit:r.commit},signal=new AbortController();const prepared=await f.client.prepareForwardSend(input,signal.signal);const sent=await f.client.spawnPreparedForwardSend(prepared);assert.equal(sent.handoff,'started');assert.equal(sent.transport,'native-success',JSON.stringify(sent));assert.equal(await head(f),r.commit);assert.equal((await f.client.spawnPreparedForwardSend(prepared)).handoff,'not-started');const observed=await f.client.reconcileForward(input);assert.equal(observed.kind,'contains-integration');assert.equal(observed.laterAdvancement,false);t.diagnostic(JSON.stringify({fixture:f.root,send:sent,observed}));}finally{await f.client.close();}});
 

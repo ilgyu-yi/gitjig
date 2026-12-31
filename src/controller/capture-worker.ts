@@ -9,9 +9,11 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { jsonSha256 } from '../shared/digest.js';
 import { sameJson } from '../shared/values.js';
-const { source, target, maxEntries, maxBytes } = workerData as {
+import { requireProjectDirectory, type ProjectSourceIdentity } from '../shared/project-directory.js';
+const { source, target, maxEntries, maxBytes, directory: expected } = workerData as {
     source: string;
     target: string;
+    directory?: ProjectSourceIdentity;
     maxEntries: number;
     maxBytes: number;
 };
@@ -105,7 +107,9 @@ async function scan(copy: boolean) {
             }
         }
     }
+    if (expected) requireProjectDirectory(source, expected);
     await walk('');
+    if (expected) requireProjectDirectory(source, expected);
     // UTF-8 byte order gives the same tree the same digest on every host.
     files.sort(entryOrder);
     directories.sort(entryOrder);

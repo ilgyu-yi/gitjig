@@ -6,7 +6,7 @@ import { samePreviewDatabaseScope, validPreviewWriterWitness, type PreviewWriter
 import { inspectSourceNativeAttempt, validSourceNativeAttempt } from './source-snapshot-execution.js';
 import { inspectSourceReadHistory, validSourceReadPointers, type SourceReadRecord } from './source-snapshot-read-records.js';
 import { integrationCatalogueSql } from './integration-registry.js';
-import { isPageSize, isUuidV4 } from '../shared/values.js';
+import { isLiteralGitRefPath, isPageSize, isUuidV4 } from '../shared/values.js';
 import { isSha256 } from '../shared/digest.js';
 import { boundedSqlString } from './sql-bounds.js';
 
@@ -55,9 +55,7 @@ export function validSourceSnapshotAnchor(v: any): v is SourceSnapshotAnchor {
         v.publicationBaselineProfile === 'k-absent-whole-file/v1' &&
         absolute(v.projectRoot) && absolute(v.commonDirectory) && v.commonDirectory === path.join(v.projectRoot, '.git') && text(v.device, 4096) &&
         text(v.inode, 4096) &&
-        text(v.destinationRef, 1024) && v.destinationRef.startsWith('refs/heads/') && !/[\x00-\x20\x7f~^:?*\[\\]/u.test(v.destinationRef) &&
-        !v.destinationRef.includes('..') && !v.destinationRef.includes('@{') &&
-        v.destinationRef.split('/').every((p: string) => p && !p.startsWith('.') && !p.endsWith('.') && !p.endsWith('.lock'));
+        text(v.destinationRef, 1024) && v.destinationRef.startsWith('refs/heads/') && isLiteralGitRefPath(v.destinationRef);
 }
 
 /** Source historical correspondence only; no filesystem, native proof or current authority. */

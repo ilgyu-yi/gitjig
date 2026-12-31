@@ -1,6 +1,7 @@
 import { assertNativeResource } from '../platform/native-protection-creation.js';
 import { initializeWorkAllowances } from './work-recovery.js';
-import { accountedCreatedResource, buildCreatedResourceAccounting } from './configuration-provenance.js';
+import { inspectConfigurationPlanEntry } from './configuration-discovery.js';
+import { accountedCreatedResource, buildCreatedResourceAccounting, confirmedRuleset, recordedRuleset, RulesetEvidenceError } from './configuration-provenance.js';
 import { createdAcceptanceSession, type CreatedAcceptanceContext } from '../platform/hosted-context.js';
 import { assertNoPendingBranchWrite } from './policy-handoff.js';
 import { randomUUID } from 'node:crypto';
@@ -11,18 +12,25 @@ import { loadCriteriaSync } from './criteria.js';
 import type { EffectHost } from './effects.js';
 import {
     parseRepositoryConfigurationProfile as parseConfigurationProfile, validateRepositoryConfigurationTarget as validateConfigurationTarget,
-    nativeConfigurationTarget, legacyConfigurationSession, type ConfigurationSession as Session
+    nativeConfigurationTarget, legacyConfigurationSession, previewedGitLabProtectionId, type ConfigurationSession as Session, type RepositoryPlan,
+    type NativeProtectionResource, type RetainConfigurationResource, type RepositoryRetained
 } from '../platform/configuration-session.js';
-import { openNativeConfigurationSession, createOwnedNativeConfigurationSession } from '../platform/repository-configuration.js';
+import { openNativeConfigurationSession, createOwnedNativeConfigurationSession, gitLabProtectionDrift, missingGitLabProtection } from '../platform/repository-configuration.js';
 import { openGitHubConfigurationReader, createOwnedConfigurationFixture, createOwnedPublicOwnerConfigurationClient } from '../platform/github-configuration.js';
 import type { OwnedRulesetIdentity } from '../platform/github-configuration-types.js';
+import { isRepositoryGuidanceBranch } from '../platform/repository-identity.js';
 import {
-    isRepositoryGuidanceBranch, repositoryHasConfirmedForwardedTransmission, repositoryHasTransmissionToReconcile,
+    repositoryHasConfirmedForwardedTransmission, repositoryHasTransmissionToReconcile,
     repositoryHasUnsettledTransmission, repositoryPlanRequiresPrivateGitHubWrite, type RepositoryConfigurationCredential,
     type RegisterRepositoryConfigurationTarget, type PreviewRepositoryConfiguration, type RepositoryConfigurationView,
-    type RepositoryConfigurationOperation, type RepositoryConfigurationAudit, type RepositoryConfigurationGuidance
+    type RepositoryConfigurationOperation, type ApplyRepositoryConfiguration, type RepositoryConfigurationAudit, type RepositoryConfigurationGuidance
 } from './configuration-types.js';
 import { sha256 } from '../shared/digest.js';
+function noOpDrift(original: RepositoryPlan, fresh: RepositoryPlan) {
+    return fresh.steps.length || fresh.manual.length
+        ? 'Current native no-op basis changed; revised preview required'
+        : gitLabProtectionDrift(original, fresh.matchedGitLabProtectionId);
+}
 // Only the recorded timer identifies a deadline. A caller's interruption
 // reason may contain private text, including a user-supplied TimeoutError.
 function configurationFailure(signal: AbortSignal, error: unknown, cancelled: string) {
@@ -169,22 +177,18 @@ export class Configurations {
         const source = this.op(operationId);
         if (hash(source.data.target) !== hash(target))
             throw Error('Owned creation chain belongs to another canonical repository');
-        const candidates = source.data.steps.filter((j: any) => j.kind === 'create-ruleset' && j.state === 'CONFIRMED' && j.intent &&
-            j.creationHint && j.receiptIds.length);
-        if (candidates.length !== 1) {
-            const accounted = accountedCreatedResource(this.s, operationId, target);
-            if (accounted)
-                return accounted;
-            throw Error('Actual retained confirmed or native-accounted ruleset creation chain required');
+        if (source.data.steps.some((j: any) => j.kind === 'create-ruleset' && j.state === 'CONFIRMED')) {
+            try {
+                return confirmedRuleset(this.s, operationId, target, true);
+            }
+            catch {
+                throw Error('Owned ruleset creation chain requires the original GitHub creation response and matching readback');
+            }
         }
-        const j = candidates[0];
-        if (!this.s.all('SELECT data FROM effect_receipts WHERE operation=?', operationId).some(r => {
-            const x = JSON.parse(r.data);
-            return x.stepJournalId === j.journalId && x.result?.outcome === 'confirmed' && x.result?.creationHint?.id === j.creationHint.id &&
-                x.result?.creationHint?.nodeId === j.creationHint.nodeId;
-        }))
-            throw Error('Actual creation/readback receipt missing');
-        return structuredClone(j.creationHint);
+        const accounted = accountedCreatedResource(this.s, operationId, target);
+        if (accounted)
+            return accounted;
+        throw Error('Actual retained confirmed or native-accounted ruleset creation chain required');
     }
     preview(input: PreviewRepositoryConfiguration): Promise<RepositoryConfigurationView> {
         this.assertAdmission();
@@ -200,10 +204,10 @@ export class Configurations {
             provider: unknown;
         }).provider !== target.data.target.provider || captured.ownedCreationOperationId))
             throw Error('Native target requires its same-provider profile without GitHub creation identity');
-        let prior = captured.continuationPlanId ? this.op(captured.continuationPlanId) : null;
+        const prior = captured.continuationPlanId ? this.op(captured.continuationPlanId) : null;
         if (prior && nativeConfigurationTarget(target.data.target) && prior.data.steps.some((j: any) => ['INVOKING', 'UNKNOWN'].includes(j.state)))
             throw Error('Reconcile the exact original native setting transmission before revising its owner plan');
-        if (prior && prior.target !== target.id)
+        if (prior && (prior.target !== target.id || hash(prior.data.target) !== hash(target.data.target)))
             throw Error('Continuation target differs');
         if (prior && this.h.busy(prior.work))
             throw Error('Configuration work busy');
@@ -218,7 +222,8 @@ export class Configurations {
             (prior?.data.steps.some((j: any) => j.kind === 'create-ruleset' && j.state === 'CONFIRMED')
                 ? prior.id
                 : null),
-            ownedRuleset = ownedId ? this.createdIdentity(ownedId, target.data.target) : undefined;
+            ownedRuleset = ownedId && (captured.ownedCreationOperationId || 'ruleset' in profile)
+                ? this.createdIdentity(ownedId, target.data.target) : undefined;
         const id = prior?.id ?? randomUUID(),
             wid = prior?.work ?? randomUUID(),
             revision = (prior?.data.revision ?? 0) + 1,
@@ -227,7 +232,7 @@ export class Configurations {
             descriptor = this.descriptor(profile);
         const operation = hostedOperationSignal(signal);
         operation.throwIfAborted();
-        this.s.tx(() => {
+        const recordRequest = () => {
             this.s.run('INSERT INTO sources VALUES(?,?,?,?)', source, null,
                 JSON.stringify({
                     kind: 'owner-repository-configuration', uid: process.getuid?.() ?? null, targetId: target.id, operationId: id,
@@ -261,12 +266,17 @@ export class Configurations {
                 this.s.run('INSERT INTO effect_delegations VALUES(?,?,?,?,?)', grant, wid, target.id, 1, JSON.stringify(grantData));
                 this.s.run('INSERT INTO effect_operations VALUES(?,?,?,?,?,?)', id, wid, target.id, grant, 'PREVIEWING', JSON.stringify(data));
             }
-        });
-        return this.own(this.previewAdmitted(id, revision, operation));
+            return revision;
+        };
+        // A first request remains discoverable even without a configured session.
+        // A revision replaces the original only together with its run reservation.
+        if (!prior) this.s.tx(recordRequest);
+        return this.own(this.previewAdmitted(id, revision, source, operation, prior ? recordRequest : undefined));
     }
-    private async previewAdmitted(id: string, revision: number, signal: AbortSignal): Promise<RepositoryConfigurationView> {
+    private async previewAdmitted(id: string, revision: number, source: string, signal: AbortSignal,
+        revise?: () => number): Promise<RepositoryConfigurationView> {
         try {
-            return await this.run(id, 'preview', signal, async (session, combined, runId) => {
+            const { session, plan } = await this.run(id, 'preview', signal, async (session, combined) => {
                 const op = this.op(id),
                     plan = await session.previewConfiguration({
                         operationId: id, target: op.data.target, desired: op.data.profile,
@@ -274,31 +284,40 @@ export class Configurations {
                     },
                         combined)
                         .finally(() => combined.throwIfAborted());
-                this.assertEntry(id, revision, session, runId);
+                return { session, plan };
+            }, revise);
+            // Only a settled read can publish a plan. Keep its evidence and
+            // actionable steps together even if storage fails during publication.
+            return this.s.tx(() => {
+                this.assertEntry(id, revision, session);
                 const actual = this.op(id);
-                if (plan.operationId !== id || hash(plan.target) !== hash(actual.data.target))
+                if (actual.data.source !== source || plan.operationId !== id || hash(plan.target) !== hash(actual.data.target))
                     throw Error('Native configuration preview identity differs');
+                const planHash = hash(plan);
                 const revisionRecord = {
-                    revision, source: actual.data.source, plan: structuredClone(plan), planHash: hash(plan),
+                    revision, source, plan: structuredClone(plan), planHash,
                     descriptor: actual.data.descriptor
                 };
                 const steps = plan.steps.map(step => ({
                     journalId: randomUUID(), revision, stepId: step.id, kind: step.kind, state: 'PENDING',
                     intent: null, transportOutcome: null, observations: [], creationHint: null, receiptIds: []
                 }));
-                this.patch(id, 'PREVIEWED',
+                this.receipt(id, 'preview', { revision, planHash, native: plan.receipts });
+                return this.patch(id, 'PREVIEWED',
                     {
                         revisions: [...actual.data.revisions, revisionRecord], steps: [...actual.data.steps, ...steps], plan: structuredClone(plan),
-                        planHash: hash(plan), activation: session.activation, blocked: plan.manual, nextAction: plan.manual.length
+                        planHash, activation: session.activation, blocked: plan.manual, nextAction: plan.manual.length
                             ? 'Manual/unsupported selected settings remain incomplete'
                             : 'applyRepositoryConfiguration'
                     });
-                this.receipt(id, 'preview', { revision, planHash: hash(plan), native: plan.receipts });
-                return this.view(id);
             });
         }
         catch (error) {
-            const op = this.op(id), cancelled = this.work(op.work).state === 'CANCELLED';
+            const op = this.op(id);
+            // A refused reservation rolled back this request. Never attach its
+            // failure to the prior plan or a later retry of the same revision.
+            if (op.data.source !== source) throw error;
+            const cancelled = this.work(op.work).state === 'CANCELLED';
             return this.patch(id, cancelled ? 'CANCELLED' : 'REFUSED',
                 {
                     blocked: [configurationFailure(signal, error, 'Owner stopped the settings preview')],
@@ -311,6 +330,8 @@ export class Configurations {
         this.pendingNativeWrite(id);
         if (!op.data.plan || op.data.plan.steps.length)
             throw Error('Actual complete no-op preview plan required');
+        if (stage === 'reconcile' && previewedGitLabProtectionId(op.data.plan) === null)
+            return { fresh: undefined, drift: missingGitLabProtection };
         return this.run(id, stage, outer, async (session, signal) => {
             const fresh = await session.previewConfiguration({
                 operationId: id, target: op.data.target, desired: op.data.profile,
@@ -322,7 +343,7 @@ export class Configurations {
             if (this.sessionFor(op.data.target) !== session || this.op(id).data.revision !== op.data.revision)
                 throw Error('No-op observation credential/plan changed');
             this.receipt(id, 'noop-' + stage, { revision: op.data.revision, native: fresh });
-            return fresh;
+            return { fresh, drift: noOpDrift(op.data.plan, fresh) };
         });
     }
     private forwardable(op: any, j: any): boolean {
@@ -336,34 +357,119 @@ export class Configurations {
             return actual && actual.state !== 'unknown' && (hash(actual.actual) === hash(f.before) || hash(actual.actual) === hash(f.intended));
         });
     }
-    private journal(id: string, journalId: string, values: Record<string, unknown>) {
-        const op = this.op(id);
-        if (!op.data.steps.some((j: any) => j.journalId === journalId))
-            throw Error('Exact owned configuration journal required');
-        this.s.run('UPDATE effect_operations SET data=? WHERE id=?',
-            JSON.stringify({ ...op.data, steps: op.data.steps.map((j: any) => j.journalId === journalId ? { ...j, ...values } : j) }), id);
+    /** Keep historical uncertainty visible while allowing only the reviewed revision's delta. */
+    private holdsRemainingWrites(op: ReturnType<Configurations['op']>): boolean {
+        const { steps, revision, target } = op.data;
+        return repositoryHasUnsettledTransmission(steps) || steps.some((j: any) => j.state === 'UNKNOWN' &&
+            (nativeConfigurationTarget(target) || j.revision >= revision || j.forwardRevision !== revision || !this.forwardable(op, j)));
     }
-    private nativeResource(id: string, journalId: string, resource: import('../platform/configuration-session.js').NativeProtectionResource | undefined) {
-        if (!resource)
-            return;
-        const op = this.op(id), step = op.data.steps.find((j: any) => j.journalId === journalId);
-        if (!nativeConfigurationTarget(op.data.target) || step?.kind !== 'create-native-protection')
-            throw Error('Native creation resource cannot enter another journal family');
-        const original = op.data.revisions.find((r: any) => r.revision === step.revision);
-        assertNativeResource(op.data.target, original.plan.profile.protection.name, resource);
-        if (step.nativeResource && hash(step.nativeResource) !== hash(resource))
-            throw Error('Retained native creation identity cannot be replaced');
-        this.journal(id, journalId, { nativeResource: structuredClone(resource) });
+    private journal(id: string, journalId: string, values: Record<string, unknown>, receipt?: string) {
+        const op = this.op(id);
+        if (op.data.steps.filter((j: any) => j.journalId === journalId).length !== 1)
+            throw Error('Exact owned configuration journal required');
+        const update = (j: any) => j.journalId !== journalId ? j :
+            { ...j, ...values, ...(receipt ? { receiptIds: [...j.receiptIds, receipt] } : {}) };
+        this.s.run('UPDATE effect_operations SET data=? WHERE id=?',
+            JSON.stringify({ ...op.data, steps: op.data.steps.map(update) }), id);
+    }
+    private resourceRecorder(id: string, journal: RepositoryConfigurationView['steps'][number], runId: string, session: Session): RetainConfigurationResource {
+        // A stop can withhold the verdict, but cannot erase a validated identity.
+        return resource => {
+            const op = this.op(id), native = nativeConfigurationTarget(op.data.target);
+            const steps = native ? this.plannedJournals(op) : op.data.steps;
+            const step = steps.find((j: any) => j.journalId === journal.journalId);
+            if (this.sessionFor(op.data.target) !== session || !step || step.stepId !== journal.stepId || step.revision !== journal.revision ||
+                !runId || step.intent?.runId !== runId || step.intent.revision !== journal.revision)
+                throw Error('Original configuration creation request changed');
+            if ('creationHint' in resource) {
+                const revision = op.data.revisions.find((r: any) => r.revision === step.revision);
+                const original = revision?.plan.steps.find((s: any) => s.id === step.stepId);
+                if (native || step.kind !== 'create-ruleset' || original?.kind !== step.kind || revision.plan.operationId !== id ||
+                    hash(revision.plan) !== revision.planHash || hash(revision.plan.target) !== hash(op.data.target) ||
+                    step.intent.payloadHash !== original.payloadHash)
+                    throw Error('Original ruleset creation request changed');
+                const { creationHint, creationResponse } = resource;
+                if (step.creationHint && hash(step.creationHint) !== hash(creationHint))
+                    throw Error('Retained ruleset identity cannot be replaced');
+                if (creationResponse) {
+                    this.s.tx(() => {
+                        const receipt = this.receipt(id, 'creation-response', {
+                            stepJournalId: step.journalId, revision: step.revision, runId,
+                            result: { operationId: id, stepId: step.stepId, creationHint, creationResponse }
+                        });
+                        this.journal(id, journal.journalId, { creationHint }, receipt);
+                    });
+                }
+                else if (!step.creationHint)
+                    this.journal(id, journal.journalId, { creationHint });
+                return;
+            }
+            if (!native || step.kind !== 'create-native-protection')
+                throw Error('Original native creation request changed');
+            assertNativeResource(op.data.target, op.data.plan.profile.protection.name, resource);
+            if (step.nativeResource) {
+                if (hash(step.nativeResource) !== hash(resource))
+                    throw Error('Retained native creation identity cannot be replaced');
+                return;
+            }
+            this.journal(id, journal.journalId, { nativeResource: resource });
+        };
+    }
+    private recordedResource(id: string, journal: RepositoryConfigurationView['steps'][number],
+        retain: RetainConfigurationResource): Pick<RepositoryRetained, 'creationHint' | 'identitySource' | 'nativeResource'> {
+        if (journal.kind === 'create-ruleset') {
+            const saved = recordedRuleset(this.s, id, this.op(id).data.target, journal);
+            if (!saved) return {};
+            retain({ creationHint: saved.creationHint });
+            return { creationHint: saved.creationHint, identitySource: saved.postReceiptId ? 'retained-post-hint' : 'name-correlation' };
+        }
+        if (journal.kind !== 'create-native-protection')
+            return journal.creationHint ? { creationHint: journal.creationHint } : {};
+        // A read or attempt receipt can outlive a failed identity write. Older
+        // versions wrote the attempt before linking it, so compare that original
+        // even if a later observation already supplied an identity.
+        const rows = this.s.all(`SELECT DISTINCT json_extract(data,'$.result.nativeResource') AS resource,
+            json_extract(data,'$.revision') AS revision, json_extract(data,'$.result.operationId') AS operationId,
+            json_extract(data,'$.result.stepId') AS stepId,
+            kind='configuration-step-attempt' AND json_extract(data,'$.result.handoff') IS NOT 'request-created' AS invalidAttempt
+            FROM effect_receipts WHERE operation=? AND (kind='configuration-step-attempt' OR
+                (? AND kind IN ('configuration-step-reconciliation','configuration-audit')))
+            AND json_extract(data,'$.stepJournalId')=? AND json_type(data,'$.result.nativeResource') IS NOT NULL LIMIT 2`,
+            id, journal.nativeResource ? 0 : 1, journal.journalId);
+        if (!rows.length) return journal.nativeResource ? { nativeResource: journal.nativeResource } : {};
+        const saved = rows[0];
+        if (rows.length !== 1 || saved.revision !== journal.revision || saved.operationId !== id ||
+            saved.stepId !== journal.stepId || saved.invalidAttempt || !saved.resource)
+            throw Error('Ambiguous original native creation evidence');
+        const resource: NativeProtectionResource = JSON.parse(saved.resource);
+        retain(resource);
+        return { nativeResource: resource };
+    }
+    private matchingGrant(op: ReturnType<Configurations['op']>, epoch: number) {
+        const g = this.s.one('SELECT * FROM effect_delegations WHERE id=?', op.grant_id),
+            gd = g ? JSON.parse(g.data) : null;
+        return !!gd && gd.kind === 'configuration' && g.root === op.work && g.target === op.target && gd.operationId === op.id &&
+            gd.revision === op.data.revision && gd.profileHash === hash(op.data.profile) && gd.descriptorHash === hash(op.data.descriptor) &&
+            gd.rootEpoch === epoch;
     }
     private currentPlan(id: string) {
-        const op = this.op(id),
-            w = this.work(op.work),
-            g = this.s.one('SELECT * FROM effect_delegations WHERE id=?', op.grant_id),
-            gd = g ? JSON.parse(g.data) : null;
-        if (!op.data.plan || hash(op.data.plan) !== op.data.planHash || hash(op.data.descriptor) !== hash(this.descriptor(op.data.profile)) || !gd ||
-            gd.kind !== 'configuration' || g.root !== w.id || g.target !== op.target || gd.operationId !== id || gd.revision !== op.data.revision ||
-            gd.profileHash !== hash(op.data.profile) || gd.descriptorHash !== hash(op.data.descriptor) || gd.rootEpoch !== w.epoch)
+        const op = this.op(id), w = this.work(op.work);
+        if (!op.data.plan || hash(op.data.plan) !== op.data.planHash || hash(op.data.descriptor) !== hash(this.descriptor(op.data.profile)) ||
+            !this.matchingGrant(op, w.epoch))
             throw Error('Current immutable configuration plan/source/grant/descriptor required');
+        const entry = inspectConfigurationPlanEntry(this.s, id);
+        if (entry?.state !== 'RETAINED' || hash(entry.target) !== hash(op.data.target) ||
+            w.epoch !== op.data.epoch || w.generation !== op.data.generation)
+            throw Error('Original configuration target and work required');
+        for (const step of (op.data.plan as RepositoryPlan).steps) {
+            if (step.kind !== 'update-owned-ruleset')
+                continue;
+            const { ownedCreationOperationId, ownedRuleset, target } = op.data;
+            if (!ownedCreationOperationId || !ownedRuleset || !step.ownedRuleset || hash(ownedRuleset) !== hash(step.ownedRuleset) ||
+                hash(this.createdIdentity(ownedCreationOperationId, target)) !== hash(ownedRuleset))
+                throw Error('Ruleset update requires the original owned creation chain');
+        }
+        this.assertStepJournal(op);
         return op;
     }
     private unsettledExecution(work: string, operation: string, currentRun?: string) {
@@ -388,12 +494,92 @@ export class Configurations {
         return owner.state === 'INTERRUPTED' && !!this.s.one(`SELECT id FROM runs WHERE work=? AND epoch=? AND generation=?
             AND phase='INTERRUPTED' AND reservation='consumed' AND CASE WHEN json_valid(data) THEN
             json_extract(data,'$.kind')='configuration-http' AND json_extract(data,'$.cleanup')='in-process-owner-restarted'
+            AND json_extract(data,'$.stage') IS NOT 'audit'
             AND json_extract(data,'$.operationId')=? AND json_extract(data,'$.revision')=? END LIMIT 1`,
             work, owner.epoch, owner.generation, operation, revision);
     }
-    apply(input: RepositoryConfigurationOperation): Promise<RepositoryConfigurationView> {
+    private plannedJournals(op: ReturnType<Configurations['op']>) {
+        const { plan, revision, revisions, steps, target, planHash } = op.data;
+        const original = revisions.filter((r: any) => r.revision === revision);
+        const active = steps.filter((j: any) => j.revision === revision);
+        const unique = new Set(steps.map((j: any) => j.journalId));
+        if (!plan || plan.operationId !== op.id || hash(plan.target) !== hash(target) || hash(plan) !== planHash ||
+            original.length !== 1 || hash(original[0].plan) !== planHash || unique.size !== steps.length ||
+            active.length !== plan.steps.length || !(plan as RepositoryPlan).steps.every((step, index) => {
+                const journal = active[index];
+                return journal.journalId && journal.stepId === step.id && journal.kind === step.kind;
+            }))
+            throw Error('Original configuration journal does not match its plan');
+        return active;
+    }
+    private assertStepJournal(op: ReturnType<Configurations['op']>) {
+        const { plan, revision, target } = op.data;
+        if (!plan) return;
+        const active = this.plannedJournals(op), attempts = new Set<string>();
+        const original = op.data.revisions.find((r: any) => r.revision === revision);
+        if (original.source !== op.data.source || !(plan as RepositoryPlan).steps.every((step, index) => {
+            const journal = active[index];
+            if (journal.state === 'PENDING')
+                return journal.intent === null && journal.transportOutcome === null && journal.receiptIds.length === 0 &&
+                    journal.observations.length === 0 && !journal.creationHint && !journal.nativeResource;
+            // Steps are sent serially. A later attempt requires a confirmed prefix.
+            if (index && active[index - 1].state !== 'CONFIRMED' || journal.intent?.revision !== revision ||
+                journal.intent.payloadHash !== step.payloadHash || !journal.intent.runId || attempts.has(journal.intent.runId)) return false;
+            attempts.add(journal.intent.runId);
+            if (journal.state !== 'CONFIRMED') return ['INVOKING', 'UNKNOWN', 'REFUSED'].includes(journal.state);
+            if (!this.applyRun(op, journal.intent.runId)) return false;
+            const last = journal.receiptIds.at(-1);
+            const receipt = last && this.s.one(`SELECT kind,data FROM effect_receipts WHERE operation=? AND id=?
+                    AND kind IN ('configuration-step-attempt','configuration-step-reconciliation')`, op.id, last);
+            const saved = receipt && JSON.parse(receipt.data);
+            return saved?.stepJournalId === journal.journalId && saved.revision === revision && saved.result?.outcome === 'confirmed' &&
+                saved.result.operationId === op.id && saved.result.stepId === step.id &&
+                (receipt.kind === 'configuration-step-attempt'
+                    ? journal.transportOutcome === 'native-success' && saved.result.handoff === 'request-created'
+                    : journal.transportOutcome === 'uncertain' || !nativeConfigurationTarget(target) && journal.transportOutcome === 'native-success') &&
+                hash(saved.result.fieldObservations) === hash(journal.observations);
+        }))
+            throw Error('Original configuration journal does not match its plan');
+    }
+    private applyRun(op: ReturnType<Configurations['op']>, runId: string) {
+        return this.s.one(`SELECT phase FROM runs WHERE id=? AND work=? AND epoch=? AND generation=?
+            AND phase IN ('INTERRUPTED','SETTLED') AND reservation='consumed' AND CASE WHEN json_valid(data) THEN
+            json_extract(data,'$.kind')='configuration-http' AND json_extract(data,'$.operationId')=?
+            AND json_extract(data,'$.stage')='apply-step' AND json_extract(data,'$.revision')=? END`,
+            runId, op.work, op.data.epoch, op.data.generation, op.id, op.data.revision);
+    }
+    /** A matching read can reopen only the original interrupted plan. */
+    private canResumePlan(id: string, runId: string) {
+        let op;
+        try {
+            op = this.currentPlan(id);
+        }
+        catch {
+            // Current write eligibility can expire independently of an exact
+            // original read. Preserve that read and require a revised preview.
+            return false;
+        }
+        const owner = this.work(op.work), apply = this.applyRun(op, runId);
+        if (owner.state !== 'INTERRUPTED' || this.unsettledExecution(op.work, id) || !apply) return false;
+        if (apply.phase === 'INTERRUPTED') return true;
+        // Older GitHub journals interrupted work when only reconciliation stopped.
+        return !nativeConfigurationTarget(op.data.target) && !!this.s.one(`SELECT id FROM runs WHERE work=? AND epoch=? AND generation=?
+            AND phase='INTERRUPTED' AND reservation='consumed' AND json_extract(data,'$.kind')='configuration-http'
+            AND json_extract(data,'$.stage')='reconcile' AND json_extract(data,'$.cleanup')='in-process-owner-restarted'
+            AND json_extract(data,'$.operationId')=? AND json_extract(data,'$.revision')=? LIMIT 1`,
+            op.work, owner.epoch, owner.generation, op.id, op.data.revision);
+    }
+    apply(input: ApplyRepositoryConfiguration): Promise<RepositoryConfigurationView> {
         this.assertAdmission();
-        const { planId, signal } = input, op = this.currentPlan(planId);
+        const { planId, signal, expectedRevision } = input, op = this.currentPlan(planId);
+        // A new preview may reuse the plan ID. Refuse before even a confirmed
+        // shortcut or the failure handler of a newly admitted application.
+        if (expectedRevision !== undefined) {
+            if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1)
+                throw Error('Expected configuration revision must be a positive safe integer');
+            if (op.data.revision !== expectedRevision)
+                throw Error(`Configuration plan revision changed from ${expectedRevision} to ${op.data.revision}. Review the current plan before applying.`);
+        }
         if (signal?.aborted || op.phase === 'CONFIRMED') return Promise.resolve(this.view(planId));
         return this.own(this.applyInner(planId, hostedOperationSignal(signal)));
     }
@@ -404,8 +590,10 @@ export class Configurations {
             this.pendingNativeWrite(id);
             if (op.data.plan.manual.length)
                 throw Error('Selected unsupported/manual settings keep configuration incomplete');
-            if (repositoryHasUnsettledTransmission(op.data.steps))
+            if (this.holdsRemainingWrites(op))
                 throw Error('Read-only original possible step reconciliation required');
+            if (previewedGitLabProtectionId(op.data.plan) === null)
+                throw Error(missingGitLabProtection);
             const session = this.sessionFor(op.data.target);
             if (!session || !['owned-fixture-only', 'created-private-local-acceptance', 'public-personal-owner/v1', 'explicit-owner-native/v1'].includes(session.activation))
                 throw Error('HOSTED_CONFIGURATION_DISABLED: actual production write acceptance unavailable');
@@ -421,8 +609,8 @@ export class Configurations {
                     signal.throwIfAborted();
                     this.assertEntry(id, op.data.revision, session, runId);
                     this.pendingNativeWrite(id);
-                    if (fresh.steps.length || fresh.manual.length)
-                        throw Error('Current native no-op basis changed; revised preview required');
+                    const drift = noOpDrift(op.data.plan, fresh);
+                    if (drift) throw Error(drift);
                     this.receipt(id, 'noop-observation', { revision: op.data.revision, native: fresh.receipts });
                 });
                 return this.s.tx(() => {
@@ -447,7 +635,13 @@ export class Configurations {
                     if (account.credentialSessionId !== session.credentialSessionId || account.native.state !== 'matched')
                         throw Error('Actual current same-credential account/action operands unavailable');
                     this.receipt(id, 'account', { stepJournalId: j.journalId, account });
-                    const handle = await session.prepareConfigurationStep({ plan: op.data.plan, stepId: step.id, revisionId: j.journalId }, signal),
+                    const ownedRuleset = step.kind === 'patch-merge-methods' &&
+                        (op.data.plan as RepositoryPlan).steps.some(prior => prior.kind === 'create-ruleset')
+                        ? confirmedRuleset(this.s, id, op.data.target, false) : op.data.ownedRuleset;
+                    const handle = await session.prepareConfigurationStep({
+                        plan: op.data.plan, stepId: step.id, revisionId: j.journalId,
+                        ...(ownedRuleset ? { ownedRuleset } : {})
+                    }, signal),
                         sealed = session.inspectPreparedConfigurationPayload(handle);
                     if (sealed.sha256 !== step.payloadHash || sha256(sealed.jsonUtf8) !== step.payloadHash)
                         throw Error('Native prepared bytes differ from retained exact owner plan');
@@ -468,20 +662,23 @@ export class Configurations {
                                 intent: { runId, revision, credentialSessionId: session.credentialSessionId, payloadHash: step.payloadHash, at: Date.now() },
                                 transportOutcome: 'uncertain'
                             });
-                        this.patch(id, 'APPLYING', { blocked: [], nextAction: 'Await exact owned step response/readback' });
+                        this.patch(id, 'APPLYING', {
+                            blocked: [], nextAction: nativeConfigurationTarget(op.data.target)
+                                ? 'After interruption, use repo reconcile for an unresolved request or repo audit if every sent step is confirmed'
+                                : 'Await exact owned step response/readback'
+                        });
                     });
                     let result;
                     try {
                         if (step.kind === 'create-ruleset' || step.kind === 'update-owned-ruleset')
                             assertNoPendingBranchWrite(this.s, this.target(op.target).data.target);
-                        result = await session.invokePreparedConfigurationStep(handle);
+                        result = await session.invokePreparedConfigurationStep(handle, this.resourceRecorder(id, j, runId, session));
                     }
                     catch (error) {
                         this.journal(id, j.journalId, { state: 'UNKNOWN', transportOutcome: 'uncertain' });
                         throw error;
                     }
                     const receipt = this.receipt(id, 'step-attempt', { stepJournalId: j.journalId, revision, result });
-                    this.nativeResource(id, j.journalId, result.nativeResource);
                     const matched = result.outcome === 'confirmed' && result.fieldObservations.length === step.fields.length &&
                         result.fieldObservations.every(f => f.state === 'matching');
                     this.journal(id, j.journalId, {
@@ -491,9 +688,8 @@ export class Configurations {
                         transportOutcome: result.handoff === 'not-started'
                             ? 'not-started'
                             : matched ? 'native-success' : 'uncertain',
-                        observations: result.fieldObservations, creationHint: result.creationHint,
-                        receiptIds: [...j.receiptIds, receipt]
-                    });
+                        observations: result.fieldObservations, creationHint: result.creationHint
+                    }, receipt);
                     const current = this.op(id);
                     if (this.work(current.work).state === 'CANCELLED')
                         throw Error('Configuration work cancelled; retain actual outcomes without scheduling later writes');
@@ -529,17 +725,12 @@ export class Configurations {
         }
     }
     private accountCreation(id: string, journalId: string, receiptId: string, runId: string): void {
-        if (nativeConfigurationTarget(this.op(id).data.target))
+        const proof = buildCreatedResourceAccounting(this.s, id, this.op(id).data.target, journalId, receiptId, runId);
+        if (!proof)
             return;
-        this.s.tx(() => {
-            const proof = buildCreatedResourceAccounting(this.s, id, this.op(id).data.target, journalId, receiptId, runId);
-            if (!proof)
-                return;
-            const prior = this.s.all("SELECT data FROM effect_receipts WHERE operation=? AND kind='configuration-native-resource-accounted'", id);
-            if (prior.some(row => JSON.parse(row.data).journalId === journalId))
-                return;
+        const prior = this.s.all("SELECT data FROM effect_receipts WHERE operation=? AND kind='configuration-native-resource-accounted'", id);
+        if (!prior.some(row => JSON.parse(row.data).journalId === journalId))
             this.receipt(id, 'native-resource-accounted', proof);
-        });
     }
     reconcile(input: RepositoryConfigurationOperation): Promise<RepositoryConfigurationView> {
         this.assertAdmission();
@@ -549,18 +740,16 @@ export class Configurations {
     }
     private async reconcileNoop(id: string, work: string, revision: number, outer: AbortSignal) {
         outer.throwIfAborted();
-        const fresh = await this.observeNoop(id, 'reconcile', outer);
+        const { drift } = await this.observeNoop(id, 'reconcile', outer);
         if (this.op(id).data.revision !== revision)
             throw Error('No-op reconciliation plan changed');
-        const complete = !fresh.steps.length && !fresh.manual.length, cancelled = this.work(work).state === 'CANCELLED';
+        const complete = !drift, cancelled = this.work(work).state === 'CANCELLED';
         if (complete && !cancelled && !this.canDeliverObservation(work, id, revision))
             return this.patch(id, 'UNKNOWN',
                 { blocked: ['Original configuration work or execution remains held'], nextAction: 'Inspect original work and execution settlement' });
         if (complete && !cancelled) this.s.run("UPDATE works SET state='DELIVERED' WHERE id=?", work);
         return this.patch(id, complete && !cancelled ? 'CONFIRMED' : cancelled ? 'CANCELLED' : 'REFUSED', {
-            blocked: complete
-                ? []
-                : ['Current actual selected values differ or preservation is unavailable'],
+            blocked: drift ? [drift] : [],
             nextAction: complete
                 ? 'auditRepositoryConfiguration'
                 : 'Explicit same-operation revised preview'
@@ -572,6 +761,9 @@ export class Configurations {
         const hadTransmission = repositoryHasTransmissionToReconcile(op.data.steps);
         const journals = op.data.steps.filter((step: any) => step.intent &&
             (step.state === 'INVOKING' || step.state === 'UNKNOWN' || !native && !noop && step.state === 'CONFIRMED'));
+        if (native) this.assertStepJournal(op);
+        if (native && journals.length && (journals.length !== 1 || journals[0].revision !== op.data.revision))
+            throw Error('Original native configuration journal must identify a single pending transmission');
         if (native && op.data.plan && !noop && !journals.length) {
             const observed = op.data.steps.some((step: any) => step.revision === op.data.revision && step.intent);
             const guidance = observed
@@ -591,70 +783,59 @@ export class Configurations {
                 const revision = op.data.revisions.find((r: any) => r.revision === j.revision);
                 if (!revision)
                     throw Error('Actual original step plan revision missing');
-                let receiptId: string | undefined, reconciliationRun: string | undefined;
-                await this.run(id, 'reconcile', outer, async (session, signal, runId) => {
+                const context = () => {
+                    const { work, target, grant_id, data } = this.op(id);
+                    return hash([work, this.target(target), grant_id, data.source, data.target, data.revision, data.plan,
+                        data.revisions, data.steps]);
+                };
+                let submitted = context();
+                const owner = hash(this.work(op.work));
+                const { session, signal, runId, result, observed } = await this.run(id, 'reconcile', outer, async (session, signal, runId) => {
+                    const record = this.resourceRecorder(id, j, j.intent.runId, session);
+                    const retain: RetainConfigurationResource = resource => {
+                        if (context() !== submitted) throw Error('Configuration reconciliation context changed');
+                        record(resource);
+                        submitted = context();
+                    };
                     const result = await session.reconcileConfigurationStep({
                         plan: revision.plan, stepId: j.stepId,
-                        ...(j.creationHint ? { creationHint: j.creationHint } : {}),
-                        ...(j.nativeResource ? { nativeResource: j.nativeResource } : {})
+                        ...this.recordedResource(id, j, retain)
                     },
-                        signal);
+                        signal, retain);
                     if (this.sessionFor(op.data.target) !== session)
                         throw Error('Configured credential changed during read-only reconciliation');
-                    // Cancellation withholds the verdict. The first validated native
-                    // identity still belongs to this intent, even across restart.
-                    if (outer.aborted) {
-                        this.nativeResource(id, j.journalId, result.nativeResource);
-                        outer.throwIfAborted();
-                    }
-                    this.s.tx(() => {
-                        const receipt = this.receipt(id, 'step-reconciliation', { stepJournalId: j.journalId, revision: j.revision, runId, result });
-                        this.nativeResource(id, j.journalId, result.nativeResource);
-                        this.journal(id, j.journalId,
-                            {
-                                state: result.outcome === 'confirmed' ? 'CONFIRMED' : 'UNKNOWN', observations: result.fieldObservations,
-                                creationHint: result.creationHint ?? j.creationHint, reconciledAt: Date.now(),
-                                receiptIds: [...j.receiptIds, receipt]
-                            });
-                        receiptId = receipt;
-                        reconciliationRun = runId;
-                    });
+                    if (context() !== submitted)
+                        throw Error('Configuration reconciliation context changed');
+                    signal.throwIfAborted();
+                    return { session, signal, runId, result, observed: submitted };
                 });
-                if (receiptId && reconciliationRun)
-                    this.accountCreation(id, j.journalId, receiptId, reconciliationRun);
+                // Commit the final verdict together with the next action. A restart
+                // must never strand a confirmed prefix before its remaining steps.
+                const finished = this.s.tx(() => {
+                    signal.throwIfAborted();
+                    this.assertAdmission();
+                    if (this.h.busy(op.work) || this.sessionFor(op.data.target) !== session ||
+                        context() !== observed || hash(this.work(op.work)) !== owner)
+                        throw Error('Configuration reconciliation context changed');
+                    const receipt = this.receipt(id, 'step-reconciliation', { stepJournalId: j.journalId, revision: j.revision, runId, result });
+                    this.journal(id, j.journalId, {
+                        state: result.outcome === 'confirmed' ? 'CONFIRMED' : 'UNKNOWN', observations: result.fieldObservations,
+                        ...(result.creationHint ? { creationHint: result.creationHint } : {}), reconciledAt: Date.now()
+                    }, receipt);
+                    if (j.kind === 'create-ruleset' && result.outcome !== 'confirmed')
+                        this.accountCreation(id, j.journalId, receipt, runId);
+                    if (!noop && j === journals.at(-1))
+                        return this.finishSteps(id, hadTransmission,
+                            result.outcome === 'confirmed' && j.revision === op.data.revision ? j.intent.runId : undefined);
+                });
+                if (finished) return finished;
             }
             const current = this.op(id), steps = current.data.steps as RepositoryConfigurationView['steps'];
             if (current.data.revision !== op.data.revision)
                 throw Error('Configuration reconciliation plan changed');
             if (noop && !repositoryHasTransmissionToReconcile(steps))
                 return await this.reconcileNoop(id, current.work, current.data.revision, outer);
-            const active = steps.filter(step => step.revision === current.data.revision);
-            const complete = !noop && !current.data.plan.manual.length && active.every(step => step.state === 'CONFIRMED');
-            const cancelled = this.work(current.work).state === 'CANCELLED';
-            const phase = complete && !cancelled
-                ? 'CONFIRMED'
-                : steps.some(step => step.state === 'UNKNOWN' || step.state === 'INVOKING') ? 'UNKNOWN' : cancelled ? 'CANCELLED' : 'PARTIAL';
-            const continueApply = phase === 'PARTIAL' && hadTransmission && this.workAvailable(current.work, id) && !current.data.plan.manual.length &&
-                active.some(step => step.state === 'PENDING') && active.every(step => step.state === 'PENDING' || step.state === 'CONFIRMED');
-            if (phase === 'CONFIRMED' && !this.canDeliverObservation(current.work, id, current.data.revision))
-                return this.patch(id, 'UNKNOWN',
-                    { blocked: ['Original configuration work or execution remains held'], nextAction: 'Inspect original work and execution settlement' });
-            if (phase === 'CONFIRMED')
-                this.s.run("UPDATE works SET state='DELIVERED' WHERE id=?", current.work);
-            const nextAction = complete ? 'auditRepositoryConfiguration' : continueApply ? 'applyRepositoryConfiguration' :
-                nativeConfigurationTarget(current.data.target)
-                    ? 'Inspect the original native intent and per-field observations with the administrator. Reconcile matching current values without replay; unchanged/conflicting or unavailable observations keep UNKNOWN and cannot be cleared by a revised native preview.'
-                    :
-                    accountedCreatedResource(this.s, id, current.data.target)
-                        ? 'Native resource accounted; desired settings differ. Explicit NEW owner preview with ownedCreationOperationId / --owned-creation-operation targets this exact resource'
-                        :
-                        'Explicit same-operation revised owner preview or manual recovery';
-            return this.patch(id, phase, {
-                blocked: phase === 'CONFIRMED' || continueApply
-                    ? []
-                    : ['Current intended settings not all observed matching; no old step replay'],
-                nextAction
-            });
+            return this.finishSteps(id, hadTransmission);
         }
         catch (error) {
             // A failed read-only reconciliation reports uncertainty only where a possible write exists.
@@ -662,6 +843,8 @@ export class Configurations {
             if (current.data.revision !== op.data.revision) throw error;
             if (outer.aborted && error === outer.reason && !hostedDeadlineExpired(outer)) return this.view(id);
             const blocked = [configurationFailure(outer, error, 'Configuration reconciliation cancelled')];
+            if (error instanceof RulesetEvidenceError)
+                return this.patch(id, 'UNKNOWN', { blocked, nextAction: 'Review the original ruleset identity with the repository administrator' });
             const forwarded = repositoryHasConfirmedForwardedTransmission(current.data.revision, current.data.steps);
             if (noop && !repositoryHasTransmissionToReconcile(current.data.steps) && (hadTransmission || forwarded)) {
                 const cancelled = this.work(current.work).state === 'CANCELLED';
@@ -680,6 +863,45 @@ export class Configurations {
             });
         }
     }
+    private finishSteps(id: string, hadTransmission: boolean, confirmedWrite?: string) {
+        const current = this.op(id), steps = current.data.steps as RepositoryConfigurationView['steps'];
+        const noop = current.data.plan.steps.length === 0;
+        const active = steps.filter(step => step.revision === current.data.revision);
+        const complete = !noop && !current.data.plan.manual.length && active.every(step => step.state === 'CONFIRMED');
+        const cancelled = this.work(current.work).state === 'CANCELLED';
+        const phase = complete && !cancelled
+            ? 'CONFIRMED'
+            : steps.some(step => step.state === 'UNKNOWN' || step.state === 'INVOKING') ? 'UNKNOWN' : cancelled ? 'CANCELLED' : 'PARTIAL';
+        const pending = !cancelled && (hadTransmission || confirmedWrite) && !current.data.plan.manual.length && !this.holdsRemainingWrites(current) &&
+            active.some(step => step.state === 'PENDING') && active.every(step => step.state === 'PENDING' || step.state === 'CONFIRMED');
+        if (pending && confirmedWrite && this.work(current.work).state === 'INTERRUPTED') {
+            if (!this.canResumePlan(id, confirmedWrite)) return this.patch(id, phase, {
+                blocked: ['The interrupted write or remaining steps could not be verified'],
+                nextAction: 'Inspect the original work and revise the same plan before any further write'
+            });
+            this.s.run("UPDATE works SET state='ACTIVE' WHERE id=? AND state='INTERRUPTED'", current.work);
+        }
+        const continueApply = pending && this.workAvailable(current.work, id);
+        if (phase === 'CONFIRMED' && !this.canDeliverObservation(current.work, id, current.data.revision))
+            return this.patch(id, 'UNKNOWN',
+                { blocked: ['Original configuration work or execution remains held'], nextAction: 'Inspect original work and execution settlement' });
+        if (phase === 'CONFIRMED')
+            this.s.run("UPDATE works SET state='DELIVERED' WHERE id=?", current.work);
+        const nextAction = complete ? 'auditRepositoryConfiguration' : continueApply ? 'applyRepositoryConfiguration' :
+            nativeConfigurationTarget(current.data.target)
+                ? 'Inspect the original native intent and per-field observations with the administrator. Reconcile matching current values without replay; unchanged/conflicting or unavailable observations keep UNKNOWN and cannot be cleared by a revised native preview.'
+                :
+                accountedCreatedResource(this.s, id, current.data.target)
+                    ? 'Native resource accounted; desired settings differ. Explicit NEW owner preview with ownedCreationOperationId / --owned-creation-operation targets this exact resource'
+                    :
+                    'Explicit same-operation revised owner preview or manual recovery';
+        return this.patch(id, phase, {
+            blocked: phase === 'CONFIRMED' || continueApply
+                ? []
+                : ['Current intended settings not all observed matching; no old step replay'],
+            nextAction
+        });
+    }
     audit(input: RepositoryConfigurationOperation): Promise<RepositoryConfigurationAudit> {
         this.assertAdmission();
         const op = this.op(input.planId), operation = hostedOperationSignal(input.signal);
@@ -691,14 +913,16 @@ export class Configurations {
                 operation.throwIfAborted();
                 if (!op.data.plan)
                     throw Error('Actual complete preview plan unavailable');
+                const journals = this.plannedJournals(op);
+                if (journals.length && journals.every((step: any) => !step.intent))
+                    unknowns.push('No write attempted for this revision. Use repo plan to inspect the saved preview. No current settings were read.');
                 if (!op.data.plan.steps.length) {
-                    const actual = await this.observeNoop(op.id, 'audit', operation);
-                    complete = !actual.steps.length && !actual.manual.length;
-                    observations.push({ journalId: 'revision-' + op.data.revision + '-noop-observation', result: actual });
-                    if (!complete)
-                        unknowns.push('Actual selected desired values drifted or preservation is unavailable');
+                    const { fresh, drift } = await this.observeNoop(op.id, 'audit', operation);
+                    complete = !drift;
+                    observations.push({ journalId: 'revision-' + op.data.revision + '-noop-observation', result: fresh });
+                    if (drift) unknowns.push(drift);
                 }
-                for (const j of op.data.steps.filter((x: any) => x.revision === op.data.revision)) {
+                for (const j of journals) {
                     operation.throwIfAborted();
                     if (!j.intent) {
                         complete = false;
@@ -707,19 +931,19 @@ export class Configurations {
                     }
                     const revision = op.data.revisions.find((r: any) => r.revision === j.revision);
                     const result = await this.run(op.id, 'audit', operation, async (session, signal) => {
+                        const retain = this.resourceRecorder(op.id, j, j.intent.runId, session);
                         const result = await session.reconcileConfigurationStep({
                             plan: revision.plan, stepId: j.stepId,
-                            ...(j.creationHint ? { creationHint: j.creationHint } : {}),
-                            ...(j.nativeResource ? { nativeResource: j.nativeResource } : {})
+                            audit: op.data.ownedRuleset ? { ownedRuleset: op.data.ownedRuleset } : {},
+                            ...this.recordedResource(op.id, j, retain)
                         },
-                            signal);
+                            signal, retain);
                         if (this.sessionFor(op.data.target) !== session)
                             throw Error('Configured credential changed during configuration audit');
-                        this.nativeResource(op.id, j.journalId, result.nativeResource);
                         return result;
                     });
                     operation.throwIfAborted();
-                    this.receipt(op.id, 'audit', { stepJournalId: j.journalId, result });
+                    this.receipt(op.id, 'audit', { stepJournalId: j.journalId, revision: j.revision, result });
                     observations.push({ journalId: j.journalId, result });
                     if (result.outcome !== 'confirmed') {
                         complete = false;
@@ -746,9 +970,10 @@ export class Configurations {
         this.assertAdmission();
         const { targetId, branch, signal: callerSignal } = input;
         callerSignal?.throwIfAborted();
-        if (!isRepositoryGuidanceBranch(branch))
+        const target = this.target(targetId);
+        if (!isRepositoryGuidanceBranch(branch, target.data.target))
             throw Error('Literal guidance branch required');
-        const target = this.target(targetId), session = this.sessionFor(target.data.target);
+        const session = this.sessionFor(target.data.target);
         if (!session)
             throw Error('Configure captured owner credential for actual guidance');
         const key = 'guide-' + randomUUID(),
@@ -772,7 +997,7 @@ export class Configurations {
             }
         })());
     }
-    private assertEntry(id: string, revision: number, session: Session, currentRun: string) {
+    private assertEntry(id: string, revision: number, session: Session, currentRun?: string) {
         if (this.closing)
             throw Error('Configuration closing');
         const op = this.op(id), w = this.work(op.work);
@@ -781,25 +1006,74 @@ export class Configurations {
         this.assertWorkAvailable(w.id, id, currentRun);
     }
     inspect(id: string): RepositoryConfigurationView { this.h.assertOpen(); return this.view(id); }
-    private view(id: string): RepositoryConfigurationView {
+    /** Current eligibility for reviewing a sealed profile is separate from
+     * the recorded plan. A live read or changed target must not rewrite history. */
+    revisionSource(id: string): string | undefined {
+        this.h.assertOpen();
         const op = this.op(id);
+        if (op.data.plan) return this.retainedPreviewRequest(op, this.work(op.work))?.sourceId;
+    }
+    private retainedPreviewRequest(op: ReturnType<Configurations['op']>, work: ReturnType<Configurations['work']>): RepositoryConfigurationView['retainedRequest'] {
+        const { data } = op;
+        if (!(data.plan ? ['PREVIEWED', 'PARTIAL', 'REFUSED'].includes(op.phase) : op.phase === 'REFUSED') ||
+            !['ACTIVE', 'INTERRUPTED', 'DELIVERED'].includes(work.state) ||
+            this.unsettledExecution(work.id, op.id)) return;
+        // The first work source can predate the selected revision. Recover only
+        // its own exact input, never a recommendation or a file read a second time.
+        const request = this.s.one(`SELECT s.raw,s.origin,r.interpretation FROM requirements r JOIN sources s ON s.id=?
+            WHERE r.work=? AND r.version=? AND s.conversation IS NULL AND r.raw=s.raw`, data.source, work.id, data.revision);
+        if (!request) return;
+        try {
+            const origin = JSON.parse(request.origin), owner = JSON.parse(request.interpretation);
+            if (origin.kind !== 'owner-repository-configuration' || origin.operationId !== op.id || origin.targetId !== op.target ||
+                origin.revision !== data.revision || owner.status !== 'owner-exact-configuration' || owner.sourceId !== data.source ||
+                request.raw !== JSON.stringify(data.profile) || !this.matchingGrant(op, work.epoch) ||
+                origin.ownedCreationOperationId || data.ownedCreationOperationId || data.ownedRuleset ||
+                data.steps.some((step: RepositoryConfigurationView['steps'][number]) => step.state === 'INVOKING' || step.state === 'UNKNOWN' ||
+                    step.kind === 'create-ruleset' && step.state === 'CONFIRMED')) return;
+            const target = validateConfigurationTarget(this.target(op.target).data.target);
+            if (hash(target) !== hash(data.target)) return;
+            if (data.plan) {
+                // A fresh read may supersede this preview only if its sealed
+                // profile is still the owner's input and its journal agrees.
+                this.currentPlan(op.id);
+                if (hash(data.plan.target) !== hash(target) || hash(data.plan.profile) !== hash(data.profile)) return;
+            } else if (data.revisions.some((record: { revision: number }) => record.revision === data.revision)) return;
+            return { sourceId: data.source, target, profile: parseConfigurationProfile(data.profile) };
+        } catch {
+            // Keep the original view readable when its input cannot be recovered.
+            return;
+        }
+    }
+    private view(id: string): RepositoryConfigurationView {
+        const op = this.op(id), work = this.work(op.work);
+        const retainedRequest = op.data.plan ? undefined : this.retainedPreviewRequest(op, work);
+        const interrupted = work.state === 'INTERRUPTED';
+        const partial = interrupted && op.phase === 'PARTIAL' && op.data.plan && !nativeConfigurationTarget(op.data.target)
+            ? op.data.steps.filter((step: any) => step.revision === op.data.revision) : [];
+        const confirmed = partial.find((step: any) => step.state === 'CONFIRMED');
+        const reconcileRemaining = confirmed?.intent && partial.some((step: any) => step.state === 'PENDING') &&
+            this.canResumePlan(id, confirmed.intent.runId);
         return {
             planId: id, operationId: id, workId: op.work, targetId: op.target, revision: op.data.revision, phase: op.phase,
+            ...(interrupted ? { workInterrupted: true } : {}),
+            ...(reconcileRemaining ? { reconcileRemaining: true } : {}),
+            ...(retainedRequest ? { retainedRequest } : {}),
             plan: op.data.plan ?? null, steps: op.data.steps ?? [],
             receiptIds: this.s.all('SELECT id FROM effect_receipts WHERE operation=? ORDER BY rowid', id).map(r => r.id),
-            activation: op.data.activation ?? 'disabled', blocked: op.data.blocked ?? [], nextAction: op.data.nextAction ?? ''
+            activation: op.data.activation ?? 'disabled', blocked: op.data.blocked ?? [],
+            nextAction: reconcileRemaining ? 'reconcileRepositoryConfiguration' : op.data.nextAction ?? ''
         };
     }
     private async run<T>(id: string, stage: string, outer: AbortSignal,
-        body: (s: Session, signal: AbortSignal, runId: string) => Promise<T>): Promise<T> {
+        body: (s: Session, signal: AbortSignal, runId: string) => Promise<T>, revise?: () => number): Promise<T> {
         this.assertAdmission();
         outer.throwIfAborted();
-        const op = this.op(id), w = this.work(op.work), session = this.sessionFor(this.op(id).data.target);
+        const op = this.op(id), w = this.work(op.work), session = this.sessionFor(op.data.target);
         if (!session)
             throw Error('Configure captured owner credential for actual repository observation');
         if (this.h.busy(w.id))
             throw Error('Configuration work busy');
-        if (!['reconcile', 'audit'].includes(stage)) this.assertWorkAvailable(w.id, id);
         // The command owns elapsed time. Each admitted step still has its own
         // charge and cancellation handle, including a final no-op observation.
         const abort = new AbortController();
@@ -807,13 +1081,15 @@ export class Configurations {
         let registered = false;
         try {
             this.s.tx(() => {
+                const revision = revise?.() ?? op.data.revision;
+                if (!['reconcile', 'audit'].includes(stage)) this.assertWorkAvailable(w.id, id);
                 const b = this.s.one("SELECT * FROM budgets WHERE lineage=? AND kind='execution'", w.lineage);
                 if (b.consumed + b.reserved >= b.lim)
                     throw Error('Retained configuration execution allowance exhausted');
                 this.s.run("UPDATE budgets SET reserved=reserved+1 WHERE lineage=? AND kind='execution'", w.lineage);
                 this.s.run('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)', run, w.id, w.epoch, w.generation, 'RUNNING',
                     path.join(this.h.options.installationHome, 'state'), 'reserved',
-                    JSON.stringify({ kind: 'configuration-http', operationId: id, revision: op.data.revision, stage, controllerPid: process.pid }));
+                    JSON.stringify({ kind: 'configuration-http', operationId: id, revision, stage, controllerPid: process.pid }));
                 // Registration is the reservation's last step, so a busy refusal rolls the reservation back.
                 this.h.register(w.id, handle);
                 registered = true;
@@ -849,13 +1125,52 @@ export class Configurations {
                 : 'No later setting writes permitted'
         });
     }
+    // A crash can separate the last readback, run settlement and plan settlement.
+    // Keep only receipt-backed confirmations and untouched remaining steps.
+    private recoverApply(op: ReturnType<Configurations['op']>, run?: { id: string; epoch: number; generation: number }) {
+        const { id, data } = op;
+        const forwardedRead = run && op.phase === 'UNKNOWN' && data.steps.some((j: any) => j.state === 'UNKNOWN' &&
+            j.revision < data.revision && j.forwardRevision === data.revision);
+        if (!data.plan || !data.plan.steps.length || data.plan.manual.length ||
+            !forwardedRead && !['PREVIEWED', 'REFUSED', 'PARTIAL', 'APPLYING'].includes(op.phase)) return false;
+        const owner = this.work(op.work);
+        if (owner.state !== 'ACTIVE' ||
+            run && (run.epoch !== owner.epoch || run.generation !== owner.generation) || this.unsettledExecution(owner.id, id)) return false;
+        try {
+            this.currentPlan(id);
+            if (this.holdsRemainingWrites(op)) return false;
+        }
+        catch {
+            return false;
+        }
+        const steps = data.steps as (RepositoryConfigurationView['steps'][number] & { intent: { runId: string } | null })[];
+        const active = steps.filter(step => step.revision === data.revision);
+        if (active.some(step => step.state !== 'CONFIRMED' && step.state !== 'PENDING')) return false;
+        const sent = active.filter(step => step.state === 'CONFIRMED');
+        if (forwardedRead && run?.id === sent.at(-1)?.intent?.runId) return false;
+        // A preflight read has no intent. It can only belong to a pending step.
+        if (run && run.id !== sent.at(-1)?.intent?.runId) {
+            if (sent.length === active.length || steps.some(step => step.intent?.runId === run.id)) return false;
+            if (op.phase !== 'APPLYING') return true;
+        }
+        if (!sent.length || op.phase !== 'APPLYING') return false;
+        this.finishSteps(id, true);
+        return true;
+    }
     recoverRun(run: any) {
-        const op = this.op(JSON.parse(run.data).operationId);
+        const data = JSON.parse(run.data), op = this.op(data.operationId);
         if (op.work !== run.work)
             throw Error('Configuration restart work binding differs');
+        // Losing a read before its verdict leaves the original transmission and owner state intact.
+        const observation = (data.stage === 'audit' || data.stage === 'reconcile') && data.revision === op.data.revision &&
+            run.phase === 'RUNNING' && run.reservation === 'reserved' &&
+            !op.data.steps.some((step: any) => step.intent?.runId === run.id);
         this.s.tx(() => {
             this.h.settleBudget(run.id);
             this.h.patchRun(run.id, 'INTERRUPTED', { cleanup: 'in-process-owner-restarted' });
+            if (observation) return;
+            if (data.stage === 'apply-step' && data.revision === op.data.revision && run.phase === 'RUNNING' &&
+                run.reservation === 'reserved' && this.recoverApply(op, run)) return;
             this.s.setWorkStateAt(run.work, 'INTERRUPTED', run.epoch, run.generation);
             // A step left UNKNOWN by an earlier lost response is as uncertain as one still INVOKING.
             this.patch(op.id, op.data.steps.some((j: any) => j.state === 'INVOKING' || j.state === 'UNKNOWN')
@@ -868,9 +1183,38 @@ export class Configurations {
         });
     }
     recover() {
-        for (const row of this.s.all("SELECT * FROM effect_operations WHERE CASE WHEN json_valid(data) THEN json_type(data)='object' AND (json_extract(data,'$.kind')='configuration' AND phase='APPLYING') ELSE 0 END"))
-            this.patch(row.id, 'UNKNOWN',
-                { blocked: ['Possible configuration step handoff before restart'], nextAction: 'Reconcile original exact step; do not replay' });
+        for (const row of this.s.all(`SELECT * FROM effect_operations WHERE phase IN ('PREVIEWING','APPLYING')
+            AND CASE WHEN json_valid(data) THEN json_extract(data,'$.kind')='configuration' ELSE 0 END`)) {
+            if (row.phase === 'APPLYING') {
+                this.s.tx(() => {
+                    const op = this.op(row.id);
+                    if (this.recoverApply(op)) return;
+                    if (!repositoryHasTransmissionToReconcile(op.data.steps)) {
+                        this.patch(row.id, 'UNKNOWN', {
+                            blocked: ['Original work or configuration step records could not be verified after restart'],
+                            nextAction: 'Inspect the original plan and execution records before any further write'
+                        });
+                        return;
+                    }
+                    this.patch(row.id, 'UNKNOWN',
+                        { blocked: ['Possible configuration step handoff before restart'], nextAction: 'Reconcile original exact step; do not replay' });
+                });
+                continue;
+            }
+            // Run recovery already handled interrupted reads. A first request can outlive
+            // admission, or a failed read can settle just before its refusal is recorded.
+            const data = JSON.parse(row.data);
+            if (data.plan || typeof data.source !== 'string' || !Array.isArray(data.steps) ||
+                data.steps.some((step: RepositoryConfigurationView['steps'][number]) => !step || step.state === 'INVOKING' || step.state === 'UNKNOWN') ||
+                inspectConfigurationPlanEntry(this.s, row.id)?.state !== 'RETAINED' ||
+                this.unsettledExecution(row.work, row.id)) continue;
+            const work = this.work(row.work);
+            if (work.state !== 'ACTIVE' || work.epoch !== data.epoch || work.generation !== data.generation) continue;
+            this.patch(row.id, 'REFUSED', {
+                blocked: ['Settings preview stopped before a plan was recorded'],
+                nextAction: 'Review the original settings before starting another preview'
+            });
+        }
     }
     async close() {
         this.closing = true;
