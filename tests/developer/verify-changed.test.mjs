@@ -262,6 +262,18 @@ test('declared SQLite/adapter/role owners select their genuine finite consumers 
     const role = selectChanged(['src/controller/selected-review-evidence.ts']);
     assert.ok(role.groups.includes('roleEvidence'));
     assert.ok(requirements(role).includes('engine'));
+    for (const [file, consumers] of [
+        ['src/workflow/native-role-records.ts', [
+            'controller/native-seed-history', 'controller/selected-review-evidence', 'controller/context-admission-recovery',
+        ]],
+        ['src/controller/change-result.ts', [
+            'controller/check-output-recovery', 'controller/check-output-diagnosis', 'controller/change-result',
+            'controller/recorded-result-summary', 'ui/change-result',
+        ]],
+    ]) {
+        const focused = feedbackCommands(selectChanged([file])).find(command => command.kind === 'focused');
+        for (const name of consumers) assert.ok(focused.args.includes(`tests/${name}.test.mjs`), name);
+    }
     const adapter = selectChanged(['src/workflow/adapter.ts']);
     assert.ok(adapter.groups.includes('workflowAdapter'));
     const adapterCommands = feedbackCommands(adapter);
@@ -364,6 +376,9 @@ test('direct test selection preserves the directory checks without unrelated gro
         ['tests/controller/application-investigation-model.test.mjs', ['unit']],
         ['tests/controller/application-model-native.test.mjs', ['roleEvidence']],
         ['tests/controller/application-model-native-worker.mjs', ['roleEvidence']],
+        ['tests/controller/application-investigation-manual-native.test.mjs', ['roleEvidence']],
+        ['tests/controller/application-investigation-manual-native-worker.mjs', ['roleEvidence']],
+        ['tests/controller/application-native-fixture.mjs', ['roleEvidence', 'verificationRuntime']],
         ['tests/contributions/publication.test.mjs', ['publication']],
         ['tests/contributions/publication-agent.test.mjs', ['publication']],
         ['tests/contributions/publication-cut.test.mjs', ['publication']],
@@ -655,8 +670,11 @@ test('shared checks preserve controller and installation ownership for combined 
 });
 
 test('shared controller cases select their source engine checks and installed relocation', () => {
-    for (const [name, group] of [['protection', 'changeRuntime'], ['dirty-reprepare', 'receiverDelivery'], ['local-integration', 'localIntegrationRuntime']]) {
-        const plan = selectChanged(['tests/controller/' + name + '-case.mjs']);
+    for (const [name, group] of [
+        ['protection-case', 'changeRuntime'], ['dirty-reprepare-case', 'receiverDelivery'],
+        ['created-acceptance-fixture', 'receiverDelivery'], ['local-integration-case', 'localIntegrationRuntime'],
+    ]) {
+        const plan = selectChanged(['tests/controller/' + name + '.mjs']);
         assert.ok(plan.groups.includes(group));
         assert.ok(plan.groups.includes('fixtureRelocation'));
     }
@@ -1502,6 +1520,11 @@ test('the terminal driver reaches installed sessions through shared wrappers', (
 });
 
 test('first preparation selects its native, result and terminal consumers', () => {
+    const picker = selectChanged(['src/ui/integration-work-picker.ts']);
+    assert.deepEqual(new Set(picker.groups), new Set([
+        'integrationStart', 'integrationInitialization', 'usabilityJourneys', 'ordinaryRecoveryInstalled',
+        'integrationLineageRenewal', 'integrationOwnerRecovery', 'integrationDelegation', 'managedAgentRecoveryInstalled'
+    ]));
     const direct = selectChanged(['tests/ui/integration-start.test.mjs']);
     assert.deepEqual(direct.groups, ['integrationStart']);
     assert.equal(feedbackBudgetMs(direct), 600_000);
@@ -2011,8 +2034,19 @@ test('shared send review and unavailable runtime fixtures exercise both sides of
     const route = selectChanged(['tests/runtime/profile.mjs']);
     for (const group of [
         'sdk', 'runtime', 'abruptOwnerSource', 'abruptOwnerInstalled', 'contextAssignmentAbrupt',
-        'runtimePreparation', 'sourceDiscoveryInstalled', 'sourceSaveInstalled'
+        'runtimePreparation', 'sourceDiscoveryInstalled', 'sourceSaveInstalled', 'roleEvidence'
     ]) assert.ok(route.groups.includes(group), group);
+});
+
+test('runtime cleanup changes exercise journal checks and their engine consumers', () => {
+    const plan = selectChanged(['tests/runtime/fixture-cleanup.mjs']);
+    const focused = feedbackCommands(plan).find(command => command.kind === 'focused');
+    for (const file of [
+        'runtime/fixture-cleanup', 'runtime/container', 'runtime/shell-observation',
+        'controller/verification-cases-nit', 'controller/bounded-drive-nit-runtime',
+        'controller/application-derived-native', 'controller/application-model-native',
+        'controller/application-investigation-manual-native',
+    ]) assert.ok(focused.args.includes(`tests/${file}.test.mjs`), file);
 });
 
 test('installed managed first work requires actual runtime and frozen current-source inputs', () => {
@@ -2330,8 +2364,11 @@ test('reset disposition and backup deletion changes retain model-free app and te
     }
 });
 
-test('native account route drift feedback retains the actual SDK birth consumer within its model-free budget', () => {
-    for (const file of ['tests/app/bridge-account-route-drift.test.mjs', 'tests/app/bridge-account-route-drift-worker.mjs']) {
+test('native source and account route fixtures select their SDK consumers within the model-free budget', () => {
+    for (const file of [
+        'tests/app/bridge-account-route-drift.test.mjs', 'tests/app/bridge-account-route-drift-worker.mjs',
+        'tests/app/bridge-native-protocol.mjs', 'tests/pi/native-source-fixture.mjs', 'tests/pi/native-source-guard.mjs',
+    ]) {
         const plan = selectChanged([file]);
         assert.equal(plan.unknown, false);
         assert.deepEqual(plan.groups, ['sdk']);
@@ -2340,7 +2377,7 @@ test('native account route drift feedback retains the actual SDK birth consumer 
         const command = feedbackCommands(plan).find(command => command.kind === 'focused');
         for (const testFile of [
             'tests/app/bridge-account-route-drift.test.mjs', 'tests/pi/bridge-native-preflight.test.mjs',
-            'tests/app/bridge-native.test.mjs'
+            'tests/app/bridge-native.test.mjs', 'tests/app/startup-native.test.mjs', 'tests/pi/owned-runtime-auxiliary.test.mjs',
         ]) assert.equal(command.args.filter(arg => arg === testFile).length, 1);
     }
 });

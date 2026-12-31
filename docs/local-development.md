@@ -4,11 +4,11 @@ Use `/local` or the local CLI to work on a registered project. You can inspect G
 conventions and prepare staged files without an agent plan, model or execution engine. An isolated
 check needs [project execution](startup.md). Local preferences cannot replace repository rules.
 
-1. [Inspect the worktree](#use-the-terminal) and
+1. [Open the terminal tools](#use-the-terminal) or [inspect the worktree from the CLI](#inspect-a-git-worktree) and
    [check repository guidance](#follow-repository-guidance).
 2. [Configure local conventions](#configure-conventions) and
    [prepare staged changes](#prepare-a-change).
-3. Run an isolated check and
+3. [Run an isolated check](#run-and-inspect-isolated-checks) and
    [compare its evidence with the current files](#inspect-check-correspondence).
 4. [Record the candidate, commit with native Git and audit the result](#record-commit-and-audit).
 
@@ -28,9 +28,6 @@ criteria used for this project. The view separates saved runtime settings from t
 used for a new check. A saved profile alone cannot run a check. Recorded policy bindings show
 which configuration was attached to earlier runs. Inspection does not start the engine, verify
 current enforcement or run project commands.
-
-Native Git process-group ownership supports macOS and Linux, including WSL; native Windows is
-unavailable.
 
 Inspection and preparation screens start with a readable outcome and the next useful step. Git paths
 distinguish staged, unstaged, untracked and conflicting changes; preparation lists the configured
@@ -182,6 +179,33 @@ Shutdown cancels and joins the owned native process group; if termination cannot
 error identifies that group and reports cleanup uncertainty. It does not claim rollback or absence
 of helper effects.
 
+## Inspect a Git worktree
+
+Register the canonical worktree root, including for a linked worktree. Use a trusted Git executable
+on macOS or Linux, including WSL. Native Windows process management is unavailable.
+
+```sh
+gitjig local git --home /absolute/gitjig-home --project example \
+  --git-binary /absolute/trusted/git
+```
+
+You can use this command even if the saved startup configuration needs repair. The JSON result
+separates index and worktree changes, includes rename origins, untracked paths and conflicts, and
+lists up to ten recent commits. It identifies a detached HEAD or a branch with no commits.
+Upstream names come from local records. Inspect ignored files and submodule contents separately.
+
+Keep repository configuration stable throughout inspection, preparation and candidate recording.
+Gitjig refuses configured clean or process filters, partial clones and promisor remotes.
+Native Git runs outside a sandbox. A concurrent configuration change could start a helper before
+gitjig notices the change. A later refusal cannot tell you whether that helper ran or contacted
+another system.
+
+With stable configuration, inspection leaves the index, branch and work files unchanged. It issues
+no fetch, stage or commit command. If Git returns incomplete or non-UTF-8 output, exceeds the
+[time or output limits](limits.md#git-and-local-files), or the observed state changes during the
+read, follow the reported recovery steps. Separate reads cannot give an atomic snapshot.
+Inspect again after further edits. Use trusted Git directly for unsupported repositories.
+
 ## Follow repository guidance
 
 Obtain the current native policy observations from
@@ -274,7 +298,7 @@ includes the message digest and length, not its private body. The observation ID
 returned observation, not a content-addressed candidate.
 
 A preparation pass covers configured preparation rules only. Review the actual staged diff and run
-meaningful [local checks](usage.md#local-checks-and-repository-rules). Preparation runs no checks,
+meaningful [local checks](#run-and-inspect-isolated-checks). Preparation runs no checks,
 review, hooks or commit and grants no repository approval. Changed files or messages need fresh
 verification.
 
@@ -440,11 +464,8 @@ optional receipt and audit path below to connect this evidence to a native human
 does not lock source or authorize a commit. Gitjig does not provide a general human commit/push
 gate; agent-governed actions retain their own acceptance boundary.
 
-Native Git inspection requires stable trusted repository configuration. Stop tools that change it
-during preparation. Preflight refuses observed content filters and partial clones, but is not a
-sandbox against concurrent reconfiguration. A later refusal cannot prove that no helper ran. The
-[inspection limits](usage.md#local-checks-and-repository-rules) also apply here. Agent execution
-retains its separate sandbox and procedure requirements.
+The [native Git inspection precautions](#inspect-a-git-worktree) also apply to this comparison.
+Agent execution retains its separate sandbox and procedure requirements.
 
 ## Record, commit and audit
 

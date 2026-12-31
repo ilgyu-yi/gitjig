@@ -2,9 +2,9 @@ import fs from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { nativeCheckpoint } from './history.js';
+import { isNativeCheckpoint } from '../workflow/native-role-records.js';
+import { nativeCheckpoint, type NativeHistoryCheckpoint as Checkpoint } from './history.js';
 import { inside, privateDirectory, privateFile } from './ownership.js';
-type Checkpoint = Awaited<ReturnType<typeof nativeCheckpoint>>;
 export interface NativeSeed {
     format: 'gitjig-native-seed-1';
     operationId: string;
@@ -42,8 +42,7 @@ function text(value: unknown): value is string {
 const integer = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0;
 function checkpoint(value: unknown): asserts value is Checkpoint {
     record(value, ['sessionId', 'leafId', 'bytes', 'sha256']);
-    if (!text(value.sessionId) || !text(value.leafId) || !integer(value.bytes) || value.bytes < 1 || value.bytes > 32 * 1024 * 1024 ||
-        !/^[a-f0-9]{64}$/u.test(value.sha256))
+    if (!isNativeCheckpoint(value) || !text(value.sessionId) || !text(value.leafId))
         throw new Error('Invalid native seed checkpoint');
 }
 function nativePath(root: string, file: string) {

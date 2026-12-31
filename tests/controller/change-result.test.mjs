@@ -688,6 +688,11 @@ test('a recorded ready assessment cannot override deleted, malformed or stale re
     f.c.store.run('INSERT INTO role_outputs VALUES(?,?,?,?,?)', output.id, output.launch, output.raw, output.status, output.data);
     f.c.store.run('UPDATE role_outputs SET data=? WHERE id=?', JSON.stringify({...review.metadata, rawFinalTruncated:true}), output.id);
     assert.equal(f.c.inspectChangeResult(f.workId).reviewReady, false);
+    const changed = { ...review.metadata, protocol: { ...review.protocol, summary: 'Not the recorded final' } };
+    f.c.store.run('UPDATE role_outputs SET data=? WHERE id=?', JSON.stringify(changed), output.id);
+    const mismatch = f.c.inspectChangeResult(f.workId);
+    assert.equal(mismatch.reviews.entries[0].state, 'unavailable');
+    assert.equal(mismatch.reviewReady, false);
     f.c.store.run('UPDATE role_outputs SET data=? WHERE id=?', output.data, output.id);
     f.c.store.run('UPDATE role_launches SET data=json_set(data,\'$.inputVersions.candidate\',?) WHERE id=?', 'old-candidate', 'selected-review');
     assert.equal(f.c.inspectChangeResult(f.workId).reviews.entries[0].state, 'stale');
@@ -702,6 +707,9 @@ for (const mutation of [
     {name:'checkpoint byte limit', target:'run', change:data=>({...data,nativeCheckpoint:{...data.nativeCheckpoint,bytes:32*1024*1024+1}})},
     {name:'checkpoint fractional bytes', target:'run', change:data=>({...data,nativeCheckpoint:{...data.nativeCheckpoint,bytes:1.5}})},
     {name:'checkpoint hash', target:'run', change:data=>({...data,nativeCheckpoint:{...data.nativeCheckpoint,sha256:'bad'}})},
+    {name:'checkpoint hash type', target:'run', change:data=>({
+        ...data, nativeCheckpoint: { ...data.nativeCheckpoint, sha256: [data.nativeCheckpoint.sha256] }
+    })},
 ]) test('retained selected review refuses a changed '+mutation.name, async t => {
     const f = await fixture(t);
     f.receipt('passing-check', 'pass');

@@ -194,25 +194,10 @@ UI/API and retain the unavailable result rather than treating it as a pass.
 
 ### Tested scope
 
-The current Gitea/GitLab evidence covers actual source CLI and fresh npm-installed CLI/TUI
-boundaries against owned API fixtures with synthetic responses and tokens. The installed
-administrator-to-developer path customizes native settings through common fields,
-applies/readbacks/audits them, and observes their exact current values through registered-target
-guidance.
+See [repository and delivery coverage](capabilities.md#repository-and-delivery-coverage) for
+the tested services and limits. To use branch guidance in a separate developer worktree,
+follow the [local development steps](local-development.md#follow-repository-guidance).
 
-Partial policy visibility and actor/repository identity refusal preserve work, allowances and native
-settings. This does not qualify a live Gitea/GitLab release, every configuration profile, hosted
-merge, immutable offline bundles or whole-workflow maturity. See
-[Capabilities and limits](capabilities.md).
-
-A separate installed administrator-to-local-developer journey ties the observed branch/head to an
-actual owned bare repository and developer clone. After explicit manual guidance handoff, the
-developer uses a separate home and Git identity for selected local conventions, real isolated
-checks, a separately created native commit and historical MATCH/MISMATCH audit. Administrator plans
-and native settings stay unchanged.
-
-This is current npm installation coverage with owned synthetic hosting responses, not live hosting
-or merge authorization; see [local development](local-development.md#follow-repository-guidance).
 
 See the API references for
 [Gitea branch observations](https://docs.gitea.com/api/operations/repo-get-branch/),

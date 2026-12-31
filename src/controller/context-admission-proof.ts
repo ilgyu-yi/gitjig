@@ -1,4 +1,5 @@
 import { isOwnerRecoveryReason } from '../shared/delegation.js';
+import { isNativeCheckpoint } from '../workflow/native-role-records.js';
 import type { Store } from './store.js';
 import type { ContextOrigin, ContextFamily } from './context-origin.js';
 import { hash } from './change-files.js';
@@ -100,10 +101,12 @@ export function contextAdmissionProof(s: Store, cid: string, origin: ContextOrig
         for (const [index, h] of event.histories.entries()) {
             const expected = index === 0 ? saved.identity.rootNative : saved.identity.native;
             const run = s.one(`SELECT work,${boundedSqlText('data', 65536)} AS data FROM runs WHERE id=?`, h.runId), data = run?.data ? object(run.data) : null;
+            const { checkpoint, verified } = h;
             if (h.workId !== (index === 0 ? saved.root.id : saved.work.id) || run?.work !== h.workId || h.historyRef !== expected.historyRef ||
                 data?.historyRef !== h.historyRef || data.nativeSessionId !== expected.sessionId ||
-                hash(data.nativeCheckpoint) !== hash(h.checkpoint) || h.verified?.sessionId !== expected.sessionId ||
-                !Number.isSafeInteger(h.verified?.bytes) || h.verified.bytes < h.checkpoint.bytes || !/^[a-f0-9]{64}$/u.test(h.verified.sha256))
+                !isNativeCheckpoint(checkpoint) || checkpoint.sessionId !== expected.sessionId || hash(data.nativeCheckpoint) !== hash(checkpoint) ||
+                !isNativeCheckpoint(verified) || verified.sessionId !== expected.sessionId || verified.bytes < checkpoint.bytes ||
+                verified.bytes === checkpoint.bytes && verified.sha256 !== checkpoint.sha256)
                 throw Error('Original context admission physical proof correspondence changed');
         }
         latest ??= { sourceId: pointer, event };

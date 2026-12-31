@@ -1,33 +1,204 @@
-import {runtimeFixtureProfile,runtimeFixtureRoot,runtimeFixtureConfig} from '../runtime/profile.mjs';
-/** ROOT-RUN ONLY: actual public DUMMY reviewer -> J input, owned Docker; no provider. */
+/** Scripted decisions with actual SDK reads, local engine checks and retained native history. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import {createHash} from 'node:crypto';
-import {openController} from '../../dist/controller/index.js';
-import {operationalDefaults} from '../../dist/app/operational-limits.js';
-import {createAssistantMessageEventStream} from '@earendil-works/pi-ai/compat';
-import {readFixtureSelectedReviewEvidence} from '../workflow/current-verification-fixture.mjs';
-import {readSelectedReviewEvidence} from '../../dist/workflow/selected-review-transport.js';
-import {scripted,withValueCases} from './effect-fixture.mjs';
-test('actual current public reviewer nonempty raw/native/scope reaches original current J provider input',{timeout:360_000},async()=>{
- const runtimeProfile={...runtimeFixtureProfile(),dockerConfigDirectory:runtimeFixtureConfig()};
- const root=await fs.realpath(await fs.mkdtemp(path.join(await runtimeFixtureRoot(),'review-evidence-127-'))),home=path.join(root,'home'),source=path.join(root,'source');await fs.mkdir(source);await fs.writeFile(path.join(source,'consumer.cjs'),'module.exports=2;\n');await fs.writeFile(path.join(source,'check.cjs'),withValueCases("console.log(JSON.stringify({version:1,assertions:[{id:'three',passed:require('./consumer.cjs')===3}]}));\n"));
- let c=await openController({installationHome:home,runtimeProfile});process.env.TMPDIR=path.join(home,'artifacts');let received,reviewRaw;
- const model=scripted(undefined,({role,body,result})=>{
-  if(role==='reviewer'){result.summary='DISTINCTIVE PUBLIC REVIEW 127';result.findings=[{requirementId:'R1',severity:'blocking',repair:'unknown',description:'DUMMY transport discriminator, not a real semantic defect',evidence:['candidate:consumer.cjs:1']}];result.outcome='findings';reviewRaw=JSON.stringify(result);}
-  if(role==='adjudicator'&&body.context.stage==='review-adjudication'){
-   assert.deepEqual(body.context.selectedReviewEvidenceInput,{version:3});assert.equal(body.context.selectedReviewEvidence.version,3);const evidence=readFixtureSelectedReviewEvidence(body.context);assert.deepEqual(readSelectedReviewEvidence('adjudicator',body.context),evidence);assert.ok(evidence&&evidence.reviews.length===1);const review=evidence.reviews[0];assert.equal(review.raw,reviewRaw);assert.equal(JSON.parse(review.raw).findings.length,1);assert.equal(review.inputVersions.candidate,body.context.candidateVersion);assert.equal(review.launchId,body.context.reviews.general);assert.ok(review.outputId&&review.native.selectedEntryId&&review.native.sessionId);assert.ok(review.assessedScope.length&&review.requiredScope.length&&review.exposures.length>=760);assert.ok(Buffer.byteLength(JSON.stringify(evidence))>256*1024);const wireBytes=Buffer.byteLength(JSON.stringify(body.context.selectedReviewEvidence));assert.ok(wireBytes>256*1024&&wireBytes<body.context.rolePromptAdmission.maximumBytes,'Actual Native judge must receive material above the legacy limit');received=evidence;
-   result.decisions=body.context.occurrences.map(o=>({occurrenceId:o.id,disposition:'rejected',reason:'Controlled DUMMY fixture claim only; validates transport, no real defect judgment',witnesses:['candidate:consumer.cjs:1']}));
-  }
- });
- const original=model.definition.streamSimple;let reads=0;model.definition.models[0].contextWindow=500000;model.definition.streamSimple=(selected,context,options)=>{const user=context.messages.find(message=>message.role==='user'),text=user.content.filter(block=>block.type==='text').map(block=>block.text).join('');if(text.startsWith('Perform the assigned reviewer task')&&reads<760){const stream=createAssistantMessageEventStream(),message={role:'assistant',content:[{type:'toolCall',id:('authenticated-review-read-'+(++reads)).padEnd(280,'x'),name:'read',arguments:{path:'consumer.cjs',offset:1,limit:1}}],api:selected.api,provider:selected.provider,model:selected.id,usage:{input:0,output:0,cacheRead:0,cacheWrite:0,totalTokens:0,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}},stopReason:'toolUse',timestamp:Date.now()};queueMicrotask(()=>{stream.push({type:'done',reason:message.stopReason,message});stream.end(message);});return stream;}const source=original(selected,context,options);if(text.startsWith('Perform the assigned reviewer task')){const captured=createAssistantMessageEventStream();queueMicrotask(async()=>{const message=await source.result();reviewRaw=message.content.filter(block=>block.type==='text').map(block=>block.text).join('');captured.push({type:'done',reason:message.stopReason,message});captured.end(message);});return captured;}return source;};
- try{await c.registerProject({id:'P',sourceRoot:source});const begun=await c.beginChange({projectId:'P',request:'Export3 with real checks and independent review',executionLimit:16,resolutionLimit:8});const after=await c.driveChange({workId:begun.workId,model});assert.ok(received,JSON.stringify(after.blocked));assert.equal(after.reviewReady,true,JSON.stringify(after.blocked));await fs.writeFile(path.join(root,'review-evidence-result.json'),JSON.stringify({workId:begun.workId,after,evidence:received},null,2),{flag:'wx',mode:0o600});const selected=c.store.one("SELECT l.id,l.data,o.id AS output FROM role_launches l JOIN role_outputs o ON o.launch=l.id WHERE l.work=? AND json_extract(l.data,'$.stage')='review-adjudication' AND o.status='usable' ORDER BY o.rowid DESC LIMIT 1",begun.workId);assert.ok(selected);const originalMetadata=selected.data,metadata=JSON.parse(originalMetadata);assert.deepEqual(metadata.selectedReviewEvidenceInput,{version:3});assert.equal(metadata.rolePromptAdmission.maximumBytes,operationalDefaults.rolePromptBytes);assert.match(metadata.selectedReviewEvidenceHash,/^[a-f0-9]{64}$/);await c.close();c=await openController({installationHome:home,runtimeProfile});const cold=await c.changeCore.historicalPlanningProducer(begun.workId,selected.output);assert.deepEqual(readSelectedReviewEvidence('adjudicator',cold.input.context),received);cold.assertCurrent();for(const mutate of [data=>delete data.selectedReviewEvidenceInput,data=>delete data.selectedReviewEvidenceHash,data=>{delete data.selectedReviewEvidenceInput;delete data.selectedReviewEvidenceHash;},data=>data.selectedReviewEvidenceInput={version:2},data=>data.rolePromptAdmission.maximumBytes-=1,data=>data.selectedReviewEvidenceHash='0'.repeat(64)]){const data=JSON.parse(originalMetadata);mutate(data);c.store.run('UPDATE role_launches SET data=? WHERE id=?',JSON.stringify(data),selected.id);await assert.rejects(c.changeCore.historicalPlanningProducer(begun.workId,selected.output),/HISTORICAL_INITIAL_INPUT_UNAVAILABLE|selected.review|transport|capture|declaration/i);}c.store.run('UPDATE role_launches SET data=? WHERE id=?',originalMetadata,selected.id);(await c.changeCore.historicalPlanningProducer(begun.workId,selected.output)).assertCurrent();
- // Focused current-host coverage caller gate, not public gap eligibility or a
- // new accepted plan. Stop immediately after authenticating this actual review.
- const before=c.inspectChange(begun.workId),selection=JSON.parse(c.store.one('SELECT data FROM change_state WHERE work=?',begun.workId).data).selection,reviewOutput=c.store.one("SELECT id,data FROM role_outputs WHERE launch=? AND status='usable'",selection.general),reviewHistory=JSON.parse(reviewOutput.data).historyRef,nativeBefore=createHash('sha256').update(await fs.readFile(reviewHistory)).digest('hex');let reachedCoverageCheckpoint=false;
- const coverage=await c.changeCore.planInner({workId:begun.workId,model},undefined,undefined,{subject:{producerOutputId:reviewOutput.id},assertCurrent(){reachedCoverageCheckpoint=true;throw Error('Controlled stop after selected-review coverage authentication');}});
- assert.equal(reachedCoverageCheckpoint,true,'The actual planInner coverage branch must not retain the legacy256KiB selected-review hold');assert.ok(coverage.blocked.some(reason=>reason.includes('Controlled stop after selected-review coverage authentication')));assert.ok(!coverage.blocked.some(reason=>reason.includes('exceeds256KiB')));const unchanged=c.inspectChange(begun.workId);assert.equal(unchanged.planVersion,before.planVersion);assert.equal(unchanged.candidateVersion,before.candidateVersion);assert.equal(unchanged.phase,before.phase);assert.deepEqual(unchanged.execution,before.execution);assert.deepEqual(unchanged.resolution,before.resolution);assert.equal(createHash('sha256').update(await fs.readFile(reviewHistory)).digest('hex'),nativeBefore);
- console.log('RETAINED 127 PUBLIC WORLD '+root);}finally{await c.close();}
+import { createHash } from 'node:crypto';
+import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/compat';
+import { operationalDefaults } from '../../dist/app/operational-limits.js';
+import { openController } from '../../dist/controller/index.js';
+import { readSelectedReviewEvidence } from '../../dist/workflow/selected-review-transport.js';
+import { configuredRuntimeProfile, runtimeFixtureHome } from '../runtime/profile.mjs';
+import { readFixtureSelectedReviewEvidence } from '../workflow/current-verification-fixture.mjs';
+import { scripted, withValueCases } from './effect-fixture.mjs';
+
+// Distinct receipts keep the compact evidence itself above the historical wire bound.
+const readIds = Array.from({ length: 760 }, (_, i) => ('authenticated-review-read-' + (i + 1)).padEnd(280, 'x'));
+const legacyBytes = 256 * 1024;
+const messageText = message => message.content.filter(block => block.type === 'text').map(block => block.text).join('');
+
+function reviewerRead(selected, id) {
+    const stream = createAssistantMessageEventStream();
+    const message = {
+        role: 'assistant', api: selected.api, provider: selected.provider, model: selected.id,
+        content: [{ type: 'toolCall', id, name: 'read', arguments: { path: 'consumer.cjs', offset: 1, limit: 1 } }],
+        usage: {
+            input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: 'toolUse', timestamp: Date.now(),
+    };
+    queueMicrotask(() => {
+        stream.push({ type: 'done', reason: message.stopReason, message });
+        stream.end(message);
+    });
+    return stream;
+}
+
+function adjudicatorEvidence(context, reviewRaw) {
+    assert.deepEqual(context.selectedReviewEvidenceInput, { version: 3 });
+    assert.equal(context.selectedReviewEvidence.version, 3);
+    const evidence = readFixtureSelectedReviewEvidence(context);
+    assert.deepEqual(readSelectedReviewEvidence('adjudicator', context), evidence);
+    assert.equal(evidence.reviews.length, 1);
+    const [review] = evidence.reviews;
+    assert.equal(review.raw, reviewRaw);
+    assert.equal(JSON.parse(review.raw).findings.length, 1);
+    assert.equal(review.inputVersions.candidate, context.candidateVersion);
+    assert.equal(review.launchId, context.reviews.general);
+    assert.ok(review.outputId && review.native.selectedEntryId && review.native.sessionId);
+    assert.ok(review.assessedScope.length && review.requiredScope.length);
+    const observed = review.exposures.filter(entry => entry.producer === 'read');
+    assert.deepEqual(observed.map(entry => entry.toolCallId), readIds);
+    assert.ok(observed.every(entry => entry.path === 'consumer.cjs' && entry.startLine === 1 && entry.endLine === 1));
+    assert.ok(Buffer.byteLength(JSON.stringify(evidence)) > legacyBytes);
+    const wireBytes = Buffer.byteLength(JSON.stringify(context.selectedReviewEvidence));
+    assert.ok(wireBytes > legacyBytes && wireBytes < context.rolePromptAdmission.maximumBytes);
+    return evidence;
+}
+
+function reviewModel() {
+    let nextRead = 0, reviewRaw, received;
+    const model = scripted(undefined, ({ role, body, result }) => {
+        if (role === 'reviewer') {
+            result.summary = 'Review with repeated independent source reads';
+            result.findings = [{
+                requirementId: 'R1', severity: 'blocking', repair: 'unknown',
+                description: 'Controlled finding to trace through adjudication', evidence: ['candidate:consumer.cjs:1'],
+            }];
+            result.outcome = 'findings';
+        }
+        if (role === 'adjudicator' && body.context.stage === 'review-adjudication') {
+            received = adjudicatorEvidence(body.context, reviewRaw);
+            result.decisions = body.context.occurrences.map(occurrence => ({
+                occurrenceId: occurrence.id, disposition: 'rejected',
+                reason: 'The controlled finding exercises evidence delivery only', witnesses: ['candidate:consumer.cjs:1'],
+            }));
+        }
+    });
+    const original = model.definition.streamSimple;
+    model.definition.models[0].contextWindow = 500_000;
+    model.definition.streamSimple = (selected, context, options) => {
+        const user = context.messages.find(message => message.role === 'user');
+        if (!messageText(user).startsWith('Perform the assigned reviewer task')) return original(selected, context, options);
+        // Confirm each actual tool response before asking for the next receipt or finishing the review.
+        if (nextRead > 0) {
+            const result = context.messages.at(-1);
+            assert.equal(result.role, 'toolResult');
+            assert.equal(result.toolCallId, readIds[nextRead - 1]);
+            const text = messageText(result);
+            assert.equal(result.isError, false, 'Review read ' + nextRead + ' failed: ' + text.slice(0, 240));
+            assert.equal(text.split('\n', 1)[0], 'module.exports=3;');
+        }
+        if (nextRead < readIds.length) return reviewerRead(selected, readIds[nextRead++]);
+        const stream = original(selected, context, options);
+        // Observe the actual serialized response, including the captured framing.
+        void stream.result().then(message => { reviewRaw = messageText(message); });
+        return stream;
+    };
+    return { model, evidence: () => received };
+}
+
+function selectedAdjudicator(controller, workId) {
+    const selected = controller.store.one(`
+        SELECT l.id,l.data,o.id AS output FROM role_launches l JOIN role_outputs o ON o.launch=l.id
+        WHERE l.work=? AND json_extract(l.data,'$.stage')='review-adjudication' AND o.status='usable'
+        ORDER BY o.rowid DESC LIMIT 1`, workId);
+    assert.ok(selected);
+    const metadata = JSON.parse(selected.data);
+    assert.deepEqual(metadata.selectedReviewEvidenceInput, { version: 3 });
+    assert.equal(metadata.rolePromptAdmission.maximumBytes, operationalDefaults.rolePromptBytes);
+    assert.match(metadata.selectedReviewEvidenceHash, /^[a-f0-9]{64}$/);
+    return selected;
+}
+
+async function checkRetainedInput(controller, workId, selected, received) {
+    const read = () => controller.changeCore.historicalPlanningProducer(workId, selected.output);
+    const cold = await read();
+    assert.deepEqual(readSelectedReviewEvidence('adjudicator', cold.input.context), received);
+    cold.assertCurrent();
+
+    const update = data => controller.store.run('UPDATE role_launches SET data=? WHERE id=?', data, selected.id);
+    try {
+        for (const mutate of [
+            data => { delete data.selectedReviewEvidenceInput; },
+            data => { delete data.selectedReviewEvidenceHash; },
+            data => { delete data.selectedReviewEvidenceInput; delete data.selectedReviewEvidenceHash; },
+            data => { data.selectedReviewEvidenceInput = { version: 2 }; },
+            data => { data.rolePromptAdmission.maximumBytes--; },
+            data => { data.selectedReviewEvidenceHash = '0'.repeat(64); },
+        ]) {
+            const data = JSON.parse(selected.data);
+            mutate(data);
+            update(JSON.stringify(data));
+            await assert.rejects(read(), /HISTORICAL_INITIAL_INPUT_UNAVAILABLE|selected.review|transport|capture|declaration/i);
+        }
+    } finally {
+        update(selected.data);
+    }
+    (await read()).assertCurrent();
+}
+
+// Exercise only the current coverage reader. The controlled stop prevents plan adoption.
+async function checkCoverageReader(controller, workId, model, review) {
+    const before = controller.inspectChange(workId);
+    const state = controller.store.one('SELECT data FROM change_state WHERE work=?', workId);
+    const { selection } = JSON.parse(state.data);
+    const output = controller.store.one("SELECT id,data FROM role_outputs WHERE launch=? AND status='usable'", selection.general);
+    assert.equal(output.id, review.outputId);
+    const retained = JSON.parse(output.data);
+    assert.deepEqual(review.exposures, retained.exposures);
+    const historyDigest = async () => createHash('sha256').update(await fs.readFile(retained.historyRef)).digest('hex');
+    const nativeBefore = await historyDigest();
+    const stop = 'Controlled stop after selected-review coverage authentication';
+    let authenticated = false;
+    const coverage = await controller.changeCore.planInner({ workId, model }, undefined, undefined, {
+        subject: { producerOutputId: output.id },
+        assertCurrent() {
+            authenticated = true;
+            throw Error(stop);
+        },
+    });
+    assert.equal(authenticated, true);
+    assert.ok(coverage.blocked.some(reason => reason.includes(stop)));
+    assert.ok(!coverage.blocked.some(reason => reason.includes('exceeds256KiB')));
+    const unchanged = controller.inspectChange(workId);
+    for (const key of ['planVersion', 'candidateVersion', 'phase', 'execution', 'resolution']) {
+        assert.deepEqual(unchanged[key], before[key], key);
+    }
+    assert.equal(await historyDigest(), nativeBefore);
+}
+
+test('adjudication and recovery preserve a complete selected review above the legacy wire limit', {
+    timeout: 360_000,
+}, async t => {
+    const { root, home } = await runtimeFixtureHome(t, 'review-evidence-');
+    t.diagnostic('Retained selected review at ' + root);
+    const source = path.join(root, 'source');
+    await fs.mkdir(source);
+    await fs.writeFile(path.join(source, 'consumer.cjs'), 'module.exports=2;\n');
+    await fs.writeFile(path.join(source, 'check.cjs'), withValueCases(
+        "console.log(JSON.stringify({version:1,assertions:[{id:'three',passed:require('./consumer.cjs')===3}]}));\n"));
+    const settings = { installationHome: home, runtimeProfile: configuredRuntimeProfile() };
+    const { model, evidence } = reviewModel();
+    let controller = await openController(settings);
+    try {
+        await controller.registerProject({ id: 'P', sourceRoot: source });
+        const { workId } = await controller.beginChange({
+            projectId: 'P', request: 'Export3 with real checks and independent review', executionLimit: 16, resolutionLimit: 8,
+        });
+        const after = await controller.driveChange({ workId, model, signal: t.signal });
+        const received = evidence();
+        assert.ok(received, JSON.stringify(after.blocked));
+        assert.equal(after.reviewReady, true, JSON.stringify(after.blocked));
+        await fs.writeFile(path.join(root, 'review-evidence-result.json'),
+            JSON.stringify({ workId, after, evidence: received }, null, 2), { flag: 'wx', mode: 0o600 });
+        const selected = selectedAdjudicator(controller, workId);
+        await controller.close();
+        controller = await openController(settings);
+        await checkRetainedInput(controller, workId, selected, received);
+        await checkCoverageReader(controller, workId, model, received.reviews[0]);
+    } finally {
+        await controller.close();
+    }
 });

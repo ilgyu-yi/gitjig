@@ -394,7 +394,9 @@ build with a supplied immutable bundle's verified production dependency closure.
 
 The private compile tree places `src` beside `dist` to keep source-map paths relative and identical
 to the normal build. The builders verify the staged inputs and the original checkout, and never
-package an existing development `dist` tree. Create the output root first.
+package an existing development `dist` tree. Create the output root first. Use the pinned Node
+distribution with its matching `LICENSE` one directory above `bin/`. The builders check both
+files against the [bundle profile](../../src/installation/bundle.ts).
 
 A fresh production closure can instead be staged with the locked package/vendor inputs and
 `npm ci --omit=dev --ignore-scripts`, then supplied through `GITJIG_PRODUCTION_STAGE` to

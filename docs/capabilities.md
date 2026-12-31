@@ -294,8 +294,10 @@ hashes and tool calls. The host authenticates the full original review before sh
 checks exact reconstruction and current bindings. Historical inputs retain their original
 representation.
 
-The complete delivered evidence still has a 256 KiB limit; an irreducibly larger review remains held
-without dropping evidence or retrying automatically.
+New reviews use the [captured role prompt limit](limits.md#role-prompts-and-goal-review-evidence)
+for both the compact evidence and the complete prompt. The 256 KiB evidence limit still applies
+to older compact inputs. If the evidence cannot fit, the work stays on hold without dropping
+records or retrying automatically.
 
 Accumulated planning findings can also exceed model capacity even for a small project. Repeated
 claim text is shared without merging distinct findings or removing their pending obligations.
@@ -570,6 +572,22 @@ needs repair. Rule inspection distinguishes configured, unconfigured and unavail
 metadata and preserves valid saved or explicit settings without starting a bridge or engine. Common
 application ownership, project identity and invalid explicit operands still retain their refusal
 boundaries.
+
+### Repository and delivery coverage
+
+The following checks used local hosting services with controlled responses and credentials.
+They cannot establish the permissions, version or enforcement of a live service.
+
+| Workflow | What the checks covered |
+| --- | --- |
+| [Gitea and GitLab settings](repository-configuration.md) | The source and npm-installed CLI and terminal registered identities, customized recommendations, previewed changes and applied them after confirmation. They read back and audited settings and checked the resulting developer guidance. Cases included Gitea approvals and priority, GitLab protection roles, unavailable policy fields and changed identities. |
+| [Interrupted settings changes](repository-configuration.md#recover-without-replay) | Reconciliation inspected an interrupted GitLab update or protection creation without replaying it. The offline launcher also retained the observed GitLab rule ID across creation, reconciliation and audit. |
+| [Administrator to local developer](local-development.md#follow-repository-guidance) | A developer with a separate home and Git identity used guidance from the administrator, a real local clone, isolated checks and a native commit. The audit distinguished matching and mismatched commits without changing the administrator's plan or repository settings. |
+| [Branch delivery](integrations.md) | Installed owner and coordinator paths used a local Git receiver. Some focused preparation checks supplied controlled review evidence. The installed owner path also exercised real execution and preparation together. |
+| [Summary publication](publications.md) | Source and installed checks covered a refused request, cancellation, recovery of the same preparation and a separately reviewed send. A stopped client after an accepted request could check the result by reading the original resource. |
+
+These checks cover selected profiles. They do not establish compatibility with every installed
+combination, support for arbitrary publication content or permission to merge.
 
 ### Provider and installed coverage
 

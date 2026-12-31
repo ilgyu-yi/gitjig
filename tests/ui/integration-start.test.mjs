@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { browseFirstIntegration } from '../../dist/ui/integration-start-browser.js';
+import { browseIntegrationDelegation } from '../../dist/ui/integration-delegation-browser.js';
 import { nativePreparationMs } from './integration-preparation-timeouts.mjs';
 import { firstWorld, firstChoices, remoteContext } from './integration-start-fixture.mjs';
 import { readCommand as readRepositoryCommand, waitForStep, settleAtBarrier } from './integration-command-fixture.mjs';
@@ -15,6 +17,49 @@ const request = f => ({
     model: f.model,
     expectedContext: f.c.inspectFirstIntegrationPreparation(f.workId, f.target).contextFingerprint
 });
+
+for (const [action, browse, label] of [
+    ['preparation', browseFirstIntegration, 'BLOCKED · w'],
+    ['delegation', browseIntegrationDelegation, 'Held work · BLOCKED · w'],
+]) {
+    test(action + ' refreshes the selected page and rejects a changed work before review', async () => {
+        const work = { workId: 'w', recordedPhase: 'BLOCKED', eligible: false, fingerprint: 'displayed' };
+        const changed = { ...work, fingerprint: 'changed' };
+        const pages = [], choices = ['Older work', 'Refresh work list', 'Newer work', label];
+        const controller = {
+            listIntegrationDelegationWorks(target, { before, limit }) {
+                assert.equal(target, 'receiver');
+                assert.equal(limit, 25);
+                pages.push(before);
+                return before ? { works: [], nextCursor: null } : { works: [work], nextCursor: 'cursor' };
+            },
+            inspectIntegrationDelegation: () => changed,
+            inspectFirstIntegrationPreparation: () => ({ delegation: changed }),
+        };
+        const host = {
+            guard() {},
+            navigate: () => assert.fail('Unexpected navigation'),
+            async choose(title, rows) {
+                assert.ok(!rows.some(row => row.includes('/change start')), title);
+                const choice = choices.shift();
+                assert.ok(rows.includes(choice), title);
+                return choice;
+            },
+        };
+        await assert.rejects(browse(host, controller, 'receiver'), /work changed; refresh its list/);
+        assert.deepEqual(pages, [undefined, 'cursor', 'cursor', undefined]);
+    });
+
+    test(action + ' returns the navigation outcome when starting from an empty first page', async () => {
+        const controller = { listIntegrationDelegationWorks: () => ({ works: [], nextCursor: null }) };
+        const host = {
+            guard() {},
+            async choose(_title, rows) { return rows.find(row => row.endsWith('/change start')); },
+            async navigate(command) { assert.equal(command, '/change start'); return 'navigated'; },
+        };
+        assert.equal(await browse(host, controller, 'receiver'), 'navigated');
+    });
+}
 
 test('public first preparation reaches native RESERVED under explicit synthetic procedure without work/grant reset or send', async t => {
     const f = await firstWorld(t),

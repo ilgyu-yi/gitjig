@@ -189,12 +189,18 @@ export function repositoryCommands(host: Host) {
                 const now = c.inspectConversation(source);
                 if (closing || !host.isCurrent(source) || now.generation !== before.generation || now.projectId !== before.projectId ||
                     now.deleted || now.archived || c.getConversationModelChoice(source).revision !== choice.revision ||
-                    c.getConversationLanguage(source).revision !== language.revision)
-                    throw Error('Repository form source changed; reopen /repo. Existing target and plan identities remain retained.' + (retained
-                        ? ' Original plan ' + retained.planId + ' · work ' + retained.workId
-                        : '') + (retainedResource ? ' Original tracked resource ' + retainedResource : '') + (retainedPublication ? ' Original publication ' + retainedPublication : '') + (retainedIntegration ? ' Original integration ' + retainedIntegration : '') + (retainedIntegrationTarget
-                            ? ' Original integration target ' + retainedIntegrationTarget
-                            : '') + (retainedMerge ? ' Original PR merge ' + retainedMerge : '') + (retainedMergeTarget ? ' Original PR merge target ' + retainedMergeTarget : ''));
+                    c.getConversationLanguage(source).revision !== language.revision) {
+                    const originals = [
+                        retained && ' Original plan ' + retained.planId + ' · work ' + retained.workId,
+                        retainedResource && ' Original tracked resource ' + retainedResource,
+                        retainedPublication && ' Original publication ' + retainedPublication,
+                        retainedIntegration && ' Original integration ' + retainedIntegration,
+                        retainedIntegrationTarget && ' Original integration target ' + retainedIntegrationTarget,
+                        retainedMerge && ' Original PR merge ' + retainedMerge,
+                        retainedMergeTarget && ' Original PR merge target ' + retainedMergeTarget
+                    ];
+                    throw Error('Repository form source changed; reopen /repo. Existing target and plan identities remain retained.' + originals.join(''));
+                }
                 resultCurrent();
             };
             const choose = async (title: string, labels: string[]) => { guard(); const result = await host.choose(title, labels); guard(); return result; };
@@ -894,6 +900,14 @@ export function repositoryCommands(host: Host) {
                     return;
                 }
             };
+            // An action can finish while the form changes. Keep the original ID before rechecking the view.
+            const finishRetainedAction = <T>(result: T) => {
+                if (result !== undefined) {
+                    completed = true;
+                    guard();
+                }
+                return result;
+            };
             const trackResource = async (targetId: string, target: RepositoryTarget) => {
                 if ('provider' in target)
                     throw Error('Issue/PR contribution tracking currently supports GitHub.com only');
@@ -933,8 +947,7 @@ export function repositoryCommands(host: Host) {
                 if (!result)
                     return;
                 retainedResource = result.resourceId;
-                completed = true;
-                guard();
+                finishRetainedAction(result);
                 const title = result.observation === 'unavailable' ? t('repository.trackUnavailable')
                     : result.missing.length ? t('repository.trackIncomplete') : t('repository.tracked');
                 await show(title, display(result, 'repo contributions --resource ' + result.resourceId));
@@ -944,11 +957,7 @@ export function repositoryCommands(host: Host) {
                     retainedResource = resourceId;
                     return c.refreshContributions({ resourceIds: [resourceId], signal });
                 }, fresh, 'contribution', { destination: contributionInput(request), retryFileRead: correctCredentialFile });
-                if (result !== undefined) {
-                    completed = true;
-                    guard();
-                }
-                return result;
+                return finishRetainedAction(result);
             };
             const parentResource = async (request: {
                 childId: string;
@@ -967,11 +976,7 @@ export function repositoryCommands(host: Host) {
                             { cause: error });
                     }
                 }, fresh, 'contribution', { retryFileRead: correctCredentialFile });
-                if (result !== undefined) {
-                    completed = true;
-                    guard();
-                }
-                return result;
+                return finishRetainedAction(result);
             };
             const prepareSummary = async (request: SummaryPublicationRequest, fresh: () => void) => {
                 const result = await withCredential('repository.activity.preparePublication', async (signal, credential) => {
@@ -990,11 +995,7 @@ export function repositoryCommands(host: Host) {
                             { cause: error });
                     }
                 }, fresh, 'publication', { retryFileRead: correctCredentialFile });
-                if (result !== undefined) {
-                    completed = true;
-                    guard();
-                }
-                return result;
+                return finishRetainedAction(result);
             };
             const resumeSummaryPreparation = async (request: {
                 operationId: string;
@@ -1012,11 +1013,7 @@ export function repositoryCommands(host: Host) {
                             { cause: error });
                     }
                 }, fresh, 'publication', { retryFileRead: correctCredentialFile });
-                if (result !== undefined) {
-                    completed = true;
-                    guard();
-                }
-                return result;
+                return finishRetainedAction(result);
             };
             const reconcilePublication = async (operationId: string, fresh: () => void) => {
                 const interrupt = new AbortController();
@@ -1031,11 +1028,7 @@ export function repositoryCommands(host: Host) {
                             { cause: error });
                     }
                 }, fresh, 'publication', { interrupt });
-                if (result !== undefined) {
-                    completed = true;
-                    guard();
-                }
-                return result;
+                return finishRetainedAction(result);
             };
             const dispatchPublication = async (operationId: string, fresh: () => void) => {
                 const result = await withCredential('repository.activity.sendPublication', async (signal, credential) => {
@@ -1048,11 +1041,7 @@ export function repositoryCommands(host: Host) {
                             { cause: error });
                     }
                 }, fresh, 'publication');
-                if (result !== undefined) {
-                    completed = true;
-                    guard();
-                }
-                return result;
+                return finishRetainedAction(result);
             };
             const retainedPublications = (id?: string) => browsePublications({
                 ...navigation, ...integrationPresentation, guard, choose, show,

@@ -24,6 +24,15 @@ test('foreign/stale/role/roster/ambiguous/loss/malformed/native/scope guards ref
  const cases=[x=>x.launch.work='FOREIGN',x=>x.run.epoch++,x=>change(x,'launch',d=>d.inputVersions.candidate='STALE'),x=>x.launch.role='implementer',x=>change(x,'launch',d=>d.reviewKey='wrong'),x=>x.outputs.push({...x.outputs[1],id:'DUP'}),x=>x.outputs.splice(1,1),x=>x.entries=[],x=>x.entries[0].message.content[0].text='OTHER',x=>change(x,'run',d=>d.nativeSessionId='OTHER'),x=>x.launch.data='{malformed',x=>x.outputs[1].raw='x'.repeat(128*1024+1),x=>{const m=JSON.parse(x.outputs[1].data);m.rawFinalTruncated=true;x.outputs[1].data=JSON.stringify(m);},x=>{const m=JSON.parse(x.outputs[1].data);m.omittedFindingCount=1;x.outputs[1].data=JSON.stringify(m);},x=>{const m=JSON.parse(x.outputs[1].data);m.exposures[0].rangeSha256='WRONG';x.outputs[1].data=JSON.stringify(m);}];
  for(const mutate of cases){const input=fixture();mutate(input);assert.throws(()=>projectSelectedReview(input),/SELECTED_REVIEW_EVIDENCE_UNAVAILABLE/);}
 });
+test('selected review reports loss before checking the original native checkpoint', () => {
+    const input = fixture();
+    change(input, 'run', data => { data.nativeCheckpoint.sha256 = [data.nativeCheckpoint.sha256]; });
+    change(input.outputs, 1, data => { data.rawFinalTruncated = true; });
+    assert.throws(() => projectSelectedReview(input), /selected final incomplete\/known loss\/validation issues/);
+    change(input.outputs, 1, data => { data.rawFinalTruncated = false; });
+    assert.throws(() => projectSelectedReview(input), /native checkpoint shape unavailable/);
+});
+
 test('projection refuses serialized/reference limits without partial evidence',()=>{
  const out=projectSelectedReview(fixture());assert.throws(()=>boundSelectedReviews('binding',Array.from({length:65},()=>out)),/references exceed64/);assert.throws(()=>boundSelectedReviews('binding',[{...out,raw:'x'.repeat(128*1024)},{...out,raw:'y'.repeat(128*1024)}]),/exceeds256KiB/);
 });

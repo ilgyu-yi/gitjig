@@ -4,7 +4,7 @@ import { GROUPS, localCliTests, localControllerTests } from './feedback-groups.m
 const sharedFiles = new Set([
     'tests/workflow/current-verification-fixture.mjs', 'tests/controller/effect-fixture.mjs',
     'tests/pi/provider-wire-fixture.mjs', 'tools/build.mjs', 'tsconfig.qualification.json',
-    'src/platform/qualification-types.ts', 'src/app/runtime-requirements.js', 'package.json', 'package-lock.json',
+    'src/platform/qualification-types.ts', 'src/app/runtime-requirements.js', 'src/app/startup.ts', 'package.json', 'package-lock.json',
     'LICENSE', 'tsconfig.json', 'MISSION.md', 'PRINCIPLES.md', 'DESIGN.md', 'CONTRACTS.md',
     'src/controller/controller.ts', 'src/controller/change-core.ts', 'src/controller/check-receipts.ts',
     'src/controller/role-material-receipts.ts', 'src/controller/role-material-harvest.ts',
@@ -29,6 +29,11 @@ const repositoryCommandFeedback = [
 const integrationTerminals = [
     'integrationOwnerRecovery', 'integrationStart', 'integrationTargets', 'integrationRead',
     'integrationSend', 'integrationPreparation', 'integrationHostedTargets',
+];
+const integrationStartFeedback = ['integrationStart', 'integrationInitialization', 'usabilityJourneys'];
+const integrationDelegationFeedback = [
+    'ordinaryRecoveryInstalled', 'integrationLineageRenewal', 'integrationOwnerRecovery',
+    'integrationDelegation', 'managedAgentRecoveryInstalled',
 ];
 const nativeIntegrationTerminals = [
     ...integrationTerminals, 'integrationInitialization', 'integrationHostedInitialization', 'mergeTargetEntry',
@@ -156,7 +161,10 @@ const owners = [
     },
     {
         id: 'controller',
-        prefixes: ['tests/controller/continuation-repair-fixture.mjs', 'tests/controller/dirty-reprepare-case.mjs'],
+        prefixes: [
+            'tests/controller/continuation-repair-fixture.mjs', 'tests/controller/dirty-reprepare-case.mjs',
+            'tests/controller/created-acceptance-fixture.mjs',
+        ],
         groups: ['unit', 'receiverDelivery'],
     },
     {
@@ -1114,9 +1122,14 @@ const owners = [
         groups: ['integrationAlias', 'integrationSend'],
     },
     {
+        id: 'integration-work-picker',
+        prefixes: ['src/ui/integration-work-picker.ts'],
+        groups: [...integrationStartFeedback, ...integrationDelegationFeedback],
+    },
+    {
         id: 'integration-start',
         prefixes: ['src/controller/integration-start.ts', 'src/ui/integration-start-browser.ts'],
-        groups: ['integrationStart', 'integrationInitialization', 'usabilityJourneys'],
+        groups: integrationStartFeedback,
     },
     {
         id: 'integration-start',
@@ -1164,10 +1177,7 @@ const owners = [
             'src/controller/integration-delegation.ts', 'src/ui/integration-delegation-browser.ts',
             'tests/ui/integration-delegation',
         ],
-        groups: [
-            'ordinaryRecoveryInstalled', 'integrationLineageRenewal', 'integrationOwnerRecovery',
-            'integrationDelegation', 'managedAgentRecoveryInstalled',
-        ],
+        groups: integrationDelegationFeedback,
     },
     {
         id: 'integration-target-shared',
@@ -1439,8 +1449,13 @@ const owners = [
         groups: ['usabilityJourneys', 'roleEvidence', 'interactionRuntime'],
     },
     {
+        id: 'application-native-fixture',
+        prefixes: ['tests/controller/application-native-fixture.mjs'],
+        groups: ['roleEvidence', 'verificationRuntime'],
+    },
+    {
         id: 'application-model-runtime',
-        prefixes: ['tests/controller/application-model-native.test.mjs', 'tests/controller/application-model-native-worker.mjs'],
+        prefixes: ['tests/controller/application-model-native', 'tests/controller/application-investigation-manual-native'],
         groups: ['roleEvidence'],
     },
     { id: 'queued-investigation-runtime', prefixes: ['tests/ui/queued-investigation-runtime.test.mjs'], groups: ['roleEvidence'] },
@@ -1556,6 +1571,7 @@ const owners = [
             'tests/controller/review-input-capacity-runtime.test.mjs',
             'tests/controller/review-input-metadata-runtime.test.mjs',
             'tests/controller/review-input-settled-runtime.test.mjs',
+            'tests/controller/review-input-criteria-runtime.test.mjs',
             'tests/controller/review-input-legacy-body-runtime.test.mjs',
             'tests/controller/review-subject-adoption-runtime.test.mjs',
             'tests/controller/review-subject-capacity-runtime.test.mjs',
@@ -1663,6 +1679,11 @@ const owners = [
         groups: ['unit', 'localGit'],
     },
     {
+        id: 'recorded-check-diagnostics',
+        prefixes: ['src/controller/change-result.ts'],
+        groups: ['unit', 'ui', 'checkOutputRecovery'],
+    },
+    {
         id: 'check-output-recovery',
         prefixes: GROUPS.checkOutputRecovery.tests,
         groups: ['unit', 'checkOutputRecovery'],
@@ -1740,6 +1761,11 @@ const owners = [
         prefixes: ['src/workflow/role-input.ts'],
         groups: ['unit', 'sdk', 'workflowAdapter', 'assignmentRecovery'],
     },
+    {
+        id: 'native-role-records',
+        prefixes: ['src/workflow/native-role-records.ts'],
+        groups: ['unit', 'sdk', 'workflowAdapter', 'roleEvidence', 'contextAdmissionRecovery'],
+    },
     { id: 'workflow', prefixes: ['src/workflow/', 'tests/workflow/'], groups: ['unit', 'sdk', 'workflowAdapter'] },
     {
         id: 'pi-coordination',
@@ -1757,6 +1783,11 @@ const owners = [
         groups: ['bridgeSetup'],
     },
     { id: 'bridge-account-route-tests', prefixes: ['tests/app/bridge-account-route-drift'], groups: ['sdk'] },
+    {
+        id: 'native-source-fixture',
+        prefixes: ['tests/pi/native-source-', 'tests/app/startup-native.test.mjs', 'tests/app/bridge-native'],
+        groups: ['sdk'],
+    },
     {
         id: 'recommended-models',
         prefixes: ['src/pi/recommended-models.ts', 'tests/app/recommended-models.test.mjs'],
@@ -1814,11 +1845,17 @@ const owners = [
         groups: ['ui', 'runtimePreparation'],
     },
     {
+        id: 'runtime-cleanup-fixture',
+        prefixes: ['tests/runtime/fixture-cleanup.mjs'],
+        groups: ['sdk', 'runtime', 'unit', 'verificationRuntime', 'roleEvidence', 'runtimeIsolation', 'shellObservationRuntime'],
+    },
+    { id: 'runtime-cleanup-case', prefixes: ['tests/runtime/fixture-cleanup.test.mjs'], groups: ['unit'] },
+    {
         id: 'runtime-profile-fixture',
         prefixes: ['tests/runtime/profile.mjs'],
         groups: [
             'cliChangesRuntime', 'cliEntryRuntime', 'runtimeIsolation', 'receiverDelivery', 'changeRuntime', 'verificationRuntime', 'continuationRuntime',
-            'interactionRuntime', 'localIntegrationRuntime', 'publicationRuntime', 'hostedRuntime',
+            'interactionRuntime', 'localIntegrationRuntime', 'publicationRuntime', 'hostedRuntime', 'roleEvidence',
             'sdk', 'runtime', 'abruptOwnerSource', 'abruptOwnerInstalled', 'contextAssignmentAbrupt',
             'runtimePreparation', 'sourceDiscoveryInstalled', 'sourceSaveInstalled',
         ],
