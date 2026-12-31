@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { acquireOwner, inside } from '../controller/ownership.js';
 import { assertPreviewCatalogue } from '../controller/store.js';
 import { inspectOwners } from '../pi/native-owner-records.js';
-import { writeOwnedJson } from '../installation/transaction.js';
+import { entryExists, syncDirectory, writeOwnedJson } from '../installation/transaction.js';
 import { resetRecoveryCommand } from '../installation/reset-recovery-command.js';
 import { jsonSha256 } from '../shared/digest.js';
 export type ResetScope = 'settings' | 'all';
@@ -129,26 +129,6 @@ export function validResetPlan(p: Plan, home: string): boolean {
     const { manifestDigest, ...body } = p;
     return jsonSha256(body) === manifestDigest;
 }
-async function syncDirectory(directory: string) {
-    const handle = await fs.open(directory, 'r');
-    try {
-        await handle.sync();
-    }
-    finally {
-        await handle.close();
-    }
-}
-async function exists(file: string) {
-    try {
-        await fs.lstat(file);
-        return true;
-    }
-    catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT')
-            return false;
-        throw error;
-    }
-}
 export async function assertPrivateResetDirectory(file: string) {
     const s = await fs.lstat(file);
     if (!s.isDirectory() || s.isSymbolicLink() || s.uid !== process.getuid?.() || (s.mode & 0o077) || await fs.realpath(file) !== file)
@@ -183,7 +163,7 @@ export async function withResetOwner<T>(home: string, task: () => Promise<T>) {
         throw Error('Foreign application home');
     const release = await acquireOwner(path.join(home, 'state'));
     try {
-        if (await exists(path.join(home, 'activation.json')))
+        if (await entryExists(path.join(home, 'activation.json')))
             throw Error('Recover installation activation before reset');
         return await task();
     }
@@ -260,7 +240,7 @@ async function legacyInventory(home: string, roots: string[]): Promise<Entry[]> 
 }
 async function safeToReset(home: string, scope: ResetScope) {
     const dbFile = path.join(home, 'state/controller.sqlite');
-    if (await exists(dbFile)) {
+    if (await entryExists(dbFile)) {
         await assertOwnedDatabaseFile(dbFile);
         // Inspect an owned copy so SQLite's shared-memory bookkeeping cannot change the active reset roots.
         const scratch = await fs.mkdtemp(path.join(tmpdir(), 'gitjig-reset-inspect-'));
@@ -268,7 +248,7 @@ async function safeToReset(home: string, scope: ResetScope) {
         try {
             const copy = path.join(scratch, 'controller.sqlite');
             await fs.copyFile(dbFile, copy);
-            if (await exists(dbFile + '-wal')) {
+            if (await entryExists(dbFile + '-wal')) {
                 await assertOwnedDatabaseFile(dbFile + '-wal');
                 await fs.copyFile(dbFile + '-wal', copy + '-wal');
             }
@@ -299,7 +279,7 @@ async function safeToReset(home: string, scope: ResetScope) {
         }
     }
     const runtime = path.join(home, 'state/runtime');
-    if (!await exists(runtime))
+    if (!await entryExists(runtime))
         return;
     await assertPrivateResetDirectory(runtime);
     for (const name of await fs.readdir(runtime))
@@ -310,7 +290,7 @@ async function safeToReset(home: string, scope: ResetScope) {
                 throw Error('Unsettled runtime journal ' + name + '. Restore its runtime and reopen the original home for cleanup.');
         }
     const owners = path.join(runtime, 'native-owners/v1');
-    if (await exists(owners))
+    if (await entryExists(owners))
         inspectOwners(owners);
 }
 async function assertOwnedDatabaseFile(file: string) {
@@ -339,14 +319,14 @@ async function resetAnchors(home: string): Promise<RootPlan['anchors']> {
 }
 async function selectedResetPaths(home: string, scope: ResetScope, format: RootPlan['format']): Promise<string[]> {
     const paths: string[] = [];
-    if (await exists(path.join(home, 'config')))
+    if (await entryExists(path.join(home, 'config')))
         paths.push('config');
     if (scope === 'all') {
         for (const name of (await fs.readdir(path.join(home, 'state'))).sort())
             if (!['owner.json', 'recovery.guard'].includes(name))
                 paths.push(path.join('state', name));
         for (const name of ['artifacts', 'inputs', ...(format === 5 ? ['effects'] : [])])
-            if (await exists(path.join(home, name)))
+            if (await entryExists(path.join(home, name)))
                 paths.push(name);
     }
     return paths;
@@ -354,11 +334,11 @@ async function selectedResetPaths(home: string, scope: ResetScope, format: RootP
 async function plan(home: string, scope: ResetScope, disposition: ResetDisposition) {
     if (disposition !== 'backup' && disposition !== 'delete')
         throw Error('Reset disposition must be backup or delete');
-    if (await exists(path.join(home, backupDeletionPendingName)))
+    if (await entryExists(path.join(home, backupDeletionPendingName)))
         throw Error(`Backup deletion interrupted. Run ${resetRecoveryCommand(home, 'backup-recover')}`);
     if (scope !== 'settings' && scope !== 'all')
         throw Error('Reset scope must be settings or all');
-    if (await exists(path.join(home, pendingName)))
+    if (await entryExists(path.join(home, pendingName)))
         throw Error(`Reset interrupted. Run ${resetRecoveryCommand(home, 'recover')}`);
     await safeToReset(home, scope);
     const anchors = await resetAnchors(home), paths = await selectedResetPaths(home, scope, 5);
@@ -393,9 +373,9 @@ async function backupParent(backup: string, relative: string, create = false) {
     await assertPrivateResetDirectory(backup);
     const parent = path.dirname(path.join(backup, relative));
     if (parent !== backup) {
-        if (create && !await exists(parent))
+        if (create && !await entryExists(parent))
             await fs.mkdir(parent, { mode: 0o700 });
-        if (await exists(parent))
+        if (await entryExists(parent))
             await assertPrivateResetDirectory(parent);
     }
 }
@@ -405,14 +385,14 @@ async function assertRootLocations(home: string, backup: string, p: RootPlan) {
     for (const root of p.roots) {
         await backupParent(backup, root.path);
         const source = path.join(home, root.path), destination = path.join(backup, root.path);
-        if (await exists(source)) {
-            if (await exists(destination))
+        if (await entryExists(source)) {
+            if (await entryExists(destination))
                 throw Error('Reset source and backup both exist; retained for inspection');
             if (jsonSha256(await resetRootIdentity(source)) !== jsonSha256(root.identity))
                 throw Error('Reset source root changed; retained for inspection: ' + root.path);
             remaining.push(root.path);
         }
-        else if (!await exists(destination) || jsonSha256(await resetRootIdentity(destination)) !== jsonSha256(root.identity))
+        else if (!await entryExists(destination) || jsonSha256(await resetRootIdentity(destination)) !== jsonSha256(root.identity))
             throw Error('Reset backup root differs; retained for inspection: ' + root.path);
     }
     if (jsonSha256(await selectedResetPaths(home, p.scope, p.format)) !== jsonSha256(remaining))
@@ -433,8 +413,8 @@ async function finishRoots(home: string, p: RootPlan) {
         if ((p.format === 4 || p.format === 5) && jsonSha256(await resetRootIdentity(backup)) !== jsonSha256(p.stagingIdentity))
             throw Error('Reset staging directory changed; retain the pending reset');
         await backupParent(backup, root.path, true);
-        if (await exists(source)) {
-            if (await exists(destination))
+        if (await entryExists(source)) {
+            if (await entryExists(destination))
                 throw Error('Reset source and backup both exist; retained for inspection');
             if (jsonSha256(await resetRootIdentity(source)) !== jsonSha256(root.identity))
                 throw Error('Reset source root changed; retained for inspection: ' + root.path);
@@ -515,7 +495,7 @@ async function finishPermanentReset(home: string, p: RootPlan) {
         throw Error('New active data appeared during deletion; retain the pending reset');
     const parent = path.join(home, 'reset-deletions'), staging = path.join(parent, p.backup);
     await assertPrivateResetDirectory(parent);
-    if (await exists(staging)) {
+    if (await entryExists(staging)) {
         if (jsonSha256(await resetRootIdentity(staging)) !== jsonSha256(p.stagingIdentity))
             throw Error('Reset deletion staging changed; retain the pending reset');
         await removeOwnedTree(staging);
@@ -561,8 +541,8 @@ async function finishLegacy(home: string, p: LegacyPlan | CompactPlan) {
         const original = p.format === 1
             ? jsonSha256(p.inventory.filter(row => row.path === relative || row.path.startsWith(relative + path.sep)))
             : p.roots[index]!.sha256;
-        if (await exists(source)) {
-            if (await exists(destination))
+        if (await entryExists(source)) {
+            if (await entryExists(destination))
                 throw Error('Reset source and backup both exist; retained for inspection');
             if (jsonSha256(await legacyInventory(home, [relative])) !== original)
                 throw Error('Reset source changed; retained for inspection: ' + relative);
@@ -572,7 +552,7 @@ async function finishLegacy(home: string, p: LegacyPlan | CompactPlan) {
             await syncDirectory(path.dirname(source));
             await syncDirectory(backup);
         }
-        else if (!await exists(destination) || jsonSha256(await legacyInventory(backup, [relative])) !== original)
+        else if (!await entryExists(destination) || jsonSha256(await legacyInventory(backup, [relative])) !== original)
             throw Error('Reset backup differs; retained for inspection: ' + relative);
     }
     await writeOwnedJson(path.join(backup, 'reset-receipt.json'), { ...p, complete: true });
@@ -595,7 +575,7 @@ export async function applyApplicationReset(home: string, scope: ResetScope, exp
             };
         const backup = randomUUID();
         const backups = path.join(home, disposition === 'delete' ? 'reset-deletions' : 'reset-backups');
-        if (!await exists(backups))
+        if (!await entryExists(backups))
             await fs.mkdir(backups, { mode: 0o700 });
         await assertPrivateResetDirectory(backups);
         await fs.mkdir(path.join(backups, backup), { mode: 0o700 });
@@ -613,7 +593,7 @@ export async function applyApplicationReset(home: string, scope: ResetScope, exp
 export async function recoverApplicationReset(home: string) {
     return withResetOwner(home, async () => {
         const file = path.join(home, pendingName);
-        if (!await exists(file)) return { recovered: 'nothing-pending' as const, reset: false as const };
+        if (!await entryExists(file)) return { recovered: 'nothing-pending' as const, reset: false as const };
         const p = await readResetMetadata(file) as Plan;
         if (!validResetPlan(p, home))
             throw Error('Invalid reset recovery manifest');

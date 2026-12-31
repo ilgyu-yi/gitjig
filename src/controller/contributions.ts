@@ -138,7 +138,7 @@ export class Contributions {
                         input.repository.repositoryId, input.repository.repositoryNodeId, input.kind, input.number))
                         throw Error('Tracked path resource identity changed; explicit reconciliation required');
                     if (this.s.one('SELECT COUNT(*) AS n FROM tracked_resources').n >= 16)
-                        throw Error('Tracked-resource profile limit16; inspect existing resources');
+                        throw Error('This profile tracks up to 16 resources. Inspect the existing resources.');
                     row = { id: randomUUID() };
                     const registrationSource = randomUUID();
                     this.s.run('INSERT INTO sources VALUES(?,?,?,?)', registrationSource, null,
@@ -205,7 +205,7 @@ export class Contributions {
             ? [...new Set(input.resourceIds)]
             : this.s.all('SELECT id FROM tracked_resources ORDER BY COALESCE(json_extract(data,\'$.lastAttempt\'),0),id LIMIT 4').map(r => r.id);
         if (ids.length > 4)
-            throw Error('Contribution refresh supports at most4 resources per round');
+            throw Error('Contribution refresh supports at most 4 resources per round');
         return Promise.all(ids.map(id => this.own('resource:' + id, signal, async () => {
             const row = this.resource(id);
             let bundle: Awaited<ReturnType<ContributionReader['observe']>> | undefined;
@@ -289,7 +289,7 @@ export class Contributions {
         this.assertOpen();
         const rows = this.s.all('SELECT id,kind,repository_id,repository_node,resource_id,resource_node,number,CASE WHEN length(CAST(data AS BLOB))<=131072 THEN data ELSE NULL END AS data FROM tracked_resources ORDER BY repository_id,repository_node,kind,number,id LIMIT 17');
         if (rows.length > 16)
-            throw Error('Tracked-resource inventory exceeds the supported limit16; reconcile original records before discovery');
+            throw Error('Tracked-resource inventory exceeds the supported limit of 16. Reconcile the original records before discovery.');
         return {
             scope: 'Retained GitHub resources only; not current remote state or workflow acceptance', resources: rows.map(row => {
                 try {

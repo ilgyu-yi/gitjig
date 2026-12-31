@@ -1,3 +1,4 @@
+import { configuredRuntimeProfile, runtimeFixtureRoot } from '../runtime/profile.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -5,16 +6,21 @@ import path from 'node:path';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/compat';
 import { openController } from '../../dist/controller/index.js';
 import { ContainerScope } from '../../dist/execution/container-scope.js';
-test('actual WAIT plus unavailable cleanup remains UNKNOWN/quarantined; exact restart reconciles owned runtime', { timeout: 10000 }, async () => {
-    const runtimeProfile = { dockerBinary: '/opt/homebrew/bin/docker', dockerContext: process.env.GITJIG_DOCKER_CONTEXT, image: process.env.GITJIG_RUNTIME_IMAGE };
-    assert.ok(runtimeProfile.image && runtimeProfile.dockerContext);
-    await fs.mkdir('.runtime-fixtures', { recursive: true });
-    const root = await fs.realpath(await fs.mkdtemp(path.resolve('.runtime-fixtures/wait-cleanup-'))), home = path.join(root, 'home'), source = path.join(root, 'source');
+test('actual WAIT plus unavailable cleanup remains UNKNOWN/quarantined; exact restart reconciles owned runtime', { timeout: 10000 }, async t => {
+    const runtimeProfile = configuredRuntimeProfile();
+    const root = await fs.mkdtemp(path.join(await runtimeFixtureRoot(), 'wait-cleanup-')), home = path.join(root, 'home'), source = path.join(root, 'source');
     await fs.mkdir(source);
     await fs.writeFile(path.join(source, 'read.txt'), 'read');
     let c = await openController({ installationHome: home, runtimeProfile });
     await c.registerProject({ id: 'P', sourceRoot: source });
+    const previousTmp = process.env.TMPDIR;
     process.env.TMPDIR = path.join(home, 'artifacts');
+    t.after(async () => {
+        if (previousTmp === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = previousTmp;
+        if (t.passed) await fs.rm(root, { recursive: true, force: true });
+        else t.diagnostic('Retained interaction fixture ' + root);
+    });
     const parent = c.createConversation({ projectId: 'P' }), child = c.createConversation({ projectId: 'P' });
     await c.queueConversationInput({ conversationId: parent.conversationId, expectedGeneration: 0, text: 'WAIT on retained pending assignment', mode: 'idle' });
     let calls = 0;
@@ -50,6 +56,5 @@ test('actual WAIT plus unavailable cleanup remains UNKNOWN/quarantined; exact re
     finally {
         ContainerScope.prototype.close = original;
         await c.close();
-        await fs.rm(root, { recursive: true, force: true });
     }
 });

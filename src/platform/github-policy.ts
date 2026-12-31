@@ -1,4 +1,4 @@
-import { checkGitHubRead, maximumRepositoryReadLimits, repositoryReadDefaults, githubReadSignal, hostedOperationSignal, nativeJsonTransport, type NativeJsonTransport, type ReadLimits } from './github-transport.js';
+import { checkGitHubRead, resolveReadLimits, githubReadSignal, hostedOperationSignal, nativeJsonTransport, type NativeJsonTransport, type ReadLimits } from './github-transport.js';
 import { GitHubReadClient } from './github-read-client.js';
 import { fixedClassicTransport, type ClassicObservation } from './github-classic.js';
 import { createNativeCapabilityObserver, createNativeRepositoryWriterObserver, type CapabilityTarget, type CapabilityObservation } from './github-capability.js';
@@ -94,14 +94,10 @@ function commit(value: string) {
         throw Error('Expected exact native commit identity');
 }
 export function policyReadLimits(input?: Partial<ReadLimits>): ReadLimits {
-    const result = { ...repositoryReadDefaults, ...input };
-    const maxima = maximumRepositoryReadLimits;
-    if (Object.keys(result).some(key => !Object.hasOwn(maxima, key)))
-        throw Error('Unsupported policy read limit');
-    for (const key of Object.keys(maxima) as (keyof ReadLimits)[])
-        if (!Number.isSafeInteger(result[key]) || result[key] < 1 || result[key] > maxima[key])
-            throw Error('Finite policy read limits required');
-    return result;
+    return resolveReadLimits(input, {
+        unsupported: 'Unsupported policy read limit',
+        invalid: 'Finite policy read limits required'
+    });
 }
 function arrayItems(value: unknown): number {
     if (Array.isArray(value))

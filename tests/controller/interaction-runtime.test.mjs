@@ -1,4 +1,4 @@
-import {runtimeFixtureRoot} from '../runtime/profile.mjs';
+import { configuredRuntimeProfile, runtimeFixtureRoot } from '../runtime/profile.mjs';
 import {fixtureRoleText,readFixtureMetadataContext} from '../workflow/current-verification-fixture.mjs';
 import test from 'node:test';
 import {withAssignedReports} from '../pi/assigned-report-fixture.mjs';
@@ -19,10 +19,9 @@ const integerCases=[
 const integerChecker="const d=JSON.parse(require('fs').readFileSync('/input/verification-cases.json','utf8'));const consume=require('./consumer.cjs');const cases=d.cases.map(c=>{const input=JSON.parse(c.declaration.input.literalUtf8),actual=consume(input.integer);return{id:c.id,inputDigest:c.inputDigest,observed:{kind:actual===input.claim?'return':'rejection',value:String(actual)}}});console.log(JSON.stringify({version:1,cases,assertions:[{id:'integer1',passed:consume(1)===3}]}));\n";
 const shellLiteral=code=>"'"+code.replaceAll("'","'\\''")+"'";
 
-const runtimeProfile = { dockerBinary: process.env.GITJIG_DOCKER_BINARY ?? '/opt/homebrew/bin/docker', dockerContext: process.env.GITJIG_DOCKER_CONTEXT, dockerConfigDirectory: process.env.GITJIG_DOCKER_CONFIG_DIRECTORY, image: process.env.GITJIG_RUNTIME_IMAGE };
+const runtimeProfile = configuredRuntimeProfile();
 const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 test('ordinary native assign-change → WAIT releases cap → existing governed actual candidate/check/review → authorized result continuation', { timeout: 120_000 }, async t => {
-    assert.ok(runtimeProfile.dockerContext && runtimeProfile.image && runtimeProfile.dockerConfigDirectory && path.isAbsolute(runtimeProfile.dockerConfigDirectory), 'Actual explicit runtime with private Docker configuration required');
     await validateRuntimeProfile(runtimeProfile);
     const parent = await runtimeFixtureRoot();
     const root = await fs.realpath(await fs.mkdtemp(path.join(parent, 'interaction-'))), home = path.join(root, 'home'), source = path.join(root, 'source');

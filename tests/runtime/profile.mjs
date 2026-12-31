@@ -21,6 +21,25 @@ export function runtimeFixtureConfig(env = process.env) {
     return directory;
 }
 
+/** A test launching the engine must also select its private client configuration. */
+export function configuredRuntimeProfile(env = process.env) {
+    return { ...runtimeFixtureProfile(env), dockerConfigDirectory: runtimeFixtureConfig(env) };
+}
+
+/** Keep Pi's temporary files alongside the shared controller home, even
+ * when the test process itself uses a directory outside the engine. */
+export async function runtimeFixtureHome(t, prefix) {
+    const root = await fs.mkdtemp(path.join(await runtimeFixtureRoot(), prefix));
+    const home = path.join(root, 'home');
+    const previous = process.env.TMPDIR;
+    t.after(() => {
+        if (previous === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = previous;
+    });
+    process.env.TMPDIR = path.join(home, 'artifacts');
+    return { root, home };
+}
+
 /** A recorded runtime remains usable without a startup profile. Make only
  * this test's route unavailable while the fixture client can still inspect it. */
 export async function disposableRuntimeRoute(t, env = process.env) {

@@ -141,7 +141,7 @@ function decode(bytes: Buffer): string {
 async function readText(scope: ProjectReadScope, relative: string, signal?: AbortSignal) {
     const chain = await sourceChain(scope, relative, signal), leaf = chain.at(-1)!;
     if (!leaf.stat.isFile() || leaf.stat.nlink !== 1 || leaf.stat.size > FILE_BYTES)
-        throw new Error('File context requires a single-link regular text file of at most256KiB');
+        throw new Error('File context requires a single-link regular text file of at most 256 KiB');
     const handle = await fs.open(leaf.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
         const opened = await handle.stat();
@@ -187,12 +187,12 @@ export async function listContextPaths(scope: ProjectReadScope, prefix: string, 
         while (true) {
             checkAbort(signal);
             if (performance.now() - started > 100)
-                throw new Error('File completion reached its100ms work bound; narrow the path');
+                throw new Error('File completion reached its 100 ms limit. Enter a more specific path.');
             const entry = await handle.read();
             if (!entry)
                 break;
             if (++count > 2048)
-                throw new Error('File completion directory exceeds2048 entries; narrow the project');
+                throw new Error('File completion directory exceeds 2,048 entries. Choose a smaller directory.');
             if (entry.name.startsWith('.') || !entry.name.startsWith(fragment))
                 continue;
             const name = directory ? directory + '/' + entry.name : entry.name;
@@ -256,12 +256,12 @@ export async function captureInputContext(input: {
 }): Promise<ContextReceipt> {
     const options = structuredClone(input.options), raw = options.text;
     if (!raw.trim() || Buffer.byteLength(raw) > 512 * 1024 || options.attachments?.length)
-        throw new Error('Submit at most512KiB of text; binary attachments are unsupported');
+        throw new Error('Submit nonempty text up to 512 KiB. Binary attachments are unsupported.');
     const parsed = parseFileReferences(raw), names = [...new Set(parsed.references.map(ref => ref.path))];
     if (names.length && !input.scope)
         throw new Error('Select a registered project before including @files');
     if (names.length > 16)
-        throw new Error('File context exceeds16 distinct files');
+        throw new Error('File context accepts at most 16 distinct files');
     const operationId = randomUUID(), files: CapturedFile[] = [], operation = path.join(input.stateRoot, 'input-context', operationId);
     let staged = false;
     const capture = async (name: string, optional = false) => {
@@ -278,7 +278,7 @@ export async function captureInputContext(input: {
             throw error;
         }
         if (files.length >= 16 || files.reduce((sum, file) => sum + file.bytes, 0) + read.bytes.length > TOTAL_BYTES)
-            throw new Error('File context exceeds16 files or1MiB aggregate');
+            throw new Error('File context exceeds 16 files or 1 MiB in total');
         if (!staged) {
             await privateDirectory(input.stateRoot);
             await privateDirectory(path.dirname(operation));

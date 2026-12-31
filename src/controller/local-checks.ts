@@ -1,4 +1,5 @@
 import type { Store } from './store.js';
+import { isPageSize } from '../shared/values.js';
 import { workAllowance, workFamilyUnsettled } from './work-recovery.js';
 const parse = (raw: string) => {
     if (Buffer.byteLength(raw) > 262144)
@@ -48,7 +49,7 @@ export function listLocalChecks(store: Store, projectId: string, options: {
     before?: string;
 } = {}) {
     const limit = options.limit ?? 25;
-    if (Object.keys(options).some(key => !['limit', 'before'].includes(key)) || !Number.isSafeInteger(limit) || limit < 1 || limit > 100 ||
+    if (Object.keys(options).some(key => !['limit', 'before'].includes(key)) || !isPageSize(limit) ||
         !store.one('SELECT id FROM projects WHERE id=?', projectId))
         throw Error('Select a registered project and a local check page limit from 1 to 100');
     const cursor = options.before === undefined

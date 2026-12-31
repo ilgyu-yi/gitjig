@@ -11,7 +11,7 @@ import { nativeClaudeEnvironment, nativeClaudeSettings, assertNativeClaudeHome, 
 import type { NativeProcessIdentity } from './native-process.js';
 import { captureSessionPreferences } from './session-preferences.js';
 import { OWNED_CLAUDE_OUTPUT_TOKENS, ownedClaudeOutputLimit, ownedClaudeOutputEnvironment, assertOwnedClaudeResponseOutput } from './claude-output-policy.js';
-import { sameJson } from '../shared/values.js';
+import { freezeJson, sameJson } from '../shared/values.js';
 export async function validateClaudeHostConfiguration(input: {
     cwd: string;
     agentDir: string;
@@ -244,15 +244,7 @@ async function openOwnedClaudeHost(input: ClaudeHostInput): Promise<OwnedClaudeH
                 const roster = structuredClone(runtime.getModels('claude-bridge'));
                 if (!roster.length || roster.some(model => model.provider !== 'claude-bridge' || model.api !== 'claude-bridge'))
                     throw new Error('Original bridge models unavailable');
-                const freeze = <T>(value: T): T => {
-                    if (value && typeof value === 'object') {
-                        for (const child of Object.values(value))
-                            freeze(child);
-                        Object.freeze(value);
-                    }
-                    return value;
-                };
-                return freeze(roster);
+                return freezeJson(roster);
             }
             finally {
                 if (owner) {

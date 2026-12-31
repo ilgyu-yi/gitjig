@@ -49,7 +49,7 @@ async function assertPrivateAuthFile(authPath: string, projectRoots: readonly st
     try {
         const stat = await handle.stat();
         if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0 || stat.size > 128 * 1024)
-            throw new Error('Native auth requires an existing owner-only regular file within128KiB');
+            throw new Error('Native auth requires an existing owner-only regular file of at most 128 KiB');
     }
     finally {
         await handle.close();

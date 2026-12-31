@@ -1,11 +1,10 @@
-import { mergeBranchName as ref } from './github-merge-protocol.js';
+import { mergeBranchName as ref, mergeCommitId, type NativeMergeResult } from './github-merge-protocol.js';
 import { randomUUID } from 'node:crypto';
 import { checkGitHubRead, githubReadSignal, hostedOperationSignal, nativeJsonTransport, repositoryReadDefaults, type NativeJsonTransport, type ReadLimits, type ReadResponse } from './github-transport.js';
 import { GitHubReadClient } from './github-read-client.js';
 import { createNativePublicMergePolicyObserver, policyReadLimits } from './github-policy.js';
 import { ordinaryMergeRequirements, type OrdinaryMergeRequirements } from './github-merge-policy.js';
 import { policyCanonical, policyHash, policyId, policyObject, policyText } from './github-policy-schema.js';
-import { mergeCommitId, type NativeMergeResult } from './github-merge-protocol.js';
 import { createNativeRepositoryWriterObserver, type CapabilityTarget } from './github-capability.js';
 export interface NativeMergeIdentity {
     expectedUserId: number;

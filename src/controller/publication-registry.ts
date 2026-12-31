@@ -1,8 +1,9 @@
 import { historicalGrantRoot } from './historical-grant.js';
 import type { Store } from './store.js';
 import type { PublicationView } from './publication-types.js';
-import { sealPublicationPayload, validatePublicationTargetPolicy } from '../platform/github-publication.js';
-import { sameJson } from '../shared/values.js';
+import { validatePublicationTargetPolicy } from '../platform/github-publication.js';
+import { matchesRetainedPayload } from './publication-payload.js';
+import { isPageSize, sameJson } from '../shared/values.js';
 const prefix = `WITH catalogue AS (SELECT rowid AS position,id,work,target,grant_id,phase,
  CASE WHEN length(CAST(data AS BLOB))<=1048576 THEN data ELSE NULL END AS data,
  CASE WHEN length(CAST(data AS BLOB))<=1048576 AND json_valid(data) THEN json_extract(data,'$.kind') ELSE NULL END AS family,
@@ -43,10 +44,8 @@ export function retainedPublication(store: Store, id: string, inspect: (id: stri
             !grant.projectIds.includes(work.project ?? null))
             throw Error('Original grant correspondence unavailable');
         historicalGrantRoot(store, row.work, grantRow.root, grant.scope);
-        const sealed = sealPublicationPayload({ operationId: row.id, target: data.target, action: data.action, carrierPolicy: data.carrierPolicy });
-        if (sealed.payloadHash !== data.payloadHash || typeof data.payloadBase64 !== 'string' ||
-            Buffer.from(data.payloadBase64, 'base64').toString('base64') !== data.payloadBase64 ||
-            !Buffer.from(data.payloadBase64, 'base64').equals(Buffer.from(sealed.payloadUtf8)))
+        const input = { operationId: row.id, target: data.target, action: data.action, carrierPolicy: data.carrierPolicy };
+        if (!matchesRetainedPayload(input, data))
             throw Error('Original payload correspondence unavailable');
         // Bound every collection consumed by the original inspector before transferring/parsing rows.
         const collections = [
@@ -101,8 +100,8 @@ export function listRetainedPublications(store: Store, options: {
     if (Object.keys(options).some(key => !['limit', 'before'].includes(key)))
         throw Error('Unknown publication-list option');
     const limit = options.limit ?? 25;
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
-        throw Error('Publication-list limit must be between1 and100');
+    if (!isPageSize(limit))
+        throw Error('Publication-list limit must be between 1 and 100');
     let position = Number.MAX_SAFE_INTEGER;
     if (options.before !== undefined) {
         const cursor = store.one(prefix + ' SELECT position FROM catalogue WHERE id=? AND ' + scope, options.before);

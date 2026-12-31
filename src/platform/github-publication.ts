@@ -1,6 +1,6 @@
 import { createNativePublicOwnerCapabilityObserver } from './github-capability.js';
 import { gitHubPagination } from './github-read-client.js';
-import { checkGitHubRead, maximumRepositoryReadLimits, repositoryReadDefaults, hostedOperationSignal, hostedPreflightFreshnessMs, nativeJsonTransport, type NativeJsonTransport, type ReadLimits, type ReadResponse } from './github-transport.js';
+import { checkGitHubRead, resolveReadLimits, hostedOperationSignal, hostedPreflightFreshnessMs, nativeJsonTransport, type NativeJsonTransport, type ReadLimits, type ReadResponse } from './github-transport.js';
 import { acceptanceContextResources, type CreatedAcceptanceContext } from './hosted-context.js';
 import { sha256, jsonSha256 } from '../shared/digest.js';
 export type PublicationAction = {
@@ -321,14 +321,10 @@ export function createOwnedPublicationFixture(options: {
     return new FinitePublisher(origin.origin, nativeJsonTransport(options.token, limits), limits);
 }
 function publicationLimits(input?: Partial<ReadLimits>): ReadLimits {
-    const limits = { ...repositoryReadDefaults, ...input };
-    const max = maximumRepositoryReadLimits;
-    if (Object.keys(limits).some(k => !Object.hasOwn(max, k)))
-        throw Error('Unsupported publication limit');
-    for (const key of Object.keys(max) as (keyof ReadLimits)[])
-        if (!Number.isSafeInteger(limits[key]) || limits[key] < 1 || limits[key] > max[key])
-            throw Error('Finite publication limits required');
-    return limits;
+    return resolveReadLimits(input, {
+        unsupported: 'Unsupported publication limit',
+        invalid: 'Finite publication limits required'
+    });
 }
 class FinitePublisher {
     readonly #publicOwner: boolean;

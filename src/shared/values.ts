@@ -18,6 +18,20 @@ export function isUuidV4(value: unknown): value is string {
     return typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(value);
 }
 
+/** Retained list pages share a size range. Each reader chooses its default and validates its own cursor. */
+export function isPageSize(value: unknown): value is number {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= 100;
+}
+
+/** Freeze an acyclic JSON value in place, including nested arrays and records. */
+export function freezeJson<T>(value: T): T {
+    if (value && typeof value === 'object') {
+        for (const child of Object.values(value)) freezeJson(child);
+        Object.freeze(value);
+    }
+    return value;
+}
+
 /** UTF-8 byte length of a value's JSON serialization. */
 export function jsonByteLength(value: unknown): number {
     return Buffer.byteLength(JSON.stringify(value));

@@ -23,6 +23,20 @@ for(const corruption of ['source-family','missing-link','cyclic-link','scope','l
  f.c.store.run('UPDATE sources SET origin=?,raw=? WHERE id=?',JSON.stringify(origin),JSON.stringify(event),source.id);f.c.store.run('UPDATE effect_delegations SET data=? WHERE id=?',JSON.stringify(data),grant.id);const before=snapshot(f.c);assert.equal(f.c.inspectMergeDelegation(f.workId,f.targetId).eligible,false);assert.equal(f.c.inspectMergeGrantRenewal(f.workId,f.targetId).eligible,false);assert.throws(()=>f.renew());assert.equal(snapshot(f.c),before);assert.equal(f.native.puts(),0);f.native.pass();
 });
 
+test('a merge renewal cannot trace its initial permission to an integration grant', async t => {
+ const f = await recovered(t);
+ const {delegationId} = f.renew();
+ const row = f.c.store.one('SELECT data FROM effect_delegations WHERE id=?', delegationId);
+ f.c.store.run("UPDATE sources SET origin=json_set(origin,'$.kind','owner-effect-grant') WHERE id=?", JSON.parse(row.data).source);
+ const before = snapshot(f.c);
+ assert.equal(f.c.inspectMergeDelegation(f.workId, f.targetId).eligible, false);
+ assert.equal(f.c.inspectMergeGrantRenewal(f.workId, f.targetId).eligible, false);
+ assert.throws(() => f.renew());
+ assert.equal(snapshot(f.c), before);
+ assert.equal(f.native.puts(), 0);
+ f.native.pass();
+});
+
 test('a second public cancel/revival renews the same original chain and never resets used operations',async t=>{
  const f=await recovered(t),first=f.renew(),prior=f.c.store.one('SELECT * FROM effect_delegations WHERE id=?',first.delegationId),operations=f.c.store.all('SELECT * FROM effect_operations ORDER BY rowid');await f.c.cancelWork({workId:f.workId});const cancelled=f.c.inspectWork(f.workId),drive=f.c.changes.drive;f.c.changes.drive=async()=>f.c.inspectChange(f.workId);try{const view=f.c.inspectConversation(f.conversation),choice=f.c.getConversationModelChoice(f.conversation);await f.c.resumeConversationChange({conversationId:f.conversation,expectedGeneration:view.generation,expectedModelRevision:choice.revision,workId:f.workId,expectedEpoch:cancelled.epoch,resumeCancelled:true,maximumSteps:1,model:scripted()});}finally{f.c.changes.drive=drive;}
  const second=f.renew(),current=f.c.inspectMergeDelegation(f.workId,f.targetId);assert.equal(second.delegationId,first.delegationId);assert.equal(second.epoch,3);assert.equal(current.history.events,2);assert.equal(current.existing.used,1);assert.equal(current.existing.remaining,0);assert.deepEqual(current.history.epochs.map(row=>row.grantEpoch),[3,2,1]);const event=JSON.parse(f.c.store.one('SELECT raw FROM sources WHERE id=?',second.sourceId).raw);assert.deepEqual(event.previous,{...prior});assert.equal(JSON.parse(event.previous.data).renewal.sourceId,first.sourceId);assert.deepEqual(f.c.store.all('SELECT * FROM effect_operations ORDER BY rowid'),operations);const before=snapshot(f.c);assert.equal(f.grant().delegationId,first.delegationId);assert.equal(snapshot(f.c),before);assert.equal(f.native.puts(),0);f.native.pass();

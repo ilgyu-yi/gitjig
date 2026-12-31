@@ -1,5 +1,9 @@
 import { captureHistoricalBaselineInput, captureHistoricalBaselineDecision } from './historical-baseline.js';
-import { isPlanningGrammar, type PlanningGrammar } from './types.js';
+import {
+    isPlanningGrammar, type PlanningGrammar, type Role, type RoleResult, type CheckOutput, type PlanProposal, type Finding,
+    type SourceFitRequirement, type RoleOutputConstraints, type ImplementationCarry, type VerificationStrategy,
+    type Disposition
+} from './types.js';
 import { assertPlanningRepairSubjects, capturePlanningRepair, isVerificationPlanRepair } from './planning-repair.js';
 import { captureScopeAmendment, validateScopeAmendmentDecisions } from './scope-amendment.js';
 import { hasCompleteStrategyAccounting, verificationStrategyLeaves, verificationStrategySupported } from './verification-strategy.js';
@@ -15,10 +19,6 @@ import {
 import { parseUniqueJson, wholeJsonFence } from './json.js';
 import { captureSubjectActionProfile, decodeSubjectActionOutput } from './subject-actions.js';
 import { assertImplementationAccounting, retainedDispositionRequests } from './adjudication-accounting.js';
-import type {
-    Role, RoleResult, CheckOutput, PlanProposal, Finding, SourceFitRequirement, RoleOutputConstraints, ImplementationCarry,
-    VerificationStrategy, Disposition
-} from './types.js';
 import { jsonByteLength } from '../shared/values.js';
 export const MAX_FINAL_BYTES = 128 * 1024;
 const roles = protocolEnums.roles;

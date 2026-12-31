@@ -154,6 +154,7 @@ export type ResolvedConversationOptions = Omit<RunConversationOptions, 'model' |
     model: PiModelSelection;
     modelMode: ConversationModelMode;
     assertModelCurrent(): void;
+    assertPublicationCurrent?(): void;
     supersedeWait?(inputId: string, newRunId: string): void;
 };
 export interface ConversationTurnResult {

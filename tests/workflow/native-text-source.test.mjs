@@ -185,6 +185,56 @@ test('a different decoded terminal value cannot hide findings behind exact text'
  assert.deepEqual(JSON.parse(material.raw).findings,[finding]);
 });
 
+for (const missing of ['nativeSessionId', 'nativeCheckpoint', 'nativeRoleIntent']) {
+    test('missing ' + missing + ' preserves received claims and cannot establish an empty selection', async () => {
+        const { harvestRoleMaterial } = await import('../../dist/controller/role-material-harvest.js');
+        const finding = { requirementId: 'R1', severity: 'blocking', repair: 'unknown', description: 'Original claim', evidence: ['source'] };
+        const f = captured(JSON.stringify({ ...value, findings: [finding] }));
+        const { launchId, nativeIntent, sessionId } = f.expected;
+        const { assistantEntryId, resultEntryId } = f.selected.source;
+        const execution = {
+            nativeSource: f.selected.source, nativeSessionId: sessionId, nativeCheckpoint: { leafId: f.selected.entryId },
+            rawFinal: f.selected.raw, rawFinalTruncated: false, protocol: { ...value, findings: [finding] },
+        };
+        function read(interrupted) {
+            const metadata = { stage: 'fresh-review', nativeRoleIntent: nativeIntent };
+            const current = { ...execution };
+            if (interrupted && missing === 'nativeRoleIntent') delete metadata.nativeRoleIntent;
+            else if (interrupted) current[missing] = null;
+            const store = {
+                one(sql) {
+                    if (sql.includes('FROM role_outputs')) return undefined;
+                    assert.match(sql, /FROM role_launches/);
+                    return { data: JSON.stringify(metadata) };
+                },
+                all: () => [],
+            };
+            return harvestRoleMaterial(store, {
+                work: 'work', launchId, role: 'reviewer', entries: f.entries, selected: f.selected.entryId, execution: current,
+            }, () => assert.fail('No prior material'));
+        }
+
+        const intact = read(false);
+        assert.equal(intact.extractionIssueCount, 0);
+        assert.deepEqual(intact.sources.flatMap(source => source.findings), []);
+        const held = read(true);
+        assert.ok(held.extractionIssueCount > 0);
+        assert.ok(held.extractionIssues.some(issue => issue.entryId === f.selected.entryId &&
+            issue.reason === 'Original selected native role provenance unavailable'));
+        // These two entries carry identical bytes. Only the original proven selection
+        // establishes that the result is a copy of the assistant response.
+        const sources = held.sources.map(({ id, raw, findings, materialSources }) => ({
+            id, raw, findings, origins: materialSources.map(({ sourceEntryId, selector }) => [sourceEntryId, selector]),
+        }));
+        assert.deepEqual(sources, [
+            { id: assistantEntryId, raw: f.selected.raw, findings: [finding], origins: [[assistantEntryId, 'assistant-text:0']] },
+            { id: resultEntryId, raw: f.selected.raw, findings: [finding], origins: [[resultEntryId, 'result-text']] },
+        ]);
+        assert.deepEqual(read(true), held);
+        assert.deepEqual(read(false), intact);
+    });
+}
+
 test('Controller harvest retains wrapped unusable text findings and original charges idempotently',async()=>{
  const {Store}=await import('../../dist/controller/store.js'),{ChangeCore}=await import('../../dist/controller/change-core.js');
  const finding={requirementId:'R1',severity:'blocking',repair:'unknown',description:'Preserve wrapped received claim',evidence:['original']};

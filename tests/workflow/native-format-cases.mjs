@@ -5266,8 +5266,48 @@ for(const variant of ['not-rejected','unfinished','foreign-session'])check('reje
  assert.equal(f.launch.status,'UNUSABLE');
 });
 
-for(const variant of ['prospective','historical-empty','historical-claims'])check('complete rejected formatter allegations remain independently diagnosable through the original public material '+variant,async t=>{
- const historicalCache=variant!=='prospective',historicalClaims=variant==='historical-claims';
+async function verifySurplusRecovery(t, f, { md, source, observed, holdId, lineage, births }) {
+    const s = f.c.store;
+    // Before a new assessment exists, an extra stored finding has no matching
+    // location or occurrence. No amount of replay can make the receipt exact.
+    assert.equal(md.materialSources.length, 1);
+    assert.equal(md.harvestedFindings.length, 1);
+    const corrupted = { ...md, harvestedFindings: [...md.harvestedFindings, observed] };
+    s.run('UPDATE role_outputs SET data=? WHERE id=?', JSON.stringify(corrupted), source.id);
+    const snapshot = store => ({
+        outputs: store.all('SELECT * FROM role_outputs WHERE launch=? ORDER BY rowid', f.launch.id),
+        claims: store.all('SELECT * FROM finding_occurrences WHERE work=? ORDER BY rowid', f.workId),
+        hold: store.one('SELECT * FROM obligations WHERE id=?', holdId),
+        budget: store.all('SELECT * FROM budgets WHERE lineage=? ORDER BY kind', lineage),
+    });
+    const before = snapshot(s);
+    assert.equal(JSON.parse(before.hold.data).state, 'pending');
+    const refuse = async controller => {
+        const result = await controller.planChange({ workId: f.workId, model });
+        assert.equal(result.workId, f.workId);
+        assert.equal(result.phase, 'BLOCKED');
+        assert.match(result.blocked.join('\n'), /Rejected formatter prior literal correspondence unavailable/);
+        assert.equal(result.candidateVersion, null);
+        assert.deepEqual(snapshot(controller.store), before);
+        assert.equal(launches.length, births);
+    };
+    await refuse(f.c);
+    await f.c.close();
+    const { openController } = await load('controller/index.js');
+    const reopened = await openController({
+        installationHome: appHome,
+        runtimeProfile: { dockerBinary: '/usr/bin/false', dockerContext: 'NEVER_DISPATCH', image: 'sha256:' + '0'.repeat(64) },
+    });
+    t.after(() => reopened.close());
+    await refuse(reopened);
+}
+
+for (const variant of ['prospective', 'historical-empty', 'historical-claims', 'historical-surplus'])
+check(variant === 'historical-surplus'
+    ? 'rejected formatter with a surplus finding stays blocked on the same work after reopen'
+    : 'complete rejected formatter allegations remain independently diagnosable through the original public material ' + variant, async t => {
+ const historicalCache = variant !== 'prospective';
+ const historicalClaims = variant === 'historical-claims' || variant === 'historical-surplus';
  globalThis.__nativeFramingCalls=[];globalThis.__nativeRoleCarrier='formatter/v1';
  t.after(()=>{delete globalThis.__nativeFramingCalls;delete globalThis.__nativeRoleCarrier;});
  const allegation='The proposed empty JSON inputs do not exercise the actual consumer. Review this allegation independently.';
@@ -5283,7 +5323,7 @@ for(const variant of ['prospective','historical-empty','historical-claims'])chec
  let source=outputs.find(o=>JSON.parse(o.data).materialAssessment?.version===2);assert.ok(source);assert.equal(source.raw,raw);
  if(historicalCache){
   const {hash}=await load('controller/change-files.js');
-  // Reconstruct the prior collector's actual zero-literal receipt in this
+  // Reconstruct the prior collector's literal receipt in this
   // disposable fixture only. Received Native bytes and selected output stay exact.
   const diagnosis=s.one('SELECT * FROM finding_occurrences WHERE output=? ORDER BY ordinal DESC LIMIT 1',source.id);
   s.run('DELETE FROM obligations WHERE id=?',diagnosis.id);s.run('DELETE FROM finding_occurrences WHERE id=?',diagnosis.id);
@@ -5294,6 +5334,8 @@ for(const variant of ['prospective','historical-empty','historical-claims'])chec
   const holdId='raw-incomplete-'+f.launch.id+'-native-material';s.run('INSERT INTO obligations VALUES(?,?,?)',holdId,f.workId,JSON.stringify({kind:'raw-findings-incomplete',state:'pending',launchId:f.launch.id,historyRef:ld.historyRef,extractionIssueCount:1,extractionIssues:[{entryId:md.nativeEntryId,reason:'Original formatter envelope or literal findings are incomplete or unsupported'}]}));
   const lineage=s.one('SELECT lineage FROM works WHERE id=?',f.workId).lineage;s.run('UPDATE budgets SET lim=consumed WHERE lineage=?',lineage);
   const budget=s.all('SELECT * FROM budgets WHERE lineage=? ORDER BY kind',lineage),births=launches.length;
+  if (variant === 'historical-surplus')
+      return verifySurplusRecovery(t, f, { md, source, observed, holdId, lineage, births });
   await assert.rejects(f.c.planChange({workId:f.workId,model}),/Unusable producer diagnosis requires explicit drive\/resume recovery/);
   assert.deepEqual(s.one('SELECT * FROM role_outputs WHERE id=?',oldSource.id),oldSource);assert.deepEqual(s.one('SELECT * FROM role_outputs WHERE id=?',oldPrimary.id),oldPrimary);
   assert.deepEqual(s.all('SELECT * FROM budgets WHERE lineage=? ORDER BY kind',lineage),budget);assert.equal(launches.length,births);

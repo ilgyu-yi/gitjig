@@ -1,6 +1,5 @@
-import fsSync from 'node:fs';
+import fsSync, { constants, type Stats } from 'node:fs';
 import fs from 'node:fs/promises';
-import { constants, type Stats } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { sha256 } from '../shared/digest.js';

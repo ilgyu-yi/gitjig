@@ -32,7 +32,16 @@ async function world(t,format='sha1',executionLimit=9){
  for(const kind of ['execution','resolution'])s.run('INSERT INTO budgets VALUES(?,?,?,?,?)',workId,kind,kind==='execution'?executionLimit:9,8,0);
  const writer=new SourcePreviewWriter(s,home,c.releaseOwner);writer.prepare();const registry=new SourceBranchPreviews(s,home,writer);
  const p=registry.admitDurable({workId,sourceId:'controlled-source',epoch:1,generation:1,profileDigest:sha,inputDigest:sha});
- const rooted=registry.attachRoot(p.id,{admissionSourceId:p.admission_source,protocol:sourcePreviewFactoryProtocol,clientRoot:p.admission.clientRoot,device:'10',inode:'11',ownerUid:process.getuid(),runsDirectory:path.join(p.admission.clientRoot,'runs'),runsDevice:'10',runsInode:'12',runsOwnerUid:process.getuid(),gitBinary:'/controlled/never-executed-git'});
+ const {clientRoot} = p.admission;
+ const runsDirectory = path.join(clientRoot, 'runs');
+ await fs.mkdir(runsDirectory, {recursive: true, mode: 0o700});
+ const client = await fs.lstat(clientRoot), runs = await fs.lstat(runsDirectory);
+ const rooted = registry.attachRoot(p.id, {
+  admissionSourceId: p.admission_source, protocol: sourcePreviewFactoryProtocol,
+  clientRoot, device: String(client.dev), inode: String(client.ino), ownerUid: client.uid,
+  runsDirectory, runsDevice: String(runs.dev), runsInode: String(runs.ino), runsOwnerUid: runs.uid,
+  gitBinary: '/controlled/never-executed-git',
+ });
  const preview=registry.settle(p.id,{admissionSourceId:p.admission_source,rootSourceId:rooted.root_source,kind:'joined-owned-native',cleanup:'confirmed',receiptDigest:sha});
  const proposalId=randomUUID(),artifact={hash:sha,bytes:2},operationId='source-preview-'+p.id;
  const header={protocol:'source-snapshot-proposal/v2',initializedDigest:sha,proposalId,status:'prepared',publicationConsent:'unconfirmed',workId,sourceId:'controlled-source',scopeDigest:sha,evidenceFingerprint:sha,previewId:p.id,admissionSourceId:p.admission_source,rootSourceId:preview.root_source,terminalSourceId:preview.terminal_source,operationId,previewDigest:hash(preview),artifact,destinationRef:'refs/heads/reviewed'};
@@ -136,7 +145,7 @@ test('bounded startup normalizes terminal source attempts without a settlement t
  }
 });
 
-async function recordedRead(t){
+async function reserveRead(t) {
  const f=await recordedAttempt(t,'sha1',10),createLease=await f.admit();f.runData.nativeGate='enabled';f.runData.cleanup='removed';
  f.attempt.intentId=randomUUID();f.event(f.attempt.intentId,{...f.common,kind:'source-native-send-intent',admissionId:f.admissionId,prepared:f.prepared});
  f.c.settleBudget(f.runId);f.run('SETTLED','consumed');createLease.release({cleanup:'removed',settled:true});
@@ -145,10 +154,57 @@ async function recordedRead(t){
  const admission={protocol:'source-native-read/v1',kind:'source-native-read-admission',operationId:f.op.id,adoptionId:f.data.adoption,bindingDigest:hash(f.anchor),readId:pointer.id,runId:pointer.runId,writer:f.common.writer,work,creationIntentId:f.attempt.intentId,prepared:f.prepared,originalAttemptDigest:hash(f.attempt),initializedDigest:f.anchor.initializedDigest,namespace:f.namespace,profileDigest:sha,reviewFingerprint:'b'.repeat(64)};
  const readData={kind:'native-effect',nativeFamily:'source-snapshot',familyVersion:1,sourcePurpose:'read',operationId:f.op.id,clientRoot:f.namespace.clientRoot,controllerPid:process.pid,bindingDigest:hash(f.anchor),nativeReadId:pointer.id,nativeReadAdmissionId:pointer.admissionId,readWorkDigest:hash(work),nativeGate:'unopened',admission:'never-admitted'};
  f.s.run('UPDATE effect_operations SET data=? WHERE id=?',JSON.stringify({...f.data,version:3,attempt:f.attempt,creationPhase:'UNKNOWN',reads:[pointer]}),f.op.id);f.event(pointer.admissionId,admission);f.s.run('UPDATE budgets SET reserved=reserved+1 WHERE lineage=? AND kind=?',work.lineage,'execution');f.s.run('INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)',pointer.runId,work.id,work.epoch,work.generation,'CREATED',f.namespace.clientRoot,'reserved',JSON.stringify(readData));
+ return {...f, original, pointer, admission, readData, work};
+}
+
+async function recordedRead(t) {
+ const f = await reserveRead(t);
+ const {original, pointer, admission, readData, work} = f;
  const capacity=new Capacity(f.s,1,f.home,f.c.releaseOwner),lease=await capacity.acquire({workId:work.id,runId:pointer.runId,epoch:work.epoch,kind:'check'});Object.assign(readData,JSON.parse(f.s.one('SELECT data FROM runs WHERE id=?',pointer.runId).data));readData.nativeGate='enabled';readData.cleanup='removed';f.c.settleBudget(pointer.runId);f.s.run('UPDATE runs SET phase=?,data=? WHERE id=?','SETTLED',JSON.stringify(readData),pointer.runId);lease.release({cleanup:'removed',settled:true});
  const settlement={protocol:'source-native-read/v1',kind:'source-native-read-settlement',operationId:f.op.id,adoptionId:f.data.adoption,bindingDigest:hash(f.anchor),readId:pointer.id,runId:pointer.runId,writer:f.common.writer,admissionId:pointer.admissionId,readback:{kind:'confirmed-creation',currentCommit:f.anchor.projectedCommit,commands:[f.command(f.anchor.projectedCommit+'\n')]},policy:{fingerprint:sha,commonDirectory:f.anchor.commonDirectory,device:f.anchor.device,inode:f.anchor.inode,ownerUid:process.getuid(),routeDigest:f.anchor.routeDigest},cleanup:'removed',classification:'confirmed',reason:'Controlled recorded read; not Native proof'};
  const complete=()=>{pointer.settlementId=randomUUID();f.event(pointer.settlementId,settlement);const data=JSON.parse(f.s.one('SELECT data FROM effect_operations WHERE id=?',f.op.id).data);f.s.run('UPDATE effect_operations SET phase=?,data=? WHERE id=?','CONFIRMED',JSON.stringify({...data,reads:[pointer]}),f.op.id);};
  return{...f,original,pointer,admission,readData,settlement,lease,complete};
+}
+
+for (const purpose of ['create', 'read']) {
+ for (const intact of [true, false]) {
+  const premise = intact ? 'confirmed empty namespace' : 'replaced namespace';
+  test(`startup settles an unadmitted source ${purpose} once with a ${premise}`, async t => {
+   const f = purpose === 'read' ? await reserveRead(t) : await recordedAttempt(t);
+   if (purpose === 'create') {
+    f.runData.admission = 'never-admitted';
+    f.run();
+   }
+   const runId = purpose === 'read' ? f.pointer.runId : f.runId;
+   const lineage = f.request.workId;
+   const balance = store => ({...store.one("SELECT consumed,reserved FROM budgets WHERE lineage=? AND kind='execution'", lineage)});
+   const spent = purpose === 'read' ? 9 : 8;
+   assert.deepEqual(balance(f.s), {consumed: spent, reserved: 1});
+   await f.actions.close();
+   await f.c.close();
+   if (!intact) {
+    await fs.rename(f.namespace.runsDirectory, f.namespace.runsDirectory + '-original');
+    await fs.mkdir(f.namespace.runsDirectory, {mode: 0o700});
+   }
+   for (let reopen = 0; reopen < 2; reopen++) {
+    const controller = await openController({installationHome: f.home});
+    try {
+     const store = controller.store;
+     const run = store.one('SELECT * FROM runs WHERE id=?', runId);
+     const data = JSON.parse(run.data);
+     assert.equal(run.phase, intact ? 'INTERRUPTED' : 'UNKNOWN');
+     assert.equal(run.reservation, intact ? 'released' : 'consumed');
+     assert.equal(data.cleanup, intact ? 'not-allocated' : 'quarantined');
+     assert.equal(data[purpose === 'read' ? 'sourceReadRecovery' : 'sourceRecovery'], 'original-process-join');
+     assert.deepEqual(balance(store), {consumed: spent + (intact ? 0 : 1), reserved: 0});
+     assert.equal(store.one('SELECT phase FROM effect_operations WHERE id=?', f.op.id).phase, 'UNKNOWN');
+     assert.equal(store.one('SELECT COUNT(*) AS n FROM runs').n, purpose === 'read' ? 2 : 1);
+    } finally {
+     await controller.close();
+    }
+   }
+  });
+ }
 }
 
 test('closed recorded read resolution preserves creation uncertainty and rejects foreign/oversized read facts',async t=>{

@@ -6,7 +6,7 @@ import { samePreviewDatabaseScope, validPreviewWriterWitness, type PreviewWriter
 import { inspectSourceNativeAttempt, validSourceNativeAttempt } from './source-snapshot-execution.js';
 import { inspectSourceReadHistory, validSourceReadPointers, type SourceReadRecord } from './source-snapshot-read-records.js';
 import { integrationCatalogueSql } from './integration-registry.js';
-import { isUuidV4 } from '../shared/values.js';
+import { isPageSize, isUuidV4 } from '../shared/values.js';
 import { isSha256 } from '../shared/digest.js';
 import { boundedSqlString } from './sql-bounds.js';
 
@@ -186,7 +186,7 @@ export interface SourceSnapshotRecordPage {
 export function listSourceSnapshotRecords(store: Store, home: string, options: SourceSnapshotRecordPage = {}) {
     const { after = 0, limit = 25, workId } = options;
     if (Object.keys(options).some(k => !['after', 'limit', 'workId'].includes(k)) || !Number.isSafeInteger(after) || after < 0 ||
-        !Number.isSafeInteger(limit) || limit < 1 || limit > 100 || workId !== undefined && !text(workId))
+        !isPageSize(limit) || workId !== undefined && !text(workId))
         throw Error('Bounded source record page required');
     const rows = store.all(integrationCatalogueSql + ` SELECT position,${boundedSqlString('id', 128)} AS id FROM catalogue
         WHERE position>? ${workId === undefined ? '' : 'AND work=?'} AND NOT ${knownOther} ORDER BY position LIMIT ?`,

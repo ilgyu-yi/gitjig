@@ -116,32 +116,86 @@ test('native lower-level API read cap and mutation cap survive known-created reo
     } finally { await setup?.close(); await f.close(); }
 });
 
-test('actual close aborts/joins stalled native call; deadline expiry and distinct same-User insufficient credential never uplift capability', async () => {
-    const f = await fixture(); let setup;
+test('actual close aborts and joins the request without elevating a second credential for the same user', async () => {
+    const f = await fixture();
+    let setup;
     try {
-        setup = await createOwnedAcceptanceSetup(f.setupOptions); const c = await setup.create();
-        const negativeOptions = { token: 'fixture-negative-metadata' }, negative = setup.negativeCapability(c, negativeOptions); negativeOptions.token = 'fixture-literal-original';
-        const obs = await negative.observePublicationCapability({ expectedUserId: scope.ownerId, target: { ...c.target, visibility: 'private' }, action: 'create-issue' });
-        assert.notEqual(obs.state, 'matched'); assert.equal(obs.activation, 'disabled');
-        assert.notEqual(negative.credentialSessionId, c.credentialSessionId); assert.equal(negative.scope, 'read-only-negative-never-sending-fallback');
-        assert.equal((await setup.clients(c).observePublicationCapability({ expectedUserId: scope.ownerId, target: { ...c.target, visibility: 'private' }, action: 'create-issue' })).state, 'matched');
+        setup = await createOwnedAcceptanceSetup(f.setupOptions);
+        const c = await setup.create();
+        const negativeOptions = { token: 'fixture-negative-metadata' };
+        const negative = setup.negativeCapability(c, negativeOptions);
+        negativeOptions.token = 'fixture-literal-original';
+        const request = {
+            expectedUserId: scope.ownerId,
+            target: { ...c.target, visibility: 'private' },
+            action: 'create-issue'
+        };
+        const obs = await negative.observePublicationCapability(request);
+        assert.notEqual(obs.state, 'matched');
+        assert.equal(obs.activation, 'disabled');
+        assert.notEqual(negative.credentialSessionId, c.credentialSessionId);
+        assert.equal(negative.scope, 'read-only-negative-never-sending-fallback');
+        assert.equal((await setup.clients(c).observePublicationCapability(request)).state, 'matched');
         assert.equal(f.state.calls.filter(row => row.auth === 'Bearer fixture-negative-metadata').length, 2);
+
         f.state.stall = true;
         const pending = acceptanceContextResources(c).start(new URL('https://api.github.com/user'), { method: 'GET' }).response;
-        const settled = pending.then(() => 'unexpected', () => 'aborted'); await f.entered; await setup.close(); assert.equal(await settled, 'aborted');
+        const settled = pending.then(() => 'unexpected', () => 'aborted');
+        await Promise.race([
+            f.entered,
+            settled.then(() => assert.fail('The request ended before reaching the server'))
+        ]);
+        await setup.close();
+        assert.equal(await settled, 'aborted');
         assert.equal(f.state.calls.filter(row => row.method === 'POST').length, 1);
-    } finally { await setup?.close(); await f.close(); }
-    const short = await fixture(); let s;
-    try { s = await createOwnedAcceptanceSetup({ ...short.setupOptions, lifetimeMs: 1 }); await new Promise(r => setTimeout(r, 5)); assert.throws(() => s.create(), /expired/); assert.equal(short.state.calls.length, 0); }
-    finally { await s?.close(); await short.close(); }
-    const active = await fixture(); let a;
+    } finally {
+        await setup?.close();
+        await f.close();
+    }
+});
+
+test('an expired setup refuses creation before any HTTP request', async () => {
+    const short = await fixture();
+    let setup;
     try {
-        a = await createOwnedAcceptanceSetup({ ...active.setupOptions, lifetimeMs: 500 }); const c = await a.create();
-        active.state.stall = true; const started = performance.now();
-        await assert.rejects(acceptanceContextResources(c).start(new URL('https://api.github.com/user'), { method: 'GET' }).response, /unavailable/);
-        assert.ok(performance.now() - started < 1500, 'global setup deadline must cancel the actual in-flight HTTP request, not wait its10s native timeout');
-        assert.equal(a.inspect().counters.reads, 4);
-    } finally { await a?.close(); await active.close(); }
+        setup = await createOwnedAcceptanceSetup({ ...short.setupOptions, lifetimeMs: 1 });
+        await new Promise(resolve => setTimeout(resolve, 5));
+        assert.throws(() => setup.create(), /expired/);
+        assert.equal(short.state.calls.length, 0);
+    } finally {
+        await setup?.close();
+        await short.close();
+    }
+});
+
+test('the remaining setup lifetime cancels an in-flight native HTTP request', async t => {
+    const active = await fixture();
+    let setup;
+    try {
+        setup = await createOwnedAcceptanceSetup({ ...active.setupOptions, lifetimeMs: 60_000 });
+        const context = await setup.create();
+        const { startedAt, lifetimeMs } = setup.inspect();
+        const before = active.state.calls.length;
+        active.state.stall = true;
+
+        // Spend the setup allowance after creation. The socket and abort timer use real time.
+        const remainingMs = 500;
+        const started = performance.now();
+        const wall = startedAt + lifetimeMs - remainingMs;
+        t.mock.method(Date, 'now', () => wall + Math.floor(performance.now() - started));
+        const pending = acceptanceContextResources(context).start(new URL('https://api.github.com/user'), { method: 'GET' });
+        await assert.rejects(pending.response, /unavailable/);
+        const elapsed = performance.now() - started;
+        assert.equal(active.state.calls.length, before + 1);
+        assert.equal(active.state.calls.at(-1).path, '/user');
+        assert.ok(elapsed >= 400 && elapsed < 1500, `Expected cancellation near 500 ms, observed ${elapsed} ms`);
+        const { counters, records } = setup.inspect();
+        assert.equal(counters.reads, 4);
+        assert.equal(records.at(-1).outcome, 'unknown');
+    } finally {
+        await setup?.close();
+        await active.close();
+    }
 });
 
 test('fresh and unknown setup expose no internal context/request helpers; reflected construction cannot inject a producer', async () => {

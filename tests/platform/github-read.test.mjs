@@ -4,10 +4,44 @@ import { test } from 'node:test';
 import { GitHubReadClient } from '../../dist/platform/github-read-client.js';
 import { nativeReadTransport } from '../../dist/platform/github-transport.js';
 import { openGitHubReadClient } from '../../dist/platform/github.js';
+import { openGitHubCapabilityReader } from '../../dist/platform/github-capability.js';
+import { openGitHubConfigurationReader } from '../../dist/platform/github-configuration.js';
+import { policyReadLimits } from '../../dist/platform/github-policy.js';
+import { openGitHubPublication } from '../../dist/platform/github-publication.js';
+import { repositoryReadTransport, RepositoryReadError } from '../../dist/platform/repository-inspect-transport.js';
 import { inspectGitHubRepository } from '../../dist/platform/github-inspect.js';
 import { cancelAtResponseEnd } from './repository-configuration-fixture.mjs';
 
 const limits = { requestTimeoutMs: 1000, responseBytes: 4096, pages: 4, collectionBytes: 8192, collectionItems: 100 };
+
+test('repository clients validate read overrides before any request and keep provider diagnostics', () => {
+  const token = 'fixture-only';
+  const readers = [
+    [openGitHubReadClient, 'Unsupported GitHub read limit', 'GitHub read limits must be finite supported positive integers'],
+    [openGitHubCapabilityReader, 'Unsupported capability read limit', 'Finite capability read limits required'],
+    [openGitHubConfigurationReader, 'Finite configuration read limits required', 'Finite configuration read limits required'],
+    [({ limits }) => policyReadLimits(limits), 'Unsupported policy read limit', 'Finite policy read limits required'],
+    [openGitHubPublication, 'Unsupported publication limit', 'Finite publication limits required'],
+    [options => repositoryReadTransport({ provider: 'gitlab', apiBase: 'https://gitlab.example/api/v4', ...options }),
+      'Unsupported repository read limit', 'Repository inspection requires finite supported positive limits', RepositoryReadError],
+  ];
+  const maximum = { requestTimeoutMs: 120000, responseBytes: 16 * 1024 ** 2, pages: 1000,
+    collectionBytes: 64 * 1024 ** 2, collectionItems: 100000 };
+  for (const [open, unsupported, invalid, ErrorType = Error] of readers) {
+    const select = limits => open({ token, limits });
+    const reject = (limits, expected) => assert.throws(() => select(limits),
+      error => error.constructor === ErrorType && error.message === expected);
+    select();
+    select(Object.freeze({ pages: 1 }));
+    select(Object.freeze(maximum));
+    reject({ unknown: 1, pages: 0 }, unsupported);
+    reject({ constructor: 1 }, unsupported);
+    for (const [key, max] of Object.entries(maximum)) {
+      for (const value of [0, 1.5, '1', undefined, Infinity, max + 1]) reject({ [key]: value }, invalid);
+    }
+  }
+});
+
 async function fixture(handler, overrides = {}) {
   const seen = [];
   const sockets = new Set();

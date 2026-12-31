@@ -78,12 +78,20 @@ test('actual native oversized intermediate findings retain bounded extraction or
             store.run('INSERT INTO change_state VALUES(?,?,?,?,?,?,?,?)', id, 'RESOLVING', null, null, null, null, 1, JSON.stringify({contractsVersion:contracts}));
             store.run('INSERT INTO budgets VALUES(?,?,?,?,?)', id, 'execution', 8, 1, 0);
             store.run('INSERT INTO budgets VALUES(?,?,?,?,?)', id, 'resolution', 8, 1, 0);
-            const core = new ChangeCore({ store, assertOpen() {
-                }, busy() {
-                    return false;
-                }, sourceImpacts() {
-                    return [];
-                } });
+            let active;
+            const core = new ChangeCore({
+                store, assertOpen() {}, sourceImpacts: () => [],
+                busy: work => active === work,
+                register(work) {
+                    assert.equal(work, id);
+                    assert.equal(active, undefined);
+                    active = work;
+                },
+                unregister(work) {
+                    assert.equal(active, work);
+                    active = undefined;
+                },
+            });
             core.harvestEntries(id, id, 'reviewer', entries, result, result.selectedFinalEntryId);
             core.collect(id, id, { ...result, nativeEntryId: result.selectedFinalEntryId }, result.usable);
             const occurrences = store.all('SELECT * FROM finding_occurrences WHERE work=?', id), outputs = store.all('SELECT * FROM role_outputs WHERE launch=?', id);
@@ -114,6 +122,7 @@ test('actual native oversized intermediate findings retain bounded extraction or
                 core.collect(id, id, { ...result, nativeEntryId: 'later-clear' }, true);
                 const beforeRuns = store.all('SELECT id FROM runs WHERE work=?', id).length;
                 const blocked = await core.drive({ workId: id, model, maximumSteps: 8 });
+                assert.equal(active, undefined);
                 assert.equal(blocked.phase, 'BLOCKED');
                 assert.equal(blocked.reviewReady, false);
                 assert.equal(blocked.execution.consumed, 1);

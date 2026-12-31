@@ -1,7 +1,6 @@
 import { inspectRecoveredGovernedInterruption } from './assignment-interruption.js';
 import { originalGovernedAssignment, historicalGovernedAssignment, readAssignmentAuthority } from './assignment-recovery-history.js';
 import type { Store } from './store.js';
-import type { ConversationTurnResult, NativeIdentity } from './interaction-types.js';
 import { captureOrdinaryRoleBinding } from './application-model.js';
 import type { Delegation } from './coordination.js';
 import { coordinatorReportCurrent } from './coordinator-report.js';
@@ -13,7 +12,7 @@ import { parseUniqueJson } from '../workflow/json.js';
 import { unsupportedProjectLinkEntry } from './capture-links.js';
 import { MissingDockerContextError, missingDockerContextRoute } from '../execution/create-rejection.js';
 import { roleRequestLimit, validResponseTimeoutMs } from '../workflow/execution-bounds.js';
-import { rolePresentationStage } from './interaction-types.js';
+import { rolePresentationStage, type ConversationTurnResult, type NativeIdentity } from './interaction-types.js';
 import type { RoleRequestLimitView } from './change-types.js';
 import { providerUsageLimitRole, validProviderReset } from '../workflow/provider-failure.js';
 import { inspectConversationWait, settledConversationWaitActor, type WaitContinuationFailure } from './conversation-progress.js';

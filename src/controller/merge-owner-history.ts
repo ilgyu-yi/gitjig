@@ -1,3 +1,4 @@
+import { isDelegationLimit, isOwnerRecoveryReason } from '../shared/delegation.js';
 import path from 'node:path';
 import type { Store } from './store.js';
 import { hash, effective } from './change-files.js';
@@ -65,8 +66,7 @@ export function ownerMergePublicationHistory(store: Store, operation: Record<str
     const branchSource = store.one(`SELECT conversation,${boundedSqlText('origin', 65536)} AS origin,${boundedSqlText('raw', 65536)} AS raw FROM sources WHERE id=?`,
         branchAuthority.source);
     if (!branchSource || branchSource.conversation !== null || typeof branchSource.origin !== 'string' || typeof branchSource.raw !== 'string' ||
-        branchAuthority.mode !== 'ordinary' || branchAuthority.projectId !== sourceTarget.project || !positive(branchAuthority.operationLimit) ||
-        branchAuthority.operationLimit > 100)
+        branchAuthority.mode !== 'ordinary' || branchAuthority.projectId !== sourceTarget.project || !isDelegationLimit(branchAuthority.operationLimit))
         fail();
     const branchIssuer = object(JSON.parse(branchSource.origin)), branchRequest = object(JSON.parse(branchSource.raw));
     if (branchIssuer.kind !== 'owner-effect-grant' || branchIssuer.uid !== process.getuid?.() || branchIssuer.root !== branchGrant.root ||
@@ -131,8 +131,8 @@ export function ownerMergePublicationHistory(store: Store, operation: Record<str
         const event = object(JSON.parse(receipt.data)), previous = object(event.previous), prior = object(previous.data);
         const bound = { grantEpoch: data.grantEpoch, epoch: data.epoch, generation: data.generation, evidence: snapshot, ownerSnapshot: data.ownerSnapshot };
         if (event.version !== 1 || event.origin?.kind !== 'owner-merge-reauthorization' || event.origin.uid !== process.getuid?.() ||
-            event.origin.sourceId !== data.ownerSnapshot.source || typeof event.reason !== 'string' || !event.reason.trim() ||
-            Buffer.byteLength(event.reason) > 4096 || hash(event.current) !== hash(bound) || hash(event.publication) !== hash(publication) ||
+            event.origin.sourceId !== data.ownerSnapshot.source || !isOwnerRecoveryReason(event.reason) ||
+            hash(event.current) !== hash(bound) || hash(event.publication) !== hash(publication) ||
             hash(event.candidate) !== hash(candidate) || !['PREPARED', 'RESERVED', 'REFUSED'].includes(previous.phase) || !unsent(prior) ||
             prior.epoch >= data.epoch || prior.grantEpoch >= data.grantEpoch || prior.generation > data.generation)
             fail();

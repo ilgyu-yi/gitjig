@@ -3,6 +3,7 @@ import {
     inspectSourceCapture, assertSourceCapture, copySourceBlob, parseSourceOids, parseSourceTree, sourceContextRelation,
     sourcePublicationBaseline, sourcePathAncestors, sourceCaptureLimits, sourceStat, administration
 } from './source-snapshot-projection.js';
+import { isGitAdministrationComponent } from './publication-path.js';
 import { performance } from 'node:perf_hooks';
 import { validateDependencyLinks } from '../controller/capture-links.js';
 import fs from 'node:fs/promises';
@@ -17,19 +18,17 @@ import {
     defaultOperationTimeoutMs, defaultTransferTimeoutMs, maximumGitOutputBytes, maximumNativeGitCommandTimeoutMs, maximumTimerMs
 } from '../app/operational-limits.js';
 import { privateDirectory } from '../controller/ownership.js';
-import { effective } from '../controller/change-files.js';
-import { freeze } from '../controller/change-files.js';
+import { effective, freeze } from '../controller/change-files.js';
 import type { Manifest } from '../controller/capture.js';
 import { captureSourceGitEnvironment, sourcePolicyFile, type SourceConfigFacts } from './source-policy.js';
 import type {
     SourceGitEnvironment, SourceBranchTarget, SourcePolicyFile, SourceBranchCreate, PreparedSourceBranchCreate,
-    SourceBranchCreationReceipt, SourceBranchReconciliation, NativeGitLifecycle, NativeGitNamespaceProof, NativeGitInitializedProof,
-    NativeGitInitializedResume, NativeGitOpenLifecycle, NativeGitOwnerIdentity, SourceBranchNoLaunchReference, SourceBranchPreparedReference,
-    SourceBasisTree, SourceBasisEntry, SourceSnapshotProjectionInput, SourceSnapshotProjectionResult, SourceSnapshotBlob
-} from './types.js';
-import type {
-    CapturedTree, NativeGitFileMetadata, NativeGitProfile, ObjectFormat, LocalBareTarget, GitFile, CommandReceipt, ProjectionInput,
-    ProjectionResult, IntegrationResult, ForwardSend, PreparedForwardSend, ForwardSendNoLaunchProof, SendReceipt, LocalRefObservation,
+    SourceBranchCreationReceipt, SourceBranchReconciliation, NativeGitLifecycle, NativeGitNamespaceProof,
+    NativeGitInitializedProof, NativeGitInitializedResume, NativeGitOpenLifecycle, NativeGitOwnerIdentity,
+    SourceBranchNoLaunchReference, SourceBranchPreparedReference, SourceBasisTree, SourceBasisEntry,
+    SourceSnapshotProjectionInput, SourceSnapshotProjectionResult, SourceSnapshotBlob, CapturedTree, NativeGitFileMetadata,
+    NativeGitProfile, ObjectFormat, LocalBareTarget, GitFile, CommandReceipt, ProjectionInput, ProjectionResult,
+    IntegrationResult, ForwardSend, PreparedForwardSend, ForwardSendNoLaunchProof, SendReceipt, LocalRefObservation,
     ForwardReconciliation
 } from './types.js';
 import { sha256, jsonSha256 } from '../shared/digest.js';
@@ -246,11 +245,7 @@ function sendTransport(command: CommandReceipt, integration: string, ref: string
 function relativeFile(value: string): void {
     if (!value || value.includes('\0') || value.startsWith('/') || value.split('/').some(p => !p || p === '.' || p === '..') || value.includes('\\'))
         throw new Error('Unsupported publication path');
-    // Match Git's protectNTFS/protectHFS spellings of .git, not only the literal name.
-    if (value.split('/').some(p => {
-        const name = p.replace(/[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g, '').toLowerCase();
-        return /^(\.git|git~\d+)[. ]*(:|$)/.test(name);
-    }))
+    if (value.split('/').some(isGitAdministrationComponent))
         throw new Error('Git administration is not publication product');
 }
 /** Object IDs of `ls-remote --refs` rows naming exactly `ref`; undefined for malformed output. */

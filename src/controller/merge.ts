@@ -1,4 +1,6 @@
+import { isDelegationLimit, isOwnerRecoveryReason } from '../shared/delegation.js';
 import { runCensus, settledMergeHttpRun, settledRun, standardRunCleanup } from './run-census.js';
+import { isPageSize } from '../shared/values.js';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import {
@@ -262,8 +264,8 @@ export class Merges {
     } = {}) {
         this.h.assertOpen();
         const limit = options.limit ?? 25;
-        if (Object.keys(options).some(key => !['workId', 'limit', 'before'].includes(key)) || !Number.isSafeInteger(limit) || limit < 1 || limit > 100)
-            throw Error('Merge discovery requires limit1..100 and an original cursor');
+        if (Object.keys(options).some(key => !['workId', 'limit', 'before'].includes(key)) || !isPageSize(limit))
+            throw Error('Merge discovery requires a limit between 1 and 100 and an original cursor');
         if (options.workId !== undefined && (typeof options.workId !== 'string' || !this.s.one('SELECT id FROM works WHERE id=?', options.workId)))
             throw Error('Original merge work unavailable');
         const sql = integrationCatalogueSql + ',merges AS (SELECT position,id,work FROM catalogue WHERE ' + retainedMergeScope + ')';
@@ -303,8 +305,8 @@ export class Merges {
     } = {}) {
         this.h.assertOpen();
         const limit = options.limit ?? 25;
-        if (Object.keys(options).some(key => !['limit', 'before'].includes(key)) || !Number.isSafeInteger(limit) || limit < 1 || limit > 100)
-            throw Error('Merge target discovery requires limit1..100');
+        if (Object.keys(options).some(key => !['limit', 'before'].includes(key)) || !isPageSize(limit))
+            throw Error('Merge target discovery requires a limit between 1 and 100');
         const sql = `WITH bounded_targets AS (SELECT rowid AS position,id,CASE WHEN length(CAST(data AS BLOB))<=131072 AND json_valid(data) THEN json_extract(data,'$.kind') ELSE NULL END AS family FROM effect_targets),targets AS (SELECT position,id FROM bounded_targets WHERE family='github-merge')`;
         let position = Number.MAX_SAFE_INTEGER;
         if (options.before !== undefined) {
@@ -473,8 +475,8 @@ export class Merges {
     renew(workId: string, targetId: string, expectedContext: string, reason: string, validate: () => void, busy: () => boolean) {
         this.h.assertOpen();
         this.h.assertOwnerConfigurationAdmission();
-        if (typeof reason !== 'string' || !reason.trim() || Buffer.byteLength(reason) > 4096)
-            throw Error('A bounded owner renewal reason of1..4096 bytes is required');
+        if (!isOwnerRecoveryReason(reason))
+            throw Error('Enter a nonblank owner renewal reason of at most 4,096 bytes');
         const check = () => {
             this.h.assertOpen();
             if (validate() !== undefined)
@@ -516,8 +518,8 @@ export class Merges {
     } = {}, busy: (id: string) => boolean = id => this.h.busy(id)) {
         this.h.assertOpen();
         const target = this.target(targetId), limit = options.limit ?? 25;
-        if (Object.keys(options).some(key => !['limit', 'before'].includes(key)) || !Number.isSafeInteger(limit) || limit < 1 || limit > 100)
-            throw Error('Merge work discovery requires limit1..100');
+        if (Object.keys(options).some(key => !['limit', 'before'].includes(key)) || !isPageSize(limit))
+            throw Error('Merge work discovery requires a limit between 1 and 100');
         const membership = 'w.project=? AND c.work IS NOT NULL';
         let position: number | undefined;
         if (options.before !== undefined) {
@@ -551,7 +553,7 @@ export class Merges {
             if (JSON.parse(work.data).kind !== 'governed-change')
                 throw Error('Ordinary-root merge grants require captured startup activation; late new authority is unavailable');
         }
-        if (!Number.isSafeInteger(request.operationLimit) || request.operationLimit < 1 || request.operationLimit > 100 ||
+        if (!isDelegationLimit(request.operationLimit) ||
             !['work', 'delegation-lineage'].includes(request.scope ?? 'work') || request.notifications !== 'allow-merge-notifications' ||
             request.scope !== 'delegation-lineage' && work.project !== target.project)
             throw Error('Finite separate ordinary merge grant and explicit notification permission required');
@@ -609,8 +611,8 @@ export class Merges {
                 request = source?.raw ? JSON.parse(source.raw) : null;
             const count = this.s.one('SELECT COUNT(*) AS n FROM effect_operations WHERE grant_id=?', row.id).n;
             if (data.mode !== 'ordinary' || data.notifications !== 'allow-merge-notifications' ||
-                !['work', 'delegation-lineage'].includes(data.scope) || !Number.isSafeInteger(data.operationLimit) || data.operationLimit < 1 ||
-                data.operationLimit > 100 || count > data.operationLimit || data.ownerUid !== process.getuid?.() ||
+                !['work', 'delegation-lineage'].includes(data.scope) || !isDelegationLimit(data.operationLimit) ||
+                count > data.operationLimit || data.ownerUid !== process.getuid?.() ||
                 !origin || origin.kind !== 'owner-merge-grant' || origin.uid !== process.getuid?.() || origin.root !== row.root || !request ||
                 request.workId !== row.root || request.targetId !== row.target || request.operationLimit !== data.operationLimit ||
                 request.notifications !== data.notifications || (request.scope ?? 'work') !== data.scope)
@@ -809,8 +811,8 @@ export class Merges {
         this.h.assertOpen();
         this.work(workId);
         const target = this.target(targetId), limit = options.limit ?? 25;
-        if (Object.keys(options).some(key => !['limit', 'before'].includes(key)) || !Number.isSafeInteger(limit) || limit < 1 || limit > 100)
-            throw Error('Published branch discovery requires limit1..100');
+        if (Object.keys(options).some(key => !['limit', 'before'].includes(key)) || !isPageSize(limit))
+            throw Error('Published branch discovery requires a limit between 1 and 100');
         let position: number | undefined;
         if (options.before !== undefined) {
             const cursor = this.s.one('SELECT rowid AS position FROM effect_operations WHERE id=? AND work=? AND target=?', options.before, workId,
@@ -1228,8 +1230,8 @@ export class Merges {
     inspectReauthorization(id: string, busy = this.h.busy(this.op(id).work)) { return this.reauthorizationState(id, busy).review; }
     reauthorize(id: string, expectedContext: string, reason: string, signal: AbortSignal | undefined, validate: () => void, busy: () => boolean) {
         return this.own((async () => {
-            if (typeof reason !== 'string' || !reason.trim() || Buffer.byteLength(reason) > 4096)
-                throw Error('A bounded owner reauthorization reason of1..4096 bytes is required');
+            if (!isOwnerRecoveryReason(reason))
+                throw Error('Enter a nonblank owner reauthorization reason of at most 4,096 bytes');
             const abort = AbortSignal.any([this.closing.signal, ...signal ? [signal] : []]);
             const current = () => {
                 this.h.assertOpen();

@@ -1,11 +1,14 @@
+import { isDelegationLimit, isOwnerRecoveryReason } from '../shared/delegation.js';
 import { quarantineUnreferencedInputs } from './input-orphans.js';
 import { settleWithCapacity } from './capacity-settlement.js';
 import { configuredProviderRequestLimit, configuredResponseTimeoutMs } from '../workflow/execution-bounds.js';
 import { defaultDevelopmentPolicy } from './development-allowance.js';
 import { prepareReviewedFolderCopy, folderCopyReceipts, FolderCopyRefused, destinationWithin, type FolderCopyReceipt } from './reviewed-folder-copy.js';
 import {
-    captureInterruptedOrdinaryDialog, inspectCoordinationNoticePresentation, inspectDelegatedWaitDialogs, inspectDelegatedWaitWork,
-    inspectRecordedDelegatedResults
+    captureInterruptedOrdinaryDialog, inspectCoordinationNoticePresentation, inspectDelegatedWaitDialogs,
+    inspectDelegatedWaitWork, inspectRecordedDelegatedResults, inspectConversationStartupFailure, inspectConversationResult,
+    inspectConversationResultDetail, inspectConversationRequestFailure, inspectConversationResponseFailure,
+    inspectRetainedConversationCompletion, inspectRetainedConversationInterruption
 } from './conversation-results.js';
 import { currentAssignmentResultId } from './assignment-result-attempt.js';
 import { isDeepStrictEqual } from 'node:util';
@@ -24,7 +27,8 @@ import { inspectAssignedWorkObligations } from './assigned-work-provenance.js';
 import { reconcileCompletedAssignmentResults, reconcileInterruptedGovernedAssignments } from './assignment-result-reconciliation.js';
 import { inspectPendingInputs } from './input-recovery.js';
 import { prepareInputQueue } from './input-queue.js';
-import { queuedWaitContinuation, withdrawUndispatchedMergeDiagnostic } from './consumed-wait.js';
+import { queuedWaitContinuation, withdrawUndispatchedWaitDiagnostic } from './consumed-wait.js';
+import type { PublicationDiagnostic } from './publication-wait.js';
 import { explicitWaitResultPrefix } from './wait-input.js';
 import { acceptedWaitDirection } from './wait-direction.js';
 import { inspectInterruptedInputRetry, interruptedRuntimeMatches, openInterruptedNativePreview } from './interrupted-native-preview.js';
@@ -44,21 +48,21 @@ import {
     type ConfigurationDiscoveryOptions
 } from './configuration-discovery.js';
 import {
-    ordinaryWorkRecovery, workAllowance, assertAllowanceExtension, workFamilyUnsettled, inspectWorkFamilyHold, isWorkSettlementUnconfirmed,
+    workAllowance, assertAllowanceExtension, workFamilyUnsettled, inspectWorkFamilyHold, isWorkSettlementUnconfirmed,
     workCleanupUnconfirmed, lineageAllowance, managedStartExecutionHold,
     initializeWorkAllowances, type InitialWorkLimits, type WorkAllowanceSnapshot
 } from './work-recovery.js';
+import { ordinaryWorkRecovery } from './ordinary-admission-recovery.js';
 import { contextWorkRecovery } from './context-admission-recovery.js';
 import { contextAdmissionProof } from './context-admission-proof.js';
 import { pendingOwnerRoot } from './owner-activation.js';
 import { Goals } from './goals.js';
 import {
-    captureWorkModelBaseline, captureConversationOptions, captureConversationMode, captureAssignmentModelBinding, type WorkModelBaseline,
-    type ApplicationModelResolver
+    captureWorkModelBaseline, captureConversationOptions, captureConversationMode, captureAssignmentModelBinding,
+    captureApplicationModelOperation, subjectRoleModel, type WorkModelBaseline, type ApplicationModelResolver
 } from './application-model.js';
 import { captureNativeModelSelection, modelConfigurationIdentity } from '../pi/model-identity.js';
 import { assertOwnedClaudeApplicationSelection, ownedClaudeAuthorityRoots } from '../pi/claude-host.js';
-import { captureApplicationModelOperation, subjectRoleModel } from './application-model.js';
 import { captureSessionPreferences } from '../pi/session-preferences.js';
 import { inspectContextStatus } from './context-status.js';
 import {
@@ -67,10 +71,6 @@ import {
 } from './completed-resources.js';
 import { inspectTerminalRoleInput } from './terminal-role-input.js';
 import { conversationModelChoice, matchesExternalModel, writeConversationModelChoice, validateModelChoice, type ModelChoiceInput } from './model-choice.js';
-import {
-    inspectConversationStartupFailure, inspectConversationResult, inspectConversationResultDetail, inspectConversationRequestFailure,
-    inspectConversationResponseFailure, inspectRetainedConversationCompletion, inspectRetainedConversationInterruption
-} from './conversation-results.js';
 import { Contributions } from './contributions.js';
 import { ProjectProtection, projectProtection, assertRunProtection, scopeProtection } from './protection.js';
 import { assertNoPendingActivation, assertNoPendingReset } from '../installation/gate.js';
@@ -106,7 +106,7 @@ import {
     type ControllerOptions, type Project, type LocalCheckOptions, type ConversationOptions, type InvestigationExecutionOptions,
     type ObservationResult, type WorkView, type CaptureProfile, type RuntimeProfile
 } from './types.js';
-import { sameJson } from '../shared/values.js';
+import { isPageSize, sameJson } from '../shared/values.js';
 interface Active {
     ordinaryProducer?: true;
     retainedIntegrationRead?: true;
@@ -149,7 +149,7 @@ export class Controller {
     private get goals(): Goals {
         return this.goalCore ??= new Goals({
             store: this.store, interactions: this.interactions, assertOpen: () => this.assertOpen(),
-            run: input => this.runConversation(input), reviewer: (run, model) => this.resolveGoalReviewer(run, model),
+            run: input => this.admitConversation(input, 'goal'), reviewer: (run, model) => this.resolveGoalReviewer(run, model),
             evidence: work => this.changes.currentEvidence(work), assertEvidence: value => this.changes.assertCurrentEvidence(value),
             verificationEvidence: work => this.changes.inspectVerificationEvidence(work), ownerRootProfile: () => this.effects.ownerRootProfile(),
             prepareDependencyResume: (cid, request) => this.ordinary.prepareGoalContinuation(cid, request),
@@ -1495,7 +1495,7 @@ export class Controller {
             throw new Error('MANUAL_NATIVE_UNAVAILABLE: requires exact idle conversation with validated history');
         const raw = JSON.stringify(manual);
         if (Buffer.byteLength(raw) > 128 * 1024)
-            throw new Error('Manual native instructions exceed128KiB');
+            throw new Error('Manual native instructions exceed 128 KiB');
         const pending = this.store.all("SELECT i.*,s.conversation AS source_conversation,s.origin AS source_origin,s.raw AS source_raw FROM conversation_inputs i JOIN sources s ON s.id=i.source WHERE i.conversation=? AND i.state IN ('QUEUED','NATIVE_PENDING','INITIAL_RESERVED','RECONCILIATION_REQUIRED')",
             view.conversationId);
         let inputId: string;
@@ -1527,7 +1527,69 @@ export class Controller {
     }
     private ordinaryCore: Ordinary | undefined;
     private interactionQuiesced = false;
-    private explicitWaitContinuation(conversationId: string) {
+    private publicationProjectAllowed(project: string | null, required: string) {
+        return (this.options.interactionDelegation?.projectIds ?? (project ? [project] : [])).includes(required);
+    }
+    private async publicationWaitGuard({ operationId, resultHash }: PublicationDiagnostic) {
+        this.publicationEngine.assertRefusalCurrent(operationId, resultHash);
+        const checkSoftware = await this.changes.publicationDiagnosticGuard(operationId);
+        return () => {
+            checkSoftware();
+            this.publicationEngine.assertRefusalCurrent(operationId, resultHash);
+        };
+    }
+    private waitingPublication(id: string) {
+        const view = this.interactions.inspect(id);
+        if (view.state !== 'WAITING' || !view.workId || !view.historyRef || !view.nativeSessionId ||
+            this.hasActiveConversationProducer(id) || this.active.has(view.workId) || this.interactionQuiesced ||
+            this.store.one("SELECT 1 FROM goals WHERE conversation=? AND state NOT IN ('COMPLETED','CANCELLED')", id) ||
+            this.store.one(`SELECT 1 FROM conversation_inputs WHERE conversation=?
+                AND state IN ('QUEUED','INITIAL_RESERVED','NATIVE_PENDING','RECONCILIATION_REQUIRED') LIMIT 1`, id)) return;
+        const wait = this.store.one(`SELECT json_extract(data,'$.waitHandles[0]') AS assignmentId
+            FROM conversation_state WHERE conversation=? AND json_array_length(data,'$.waitHandles')=1`, id);
+        if (!wait?.assignmentId) return;
+        const outcome = originalFailedWaitOutcome(this.store, id, wait.assignmentId, 'direct');
+        if (outcome.state !== 'deliverable' || !outcome.publicationDiagnostic) return;
+        const diagnostic = outcome.publicationDiagnostic;
+        if (!this.publicationProjectAllowed(view.projectId, diagnostic.projectId)) return;
+        const fingerprint = hash([diagnostic.digest, view.historyRef, view.nativeSessionId, this.getConversationModelChoice(id)]);
+        return { diagnostic, owner: view.workId, review: { ...diagnostic.review, fingerprint } };
+    }
+    /** The recorded refusal is available for review. No model, execution or publication follows this read. */
+    inspectPublicationWait(id: string) {
+        this.assertOpen();
+        const wait = this.waitingPublication(id);
+        if (!wait) return;
+        const { operationId, resultHash } = wait.diagnostic;
+        try {
+            this.publicationEngine.assertRefusalCurrent(operationId, resultHash);
+            return wait.review;
+        } catch { return; }
+    }
+    queuePublicationWait(id: string, expectedContext: string, assertCurrent: () => void) {
+        const task = (async () => {
+            const current = () => {
+                assertCurrent();
+                this.assertOpen();
+                this.assertTarget(id);
+                const wait = this.waitingPublication(id);
+                if (!wait || wait.review.fingerprint !== expectedContext)
+                    throw Error('Original publication diagnostic changed. Reopen /inputs');
+                return wait;
+            };
+            const { diagnostic, owner } = current();
+            const assertEvidence = await this.publicationWaitGuard(diagnostic);
+            await this.validatePredecessor(owner);
+            await this.interactions.history(id);
+            current();
+            assertEvidence();
+            const receipt = this.explicitWaitContinuation(id, diagnostic.digest);
+            if (!receipt) throw Error('Original publication diagnostic unavailable. Reopen /inputs');
+            return receipt.inputId;
+        })();
+        return this.trackContextInput(task, id);
+    }
+    private explicitWaitContinuation(conversationId: string, publicationDiagnosticDigest?: string) {
         const inspect = () => {
             this.assertOpen();
             if (this.interactionQuiesced)
@@ -1558,8 +1620,8 @@ export class Controller {
                 if (!a || !['COMPLETE', 'UNAVAILABLE'].includes(a.state) || isWorkSettlementUnconfirmed(a.workState))
                     return null;
                 if (a.state === 'UNAVAILABLE') {
-                    const outcome = originalFailedWaitOutcome(this.store, conversationId, id);
-                    if (outcome.state !== 'deliverable') return null;
+                    const outcome = originalFailedWaitOutcome(this.store, conversationId, id, publicationDiagnosticDigest ? 'direct' : 'automatic');
+                    if (outcome.state !== 'deliverable' || outcome.publicationDiagnostic?.digest !== publicationDiagnosticDigest) return null;
                     results.push({
                         assignmentId: outcome.assignmentId, resultId: outcome.resultId, conversationId: outcome.conversationId,
                         workId: outcome.workId, outcome: outcome.outcome,
@@ -1576,8 +1638,10 @@ export class Controller {
                 }
                 const result = this.store.one("SELECT id,conversation,work,CASE WHEN length(CAST(data AS BLOB))<=131072 THEN data ELSE NULL END AS data FROM conversation_results WHERE conversation=? AND json_valid(data) AND json_extract(data,'$.assignmentId')=? ORDER BY rowid DESC LIMIT 1",
                     a.target, a.id);
-                if (!result || result.work !== a.work || result.conversation !== a.target || typeof result.data !== 'string' ||
-                    JSON.parse(result.data).assignmentId !== a.id)
+                if (!result || result.work !== a.work || result.conversation !== a.target || typeof result.data !== 'string')
+                    return null;
+                const stored = JSON.parse(result.data);
+                if (stored.assignmentId !== a.id || stored.result?.purpose === 'reviewed-summary' && stored.result.phase !== 'CONFIRMED')
                     return null;
                 results.push({ assignmentId: a.id, resultId: result.id, conversationId: a.target, workId: a.work, outcome: a.state });
             }
@@ -1616,6 +1680,7 @@ export class Controller {
                         ...(before.data.acceptedWaitDirection ? { acceptedWaitDirection: before.data.acceptedWaitDirection } : {}),
                         inputId: receipt.inputId, sourceId: receipt.sourceId, directionRevision: receipt.directionRevision,
                         resultIds: before.results.map(r => r.resultId),
+                        ...(publicationDiagnosticDigest ? { publicationDiagnosticDigest } : {}),
                         ...(before.mergeDiagnosticAssignments.length
                             ? { mergeDiagnosticAssignments: before.mergeDiagnosticAssignments }
                             : {}),
@@ -1665,7 +1730,8 @@ export class Controller {
         return { model: fallback };
     }
     private async resolveConversationOperation(options: import('./interaction-types.js').RunConversationOptions, validateRecipe?: () => void,
-        interruptedRetry = false): Promise<import('./interaction-types.js').ResolvedConversationOptions> {
+        mode?: 'direct' | 'retry' | 'goal'): Promise<import('./interaction-types.js').ResolvedConversationOptions> {
+        const interruptedRetry = mode === 'retry';
         const cid = options.conversationId;
         this.assertOpen();
         this.assertTarget(cid, interruptedRetry);
@@ -1704,6 +1770,10 @@ export class Controller {
         let admissionInputId = options.initialInputId ?? before.inputs.find(input => input.state === 'QUEUED')?.id;
         const retainedWait = !interruptedRetry && before.state === 'IDLE' && admissionInputId !== undefined &&
             before.continuation?.inputId === admissionInputId;
+        const selected = before.inputs.find(input => input.id === admissionInputId);
+        if (!retainedWait && selected?.text.startsWith(explicitWaitResultPrefix) &&
+            JSON.parse(selected.sourceOrigin)?.kind === 'agent-conversation-input')
+            throw Error('Original WAIT receipt required to deliver a retained dependency result');
         let waitProof = retainedWait ? queuedWaitContinuation(this.store, cid, admissionInputId) : undefined;
         if (retainedWait && !waitProof) throw Error('Retained dependency result changed or is unavailable; reopen /inputs');
         if (before.project && !this.options.runtimeProfile)
@@ -1719,10 +1789,30 @@ export class Controller {
             if (this.interactionQuiesced || hash(snapshot()) !== fingerprint)
                 throw Error('APPLICATION_MODEL_UNAVAILABLE: conversation target/model/input changed during resolution');
         };
+        // A refusal is a diagnostic for a direct resume. Automatic and goal
+        // continuations cannot turn it into a fresh publication request.
+        let diagnostic = waitProof?.publicationDiagnostic;
+        let assertPublicationCurrent: (() => void) | undefined;
+        const waiting = before.wait?.results;
+        if (mode === 'direct' && !admissionInputId && waiting?.length === 1 && waiting[0][0]?.state === 'UNAVAILABLE' &&
+            JSON.parse(waiting[0][0].data).operation === 'effect-publication') {
+            const outcome = originalFailedWaitOutcome(this.store, cid, waiting[0][0].id, 'direct');
+            if (outcome.state === 'deliverable') diagnostic = outcome.publicationDiagnostic;
+        }
+        if (diagnostic) {
+            if (mode !== 'direct' || options.manual || options.userBash || !this.publicationProjectAllowed(before.project, diagnostic.projectId))
+                throw Error('Original publication diagnostic requires explicit continuation with current project authority');
+            assertPublicationCurrent = await this.publicationWaitGuard(diagnostic);
+            assertPublicationCurrent();
+            assertModelCurrent();
+        }
         const { model: explicit, applicationConversation, ...common } = options;
         const finish = (model: import('../pi/session.js').PiModelSelection, modelMode: import('./interaction-types.js').ConversationModelMode): import('./interaction-types.js').ResolvedConversationOptions => {
             const assertBinding = () => {
                 assertModelCurrent();
+                assertPublicationCurrent?.();
+                if (diagnostic && diagnostic.modelIdentity !== hash(modelConfigurationIdentity(model)))
+                    throw Error('Original publication diagnostic requires the original model configuration');
                 if (modelMode.kind === 'application' && before.choice.kind === 'managed')
                     this.assertApplicationModelSource(model, before.choice);
             };
@@ -1762,7 +1852,7 @@ export class Controller {
                     continuation = before.continuation;
                 }
                 else if (!options.initialInputId) {
-                    const receipt = this.explicitWaitContinuation(cid);
+                    const receipt = this.explicitWaitContinuation(cid, diagnostic?.digest);
                     if (before.state === 'WAITING' && !receipt)
                         throw Error('WAIT continuation unavailable; retain original authorization and results');
                     if (receipt) {
@@ -1795,7 +1885,10 @@ export class Controller {
                     };
                 }
             }
-            return { ...common, model, modelMode, assertModelCurrent: assertBinding, ...(supersedeWait ? { supersedeWait } : {}) };
+            return {
+                ...common, model, modelMode, assertModelCurrent: assertBinding,
+                ...(assertPublicationCurrent ? { assertPublicationCurrent } : {}), ...(supersedeWait ? { supersedeWait } : {})
+            };
         };
         if (applicationConversation) {
             if (before.choice.kind !== 'managed' || before.choice.revision !== applicationConversation.choiceRevision || !this.applicationModelResolver)
@@ -1835,6 +1928,9 @@ export class Controller {
         return finish(explicit, { kind: 'explicit', provider: explicit.provider, modelId: explicit.modelId });
     }
     runConversation(options: import('./interaction-types.js').RunConversationOptions) {
+        return this.admitConversation(options, 'direct');
+    }
+    private admitConversation(options: import('./interaction-types.js').RunConversationOptions, mode: 'direct' | 'goal') {
         this.assertOpen();
         this.assertExecutionAdmission();
         options = captureConversationOptions(options);
@@ -1842,20 +1938,26 @@ export class Controller {
         this.assertTarget(options.conversationId);
         if (this.interactionQuiesced)
             throw new Error('Interaction host admission quiesced; input remains queued');
-        return this.ordinary.run(options);
+        return this.ordinary.run(options, undefined, mode);
     }
     private get ordinary(): Ordinary {
         return this.ordinaryCore ??= new Ordinary({
             busyWork: id => this.integrationGrantBusy(id), goals: this.goals, store: this.store, interactions: this.interactions,
             capacity: this.capacity, completed: this.completed, options: this.options,
             assertApplicationSource: (model, desired) => this.assertApplicationModelSource(model, desired),
-            resolveOperation: (request, validateRecipe, interruptedRetry) => this.resolveConversationOperation(request, validateRecipe, interruptedRetry),
+            resolveOperation: (request, validateRecipe, mode) => this.resolveConversationOperation(request, validateRecipe, mode),
             assignmentModelRequest: (id, fallback, mode) => this.assignmentModelRequest(id, fallback, mode), assertOpen: () => {
                 this.assertOpen();
                 this.assertExecutionAdmission();
                 if (this.interactionQuiesced)
                     throw new Error('Interaction admission quiesced');
-            }, assertTarget: (cid, interruptedRetry) => this.assertTarget(cid, interruptedRetry), entry: r => this.entry(r),
+            },
+            // Shutdown joins already admitted assignment publication before releasing the store.
+            assertSettlementOwner: () => {
+                this.releaseOwner.assertCurrent();
+                this.assertExecutionAdmission();
+            },
+            assertTarget: (cid, interruptedRetry) => this.assertTarget(cid, interruptedRetry), entry: r => this.entry(r),
             patchRun: (r, p, d) => this.patchRun(r, p, d), register: (w, h) => {
                 if (this.active.has(w))
                     throw new Error('Work busy');
@@ -1964,7 +2066,8 @@ export class Controller {
             observe: (r, d) => this.observeOperation(r, d), reconcile: (r, w) => this.reconcileRun(r, w),
             validateHistory: w => this.validatePredecessor(w),
             cancelAssignment: (assignmentId, reason, actor) => this.cancelProvenance({ assignmentId, reason, actor }),
-            verificationEvidence: work => this.changes.inspectVerificationEvidence(work), inspectResult: work => this.changes.inspectResult(work),
+            verificationEvidence: work => this.changes.readVerificationEvidence(work),
+            inspectResult: work => this.changes.readResult(work),
             assignmentOwnerAction: (work, prospectiveHeldInput) => this.changes.inspectAssignmentOwnerAction(work, prospectiveHeldInput),
             launchChange: async (assignmentId, request) => {
                 if (this.interactionQuiesced)
@@ -2511,8 +2614,8 @@ export class Controller {
             const current = this.inspectIntegrationDelegation(captured.workId, captured.targetId);
             if (!current.eligible || current.fingerprint !== captured.expectedContext)
                 throw Error('Original integration delegation context changed or is held; inspect it before another action');
-            if (!Number.isSafeInteger(captured.operationLimit) || captured.operationLimit < 1 || captured.operationLimit > 100)
-                throw Error('Finite integration operation limit1..100 required');
+            if (!isDelegationLimit(captured.operationLimit))
+                throw Error('Integration operation limit must be an integer between 1 and 100');
             if (current.existing && current.existing.operationLimit !== captured.operationLimit)
                 throw Error('Original grant cannot be replaced or reset');
             return current;
@@ -2538,8 +2641,8 @@ export class Controller {
         this.assertOpen();
         this.assertNoApplicationMutation();
         const captured = { ...input };
-        if (typeof captured.reason !== 'string' || !captured.reason.trim() || Buffer.byteLength(captured.reason) > 4096)
-            throw Error('A bounded owner renewal reason of1..4096 bytes is required');
+        if (!isOwnerRecoveryReason(captured.reason))
+            throw Error('Enter a nonblank owner renewal reason of at most 4,096 bytes');
         const check = () => {
             this.assertOpen();
             if (validate() !== undefined)
@@ -3013,7 +3116,7 @@ export class Controller {
         if (Object.keys(options).some(key => !['projectId', 'limit', 'before'].includes(key)))
             throw Error('Unknown change-list option');
         const limit = options.limit ?? 50;
-        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+        if (!isPageSize(limit))
             throw Error('Change-list limit must be between 1 and 100');
         const where: string[] = [], values: (string | number)[] = [];
         if (options.projectId !== undefined) {
@@ -3086,7 +3189,7 @@ export class Controller {
     } = {}) {
         this.assertOpen();
         const limit = options.limit ?? 50;
-        if (Object.keys(options).some(k => !['projectId', 'limit', 'before'].includes(k)) || !Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+        if (Object.keys(options).some(k => !['projectId', 'limit', 'before'].includes(k)) || !isPageSize(limit))
             throw Error('Work list requires a bounded limit 1..100');
         const { projectId } = options;
         const where: string[] = [], values: (string | number)[] = [];
@@ -3255,8 +3358,8 @@ export class Controller {
         const task = (async () => {
             this.assertOpen();
             this.assertNoApplicationMutation();
-            if (typeof captured.reason !== 'string' || !captured.reason.trim() || Buffer.byteLength(captured.reason) > 4096)
-                throw Error('A bounded owner context recovery reason of1..4096 bytes is required');
+            if (!isOwnerRecoveryReason(captured.reason))
+                throw Error('Enter a nonblank owner context recovery reason of at most 4,096 bytes');
             const check = () => {
                 this.assertOpen();
                 this.assertNoApplicationMutation();
@@ -3349,8 +3452,8 @@ export class Controller {
         this.assertOpen();
         this.assertNoApplicationMutation();
         const captured = { ...input };
-        if (typeof captured.reason !== 'string' || !captured.reason.trim() || Buffer.byteLength(captured.reason) > 4096)
-            throw Error('A bounded owner recovery reason of1..4096 bytes is required');
+        if (!isOwnerRecoveryReason(captured.reason))
+            throw Error('Enter a nonblank owner recovery reason of at most 4,096 bytes');
         const check = () => {
             this.assertOpen();
             if (validate() !== undefined)
@@ -4520,8 +4623,8 @@ export class Controller {
             for (const alias of aliases) assignments.add(alias.assignmentId);
             for (const work of works)
                 for (const alias of this.store.all(`SELECT id,source_conversation FROM conversation_assignments WHERE work=? AND
-                    state IN ('UNAVAILABLE','COMPLETE') AND CASE WHEN json_valid(data) THEN json_extract(data,'$.operation')='effect-merge' END`, work)) {
-                    const coordinator = withdrawUndispatchedMergeDiagnostic(this.store, alias.source_conversation, alias.id);
+                    state IN ('UNAVAILABLE','COMPLETE') AND CASE WHEN json_valid(data) THEN json_extract(data,'$.operation') IN ('effect-merge','effect-publication') END`, work)) {
+                    const coordinator = withdrawUndispatchedWaitDiagnostic(this.store, alias.source_conversation, alias.id);
                     const producer = coordinator && this.active.get(coordinator);
                     if (producer && producer.ordinaryProducer) withdrawnDiagnosticRuns.add(producer);
                 }
@@ -5120,8 +5223,7 @@ export async function openController(options: ControllerOptions, opening: import
         if (options.effectsProfile)
             effective.effectsProfile = Object.freeze({ ...options.effectsProfile });
         if (options.effectDelegations) {
-            if (options.effectDelegations.some(v => !v.projectId || !v.targetId || !Number.isSafeInteger(v.operationLimit) || v.operationLimit < 1 ||
-                v.operationLimit > 100))
+            if (options.effectDelegations.some(v => !v.projectId || !v.targetId || !isDelegationLimit(v.operationLimit)))
                 throw Error('Invalid finite startup effects grants');
             for (const config of options.effectDelegations) {
                 const target = store.one('SELECT project FROM effect_targets WHERE id=?', config.targetId);
@@ -5135,7 +5237,7 @@ export async function openController(options: ControllerOptions, opening: import
             if (!Array.isArray(configs) || configs.length > 100 || new Set(configs.map(value => value.targetId)).size !== configs.length ||
                 configs.some(value => Object.keys(value).some(key => !['projectId', 'targetId', 'operationLimit', 'notifications'].includes(key)) ||
                     typeof value.projectId !== 'string' || !value.projectId || typeof value.targetId !== 'string' || !value.targetId ||
-                    !Number.isSafeInteger(value.operationLimit) || value.operationLimit < 1 || value.operationLimit > 100 ||
+                    !isDelegationLimit(value.operationLimit) ||
                     value.notifications !== 'allow-merge-notifications'))
                 throw Error('Finite distinct startup ordinary merge grants and explicit notification permission required');
             for (const config of configs) {

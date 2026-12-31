@@ -1,3 +1,4 @@
+import { isOwnerRecoveryReason } from '../shared/delegation.js';
 import { originalCallerRun } from './run-census.js';
 import { parseUniqueJson } from '../workflow/json.js';
 import type { Store } from './store.js';
@@ -138,8 +139,8 @@ export function readAssignmentAuthority(store: Store, id: string, allowRecoveryR
             event.version !== 1 || event.assignmentId !== id || event.workId !== work.id || event.proof !== saved.proof || !previous ||
             previous.id !== id || previous.work !== work.id || previous.target !== assignment.target ||
             previous.source_conversation !== assignment.source_conversation || previous.state !== 'CANCELLED' || typeof previous.data !== 'string' ||
-            Buffer.byteLength(previous.data) > 65536 || typeof event.reason !== 'string' || !event.reason.trim() ||
-            Buffer.byteLength(event.reason) > 4096 || !Number.isSafeInteger(event.fromEpoch) || event.fromEpoch < 1 ||
+            Buffer.byteLength(previous.data) > 65536 || !isOwnerRecoveryReason(event.reason) ||
+            !Number.isSafeInteger(event.fromEpoch) || event.fromEpoch < 1 ||
             event.toEpoch !== event.fromEpoch + 1 || event.root?.id !== saved.data.source?.workId || actor?.workId !== event.root.id ||
             actor.conversationId !== assignment.source_conversation || !Number.isSafeInteger(event.root.direction) || event.root.direction < 0 ||
             hash(event.delegation) !== hash(saved.data.delegation))

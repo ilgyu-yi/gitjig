@@ -3,7 +3,7 @@ import { operationalDefaults } from '../app/operational-limits.js';
 import { matchesPublishedOwnerHandoff, readConfirmedOwnerHandoff, readPendingOwnerHandoff } from './merge-handoff.js';
 import { defaultRoleBounds } from '../workflow/execution-bounds.js';
 import { originalFailedWaitOutcome } from './original-wait-outcome.js';
-import { assertMergeDiagnosticAdmission, assertMergeDiagnosticDispatch, settleConsumedMergeDiagnostics } from './consumed-wait.js';
+import { assertWaitDiagnosticAdmission, assertWaitDiagnosticDispatch, settleConsumedMergeDiagnostics } from './consumed-wait.js';
 import { prepareGovernedResult } from './governed-result.js';
 import { matchesEffectAssignmentProfile } from './effect-assignment-provenance.js';
 import { initializeWorkAllowances, workCleanupUnconfirmed } from './work-recovery.js';
@@ -60,8 +60,9 @@ interface OrdinaryHost {
     completed: CompletedResources;
     options: ControllerOptions;
     assertOpen(): void;
+    assertSettlementOwner(): void;
     assertTarget(cid: string, interruptedRetry?: boolean): void;
-    resolveOperation(options: RunConversationOptions, validateRecipe?: () => void, interruptedRetry?: boolean): Promise<ResolvedConversationOptions>;
+    resolveOperation(options: RunConversationOptions, validateRecipe?: () => void, mode?: 'direct' | 'retry' | 'goal'): Promise<ResolvedConversationOptions>;
     entry(run: string): void;
     patchRun(run: string, phase: string, data: Record<string, unknown>): void;
     register(work: string, handle: {
@@ -138,13 +139,13 @@ export class Ordinary {
             throw new Error('Invalid explicit conversation delegation');
         return { projectIds, maxAssignments, rootWorkId: wid };
     }
-    run(options: RunConversationOptions, retry?: InterruptedInputRetry): Promise<LiveConversationTurnResult> {
+    run(options: RunConversationOptions, retry?: InterruptedInputRetry, mode?: 'direct' | 'goal'): Promise<LiveConversationTurnResult> {
         if (this.quiesced)
             return Promise.reject(new Error('Ordinary admission quiesced'));
         const captured = captureConversationOptions(options);
         if (captured.signal?.aborted)
             return Promise.reject(captured.signal.reason);
-        return this.own(this.h.resolveOperation(captured, retry?.assertCurrent, !!retry).then(resolved => this.runInner(resolved, retry)));
+        return this.own(this.h.resolveOperation(captured, retry?.assertCurrent, retry ? 'retry' : mode).then(resolved => this.runInner(resolved, retry)));
     }
     /** The original run's capture, stored before byte-order capture, may list the same tree in another order. */
     private retainedCaptureMatches(runId: string, digest: string | null, current: Manifest) {
@@ -294,7 +295,7 @@ export class Ordinary {
                             JSON.stringify({ status: 'unconfirmed', sourceId: input.source }));
                     }
                 }
-                const mergeDiagnosticReceipt = assertMergeDiagnosticAdmission(this.h.store, cid, input.id, runId);
+                const waitDiagnosticReceipt = assertWaitDiagnosticAdmission(this.h.store, cid, input.id, runId);
                 if (incomingAssignment)
                     this.h.store.run('UPDATE conversation_assignments SET work=?,state=? WHERE id=?', work.id, 'RUNNING', incomingAssignment);
                 const revision = (previousRoleBinding?.revision ?? 0) + 1;
@@ -359,7 +360,7 @@ export class Ordinary {
                 // Registration is the admission's last step, so a busy refusal rolls the admission back.
                 this.h.register(work.id, handle);
                 registeredWork = work.id;
-                return { work, runId, staging, identity, runtimeProfile, mergeDiagnosticReceipt };
+                return { work, runId, staging, identity, runtimeProfile, waitDiagnosticReceipt };
             });
             this.h.goals.attach(a.identity, handle);
         }
@@ -778,7 +779,7 @@ export class Ordinary {
                                     ? recoveredCompletionHold(this.h.store, assignmentId)
                                     : null;
                                 const validateResult = () => {
-                                    this.h.assertOpen();
+                                    this.h.assertSettlementOwner();
                                     const assignment = this.h.store.one('SELECT target,work FROM conversation_assignments WHERE id=?', assignmentId);
                                     const current = subject && this.h.store.one('SELECT id,project,source,epoch,generation,state FROM works WHERE id=?',
                                         subject.id);
@@ -1048,8 +1049,10 @@ export class Ordinary {
                     }
                     this.h.goals.assertCurrent(a.identity);
                     operationSignal.throwIfAborted();
-                    if (!reviewedDispatch)
-                        assertMergeDiagnosticDispatch(this.h.store, a.identity.conversationId, a.mergeDiagnosticReceipt);
+                    if (!reviewedDispatch) {
+                        assertWaitDiagnosticDispatch(this.h.store, a.identity.conversationId, a.waitDiagnosticReceipt);
+                        options.assertPublicationCurrent?.();
+                    }
                     this.h.modelDispatch(a.runId, cp);
                     reviewedDispatch = true;
                 }, onModelDispatch: model => { this.h.entry(a.runId); this.h.observe(a.runId, { type: 'resolved-model', model }); },
@@ -1157,7 +1160,8 @@ export class Ordinary {
                     const bound = assertCapturedInputRun(this.h.store, input.id, a.identity, 'initial', prepared.comparison);
                     if (bound.row.source !== input.source || bound.row.text !== input.text || bound.row.data !== input.data)
                         throw new Error('Initial captured input changed before dispatch');
-                    assertMergeDiagnosticDispatch(this.h.store, a.identity.conversationId, a.mergeDiagnosticReceipt);
+                    assertWaitDiagnosticDispatch(this.h.store, a.identity.conversationId, a.waitDiagnosticReceipt);
+                    options.assertPublicationCurrent?.();
                     this.h.patchRun(a.runId, 'RUNNING', {
                         nativePromptAttempted: true,
                         ...(prepared.comparison ? { initialInputComparison: prepared.comparison } : {})

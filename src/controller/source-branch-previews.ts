@@ -4,7 +4,7 @@ import type { Store } from './store.js';
 import type { NativeGitNamespaceProof } from '../effects/types.js';
 import { durablePreviewProtocol, samePreviewDatabaseScope, validPreviewWriterWitness, type PreviewWriterWitness, type SourcePreviewWriter } from './source-preview-writer.js';
 import { isSha256, jsonSha256 } from '../shared/digest.js';
-import { sameJson } from '../shared/values.js';
+import { isPageSize, sameJson } from '../shared/values.js';
 
 export const sourcePreviewFactoryProtocol = 'owned-native-git-prebirth/v1' as const;
 
@@ -310,10 +310,9 @@ export class SourceBranchPreviews {
     }
     active(options: { after?: string; limit?: number } = {}) {
         const limit = options.limit ?? 25;
-        if (!keys(options, Object.keys(options).filter(key => ['after', 'limit'].includes(key))) || !Number.isSafeInteger(limit) || limit < 1 ||
-            limit > 100 ||
+        if (!keys(options, Object.keys(options).filter(key => ['after', 'limit'].includes(key))) || !isPageSize(limit) ||
             options.after !== undefined && (!previewIdentity(options.after) || !this.store.one('SELECT id FROM source_branch_previews WHERE id=?', options.after)))
-            throw Error('Preview ownership paging requires limit1..100 and an exact cursor');
+            throw Error('Preview ownership paging requires a limit between 1 and 100 and an exact cursor');
         const rows = this.store.all("SELECT id FROM source_branch_previews INDEXED BY source_branch_preview_active_id WHERE state!='SETTLED' AND id>? ORDER BY id LIMIT ?",
             options.after ?? '', limit + 1);
         return { previews: rows.slice(0, limit).map(row => this.inspect(row.id)), nextCursor: rows.length > limit ? rows[limit - 1]!.id as string : null };

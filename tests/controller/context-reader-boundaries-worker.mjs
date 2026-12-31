@@ -59,15 +59,18 @@ try {
     const scope = { root: project, privateRoot: home };
     assert.ok((await listContextPaths(scope, 'sa')).paths.some(item => item.path === 'safe'));
     const population = path.join(project, 'population'); await fs.mkdir(population);
-    // Real directory entries; the nonmatching prefix prevents the50-item display cap masking enumeration.
+    // A nonmatching prefix keeps the 50-item display cap from masking the directory bound.
     for (let base = 0; base < 2048; base += 64) await Promise.all(Array.from({ length: 64 }, (_, j) => fs.writeFile(path.join(population, 'entry' + (base + j)), '')));
     assert.deepEqual(await listContextPaths(scope, 'population/zz'), { paths: [], bounded: false });
     await fs.writeFile(path.join(population, 'entry2048'), '');
-    await assert.rejects(listContextPaths(scope, 'population/zz'), /exceeds2048/);
+    await assert.rejects(listContextPaths(scope, 'population/zz'), /exceeds 2,048 entries/);
     const beforeClock = Object.getOwnPropertyDescriptor(performance, 'now'); let calls = 0;
     Object.defineProperty(performance, 'now', { configurable: true, value: () => calls++ === 0 ? 0 : 101 });
     fs.opendir = async (...args) => { const handle = await originalOpendir(...args), close = handle.close.bind(handle); handle.close = async () => { await close(); closedTimedDirectory = true; }; return handle; };
-    try { await assert.rejects(listContextPaths(scope, 'sa'), /100ms/); assert.equal(closedTimedDirectory, true); }
+    try {
+        await assert.rejects(listContextPaths(scope, 'sa'), /reached its 100 ms limit/);
+        assert.equal(closedTimedDirectory, true);
+    }
     finally { if (beforeClock) Object.defineProperty(performance, 'now', beforeClock); else delete performance.now; fs.opendir = originalOpendir; }
 } finally {
     fs.opendir = originalOpendir;

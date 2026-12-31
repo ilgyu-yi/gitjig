@@ -222,7 +222,19 @@ try {
             assert.deepEqual(duties(), beforeDuties);
             assert.equal(data().verificationJudge, judgeBefore);
             assert.equal(after.candidateVersion, before.candidateVersion);
-            if (scenario === 'drift') assert.deepEqual(row(), checkpointBefore, 'Late source must not overwrite the admitted procedure checkpoint');
+            if (scenario === 'drift') {
+                // The late input invalidates the decision, but the admitted assessment still counts.
+                const [judgment] = stages().slice(offset);
+                const run = c.store.one(`SELECT r.id, r.phase FROM role_launches l JOIN runs r ON r.id=l.run
+                    WHERE l.id=? AND l.work=? AND r.work=?`, judgment.id, workId, workId);
+                assert.equal(run.phase, 'SETTLED');
+                const expected = JSON.parse(checkpointBefore.data);
+                assert.notEqual(run.id, expected.developmentAllowance.lastRun);
+                expected.developmentAllowance.lastRun = run.id;
+                expected.developmentAllowance.current.lastRun = run.id;
+                assert.deepEqual({ ...row() }, { ...checkpointBefore, data: JSON.stringify(expected) },
+                    'Only the original development and current step may record the new run');
+            }
             if (scenario === 'scope') {
                 assert.equal(data().resumeStage, 'plan');
                 assert.equal(c.changeCore.inspectModelPrerequisites(workId).stage, 'plan');

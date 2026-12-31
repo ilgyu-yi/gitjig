@@ -16,7 +16,7 @@ import { assertObservedSourcePolicy, type SourceGitRoute } from '../effects/sour
 import { inspectSourceCapture, assertSourceCaptureMetadata, sourceCaptureLimits } from '../effects/source-snapshot-projection.js';
 import type { NativeGitInitializedProof, SourceBranchTarget, SourceSnapshotProjectionReceipt } from '../effects/types.js';
 import { jsonSha256 } from '../shared/digest.js';
-import { isUuid, jsonByteLength, sameJson } from '../shared/values.js';
+import { isPageSize, isUuid, jsonByteLength, sameJson } from '../shared/values.js';
 
 export type SourceSnapshotPreparationStage = 'basis' | 'snapshot' | 'preview';
 export interface SourceSnapshotPreparationControls extends SourceNativeProfileControls {
@@ -498,7 +498,7 @@ export class SourceSnapshotProposals {
     }
     list(input: { workId: string; after?: string; limit?: number }) {
         this.open(); this.workOperand(input.workId); const limit = input.limit ?? 25;
-        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || input.after !== undefined && !isUuid(input.after))
+        if (!isPageSize(limit) || input.after !== undefined && !isUuid(input.after))
             throw Error('Bounded exact proposal cursor required');
         const cursor = input.after && this.h.store.one("SELECT rowid FROM change_versions WHERE id=? AND work=? AND kind='source-snapshot-proposal'",
             input.after, input.workId);

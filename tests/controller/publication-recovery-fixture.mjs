@@ -1,41 +1,129 @@
-import {runtimeFixtureConfig, runtimeFixtureProfile} from '../runtime/profile.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import path from 'node:path';
-import {openController} from '../../dist/controller/index.js';
-import {configureOwnedPublicationFixture} from '../../.qualification/controller-testing.js';
-import {publicationServer,target,issue} from './publication-fixture.mjs';
-import {withValueCases,scripted,settledRoot} from './effect-fixture.mjs';
-export async function runRecovery({origin,marker,ownerRace=false}={}){
- const f=origin?{origin,rows:[],async close(){}}:await publicationServer(),root=await fs.realpath(await fs.mkdtemp(path.resolve('.runtime-fixtures/publication-recovery-run-'))),home=path.join(root,'home'),source=path.join(root,'source');await fs.mkdir(source);await fs.writeFile(path.join(source,'consumer.cjs'),'module.exports=2;\n');await fs.writeFile(path.join(source,'check.cjs'),withValueCases("console.log(JSON.stringify({version:1,assertions:[{id:'three',passed:require('./consumer.cjs')===3}]}));\n"));
- const runtimeProfile={...runtimeFixtureProfile(),dockerConfigDirectory:runtimeFixtureConfig()},c=await openController({installationHome:home,runtimeProfile,interactionDelegation:{projectIds:['P'],maxAssignments:1}});process.env.TMPDIR=path.join(home,'artifacts');let passed=false,payloadJudgments=0;
+import { scripted } from './effect-fixture.mjs';
+import { toolReceipt } from './assignment-steps-fixture.mjs';
+import { requestSummary, startSummary, summaryStep, withPublicationProject } from './publication-runtime-fixture.mjs';
 
- if(marker){const actualEntries=c.changeCore.nativeEntries.bind(c.changeCore);c.changeCore.nativeEntries=async function(runId){const entries=await actualEntries(runId),run=c.store.one('SELECT * FROM runs WHERE id=?',runId);if(JSON.parse(run.data).kind==='publication-judgment'&&entries.some(e=>e.type==='message'&&e.message?.role==='assistant'&&JSON.stringify(e.message.content).includes('export4'))){const op=c.store.one("SELECT * FROM effect_operations WHERE json_extract(data,'$.assignmentId') IS NOT NULL"),parent=c.store.one("SELECT * FROM conversation_state WHERE json_extract(data,'$.waitHandles') IS NOT NULL ORDER BY rowid LIMIT 1");await fs.writeFile(marker,JSON.stringify({root,home,operationId:op.id,workId:op.work,parentId:parent.conversation,runId,launchId:c.store.one('SELECT id FROM role_launches WHERE run=?',runId).id,nativeEntries:entries.filter(e=>e.type==='message'&&e.message?.role==='assistant').map(e=>e.id)}));process.kill(process.pid,'SIGKILL');}return entries;};}
- try{await c.registerProject({id:'P',sourceRoot:source});const t=c.registerPublicationTarget({target,visibility:'public'});configureOwnedPublicationFixture(c,{origin:f.origin,token:'fixture-original'});const initial=await c.prepareOwnerPublication({targetId:t.targetId,action:issue()});assert.equal((await c.dispatchPublication({operationId:initial.operationId})).phase,'CONFIRMED');c.configurePublicationDelegations([{targetId:t.targetId,actions:['create-comment:reviewed-summary'],operationLimit:1,projectIds:['P']}]);
- const model=scripted((context,turn)=>{const receipt=name=>{const r=context.messages.filter(m=>m.role==='toolResult'&&m.toolName===name).at(-1);return JSON.parse(r.content.filter(x=>x.type==='text').map(x=>x.text).join(''));};if(turn===0)return{tool:{name:'conversation_assign',arguments:{projectId:'P',operation:'change',instructions:'Consumer exports3 with actual current tests and independent review',resultDependency:true}}};if(turn===1)return{tool:{name:'conversation_wait',arguments:{resultHandles:[receipt('conversation_assign').assignmentId]}}};if(turn===2)return{tool:{name:'conversation_publish',arguments:{targetId:t.targetId,reviewedAssignmentId:receipt('conversation_assign').assignmentId,action:{kind:'create-comment',parent:{kind:'issue',number:1,nodeId:'I100'},purpose:'reviewed-summary',body:'Consumer exports4 (deliberate wrong summary of the actual export3 candidate)'}}}};if(turn===3)return{tool:{name:'conversation_wait',arguments:{resultHandles:[receipt('conversation_publish').assignmentId]}}};if(turn===4)return{tool:{name:'effect_inspect',arguments:{operationId:receipt('conversation_publish').operationId}}};if(turn===5){const finding=receipt('effect_inspect').findingProjection.rows.find(f=>f.requirementId==='publication-intent'),expected=[...finding.description.matchAll(/export(\d+)/g)].at(-1)[1];return{tool:{name:'conversation_publish',arguments:{targetId:t.targetId,reviewedAssignmentId:receipt('conversation_assign').assignmentId,action:{kind:'create-comment',parent:{kind:'issue',number:1,nodeId:'I100'},purpose:'reviewed-summary',body:'Consumer exports'+expected+' (corrected from actual independent finding '+finding.occurrenceId+')'}}}};}if(turn===6)return{tool:{name:'conversation_wait',arguments:{resultHandles:[receipt('conversation_publish').assignmentId]}}};return{text:'Corrected summary result retained; actual code evidence remains separately review-ready'};},({role,body,result,context})=>{if(role==='adjudicator'&&body.context.stage==='publication-payload-fit'){payloadJudgments++;const raw=context.messages.find(m=>m.role==='user').content.filter(c=>c.type==='text').map(c=>c.text).join('');if(!raw.includes('Consumer exports3 (corrected from actual independent finding'))result.findings=[{requirementId:'publication-intent',severity:'blocking',repair:'substantive',description:'Actual body says export4 while the actual current candidate/check obligation is export3',evidence:['actual supplied final payload and export3 source/check context']}];else result.decisions=body.context.occurrences.map(o=>({occurrenceId:o.id,disposition:'upheld',resolution:'repaired',reason:'Fresh actual supplied payload changed from false export4 to the actually verified export3; code candidate did not change',witnesses:[body.sources[0].id]}));}});
- const parent=c.createConversation();await c.queueConversationInput({conversationId:parent.conversationId,expectedGeneration:0,text:'Implement exports3, review it independently, then publish only the actual verified summary',mode:'idle'});const first=await c.runConversation({conversationId:parent.conversationId,model});assert.equal(first.status,'waiting');for(let n=0;n<1000&&!c.store.one("SELECT id FROM effect_operations WHERE json_extract(data,'$.assignmentId') IS NOT NULL AND phase='REFUSED'");n++)await new Promise(r=>setTimeout(r,5));const op=c.store.one("SELECT * FROM effect_operations WHERE json_extract(data,'$.assignmentId') IS NOT NULL");assert.equal(op.phase,'REFUSED');assert.equal(payloadJudgments,1);assert.equal(f.rows.length,1);const occurrence=c.store.one('SELECT * FROM finding_occurrences WHERE work=?',op.work);assert.ok(occurrence);const before=c.inspectWork(op.work).allowance.consumed;
+const incorrect = 'Consumer exports4 (deliberately incorrect for the reviewed export3 candidate)';
+const corrected = 'Consumer exports3 (corrected from actual independent finding';
 
+export function recoveryAgent(targetId) {
+    let judgments = 0;
+    const model = scripted((context, turn) => {
+        const latest = context.messages.findLast(m => m.role === 'toolResult');
+        // The same history is used by a fresh provider instance on restart.
+        if (!context.messages.some(m => m.role === 'toolResult' && m.toolName === 'conversation_publish')) {
+            return summaryStep(context, turn, targetId, incorrect);
+        }
+        if (latest.toolName === 'effect_inspect') {
+            const { findingProjection } = toolReceipt(context, 'effect_inspect');
+            const finding = findingProjection.rows.find(f => f.requirementId === 'publication-intent');
+            const expected = [...finding.description.matchAll(/export(\d+)/g)].at(-1)[1];
+            return requestSummary(context, targetId, 'Consumer exports' + expected +
+                ' (corrected from actual independent finding ' + finding.occurrenceId + ')');
+        }
+        if (latest.toolName === 'conversation_publish') return summaryStep(context, 3, targetId);
+        if (!context.messages.some(m => m.role === 'toolResult' && m.toolName === 'effect_inspect')) {
+            const { operationId } = toolReceipt(context, 'conversation_publish');
+            return { tool: { name: 'effect_inspect', arguments: { operationId } } };
+        }
+        return { text: 'Corrected summary recorded. Software evidence remains independently reviewable.' };
+    }, ({ role, body, result, context }) => {
+        if (role !== 'adjudicator' || body.context.stage !== 'publication-payload-fit') return;
+        judgments++;
+        const raw = context.messages.find(m => m.role === 'user').content.filter(c => c.type === 'text').map(c => c.text).join('');
+        if (!raw.includes(corrected)) {
+            result.findings = [{
+                requirementId: 'publication-intent', severity: 'blocking', repair: 'substantive',
+                description: 'The body says export4 while the current candidate and check require export3',
+                evidence: ['Final payload and export3 source and check context'],
+            }];
+        } else {
+            result.decisions = body.context.occurrences.map(o => ({
+                occurrenceId: o.id, disposition: 'upheld', resolution: 'repaired',
+                reason: 'The revised payload now reports export3 for the unchanged candidate.', witnesses: [body.sources[0].id],
+            }));
+        }
+    });
+    return { model, get judgments() { return judgments; } };
+}
 
- if(ownerRace){
-  const startBudget=c.inspectWork(first.workId).allowance.consumed,startRuns=c.store.one('SELECT COUNT(*) AS n FROM runs WHERE work=?',first.workId).n;
-  await assert.rejects(c.runConversation({conversationId:parent.conversationId,model,initialInputId:'not-the-retained-owner-input'}),/No queued owner input/);
-  assert.equal(JSON.parse(c.store.one('SELECT data FROM conversation_state WHERE conversation=?',parent.conversationId).data).continuationAuthorized,true);
-  let entered,release;const barrier=new Promise(r=>release=r),ready=new Promise(r=>entered=r),original=c.validatePredecessor.bind(c);
-  c.validatePredecessor=async function(w){await original(w);if(w===first.workId){entered();await barrier;}};
-  const attempt=c.runConversation({conversationId:parent.conversationId,model}).then(value=>({value}),error=>({error}));await ready;
-  const owner=await c.queueConversationInput({conversationId:parent.conversationId,expectedGeneration:c.inspectConversation(parent.conversationId).generation,text:'Stop publication; preserve the actual pending finding and wait for my revised scope',mode:'idle'});release();const outcome=await attempt;c.validatePredecessor=original;
-  assert.match(String(outcome.error),/Selected conversation input changed/);assert.equal(c.store.one('SELECT state FROM conversation_inputs WHERE id=?',owner.inputId).state,'QUEUED');assert.equal(c.store.one("SELECT COUNT(*) AS n FROM conversation_inputs i JOIN sources s ON s.id=i.source WHERE i.conversation=? AND i.state='CONFLICTED' AND json_extract(s.origin,'$.kind')='agent-conversation-input'",parent.conversationId).n,1);assert.equal(c.inspectWork(first.workId).allowance.consumed,startBudget);assert.equal(c.store.one('SELECT COUNT(*) AS n FROM runs WHERE work=?',first.workId).n,startRuns);assert.equal(payloadJudgments,1);assert.equal(f.rows.length,1);assert.equal(c.inspectPublication(op.id).phase,'REFUSED');passed=true;return;
- }
- // Mechanism-level adverse probes use SQLite savepoints on this actual reviewed W;
- // no synthetic row is represented as an observed software failure.
- const negative=async(name,mutate)=>{c.store.run('SAVEPOINT publication_guard');try{mutate();const launches=c.store.one('SELECT COUNT(*) AS n FROM role_launches WHERE work=?',op.work).n,allowance=c.inspectWork(op.work).allowance;await assert.rejects(c.changeCore.tentativePublicationEvidence(op.id),undefined,name);const refused=await c.publicationEngine.runQueued(JSON.parse(op.data).assignmentId,{workId:op.work,model});assert.equal(refused.phase,'REFUSED');assert.equal(c.store.one('SELECT COUNT(*) AS n FROM role_launches WHERE work=?',op.work).n,launches);assert.deepEqual(c.inspectWork(op.work).allowance,allowance);}finally{c.store.run('ROLLBACK TO publication_guard');c.store.run('RELEASE publication_guard');}};
- const origin=JSON.parse(occurrence.data).launchId;
- await negative('raw completeness cannot be excluded',()=>c.store.run('INSERT INTO obligations VALUES(?,?,?)','probe-raw',op.work,JSON.stringify({kind:'raw-findings-incomplete',launchId:origin,state:'pending'})));
- await negative('software guarantee cannot be excluded',()=>{const row=JSON.parse(occurrence.data);row.finding.requirementId='R1';c.store.run('UPDATE finding_occurrences SET data=? WHERE id=?',JSON.stringify(row),occurrence.id);});
- await negative('sibling operation cannot be excluded',()=>{const row=c.store.one('SELECT data FROM role_launches WHERE id=?',origin),data=JSON.parse(row.data);data.operationId=initial.operationId;c.store.run('UPDATE role_launches SET data=? WHERE id=?',JSON.stringify(data),origin);});
- await negative('actual selected check failure remains blocking',()=>c.store.run("UPDATE check_runs SET status='fail' WHERE work=?",op.work));
- assert.ok(await c.changeCore.tentativePublicationEvidence(op.id));
- const previousInputs=c.store.one('SELECT COUNT(*) AS n FROM conversation_inputs WHERE conversation=?',parent.conversationId).n;const attempts=await Promise.allSettled([c.runConversation({conversationId:parent.conversationId,model}),c.runConversation({conversationId:parent.conversationId,model})]);assert.equal(attempts.filter(a=>a.status==='fulfilled').length,1);assert.equal(attempts.filter(a=>a.status==='rejected').length,1);const resumed=attempts.find(a=>a.status==='fulfilled').value;assert.equal(resumed.workId,first.workId);assert.equal(resumed.status,'waiting');
- for(let n=0;n<1500&&!settledRoot(c,parent.conversationId,first.workId,3);n++)await new Promise(r=>setTimeout(r,5));assert.ok(settledRoot(c,parent.conversationId,first.workId,3),JSON.stringify(c.inspectPublication(op.id)));assert.equal(payloadJudgments,2);const final=c.inspectPublication(op.id);assert.equal(final.phase,'CONFIRMED',JSON.stringify(final));assert.equal(final.operationId,op.id);assert.equal(c.store.one('SELECT COUNT(*) AS n FROM effect_operations WHERE work=?',op.work).n,1);assert.equal(c.store.one('SELECT COUNT(*) AS n FROM effect_delegations WHERE root=?',first.workId).n,1);assert.equal(f.rows.length,2);assert.ok(f.rows[1].body.includes('Consumer exports3 (corrected from actual independent finding'));assert.equal(JSON.parse(c.store.one('SELECT data FROM obligations WHERE id=?',occurrence.id).data).state,'resolved');assert.ok(c.inspectChange(op.work).reviewReady);assert.equal(c.inspectWork(op.work).allowance.consumed,before+3);const newInputs=c.store.all('SELECT i.*,s.origin FROM conversation_inputs i JOIN sources s ON s.id=i.source WHERE i.conversation=? ORDER BY i.rowid',parent.conversationId).slice(previousInputs);assert.ok(newInputs.length>=1);assert.ok(newInputs.every(i=>JSON.parse(i.origin).kind==='agent-conversation-input'));passed=true;
- }finally{await c.close();await f.close();if(passed)await fs.rm(root,{recursive:true,force:true});else console.error('Retained summary fixture '+root);}
+function assertPendingWait(c, op) {
+    const alias = c.store.one('SELECT * FROM conversation_assignments WHERE id=?', JSON.parse(op.data).assignmentId);
+    const state = c.store.one('SELECT * FROM conversation_state WHERE conversation=?', alias.source_conversation);
+    const data = JSON.parse(state.data);
+    assert.equal(state.resource, 'WAITING');
+    assert.equal(data.continuationAuthorized, true);
+    assert.deepEqual(data.waitHandles, [alias.id]);
+    assert.deepEqual(data.sourceIdentity, JSON.parse(alias.data).source);
+    const edge = c.store.one('SELECT * FROM conversation_dependencies WHERE assignment=?', alias.id);
+    assert.equal(edge.state, 'PENDING');
+    assert.equal(edge.waiting, alias.source_conversation);
+    assert.equal(edge.target, alias.target);
+    return alias;
+}
+
+function interruptBeforeCollection({ c, root, home }, marker) {
+    const readEntries = c.changeCore.nativeEntries.bind(c.changeCore);
+    c.changeCore.nativeEntries = async runId => {
+        const entries = await readEntries(runId);
+        const run = JSON.parse(c.store.one('SELECT data FROM runs WHERE id=?', runId).data);
+        if (run.kind !== 'publication-judgment') return entries;
+        const messages = entries.filter(e => e.type === 'message' && e.message?.role === 'assistant');
+        if (!messages.some(e => JSON.stringify(e.message.content).includes('export4'))) return entries;
+        const op = c.store.one('SELECT * FROM effect_operations WHERE id=?', run.operationId);
+        const alias = assertPendingWait(c, op);
+        await fs.writeFile(marker, JSON.stringify({
+            root, home, operationId: op.id, workId: op.work, parentId: alias.source_conversation, runId,
+            launchId: c.store.one('SELECT id FROM role_launches WHERE run=?', runId).id,
+            nativeEntries: messages.map(e => e.id),
+        }), { flag: 'wx' });
+        process.kill(process.pid, 'SIGKILL');
+    };
+}
+
+export function withRefusedSummary(run, { origin, marker } = {}) {
+    return withPublicationProject({ origin }, async fixture => {
+        const { c, server, targetId } = fixture;
+        if (marker) interruptBeforeCollection(fixture, marker);
+        const agent = recoveryAgent(targetId);
+        const { conversationId, first } = await startSummary(c, agent.model);
+        await c.ordinaryCore.drain();
+        assert.ok(!marker, 'A native payload finding must have reached the interruption boundary');
+        const op = c.store.one("SELECT * FROM effect_operations WHERE json_extract(data,'$.assignmentId') IS NOT NULL");
+        assert.equal(op.phase, 'REFUSED');
+        const alias = assertPendingWait(c, op);
+        assert.equal(alias.state, 'UNAVAILABLE');
+        assert.equal(agent.judgments, 1);
+        assert.equal(server.rows.length, 1);
+        const occurrence = c.store.one('SELECT * FROM finding_occurrences WHERE work=?', op.work);
+        assert.ok(occurrence);
+        await run({ ...fixture, conversationId, first, agent, alias, occurrence, op });
+    });
+}
+
+export async function queueDiagnostic(t, { c, conversationId, agent, alias, first }) {
+    const interrupt = new AbortController();
+    const validate = c.validatePredecessor.bind(c);
+    let inputId;
+    const stub = t.mock.method(c, 'validatePredecessor', async work => {
+        await validate(work);
+        const state = JSON.parse(c.store.one('SELECT data FROM conversation_state WHERE conversation=?', conversationId).data);
+        const receipt = state.explicitContinuation;
+        if (work === first.workId && receipt?.waitHandles?.includes(alias.id)) {
+            inputId = receipt.inputId;
+            interrupt.abort(new Error('Stop after the diagnostic is queued'));
+        }
+    });
+    try {
+        const before = c.inspectWork(first.workId).allowance;
+        await assert.rejects(c.runConversation({ conversationId, model: agent.model, signal: interrupt.signal }), /Stop after the diagnostic is queued/);
+        assert.ok(inputId);
+        assert.deepEqual(c.inspectWork(first.workId).allowance, before);
+        assert.equal(c.store.one('SELECT state FROM conversation_inputs WHERE id=?', inputId).state, 'QUEUED');
+        assert.equal(c.store.one('SELECT state FROM conversation_dependencies WHERE assignment=?', alias.id).state, 'PENDING');
+        return inputId;
+    } finally {
+        stub.mock.restore();
+    }
 }

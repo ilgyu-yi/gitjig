@@ -2,7 +2,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { isUtf8 } from 'node:buffer';
 import { parseUniqueJson } from '../workflow/json.js';
-import { hostedDeadlineExpired, maximumRepositoryReadLimits, repositoryReadDefaults, type ReadLimits } from './github-transport.js';
+import { hostedDeadlineExpired, resolveReadLimits, type ReadLimits } from './github-transport.js';
 import { sha256 } from '../shared/digest.js';
 export type RepositoryProvider = 'gitea' | 'gitlab';
 export interface RepositoryReadOptions {
@@ -51,14 +51,11 @@ export function repositoryApiBase(provider: RepositoryProvider, value: string, f
     return url;
 }
 function repositoryReadLimits(input?: Partial<ReadLimits>): ReadLimits {
-    const limits = { ...repositoryReadDefaults, ...input };
-    const max = maximumRepositoryReadLimits;
-    if (Object.keys(limits).some(k => !Object.hasOwn(max, k)))
-        throw fail('Unsupported repository read limit');
-    for (const key of Object.keys(max) as (keyof ReadLimits)[])
-        if (!Number.isSafeInteger(limits[key]) || limits[key] < 1 || limits[key] > max[key])
-            throw fail('Repository inspection requires finite supported positive limits');
-    return limits;
+    return resolveReadLimits(input, {
+        unsupported: 'Unsupported repository read limit',
+        invalid: 'Repository inspection requires finite supported positive limits',
+        error: fail
+    });
 }
 /** Provider-native headers and fixed base. No ambient credentials, redirects, retries or proxy helpers. */
 function nativeRepositoryTransport(options: RepositoryReadOptions, fixture: boolean, configuration: boolean) {

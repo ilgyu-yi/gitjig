@@ -46,6 +46,7 @@ function inputStatus(input: RetainedInput, continuation?: InterruptedContinuatio
     if (continuation?.inputId === input.inputId)
         return continuation.state === 'exhausted' ? 'input.recoveryAllowanceRequired' : 'input.recoveryUnsent';
     if (input.exhaustedGoalWorkId) return 'input.recoveryAllowanceRequired';
+    if (input.refusedSummary) return 'input.refusedSummary';
     if (input.waitDelivery) return 'input.recoveryWaitDelivery';
     if (isClosedRoleFeedback(input)) return 'input.recoveryFeedback';
     if (input.interruptedBoundary === 'captureChanged') return 'input.recoveryCaptureChanged';
@@ -66,6 +67,40 @@ export function inputCommands(host: RetainedInputHost): HostCommand[] {
         name: 'inputs', descriptionId: 'command.description.inputs',
         run: (_argument, target, context) => reviewConversationInputs(host, target, { context })
     }];
+}
+
+function refusedSummaryDetails(summary: NonNullable<RetainedInput['refusedSummary']>, locale: UiLocale) {
+    const t = translator(locale);
+    return [
+        t('input.refusedSummaryDestination', { destination: quoteText(summary.destination) }),
+        t('input.refusedSummaryFindings'),
+        ...summary.findings.map(finding => quoteText(finding.description) + ' · ' + quoteText(finding.id)),
+        '',
+        t('input.refusedSummaryIds', { operation: quoteText(summary.operationId), work: quoteText(summary.workId) }),
+        t('input.refusedSummaryAssignment', { assignment: quoteText(summary.assignmentId) }),
+        t('input.refusedSummaryResult', { result: quoteText(summary.resultId), conversation: quoteText(summary.conversationId) }),
+    ].join('\n');
+}
+
+async function reviewPublicationWait(host: RetainedInputHost, target: string, locale: UiLocale, current: () => void) {
+    const wait = observeRecovery(() => host.controller.inspectPublicationWait(target));
+    if (!wait) return;
+    const t = translator(locale);
+    const fresh = () => {
+        current();
+        if (host.controller.inspectPublicationWait(target)?.fingerprint !== wait.fingerprint)
+            throw Error(t('input.recoveryChanged'));
+    };
+    const title = t('input.refusedSummary');
+    const text = [t('input.refusedSummaryQueueNext'), refusedSummaryDetails(wait, locale)].join('\n\n');
+    const proceed = await showReviewText(host, title, text, fresh, t('input.recoveryNoAction'), locale,
+        { next: t('input.recoveryNextPage'), finish: t('input.recoveryOpenActions') });
+    if (!proceed) return false;
+    const queue = t('input.refusedSummaryQueue');
+    const choice = await host.choose(title, [t('input.recoveryBackUnchanged'), queue]);
+    fresh();
+    if (choice !== queue) return false;
+    return host.controller.queuePublicationWait(target, wait.fingerprint, current);
 }
 
 export async function reviewConversationInputs(host: RetainedInputHost, target: string, {
@@ -113,6 +148,17 @@ export async function reviewConversationInputs(host: RetainedInputHost, target: 
             continuation = await inspectContinuation(inputs);
             current();
             if (!inputs.length) {
+                if (!completedAction && !blockedDraft) {
+                    const queued = await reviewPublicationWait(host, target, locale, current);
+                    if (queued === false) return dismissal();
+                    if (queued) {
+                        completedAction = true;
+                        if (!host.isCurrent(target) || currentLocale() !== locale) return dismissal();
+                        host.notice(t('input.refusedSummaryQueued'));
+                        focusedInput = 'input:' + queued;
+                        continue;
+                    }
+                }
                 if (withdrew && blockedDraft)
                     host.notice(t('input.recoveryWithdrawnDraft'));
                 else if (!completedAction)
@@ -120,7 +166,7 @@ export async function reviewConversationInputs(host: RetainedInputHost, target: 
                 return 'completed';
             }
             const rows = inputs.map((input, i) => {
-                const preview = stripTerminalSequences(input.text ?? t('input.recoveryRequest'))
+                const preview = stripTerminalSequences(input.refusedSummary?.destination ?? input.text ?? t('input.recoveryRequest'))
                     .replace(/[\x00-\x1f\x7f-\x9f]/gu, ' ').slice(0, 80);
                 return { value: 'input:' + input.inputId, label: `${i + 1}. ${t(inputStatus(input, continuation))} · ${preview}` };
             });
@@ -199,33 +245,42 @@ export async function reviewConversationInputs(host: RetainedInputHost, target: 
         const attemptedWork = exhaustedWork ?? ((input.interrupted || input.interruptedBoundary) ? input.workId : undefined);
         const directWork = input.blockingWorkIds.length === 0 ? originalWork : undefined;
         const workRoutes = input.blockingWorkIds.map(id => '/work ' + id);
-        const next = input.queuedGoalContinuation ? t(input.exhaustedGoalWorkId ? 'input.goalAllowanceNext' : 'input.goalResumeNext') :
-            exhaustedWork ? t('input.recoveryAllowanceNext') :
-                runtimeChanged ? t('input.recoveryBinding.runtimeNext') : needsRuntime() ? t('input.recoveryRuntimeNext') :
-                    needsModel() ? t('input.recoveryModelNext') :
-                        focusedRepair ? t('input.recoveryRuntimeRepairNext', { action: t(focusedRepair.action.label) }) :
-                            input.waitDelivery ? t('input.recoveryWaitDeliveryNext') :
-                                canContinue ? t('input.recoveryPreDispatchNext') : feedback ? t('input.recoveryFeedbackNext') :
-                                    input.legacyHistory === 'held' ? t('input.recoveryLegacyHeldNext') :
-                                        input.legacyHistory && input.eligible ? t('input.recoveryLegacyNext') :
-                                            input.interruptedBoundary ? t(`input.recoveryAbrupt.${input.interruptedBoundary}`) :
-                                                input.eligible ? t(input.interrupted ? 'input.recoveryInterruptedNext' : 'input.recoveryRetryNext') :
-                                                    workRoutes.length ? t('input.recoveryBlockers', { routes: workRoutes.map(quoteText).join(' · ') }) :
-                                                        originalWork ? t('input.recoveryInspectOriginalNext') :
-                                                            t('input.recoveryInspectNext');
+        const nextStep = () => {
+            if (reviewed.queuedGoalContinuation) return t(reviewed.exhaustedGoalWorkId ? 'input.goalAllowanceNext' : 'input.goalResumeNext');
+            if (exhaustedWork) return t('input.recoveryAllowanceNext');
+            if (runtimeChanged) return t('input.recoveryBinding.runtimeNext');
+            if (needsRuntime()) return t('input.recoveryRuntimeNext');
+            if (needsModel()) return t('input.recoveryModelNext');
+            if (focusedRepair) return t('input.recoveryRuntimeRepairNext', { action: t(focusedRepair.action.label) });
+            if (reviewed.refusedSummary) return t('input.refusedSummaryDeliver');
+            if (reviewed.waitDelivery) return t('input.recoveryWaitDeliveryNext');
+            if (canContinue) return t('input.recoveryPreDispatchNext');
+            if (feedback) return t('input.recoveryFeedbackNext');
+            if (reviewed.legacyHistory === 'held') return t('input.recoveryLegacyHeldNext');
+            if (reviewed.legacyHistory && reviewed.eligible) return t('input.recoveryLegacyNext');
+            if (reviewed.interruptedBoundary) return t(`input.recoveryAbrupt.${reviewed.interruptedBoundary}`);
+            if (reviewed.eligible) return t(reviewed.interrupted ? 'input.recoveryInterruptedNext' : 'input.recoveryRetryNext');
+            if (workRoutes.length) return t('input.recoveryBlockers', { routes: workRoutes.map(quoteText).join(' · ') });
+            return t(originalWork ? 'input.recoveryInspectOriginalNext' : 'input.recoveryInspectNext');
+        };
         const text = [
             t(inputStatus(input, continuation)),
             ...(input.lastInterruption ? [
                 t(input.lastInterruption.modelAttemptRecorded ? 'input.recoveryAttemptRecorded' : 'input.recoveryNoAttemptRecorded'),
                 t(input.lastInterruption.executionCharged ? 'input.recoveryAttemptCharged' : 'input.recoveryAttemptReleased'),
             ] : []),
-            next,
+            nextStep(),
+            ...(input.refusedSummary ? [refusedSummaryDetails(input.refusedSummary, locale)] : []),
             ...(openActions && attemptedWork ? [t('input.recoveryAttemptNext')] : []),
             ...(verifiesProjectCapture ? [t('input.recoveryPreDispatchCapture')] : []),
-            `${t('input.recoveryDiagnostic')}\n${diagnostic ? quoteText(inputDeliveryDiagnostic(diagnostic, locale)) : t('input.recoveryNoFailure')}`,
-            `${t('input.recoveryRequest')}\n${input.text === null ? '—' : quoteText(input.text)}`,
+            ...(diagnostic || !input.refusedSummary ? [
+                `${t('input.recoveryDiagnostic')}\n${diagnostic ? quoteText(inputDeliveryDiagnostic(diagnostic, locale)) : t('input.recoveryNoFailure')}`,
+            ] : []),
+            ...(input.refusedSummary ? [] : [
+                `${t('input.recoveryRequest')}\n${input.text === null ? '—' : quoteText(input.text)}`,
+            ]),
             ...(previousFailure ? [`${t('input.recoveryPreviousFailure')}\n${quoteText(previousFailure)}`] : []),
-            `${t('input.recoveryDetails')}\n${canContinue || scopeChanged || input.queuedGoalContinuation
+            `${t('input.recoveryDetails')}\n${canContinue || scopeChanged || input.queuedGoalContinuation || !input.explanation
                 ? ''
                 : quoteText(input.explanation) + '\n'}${t('input.recoveryReference', {
                     input: quoteText(input.inputId), work: input.workId ? quoteText(input.workId) : '—',

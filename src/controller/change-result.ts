@@ -1,13 +1,13 @@
 import { validateManifest } from './capture.js';
 import { delta, effective, hash } from './change-files.js';
-import type { ChangeResultView } from './change-types.js';
+import type { ChangeResultView, RecordedCheck } from './change-types.js';
 import { providerUsageLimit, providerUsageLimitRole } from '../workflow/provider-failure.js';
 import { isRecord, jsonByteLength } from '../shared/values.js';
 
 /** Recorded process/report facts are independent of coverage, verdict and repair eligibility.
  * Never infer a process start from cancellation, or a failure's cause from stderr.
  */
-export function recordedCheckProduction(data: unknown): NonNullable<ChangeResultView['checks']['entries'][number]['production']> {
+export function recordedCheckProduction(data: unknown): NonNullable<RecordedCheck['production']> {
     const actual = isRecord(data) && isRecord(data.actual) ? data.actual : undefined;
     const termination = actual?.termination;
     const knownTermination = termination === 'timeout' || termination === 'aborted' || termination === 'output-limit';
@@ -23,9 +23,13 @@ export function recordedCheckProduction(data: unknown): NonNullable<ChangeResult
     };
 }
 
+export function isBaselineCheck(check: RecordedCheck) {
+    return check.target === 'base' && check.purpose === 'baseline';
+}
+
 /** One interpretation for recorded check outcomes in owner and agent views. */
-export function recordedCheckStatus(check: ChangeResultView['checks']['entries'][number]) {
-    const baseline = check.target === 'base' && check.purpose === 'baseline';
+export function recordedCheckStatus(check: RecordedCheck) {
+    const baseline = isBaselineCheck(check);
     return check.status === 'baseline-observed'
         ? baseline && check.observed ? 'baseline-observed' : 'unavailable'
         : check.status === 'pass' && (baseline || !check.passed) ? 'unavailable' : check.status;

@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import {spawn} from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import {randomUUID} from 'node:crypto';
 import {Store} from '../../dist/controller/store.js';
 import {acquireOwner} from '../../dist/controller/ownership.js';
@@ -11,7 +12,8 @@ import {freeze} from '../../dist/controller/change-files.js';
 import {SourceBranchPreviewRuntime} from '../../dist/controller/source-branch-preview-runtime.js';
 import {SourceBranchPreviews} from '../../dist/controller/source-branch-previews.js';
 import {reconcileOwnedGitProcesses} from '../../dist/effects/native-git.js';
-const git='/opt/homebrew/bin/git';
+const git = '/opt/homebrew/bin/git';
+const execute = promisify(execFile);
 
 async function fixture(t,{format='sha1',count=0,emptySubtree=false,emptyProduct=false,newFileCases=false,geometryConflict=null}={}) {
     const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'gitjig-source-snapshot-')));
@@ -19,13 +21,22 @@ async function fixture(t,{format='sha1',count=0,emptySubtree=false,emptyProduct=
     for(const directory of [home,source,operator])await fs.mkdir(directory,{mode:0o700});
     await fs.mkdir(path.join(home,'state'),{mode:0o700});
     const env={HOME:operator,PATH:'/opt/homebrew/bin:/usr/bin:/bin',LANG:'C',LC_ALL:'C',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',GIT_AUTHOR_NAME:'Owned fixture',GIT_AUTHOR_EMAIL:'fixture@example.invalid',GIT_COMMITTER_NAME:'Owned fixture',GIT_COMMITTER_EMAIL:'fixture@example.invalid'};
-    // Fixture setup/oracle commands are NOT product-owned process receipts.
-    const setup=(args,input)=>new Promise((resolve,reject)=>{
-        const child=spawn(git,['-c','gc.auto=0','-c','maintenance.auto=false',...args],{cwd:source,env,stdio:['pipe','pipe','pipe']});
-        const out=[],errors=[];const timer=setTimeout(()=>child.kill('SIGTERM'),5000);
-        child.stdout.on('data',b=>out.push(b));child.stderr.on('data',b=>errors.push(b));
-        child.once('error',reject);child.once('close',code=>{clearTimeout(timer);code===0?resolve(Buffer.concat(out)):reject(Error(Buffer.concat(errors).toString()));});child.stdin.end(input);
-    });
+    // Fixture Git shares the case deadline. Indexing is separate from the measured snapshot.
+    const setup = async (args, input) => {
+        t.signal.throwIfAborted();
+        const command = execute(git, ['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', ...args], {
+            cwd: source, env, encoding: 'buffer', signal: t.signal,
+        });
+        // An aborted execFile can reject while Git is still alive.
+        const closed = new Promise(resolve => command.child.once('close', resolve));
+        t.after(async () => {
+            const { child } = command;
+            if (child.pid && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+            await closed;
+        });
+        command.child.stdin?.end(input);
+        return (await command).stdout;
+    };
     await setup(['init','--template=','--initial-branch=main',`--object-format=${format}`]);
     await fs.writeFile(path.join(source,'code.txt'),'base\n');
     await fs.writeFile(path.join(source,'picture.png'),Buffer.from([137,80,78,71,0,255]));

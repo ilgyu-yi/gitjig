@@ -262,7 +262,7 @@ export class Interactions {
         this.assertOpen();
         this.ensure(options.conversationId);
         if (Buffer.byteLength(options.text) > 512 * 1024)
-            throw new Error('Draft exceeds512KiB; retain editor and shorten explicitly');
+            throw new Error('Draft exceeds 512 KiB. Shorten it in the editor before saving.');
         const row = this.store.one('SELECT * FROM conversation_views WHERE conversation=?', options.conversationId);
         if (row.draft_revision !== options.expectedRevision)
             throw new Error('Draft revision conflict; keep current editor text');
@@ -518,12 +518,12 @@ export class Interactions {
         this.assertOpen();
         this.assertInputReady(options.conversationId);
         if (!options.text.trim())
-            throw new Error('Input must be nonempty and at most512KiB');
+            throw new Error('Input must be nonempty and at most 512 KiB');
         if (generated?.completionReview !== undefined) {
             if (actor || captured) throw Error('Goal completion review cannot acquire owner or agent file-context authority');
             assertGoalCompletionReviewInput(options.text, generated.completionReview, generated);
         } else if (Buffer.byteLength(options.text) > 512 * 1024) {
-            throw new Error('Input must be nonempty and at most512KiB');
+            throw new Error('Input must be nonempty and at most 512 KiB');
         }
         if (options.attachments?.length)
             throw new Error('Attachments require owned capture receipt before dispatch');

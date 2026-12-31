@@ -11,6 +11,9 @@ import { uiText } from '../../dist/ui/i18n.js';
 import { queuedWaitContinuation } from '../../dist/controller/consumed-wait.js';
 import { temporaryDirectory } from '../helpers/temporary-directory.mjs';
 import { failedWaitWorld } from './original-failed-wait-fixture.mjs';
+import { bundleTimeoutMs, goalHistoryCaseMs } from '../installation/bundle-timeouts.mjs';
+import { runCaseCommand } from '../../tools/feedback-process.mjs';
+
 const coldCli = root => async (...args) => JSON.parse((await promisify(execFile)(process.execPath,
   [process.env.GITJIG_TEST_CLI_ENTRY ?? path.resolve('dist/cli/entry.js'), ...args, '--home', path.join(root, 'home')],
   { timeout: 5000, env: { PATH: process.env.PATH, HOME: root, TMPDIR: root } })).stdout);
@@ -196,9 +199,10 @@ test('cold CLI reads isolate a damaged Goal and valid recovery records one atomi
   passed = true;
 });
 
-test('cold CLI and terminal retain a queued Goal WAIT across cancellation and history restoration', { timeout: 145000 }, async t => {
+const receiptFile = process.env.GITJIG_CLI_FINAL_BUILD_RECEIPT;
+const historyTimeout = receiptFile ? goalHistoryCaseMs.installed : goalHistoryCaseMs.source;
+test('cold CLI and terminal retain a queued Goal WAIT across cancellation and history restoration', { timeout: historyTimeout }, async t => {
   const root = await temporaryDirectory('goal-queued-author'), home = path.join(root, 'home');
-  const receiptFile = process.env.GITJIG_CLI_FINAL_BUILD_RECEIPT;
   let passed = false;
   t.after(async () => {
     if (passed && !receiptFile) await fs.rm(root, { recursive: true, force: true });
@@ -206,7 +210,9 @@ test('cold CLI and terminal retain a queued Goal WAIT across cancellation and hi
   });
   const env = { PATH: '/usr/bin:/bin', HOME: root, TMPDIR: root, LANG: 'C.UTF-8', TERM: 'xterm-256color',
     ...(!receiptFile ? { GITJIG_HOME: home } : {}) };
-  const run = (file, args, timeout = 10000) => promisify(execFile)(file, args, { cwd: root, env, timeout, maxBuffer: 2 ** 20 });
+  const run = (file, args, timeoutMs = bundleTimeoutMs.action) => runCaseCommand(t, file, args, {
+    cwd: root, env, timeoutMs, streamLimit: 2 ** 20,
+  });
   const fixture = await failedWaitWorld(t, { goal: true, fixtureRoot: root });
   const completed = fixture.c.ordinary.h.completed, beforeFresh = completed.beforeFresh;
   completed.beforeFresh = async () => { throw Error('Stop before the queued dependency result can dispatch'); };
@@ -234,7 +240,7 @@ test('cold CLI and terminal retain a queued Goal WAIT across cancellation and hi
   if (receiptFile) {
     const { destination, payloadId } = JSON.parse(await fs.readFile(receiptFile, 'utf8'));
     const activated = JSON.parse((await run(path.join(destination, 'install'),
-      ['activate', '--home', home, '--bundle', destination], 95000)).stdout);
+      ['activate', '--home', home, '--bundle', destination], bundleTimeoutMs.activation)).stdout);
     assert.equal(activated.payloadId, payloadId);
     entry = [path.join(home, 'gitjig')];
     assert.equal(JSON.parse((await run(entry[0], ['health'])).stdout).payloadId, payloadId);
@@ -247,9 +253,10 @@ test('cold CLI and terminal retain a queued Goal WAIT across cancellation and hi
     const file = path.join(root, label + '.json'), output = file + '.terminal';
     await fs.writeFile(file, JSON.stringify({
       command: [...entry, 'conversation', 'ui', '--conversation', fixture.parent],
-      env, steps, database, output, timeoutSeconds: 7
+      env, steps, database, output, timeoutSeconds: bundleTimeoutMs.session / 1000
     }));
-    const result = JSON.parse((await run('/usr/bin/python3', [path.resolve('tests/cli/managed-ui-pty.py'), file])).stdout);
+    const { stdout } = await run('/usr/bin/python3', [path.resolve('tests/cli/managed-ui-pty.py'), file], bundleTimeoutMs.driver);
+    const result = JSON.parse(stdout);
     assert.deepEqual([result.exitCode, result.stages, result.terminalRestored], [0, steps.length, true]);
     return fs.readFile(output, 'utf8');
   };

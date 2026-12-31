@@ -42,7 +42,7 @@ export async function editIntegrationPaths(host: Host, initial: readonly string[
         host.guard();
         if (value === undefined)
             continue;
-        if (!isReceiverLiteralPath(value) || paths.some((p, i) => i !== index && p === value)) {
+        if (!isReceiverLiteralPath(value, 'registration') || paths.some((p, i) => i !== index && p === value)) {
             await host.show(t('integration.pathInvalidTitle'), t('integration.pathInvalid'));
             host.guard();
             continue;
